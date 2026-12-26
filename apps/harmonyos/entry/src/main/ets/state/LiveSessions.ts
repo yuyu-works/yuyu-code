@@ -5232,14 +5232,15 @@ export class LiveSessions {
         const origin = optionalObject(entry?.origin);
         const name = text(entry?.name);
         const description = text(entry?.description);
+        const inputHint = text(entry?.inputHint) || undefined;
         if (!name || /[\s/:#]/.test(name)) continue;
         if (origin?.kind === 'user') {
-          fileCommands.push({ name, description, qualifier: 'user' });
+          fileCommands.push({ name, description, inputHint, qualifier: 'user' });
         } else if (origin?.kind === 'plugin') {
           const pluginId = text(origin.id);
           const qualifier = text(origin.name);
           if (pluginId && qualifier && !/[\s/:#]/.test(pluginId + qualifier)) {
-            fileCommands.push({ name, description, qualifier, pluginId });
+            fileCommands.push({ name, description, inputHint, qualifier, pluginId });
           }
         }
       }
@@ -6942,7 +6943,8 @@ function buildMappedThread(
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
-        return { name: text(command.name), description: text(command.description) };
+        return { name: text(command.name), description: text(command.description),
+          inputHint: text(command.inputHint) || undefined };
       }) };
 }
 

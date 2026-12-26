@@ -1002,6 +1002,11 @@ interface DraftImageRead {
   result: Promise<LiveSessionUpdate>;
 }
 
+interface CommandLoad {
+  loading: boolean;
+  error?: Error;
+}
+
 interface CommandRead {
   client: HostSessions;
   generation: number;
@@ -1277,6 +1282,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   agentOptionsByHost: Record<string, AgentStartOptions[]> = {};
   private optionUpdates: Map<string, Map<string, AgentStartOptions>> = new Map();
   commandsByHost: Record<string, FileCommand[]> = {};
+  commandLoadsByHost: Record<string, CommandLoad> = {};
   private commandReads: Map<string, CommandRead> = new Map();
   // A prepared session may publish its models after the initial response.
   preparedConfigsByKey: Record<string, SessionConfig[]> = {};
@@ -6485,6 +6491,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.commandReads.delete(hostId);
     this.draftImageUnsupported = recordDropKey(this.draftImageUnsupported, hostId);
     this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
+    this.commandLoadsByHost = recordDropKey(this.commandLoadsByHost, hostId);
     this.optionUpdates.delete(hostId);
   }
 
@@ -6499,18 +6506,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const read: CommandRead = { client, generation, changed: false };
     this.commandReads.set(hostId, read);
+    this.commandLoadsByHost = recordSet<CommandLoad>(this.commandLoadsByHost, hostId, { loading: true });
+    let commands: FileCommand[] | undefined;
+    let failure: Error | undefined;
     try {
       const result = await client.call(client.wire.listCommands());
-      if (this.commandReads.get(hostId) === read && !read.changed && this.clients.get(hostId) === client &&
-        this.hostOnline(hostId) && generation === this.hostConnectionGeneration(hostId) && result.fileCommands !== undefined) {
-        this.commandsByHost = recordSet(this.commandsByHost, hostId, result.fileCommands);
-      }
-    } catch { /* Older hosts have only the agent's commands. */ }
-    finally {
-      if (this.commandReads.get(hostId) === read) {
-        this.commandReads.delete(hostId);
-        if (read.changed) void this.refreshCommands(hostId);
-      }
+      if (result.fileCommands === undefined) throw new HostResponseError('invalid_message');
+      commands = result.fileCommands;
+    } catch (error) {
+      failure = error as Error;
+    }
+    if (this.commandReads.get(hostId) !== read) return;
+    this.commandReads.delete(hostId);
+    this.commandLoadsByHost = recordDropKey(this.commandLoadsByHost, hostId);
+    if (this.clients.get(hostId) !== client || !this.hostOnline(hostId) ||
+      generation !== this.hostConnectionGeneration(hostId)) return;
+    if (read.changed) {
+      void this.refreshCommands(hostId);
+    } else if (commands !== undefined) {
+      this.commandsByHost = recordSet(this.commandsByHost, hostId, commands);
+    } else {
+      this.commandLoadsByHost = recordSet<CommandLoad>(this.commandLoadsByHost, hostId, { loading: false, error: failure });
     }
   }
 
@@ -11018,6 +11034,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.agentOptionsByHost = {};
     this.optionUpdates.clear();
     this.commandsByHost = {};
+    this.commandLoadsByHost = {};
     this.commandReads.clear();
     this.draftImageReads.clear();
     this.draftImageUnsupported = {};
