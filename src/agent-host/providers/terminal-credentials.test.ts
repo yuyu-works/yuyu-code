@@ -153,6 +153,15 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
       manager = start()
     },
     write: (id: string) => update(id, { enabled: true }),
+    /** Restart with only the ledger change committed. */
+    async interruptWrite(id: string) {
+      const before = await readFile(file, 'utf8')
+      const saved = config
+      await update(id, { enabled: true })
+      await writeFile(file, before)
+      config = saved
+      manager = start()
+    },
     choose: (id: string, mainModel: string) => update(id, { mainModel }),
     /** Changes the binding more often than copies are kept. */
     async chooseOften(id: string): Promise<void> {
@@ -358,6 +367,33 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     if (rewrite) await terminal.choose(id, 'model-b')
     await terminal.takeBack(id)
     expect(await terminal.read()).toEqual({ env: { ANTHROPIC_CUSTOM_HEADERS: 'x-user: edited' } })
+  })
+
+  it('restores the original file after an interrupted provider switch', async () => {
+    const terminal = await terminalOf('claude-code')
+    const original = JSON.stringify({ env: { FOO: 'bar' } }, null, 2) + '\n'
+    await writeFile(terminal.file, original)
+    const a = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    const b = await terminal.add(REMOTE, { authKind: 'bearer', key: 'sk-test-fixture-444444' })
+    await terminal.write(a)
+    await terminal.interruptWrite(b)
+    await terminal.takeBack(a)
+    expect(await terminal.text()).toBe(original)
+    await terminal.write(a)
+    await terminal.takeBack(a)
+    expect(await terminal.text()).toBe(original)
+  })
+
+  it('restores the original file after retrying an interrupted first takeover', async () => {
+    const terminal = await terminalOf('claude-code')
+    const env = { ANTHROPIC_BASE_URL: LOCAL, ANTHROPIC_AUTH_TOKEN: KEY }
+    const original = JSON.stringify({ env }, null, 2) + '\n'
+    await writeFile(terminal.file, original)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.interruptWrite(id)
+    await terminal.write(id)
+    await terminal.takeBack(id)
+    expect(await terminal.text()).toBe(original)
   })
 
   it.each([true, false])('never writes before the ledger (existing file: %s)', async (exists) => {
