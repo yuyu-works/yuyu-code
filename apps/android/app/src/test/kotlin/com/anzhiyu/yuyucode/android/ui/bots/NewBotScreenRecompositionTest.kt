@@ -289,6 +289,79 @@ class NewBotScreenRecompositionTest {
     }
 
     @Test
+    fun pendingSshGrantSurvivesFailureRetryAndDirectoryUpdates() = runCompositionTest { setContent, recompose ->
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val server = ManagedSshServer("one", alias = "Gateway", host = "first.example", username = "ops")
+        var servers by mutableStateOf(emptyList<ManagedSshServer>())
+        var revision by mutableStateOf(0L)
+        var attempts = 0
+        var result = CompletableDeferred<Boolean>()
+        lateinit var directory: BotSshDirectory
+        lateinit var access: NewBotFullAccessState
+        setContent {
+            directory = rememberBotSshDirectory("home", true, revision) {
+                attempts++
+                result.await()
+            }
+            access = rememberNewBotFullAccessState(
+                "form", "home", emptyList(), BotGrantLevel.READ,
+                sshServers = { servers }, sshStatus = directory.status,
+            )
+        }
+        access.requestAddGrant(grant)
+        recompose()
+        assertEquals(SshStatus.LOADING, access.pendingSshStatus)
+        result.complete(false)
+        recompose()
+        assertEquals(SshStatus.FAILED, access.pendingSshStatus)
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertEquals(grant, access.pendingFullGrant)
+        result = CompletableDeferred()
+        directory.retry()
+        recompose()
+        assertEquals(2, attempts)
+        assertEquals(SshStatus.LOADING, access.pendingSshStatus)
+        result.complete(false)
+        recompose()
+        assertEquals(SshStatus.FAILED, access.pendingSshStatus)
+        revision++
+        recompose()
+        assertEquals(SshStatus.MISSING, access.pendingSshStatus)
+        assertEquals(grant, access.pendingFullGrant)
+        servers = listOf(server)
+        revision++
+        recompose()
+        assertEquals(SshStatus.READY, access.pendingSshStatus)
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertEquals(listOf(grant), access.grants)
+    }
+
+    @Test
+    fun deletedSshServerCanBeIdentifiedForRemovalButNeverConfirmed() = runCompositionTest { setContent, recompose ->
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        lateinit var access: NewBotFullAccessState
+        val deleted = ManagedSshServer("one", alias = "Gateway", host = "first.example", deletedAt = 1.0)
+        setContent {
+            access = rememberNewBotFullAccessState(
+                "form", "home", emptyList(), BotGrantLevel.READ, sshServers = { listOf(deleted) },
+            )
+        }
+        access.requestAddGrant(grant)
+        recompose()
+        assertEquals(SshStatus.MISSING, access.pendingSshStatus)
+        assertEquals(grant.serverId, access.pendingSshLabel)
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        assertEquals(grant, access.pendingFullGrant)
+        access.dismissCurrentPendingGrant()
+        recompose()
+        assertNull(access.pendingFullGrant)
+    }
+
+    @Test
     fun pendingSshExecutionWaitsForServerDetails() = runCompositionTest { setContent, recompose ->
         val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
         lateinit var access: NewBotFullAccessState
@@ -298,6 +371,7 @@ class NewBotScreenRecompositionTest {
             CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
                 access = rememberNewBotFullAccessState(
                     "form", "home", listOf(grant), BotGrantLevel.READ, sshServers = { servers },
+                    sshStatus = if (servers.isEmpty()) SshStatus.LOADING else SshStatus.READY,
                 )
             }
         }

@@ -422,6 +422,7 @@ data class HostUiState(
      */
     val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
+    val sshServersRevision: Long = 0L,
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
@@ -2292,7 +2293,9 @@ class HostModel(
                     _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
                 if (parsed is HostEventMessage.SshVaultChanged) {
-                    _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                    _state.update {
+                        it.copy(sshServers = parsed.snapshot.activeServers, sshServersRevision = it.sshServersRevision + 1)
+                    }
                 }
                 if (parsed is HostEventMessage.SshLeases) {
                     _state.update { it.copy(sshLeases = parsed.leases) }
@@ -5196,9 +5199,13 @@ class HostModel(
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
     suspend fun refreshSshServers(): Result<List<ManagedSshServer>> = runCatching {
+        val revision = _state.value.sshServersRevision
         val servers = client.sshVault().activeServers
-        _state.update { it.copy(sshServers = servers) }
-        servers
+        _state.update {
+            if (it.sshServersRevision != revision) it
+            else it.copy(sshServers = servers, sshServersRevision = revision + 1)
+        }
+        _state.value.sshServers
     }
 
     /** 拉取主机当前活跃的托管 SSH 访问租约（`ssh.listLeases`），按需合并到本地状态。 */

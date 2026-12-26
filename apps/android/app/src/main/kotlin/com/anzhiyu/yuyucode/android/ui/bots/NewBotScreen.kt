@@ -220,25 +220,32 @@ fun NewBotScreen(
             ?: key(target.id, target.state) { target.state.collectAsState().value }
     }
     val online = hostState?.linkVisual == HostLinkVisual.Online
-    var sshLoaded by remember(host, online) { mutableStateOf(false) }
-    LaunchedEffect(host, online) {
-        if (host != null && online) sshLoaded = host.refreshSshServers().isSuccess
+    val directory = rememberBotSshDirectory(host?.id, online, hostState?.sshServersRevision ?: 0L) {
+        host?.refreshSshServers()?.isSuccess == true
     }
+    val latestDirectory by rememberUpdatedState(directory)
     val accessState = rememberNewBotFullAccessState(
         prefillKey = prefill,
         currentHostId = selectedHostId,
         initialGrants = prefill?.grants.orEmpty(),
         initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
         verificationEnabled = verificationEnabled,
+        sshStatus = directory.status,
         sshServers = {
-            if (sshLoaded && host != null && host.isOnline) host.state.value.sshServers else emptyList()
+            if (directory.status == SshStatus.READY && host != null && host.isOnline) {
+                host.state.value.sshServers
+            } else emptyList()
         },
         creating = { creating },
     )
     accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
     val latestAccess by rememberUpdatedState(accessState)
     val grants = accessState.grants
-    val shownSsh = grants.sshTargets(selectedHostId, hostState?.sshServers.orEmpty())
+    val servers = hostState?.sshServers.orEmpty()
+    val unresolved = grants.filterIsInstance<BotGrant.Ssh>().firstOrNull {
+        directory.status.forServer(servers, it.serverId, selectedHostId) != SshStatus.READY
+    }
+    val shownSsh = if (unresolved == null) grants.sshTargets(selectedHostId, servers) else null
     val defaultChatLevel = accessState.defaultChatLevel
     val grantLookup = remember(hostState, appState.hosts) {
         BotGrantLookup.from(hostState, appState.hosts)
@@ -858,6 +865,17 @@ fun NewBotScreen(
             border = BorderStroke(0.5.dp, colors.line),
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                if (unresolved != null) {
+                    val status = directory.status.forServer(servers, unresolved.serverId, selectedHostId)
+                    Text(
+                        text = sshStatusMessage(status, visibleRequestSingleLine(unresolved.serverId)),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                    if (status == SshStatus.FAILED && online) {
+                        TextButton(onClick = directory.retry) { Text(YuyuStrings.t("Retry")) }
+                    }
+                }
                 error?.let { Text(text = it, style = YuyuType.facts, color = colors.dangerStrong) }
                 YuyuButton(
                     text = if (creating) YuyuStrings.t("Creating…") else YuyuStrings.t("Create Bot"),
@@ -909,6 +927,7 @@ fun NewBotScreen(
                                 create = {
                                     if (latestHomeId == h.id && app.hostById(h.id) === h && h.isOnline &&
                                         latestAccess.grants == draft.grants && latestAccess.defaultChatLevel == draft.chatLevel &&
+                                        (expectedSsh.isEmpty() || latestDirectory.status == SshStatus.READY) &&
                                         expectedSsh == grants.sshTargets(h.id, h.state.value.sshServers) &&
                                         verifyFull == app.lock.confirmFullAccess.value
                                     ) {
@@ -947,7 +966,7 @@ fun NewBotScreen(
         )
     }
 
-    if (addResourceOpen && host != null && !creating) {
+    if (addResourceOpen && host != null && !creating && accessState.pendingFullGrant == null) {
         val sheetHostId = host.id
         BotAddResourceSheet(
             host = host,
@@ -1011,9 +1030,9 @@ fun NewBotScreen(
             BotGrantLookup.from(promptHostState, appState.hosts)
         }
         val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
-        val waitingForServer = ssh != null && accessState.pendingSshLabel == null
-        val message = if (waitingForServer) {
-            YuyuStrings.t("Loading server details…")
+        val status = accessState.pendingSshStatus
+        val message = if (status != null && status != SshStatus.READY) {
+            sshStatusMessage(status, accessState.pendingSshLabel.orEmpty())
         } else if (ssh != null) {
             val resource = accessState.pendingSshLabel
             val computer = formatNewBotHomeLabel(promptHostState?.name, pending.hostId.orEmpty())
@@ -1038,11 +1057,18 @@ fun NewBotScreen(
             text = { Text(message, style = YuyuType.body, color = colors.ink2) },
             dismissButton = {
                 TextButton(onClick = { accessState.dismissCurrentPendingGrant() }) {
-                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                    Text(YuyuStrings.t(if (status == SshStatus.MISSING) "Remove" else "Cancel"), color = colors.ink2)
                 }
             },
             confirmButton = {
-                if (!waitingForServer) {
+                if (status == SshStatus.FAILED) {
+                    TextButton(onClick = directory.retry, enabled = online) { Text(YuyuStrings.t("Retry")) }
+                } else if (status == SshStatus.MISSING) {
+                    TextButton(onClick = {
+                        accessState.dismissCurrentPendingGrant()
+                        addResourceOpen = true
+                    }) { Text(YuyuStrings.t("Choose another server")) }
+                } else if (status != SshStatus.LOADING) {
                     TextButton(
                         onClick = {
                             val expectedHostId = pending.hostId
@@ -1062,6 +1088,13 @@ fun NewBotScreen(
             },
         )
     }
+}
+
+private fun sshStatusMessage(status: SshStatus, serverId: String): String = when (status) {
+    SshStatus.LOADING -> YuyuStrings.t("Loading server details…")
+    SshStatus.FAILED -> YuyuStrings.t("Could not load SSH server details.")
+    SshStatus.MISSING -> YuyuStrings.tf("SSH server %@ was not found on this computer.", serverId)
+    SshStatus.READY -> ""
 }
 
 @Composable

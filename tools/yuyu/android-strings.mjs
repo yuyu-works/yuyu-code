@@ -153,7 +153,10 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
-    ['Loading server details…', '正在读取服务器资料'],
+    ['Loading server details…', '正在读取服务器资料…'],
+    ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
+    ['SSH server %@ was not found on this computer.', '这台电脑上找不到 SSH 服务器 %@。'],
+    ['Choose another server', '重选服务器'],
     ['Update on your computer', '请到电脑上更新'],
     [
       'Some changes cannot be fully shown on this phone. Review and apply on your computer.',

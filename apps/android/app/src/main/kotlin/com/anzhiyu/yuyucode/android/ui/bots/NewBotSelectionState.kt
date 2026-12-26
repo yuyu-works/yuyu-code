@@ -91,6 +91,40 @@ internal class NewBotAgentSelection(
     fun selectAgent(id: String) = onSelectAgent(id)
 }
 
+internal enum class SshStatus { LOADING, FAILED, MISSING, READY }
+
+internal class BotSshDirectory(val status: SshStatus, val retry: () -> Unit)
+
+@Composable
+internal fun rememberBotSshDirectory(
+    hostId: String?,
+    online: Boolean,
+    revision: Long,
+    refresh: suspend () -> Boolean,
+): BotSshDirectory {
+    var attempt by remember(hostId, online) { mutableStateOf(0) }
+    val initialRevision = remember(hostId, online, attempt) { revision }
+    var result by remember(hostId, online, attempt) { mutableStateOf(SshStatus.LOADING) }
+    LaunchedEffect(hostId, online, attempt) {
+        if (online) result = if (refresh()) SshStatus.READY else SshStatus.FAILED
+    }
+    // A vault event can supply a new list even if the initial read failed.
+    val status = when {
+        !online -> SshStatus.FAILED
+        revision != initialRevision -> SshStatus.READY
+        else -> result
+    }
+    return BotSshDirectory(status) { attempt++ }
+}
+
+internal fun SshStatus.forServer(servers: List<ManagedSshServer>, serverId: String, hostId: String?): SshStatus =
+    when {
+        this != SshStatus.READY -> this
+        servers.none { it.id == serverId && it.deletedAt == null } -> SshStatus.MISSING
+        servers.botSshTarget(hostId, serverId) == null -> SshStatus.FAILED
+        else -> SshStatus.READY
+    }
+
 internal data class PendingFullGrant(
     val grant: BotGrant,
     val hostId: String?,
@@ -103,6 +137,7 @@ internal class NewBotFullAccessState(
     val confirmFullChatLevelHostId: String?,
     val pendingFullGrantPrompt: PendingFullGrant?,
     val pendingSshLabel: String?,
+    val pendingSshStatus: SshStatus?,
     val hasUnverifiedFullAccess: Boolean,
     private val currentSshTarget: (String) -> BotSshTarget?,
     private val creating: () -> Boolean,
@@ -339,6 +374,7 @@ internal fun rememberNewBotFullAccessState(
     initialDefaultChatLevel: BotGrantLevel,
     verificationEnabled: Boolean = false,
     sshServers: () -> List<ManagedSshServer> = { emptyList() },
+    sshStatus: SshStatus = SshStatus.READY,
     creating: () -> Boolean = { false },
 ): NewBotFullAccessState {
     val latestHostId by rememberUpdatedState(currentHostId)
@@ -372,8 +408,13 @@ internal fun rememberNewBotFullAccessState(
     val server = ssh?.takeIf { prompt?.hostId == currentHostId }?.let { grant ->
         sshServers().singleOrNull { it.id == grant.serverId && it.deletedAt == null }
     }
-    val target = server?.botSshTarget(currentHostId)
-    val label = target?.let { namedSshServerLabel(it.name, requireNotNull(formatSshServerAddress(requireNotNull(server)))) }
+    val status = ssh?.let { sshStatus.forServer(sshServers(), it.serverId, currentHostId) }
+    val target = server?.botSshTarget(currentHostId)?.takeIf { status == SshStatus.READY }
+    val label = when {
+        target != null -> namedSshServerLabel(target.name, requireNotNull(formatSshServerAddress(server)))
+        status == SshStatus.MISSING -> ssh?.serverId?.let(::visibleRequestSingleLine)
+        else -> null
+    }
 
     return NewBotFullAccessState(
         grants = grants,
@@ -382,6 +423,7 @@ internal fun rememberNewBotFullAccessState(
         confirmFullChatLevelHostId = confirmFullChatLevelHostId,
         pendingFullGrantPrompt = prompt,
         pendingSshLabel = label,
+        pendingSshStatus = status,
         currentSshTarget = ::currentTarget,
         hasUnverifiedFullAccess = hasUnverifiedFullAccess,
         creating = creating,
