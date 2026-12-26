@@ -1541,3 +1541,175 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
     assert.deepEqual(control.messages.filter(m => m.type === 'rd.cancel'), [{ ...prepare(), type: 'rd.cancel' }]);
   });
 }
+
+const relayTurn = () => new Promise(resolve => setImmediate(resolve));
+
+async function coldDial(t, options = {}, own, direct = false, welcome) {
+  const f = await fixture(t, welcome);
+  f.link.close();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { RELAY_URL } = await import('../main/ets/index.ts');
+  const held = Promise.withResolvers();
+  const attempts = [];
+  const states = [];
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL], own };
+  const dialer = {
+    dialDirect: f.dialer.dialDirect,
+    async dialRelay(origin, id, token) {
+      attempts.push({ origin, token });
+      return f.dialer.dialDirect();
+    },
+  };
+  const link = new HostLink(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    prepareRelayToken: () => held.promise, ...options,
+  }, { onState: state => states.push(state), onReceive() {}, onConnected() {} });
+  t.after(() => link.close());
+  const start = () => link.start({ ...f.host, addresses: direct ? f.host.addresses : [], relay }, f.key);
+  return { link, dialer, states, attempts, held, start, rounds: f.rounds, serve: f.dialer.dialDirect };
+}
+
+test('a twelve second token exchange leaves a full relay attempt', async t => {
+  const f = await coldDial(t);
+  f.start();
+  t.mock.timers.tick(12000);
+  await relayTurn();
+  assert.deepEqual(f.states, ['connecting'], 'token wait spent the connection round');
+  f.held.resolve('fresh');
+  await relayTurn();
+  assert.equal(f.attempts.length, 1);
+  await until(() => f.link.signal === 'connected');
+  assert.deepEqual(f.states, ['connecting', 'connected']);
+});
+
+test('reconnecting spends its five seconds only outside token waits', async t => {
+  let first = true;
+  const f = await coldDial(t, {
+    prepareRelayToken: async () => first ? 'initial' : f.held.promise,
+  });
+  f.start();
+  await until(() => f.link.signal === 'connected');
+  first = false;
+  f.dialer.dialRelay = () => new Promise(() => {});
+  f.rounds.at(-1).drop();
+  await until(() => f.link.signal === 'reconnecting');
+  await relayTurn();
+  t.mock.timers.tick(6000);
+  assert.equal(f.link.signal, 'reconnecting', 'token wait spent the reconnect grace period');
+  f.held.resolve('renewed');
+  await relayTurn();
+  t.mock.timers.tick(4999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('a 4403 refresh gets its own wait and one retry', async t => {
+  const { HostClosedError } = await import('../main/ets/index.ts');
+  const f = await coldDial(t, {
+    prepareRelayToken: async refused => refused ? f.held.promise : 'initial',
+  });
+  const dial = f.dialer.dialRelay;
+  let refused = 0;
+  f.dialer.dialRelay = async (...args) => {
+    if (args[2] === 'initial') { refused++; throw new HostClosedError('forbidden'); }
+    return dial(...args);
+  };
+  f.start();
+  await relayTurn();
+  assert.equal(refused, 1);
+  t.mock.timers.tick(12000);
+  assert.equal(f.link.signal, 'connecting', '4403 refresh spent the connection round');
+  f.held.resolve('replacement');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.attempts.length, 1);
+  assert.ok(f.attempts[0].token === 'replacement');
+});
+
+test('an owner relay can win without a token while the account is silent', async t => {
+  const own = { url: 'https://own.example' };
+  const f = await coldDial(t, {}, own);
+  f.start();
+  await relayTurn();
+  assert.equal(f.attempts.length, 1, 'the owner waited for the account');
+  assert.equal(f.attempts[0].origin, own.url);
+  assert.ok(f.attempts[0].token === null);
+  await until(() => f.link.signal === 'connected');
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 1);
+});
+
+test('an official route disabled during a token wait is never opened', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { isOfficialRelayAllowed: () => enabled });
+  f.start();
+  enabled = false;
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 0, 'disabled relay was dialed');
+});
+
+test('a direct winner cancels the pending relay lookup', async t => {
+  const f = await coldDial(t, {}, undefined, true);
+  f.start();
+  await until(() => f.link.signal === 'connected');
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 0);
+});
+
+test('a direct handshake keeps the original round while the relay waits', async t => {
+  const f = await coldDial(t, {}, undefined, true);
+  let closed = false;
+  f.dialer.dialDirect = async () => ({
+    onFrame() {}, onClose() {}, send: () => new Promise(() => {}), close() { closed = true; },
+  });
+  f.start();
+  await relayTurn();
+  t.mock.timers.tick(10000);
+  assert.ok(closed, 'direct handshake outlived its round');
+  assert.equal(f.link.signal, 'connecting', 'direct timeout stopped relay preparation');
+  f.held.resolve('ready');
+  await until(() => f.link.signal === 'connected');
+});
+
+test('an unanswered token wait has a deadline and retries', async t => {
+  const f = await coldDial(t);
+  f.start();
+  t.mock.timers.tick(60000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  t.mock.timers.tick(1000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'connecting', 'retry did not start another bounded token wait');
+  f.held.resolve('ready');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.attempts.length, 1);
+});
+
+test('a direct winner still needs its welcome inside the original round', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await coldDial(t, {}, undefined, true, round => round === 1 ? {} : welcome.promise);
+  const socket = Promise.withResolvers();
+  f.dialer.dialDirect = () => socket.promise;
+  f.start();
+  t.mock.timers.tick(8000);
+  socket.resolve(await f.serve());
+  await until(() => f.rounds.at(-1).hello);
+  t.mock.timers.tick(2000);
+  assert.equal(f.link.signal, 'unreachable', 'direct welcome borrowed relay time');
+  welcome.resolve({});
+});
+
+test('an owner known only to the live relay list can join before the token arrives', async t => {
+  const own = 'https://own.example';
+  const f = await coldDial(t, {
+    resolveRelayTargets: () => [{ origin: own, own: true, sendsToken: false, pin: null }],
+  });
+  f.start();
+  await relayTurn();
+  assert.ok(f.attempts[0]?.origin === own, 'live owner waited for the account');
+  assert.ok(f.attempts[0].token === null);
+  await until(() => f.link.signal === 'connected');
+});

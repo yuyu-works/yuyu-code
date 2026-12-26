@@ -841,8 +841,10 @@ test('relay tokens are cached, renewed inside ten minutes of expiry and refreshe
   const second = await f.session.relayToken();
   assert.equal(second.token, first.token);
   assert.equal(f.requests.filter((request) => request.path === '/api/v1/relay/token').length, fetches);
-  // Inside the renewal window the token is exchanged again.
+  // Inside the renewal window the held token is still usable during the exchange.
   f.now = first.expiresAt - 5 * 60 * 1000;
+  assert.ok(await f.session.relayToken() === first);
+  await new Promise(resolve => setImmediate(resolve));
   const renewed = await f.session.relayToken();
   assert.notEqual(renewed.token, first.token);
   // A refusal forces a fresh token even outside the window.
@@ -2632,4 +2634,77 @@ test('a relay worth moving to is asked before the rest of its tier, even while i
     });
     assert.deepEqual(asked, ['picked', 's-1', 'jp-1', 'own']);
   }
+});
+
+for (const retry of [false, true]) {
+  test(`account pairing reports a signed-in token outage as unreachable (retry=${retry})`, async () => {
+    const host = { relayId: HOST_RELAY_ID, relays: [MAIN] };
+    const { dialer } = dialerFixture(() => new HostClosedError('forbidden'));
+    const error = await dialAccountHost(host, dialer, {
+      isSignedIn: () => true,
+      getMainRelayToken: async refused => retry && !refused ? 'first' : null,
+    }).catch(failure => failure);
+    assert.equal(error.failure, 'unreachable');
+  });
+}
+
+test('account pairing counts token preparation against the join deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const held = Promise.withResolvers();
+  const { calls, dialer } = dialerFixture(() => fakeTransport());
+  let failure;
+  void dialAccountHost({ relayId: HOST_RELAY_ID, relays: [MAIN] }, dialer, {
+    getMainRelayToken: () => held.promise,
+  }).catch(error => { failure = error.failure; });
+  t.mock.timers.tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(failure, 'unreachable', 'pairing outlived its deadline');
+  held.resolve('late');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});
+
+test('link pairing counts token preparation against its original round', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const held = Promise.withResolvers();
+  const { calls, dialer } = dialerFixture(() => fakeTransport());
+  const link = new HostConnection(dialer, { prepareRelayToken: () => held.promise },
+    { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  t.after(() => link.disconnect());
+  let failed = false;
+  void link.pair({ hostKey: deviceKey.publicKey, addresses: [], relay: host.relay,
+    secret: new Uint8Array(32) }, deviceKey).catch(() => { failed = true; });
+  t.mock.timers.tick(10000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(failed, 'link pairing waited past the round');
+  held.resolve('late');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});
+
+test('a signed-in connection distinguishes token outages from sign-out', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  for (const signedIn of [true, false]) {
+    const link = new HostConnection({}, {
+      prepareRelayToken: async () => null,
+      getAccount: () => signedIn ? 'account' : undefined,
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    await assert.rejects(link.connect(host, deviceKey), signedIn ? /unreachable/i : /signed out/i);
+  }
+});
+
+test('a delayed relay rechecks authorization and never gets main-only access', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const region = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const calls = [];
+  const link = new HostConnection({
+    async dialRelay(origin) { calls.push(origin); throw new HostClosedError('offline'); },
+  }, {
+    prepareRelayToken: async () => 'access',
+    relayCredentialCheck: () => ({ canSend: origin => origin === MAIN, refused() {} }),
+    resolveRelayTargets: () => [region, MAIN].map(origin => ({ origin, sendsToken: true, pin: null })),
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  await assert.rejects(link.connect(host, deviceKey), error => error.reason === 'offline');
+  assert.deepEqual(calls, [MAIN], 'main-only credential escaped to a region');
 });

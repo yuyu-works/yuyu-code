@@ -14,8 +14,8 @@ import type { ChannelMessage } from './Channel';
 import { DISCOVER_PROLOGUE, pairCode, pairCommit } from './Discovery';
 import { isOwnRelayDiscoveredHost } from './AccountDevices';
 import type { AccountHost, AccountHostRelay } from './AccountDevices';
-import { HostClosedError, dialRelays } from './RelayDial';
-import type { RelayAttempt, RelayEndpoint } from './RelayDial';
+import { HostClosedError, dialRelays, RelayDialCancelledError, waitForRelayToken } from './RelayDial';
+import type { RelayAttempt, RelayCredentialCheck, RelayEndpoint } from './RelayDial';
 import { parseHostWelcome } from './HostConnection';
 import { parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Relay';
 import { isValidPin, pinnedTarget } from './RelayPin';
@@ -473,6 +473,8 @@ export interface DialOwnRelayHostOptions {
 }
 
 export interface DialAccountHostOptions extends DialOwnRelayHostOptions {
+  isSignedIn?: () => boolean;
+  relayCredentialCheck?: (token: string) => RelayCredentialCheck;
   /** Asks the account for a relay token; `refused` forces a fresh one for the retry. */
   getRelayToken?: (refused: string) => Promise<string | null>;
   getMainRelayToken?: (refused: string) => Promise<string | null>;
@@ -593,25 +595,36 @@ export async function dialAccountHost(
   if (endpoints.length === 0) throw new AccountPairingUnreached('unreachable');
   const getToken = endpoints.every((ep: RelayEndpoint): boolean => ep.origin === RELAY_URL)
     ? options.getMainRelayToken ?? options.getRelayToken : options.getRelayToken;
-  if (getToken === undefined) {
-    throw new AccountPairingUnreached('signed_out');
-  }
-  const token = await getToken('');
-  if (token === null) {
-    throw new AccountPairingUnreached('signed_out');
-  }
+  const deadline = Date.now() + timeout;
+  const remaining = (): number => Math.max(0, deadline - Date.now());
+  const credential = async (refused: string): Promise<string> => {
+    const value = getToken ? await waitForRelayToken(getToken(refused), remaining(), options.signal) : null;
+    if (remaining() === 0 || options.signal?.aborted) throw new AccountPairingUnreached('unreachable');
+    if (value === null) {
+      throw new AccountPairingUnreached(options.isSignedIn?.() ? 'unreachable' : 'signed_out');
+    }
+    return value;
+  };
+  const token = await credential('');
   const attempt = async (usedToken: string): Promise<{ transport: FrameTransport; origin: string }> => {
+    const check = options.relayCredentialCheck?.(usedToken);
     const result = await dialRelays({
       endpoints,
-      timeoutMs: timeout,
+      timeoutMs: remaining(),
       staggerMs: stagger,
       signal: options.signal,
-      open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> =>
-        dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
-          timeoutMs: timeout,
+      credentialRefused: check?.refused,
+      open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> => {
+        const canSend = (): boolean => check?.canSend(endpoint.origin) !== false &&
+          (!endpoint.pin || !options.getRelayPin || options.getRelayPin(endpoint.origin) === endpoint.pin);
+        if (!canSend()) throw new RelayDialCancelledError();
+        return dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
+          timeoutMs: remaining(),
           signal,
+          canSend,
           officialPin: endpoint.pin ?? undefined,
-        }),
+        });
+      },
       attempted: options.onRelayAttempted,
     });
     if (result.kind === 'joined') {
@@ -639,10 +652,7 @@ export async function dialAccountHost(
     firstFailure = error.failure;
   }
   // Every relay refused the token (4401 unauthorized or 4403 forbidden): one retry with a fresh one.
-  const fresh = await getToken(token);
-  if (fresh === null) {
-    throw new AccountPairingUnreached('signed_out');
-  }
+  const fresh = await credential(token);
   if (fresh === token) {
     throw new AccountPairingUnreached(firstFailure);
   }

@@ -159,6 +159,7 @@ export class HostLink {
   private retryAt: number | null = null;
   private attemptTimer: ReturnType<typeof setTimeout> | undefined;
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
+  private reconnectDeadline: number = 0;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
@@ -1139,6 +1140,11 @@ export class HostLink {
     this.failRequests('offline', false);
   }
 
+  private armReconnectTimer(ms: number): void {
+    this.reconnectDeadline = Date.now() + ms;
+    this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), ms);
+  }
+
   private dial(): void {
     const host = this.host;
     const key = this.key;
@@ -1162,9 +1168,28 @@ export class HostLink {
       ? Math.min(8, Math.max(baseRelayCount, 3))
       : baseRelayCount;
     const attemptTimeoutMs = 10000 + Math.max(0, relayCount - 1) * 2000;
-    this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
-      attemptTimeoutMs);
+    const arm = (): void => {
+      this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
+        attemptTimeoutMs);
+    };
+    arm();
+    let remaining = 0;
     void link.connect(host, key, {
+      onTokenWait: (waiting: boolean): void => {
+        if (this.connection !== link || this.welcomed) return;
+        clearTimeout(this.attemptTimer);
+        if (waiting) {
+          if (this.signal === 'reconnecting') {
+            clearTimeout(this.signalTimer);
+            remaining = Math.max(0, this.reconnectDeadline - Date.now());
+          } else {
+            this.setSignal('connecting');
+          }
+        } else {
+          arm();
+          if (this.signal === 'reconnecting') this.armReconnectTimer(remaining);
+        }
+      },
       resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
       holdMessages: true, attemptTimeoutMs,
     }).then((next: PairedHost): void => {
@@ -2120,7 +2145,7 @@ export class HostLink {
     }
     if (wasOnline) {
       this.setSignal('reconnecting', reason);
-      this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), 5000);
+      this.armReconnectTimer(5000);
       this.dial();
     } else {
       if (reason === 'offline') {

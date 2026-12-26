@@ -11423,6 +11423,8 @@ export class AppStore implements BotGrantLabelStore {
         }
         dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
         return dialAccountHost(target, dialer, {
+          isSignedIn: (): boolean => accountSession.state.status === 'signedIn',
+          relayCredentialCheck: (token: string) => relayRegions.relayCredentialCheck(token),
           getRelayToken: async (refused: string): Promise<string | null> =>
             (await accountSession.relayToken(refused))?.token ?? null,
           getMainRelayToken: (refused: string): Promise<string | null> =>
@@ -12221,6 +12223,7 @@ export class AppStore implements BotGrantLabelStore {
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
         (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
+      relayCredentialCheck: (token: string) => relayRegions.relayCredentialCheck(token),
       prepareRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.token(refused ?? ''),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
