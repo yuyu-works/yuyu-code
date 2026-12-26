@@ -574,11 +574,10 @@ describe('manual history reload', () => {
       const reload = sessions.rereadHistory(id)
       await started.promise
       const from = { sessionId: 'bot', title: 'Report' }
-      let during = 0
       try {
         await sessions.showBotReport(id, 'Done', from)
         host.checkpoint(live, { final: true })
-        during = write.mock.calls.length
+        expect(write).toHaveBeenCalledTimes(1)
       } finally {
         gate.resolve()
         if (success) expect(await reload).toBe(true)
@@ -595,7 +594,6 @@ describe('manual history reload', () => {
       })
       expect(entries.slice(0, -1)).toEqual(success ? [saved[0], missing, saved[1]] : saved)
       expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry, pos) => ({ entry, pos })))
-      expect(during).toBe(1)
       expect(write).toHaveBeenCalledTimes(2)
       if (!success) {
         const keep = original(entries)
