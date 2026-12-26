@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
@@ -10,8 +10,9 @@ import {
 import { DataLaneRouter, type IncomingLaneRequest, type DataLaneRouteKind } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
 import { loadMediaPeers } from './peers'
-import { MEDIA_CHANNEL, type MediaConnection } from './rd-media/line'
-import { signals } from './rd-media/testing'
+import { MEDIA_CHANNEL, systemClock, type MediaConnection } from './rd-media/line'
+import { path, signals } from './rd-media/testing'
+import { MediaViewer } from './rd-media/viewer'
 import { HostViewer } from './rd-viewer-lane'
 
 const viewerId = 'rd_viewer'
@@ -273,24 +274,65 @@ describe('the signaling stream belongs to one live video stream', () => {
   })
 
   it.each(['control', 'video', 'revoked'])(
-    'stops dedicated media immediately on %s close',
+    'stops dedicated media and both directions of side traffic immediately on %s close',
     async (cause) => {
-      const b = bridge(true, relay)
+      vi.useFakeTimers()
+      const { peers, link } = path(systemClock)
+      link.relay = true
+      link.loss = 0
+      const b = bridge(true, { ...relay, peers })
+      const show = vi.fn()
+      const side = vi.fn()
+      const viewer = new MediaViewer({ show, side })
+      onTestFinished(() => {
+        viewer.close()
+        b.off()
+        vi.useRealTimers()
+      })
       const open = (channel: string) => b.open(channel, 'rd-relay', 'desktop', 'one', true)
       const control = await open('rd/control')
       const video = await open('rd/video')
       video.port.send(limits)
       const media = await open(MEDIA_CHANNEL)
       expect(media.accept).toHaveBeenCalledOnce()
+      viewer.connect(media.viewer, { peers, stun: [] })
+      vi.advanceTimersByTime(120)
+      const send = (frame: RemoteDesktopVideoPacket) =>
+        video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(frame) })
+      send(picture('config', 0))
+      send(picture('key', 1))
+      vi.advanceTimersByTime(150)
+      expect(viewer.viaNode).toBe(true)
+      expect(show).toHaveBeenLastCalledWith(picture('key', 1))
+
+      const input = Buffer.from('input')
+      const cursor = { type: 'lane.side', data: Buffer.from('cursor') }
+      expect(viewer.sendSide(input)).toBe(true)
+      video.port.send(cursor)
+      vi.advanceTimersByTime(120)
+      expect(b.messages).toContainEqual({ type: 'lane.side', data: input })
+      expect(side).toHaveBeenCalledExactlyOnceWith(cursor.data)
+
+      // Copies still in flight must also stop when the host starts saying goodbye.
+      b.messages.length = 0
+      side.mockClear()
+      viewer.sendSide(input)
+      video.port.send(cursor)
       if (cause === 'revoked') b.owner.abort()
       else (cause === 'control' ? control : video).port.send({ type: 'lane.close' })
       expect(media.stream.closed).toBe(true)
+      const sent = link.sent
+      expect(viewer.sendSide(input)).toBe(false)
+      video.port.send(cursor)
       video.port.send(limits)
-      video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture('key', 1)) })
+      send(picture('key', 2))
+      vi.advanceTimersByTime(120)
+      expect(link.sent).toBe(sent)
+      expect(b.messages).toEqual([])
+      expect(side).not.toHaveBeenCalled()
       expect(video.wrote).toEqual([])
       expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
       expect(control.stream.closed).toBe(false)
-      b.off()
     },
   )
 
