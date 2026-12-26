@@ -545,6 +545,8 @@ import type {
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
+import { matchPluginLink, parsePluginLinkResult } from './PluginPanelProtocol';
+import type { PluginLinkTarget, PluginLinkResult } from './PluginPanelProtocol';
 import type { ArtifactTitles } from './ArtifactTitles';
 import {
   MediaAvailabilityCache,
@@ -1508,6 +1510,8 @@ export class AppStore implements BotGrantLabelStore {
   promptSuggestionsByHost: Record<string, boolean> = {};
   browserTabsBySession: Record<string, SessionBrowserTab[]> = {};
   pluginRefsByHost: Record<string, PluginRefSource[]> = {};
+  private pluginRefRequests: Map<string, number> = new Map();
+  private pluginLinksUnsupported: Set<string> = new Set();
   activeSessionId: string | null = null;
   // User-chosen device name shown to paired computers; null falls back to the device model.
   chosenDeviceName: string | null = null;
@@ -4579,16 +4583,63 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private invalidatePluginRefs(hostId: string): void {
+    this.pluginRefRequests.delete(hostId);
+    this.pluginRefsByHost = recordDropKey(this.pluginRefsByHost, hostId);
+    if (this.activeSessionId?.startsWith(hostId + '/') && this.hostOnline(hostId)) {
+      void this.refreshPluginRefs(hostId);
+    }
+  }
+
   async refreshPluginRefs(hostId: string): Promise<PluginRefSource[]> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return this.pluginRefsByHost[hostId] ?? [];
+    if (client === undefined || !this.hostOnline(hostId)) return [];
+    const generation = this.hostConnectionGeneration(hostId);
     try {
-      const update = await client.call(client.wire.listPluginRefs());
+      const request = client.wire.listPluginRefs();
+      this.pluginRefRequests.set(hostId, request.id);
+      const update = await client.call(request);
+      if (this.clients.get(hostId) !== client || !this.hostOnline(hostId) ||
+        this.hostConnectionGeneration(hostId) !== generation || this.pluginRefRequests.get(hostId) !== request.id) return [];
       const refs = update.pluginRefs ?? [];
       this.pluginRefsByHost = recordSet(this.pluginRefsByHost, hostId, refs);
       return refs;
     } catch {
-      return this.pluginRefsByHost[hostId] ?? [];
+      return [];
+    }
+  }
+
+  pluginLinkFor(sessionId: string, hostId: string, url: string): PluginLinkTarget | undefined {
+    if (this.activeSessionId !== sessionId || !sessionId.startsWith(hostId + '/') ||
+      !this.hostOnline(hostId) || this.pluginLinksUnsupported.has(hostId)) return undefined;
+    return matchPluginLink(this.pluginRefsByHost[hostId] ?? [], url);
+  }
+
+  async readPluginLink(sessionId: string, hostId: string, target: PluginLinkTarget, locale: string,
+    current: () => boolean): Promise<PluginLinkResult> {
+    const client = this.clients.get(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    const refs = this.pluginRefsByHost[hostId];
+    const valid = (): boolean => current() && this.activeSessionId === sessionId && this.hostOnline(hostId) &&
+      this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === generation &&
+      this.pluginRefsByHost[hostId] === refs;
+    const match = this.pluginLinkFor(sessionId, hostId, target.url);
+    if (!client || !match || match.pluginId !== target.pluginId || match.link !== target.link) {
+      return { error: 'unavailable' };
+    }
+    try {
+      const request = client.wire.request('plugins.linkCard', {
+        pluginId: target.pluginId, link: target.link, url: target.url, locale,
+      });
+      const update = await client.call(request, undefined, valid);
+      return valid() ? parsePluginLinkResult(update.result as Object | null) : { error: 'unavailable' };
+    } catch (error) {
+      if (!valid()) return { error: 'unavailable' };
+      if (error instanceof HostCallError) {
+        if (error.code === 'unknown_method') this.pluginLinksUnsupported.add(hostId);
+        return { error: error.code };
+      }
+      return { error: error instanceof Error && error.message === 'Request timed out' ? 'timeout' : 'unavailable' };
     }
   }
 
@@ -9568,6 +9619,8 @@ export class AppStore implements BotGrantLabelStore {
     this.starStateByHost = {};
     this.browserTabsBySession = {};
     this.pluginRefsByHost = {};
+    this.pluginRefRequests.clear();
+    this.pluginLinksUnsupported.clear();
     this.browserTabsUnsupportedHosts.clear();
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
@@ -10149,6 +10202,7 @@ export class AppStore implements BotGrantLabelStore {
       this.hostSharingByHost = recordSet(this.hostSharingByHost, hostId, update.sharingStatus);
       this.hostAdminRevision++;
     }
+    if (update.pluginsChanged === true) this.invalidatePluginRefs(hostId);
     if (update.installedPlugins !== undefined) {
       this.hostPluginsByHost = recordSet(this.hostPluginsByHost, hostId, update.installedPlugins);
       this.hostAdminRevision++;
@@ -11473,6 +11527,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private notifyHostConnectionChanged(hostId: string): void {
+    if (hostId.length > 0) {
+      this.pluginLinksUnsupported.delete(hostId);
+      this.invalidatePluginRefs(hostId);
+    }
     this.hostConnectionRev++;
     this.notifyHostAvailabilityChanged(hostId);
   }
@@ -13083,6 +13141,8 @@ export class AppStore implements BotGrantLabelStore {
     this.starStateByHost = recordDropKey(this.starStateByHost, hostId);
     this.browserTabsBySession = recordDropPrefix(this.browserTabsBySession, hostId + '/');
     this.pluginRefsByHost = recordDropKey(this.pluginRefsByHost, hostId);
+    this.pluginRefRequests.delete(hostId);
+    this.pluginLinksUnsupported.delete(hostId);
     this.browserTabsUnsupportedHosts.delete(hostId);
     this.remoteAccessRevision++;
     this.hostDeviceIds.delete(hostId);

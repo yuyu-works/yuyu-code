@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as protocol from '../../../entry/src/main/ets/state/PluginPanelProtocol.ts';
 
+import * as words from '../../../entry/src/main/ets/yuyu/YuyuPluginLinkText.ts';
+import * as kit from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { controls, load, open, textOn } from './ets-page.mjs';
+
 const url = 'https://Docs.example.org:443/task/42/?q=secret#notes';
 const pattern = 'https://docs.example.org/task/{id}';
 const source = (pluginId, patterns = [pattern]) => ({
@@ -52,4 +59,165 @@ test('link cards keep plain text, omit empty fields and reject malformed results
   for (const code of ['disabled', 'not_found', 'permission_denied', 'timeout']) {
     assert.deepEqual(parse({ ok: false, error: { code } }), { error: code });
   }
+});
+
+const drain = () => new Promise(resolve => setImmediate(resolve));
+
+function linkedApp() {
+  const { store } = openApp(new Map(), protocol);
+  const calls = [];
+  const answers = [];
+  store.activeSessionId = 'h1/s';
+  store.hosts.push({ id: 'h2', name: 'Two', connection: 'direct', signal: 'connected' });
+  for (const host of ['h1', 'h2']) {
+    const wire = new LiveSessions(host, host);
+    store.clients.set(host, { wire, call(req) {
+      calls.push([host, req.method, req.params]);
+      return new Promise((resolve, reject) => answers.push(result => result instanceof Error ? reject(result) :
+        resolve(wire.receive({ type: 'response', id: req.id, result }))));
+    } });
+  }
+  return { store, calls, answers };
+}
+
+test('link-only refs follow the host, plugin changes and disconnects despite late replies', async () => {
+  const { store, answers } = linkedApp();
+  const first = store.refreshPluginRefs('h1');
+  const second = store.refreshPluginRefs('h2');
+  answers[0]({ plugins: [source('one'), { pluginId: 'legacy', mentions: [{ name: 'search' }] }] });
+  answers[1]([source('two')]);
+  const refs = await first;
+  assert.deepEqual(refs[0].links, source('one').links);
+  assert.deepEqual(refs[0].mentions, []);
+  assert.deepEqual(refs[1].links, []);
+  assert.equal(refs[1].mentions[0].name, 'search');
+  assert.equal((await second)[0].pluginId, 'two');
+  const old = store.refreshPluginRefs('h1');
+  store.receiveUpdate('h1', { installedPlugins: [], pluginsChanged: true });
+  assert.equal(store.pluginRefsByHost.h1, undefined);
+  answers[3]([]);
+  answers[2]([source('late')]);
+  await old;
+  assert.deepEqual(store.pluginRefsByHost.h1, []);
+  const stale = store.refreshPluginRefs('h2');
+  store.hosts[1].signal = 'offline';
+  store.notifyHostConnectionChanged('h2');
+  answers[4]([source('late')]);
+  assert.deepEqual(await stale, []);
+  assert.equal(store.pluginRefsByHost.h2, undefined);
+});
+
+function pluginPage(store) {
+  const confirmations = [];
+  const copies = [];
+  const parts = {
+    ...kit, ...protocol, ...words, HostCallError, scaledFont: size => size, $r: () => '',
+    askLinkConfirmation: href => { confirmations.push(href); return false; },
+    pasteboard: { createData: (_, text) => text, getSystemPasteboard: () => ({
+      setData: async text => { copies.push(text); },
+    }) },
+    showAppToast() {}, inlineMathStore: { ensureStorageInitialized() {} },
+    instanceStore: { isUrlAllowed: () => true }, themeProseFontFamily: () => '', themeCodeFontFamily: () => '',
+  };
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', parts);
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 'h1/s', strings: { language: 'en' }, pluginLinkGeneration: 0,
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
+  });
+  const { MarkdownText } = load('components/MarkdownText.ets', parts);
+  const message = open(MarkdownText, { blocks: kit.parseMarkdown('[Task](' + url + ')'),
+    palette: {}, language: 'en', threadRefs: { onPluginLink: href => page.openPluginLink(href) } });
+  return { confirmations, copies, page, message, parts };
+}
+
+test('only a tap reads a card on its own computer and only Open asks to leave the app', async () => {
+  const { store, calls, answers } = linkedApp();
+  store.pluginRefsByHost = { h1: [source('one')], h2: [source('two')] };
+  const { confirmations, copies, page, message, parts } = pluginPage(store);
+  const tap = controls(message).find(c => c.label === 'Task');
+  assert.equal(calls.length, 0);
+  tap.press();
+  assert.deepEqual(calls, [['h1', 'plugins.linkCard', { pluginId: 'one', link: 'task', url, locale: 'en' }]]);
+  const { PluginLinkSheet } = load('components/PluginLinkSheet.ets', parts);
+  const sheet = () => open(PluginLinkSheet, {
+    target: page.pluginLink, result: page.pluginLinkResult, language: 'en', palette: {},
+    onRetry: () => page.loadPluginLink(),
+  });
+  assert.match(textOn(sheet()), /Loading/);
+  answers[0]({ ok: false, error: { code: 'permission_denied' } });
+  await drain();
+  assert.match(textOn(sheet()), /permission/);
+  assert.deepEqual(confirmations, []);
+  controls(sheet()).find(c => c.label === 'Copy link').press();
+  assert.deepEqual(copies, [url]);
+  assert.deepEqual(confirmations, []);
+  controls(sheet()).find(c => c.label === 'Open in browser').press();
+  assert.deepEqual(confirmations, [url]);
+  controls(sheet()).find(c => c.label === 'Retry').press();
+  answers[1]({ ok: true, card: { title: '<b>Plain</b>', body: 'Body', subtitle: 'Note',
+    badges: [{ text: 'Done' }], fields: [{ label: 'Owner', value: 'Jo' }] } });
+  await drain();
+  assert.match(textOn(sheet()), /<b>Plain<\/b>.*Done.*Note.*Body.*Owner.*Jo/);
+  controls(sheet()).find(c => c.label === 'Open in browser').press();
+  assert.deepEqual(confirmations, [url, url]);
+  message.handleLinkTap({ url: 'https://other.example.org' });
+  message.threadRefs = undefined;
+  message.handleLinkTap({ url });
+  assert.deepEqual(confirmations.slice(2), ['https://other.example.org', url]);
+  assert.equal(calls.length, 2);
+});
+
+test('closed, replaced and disconnected cards discard late replies and never navigate', async () => {
+  const { store, calls, answers } = linkedApp();
+  store.pluginRefsByHost = { h1: [source('one')], h2: [source('two')] };
+  const { confirmations, page } = pluginPage(store);
+  const card = title => ({ ok: true, card: { title } });
+  assert.equal(page.openPluginLink(url), true);
+  page.openPluginLink(url.replace('42', '43'));
+  answers[1](card('New'));
+  answers[0](card('Old'));
+  await drain();
+  assert.equal(page.pluginLinkResult.card.title, 'New');
+  page.openPluginLink(url);
+  page.sheetOpen = false;
+  answers[2](card('Closed'));
+  await drain();
+  assert.equal(page.pluginLinkResult.card, undefined);
+  page.openPluginLink(url);
+  store.activeSessionId = page.sessionId = 'h2/s';
+  answers[3](card('Wrong host'));
+  await drain();
+  assert.equal(page.pluginLinkResult.card, undefined);
+  page.openPluginLink(url);
+  assert.equal(calls[4][0], 'h2');
+  assert.equal(calls[4][2].pluginId, 'two');
+  store.hosts[1].signal = 'offline';
+  store.notifyHostConnectionChanged('h2');
+  answers[4](card('Disconnected'));
+  await drain();
+  assert.equal(page.pluginLinkResult.error, 'unavailable');
+  assert.equal(page.openPluginLink(url), false);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(confirmations, []);
+});
+
+test('the original declaration is rechecked on retry and old hosts keep the ordinary link', async () => {
+  const { store, calls, answers } = linkedApp();
+  const { page, confirmations, message } = pluginPage(store);
+  store.pluginRefsByHost = { h1: [source('one')] };
+  page.openPluginLink(url);
+  answers[0](new Error('Request timed out'));
+  await drain();
+  assert.equal(page.pluginLinkResult.error, 'timeout');
+  store.pluginRefsByHost = { h1: [source('two')] };
+  await page.loadPluginLink();
+  assert.equal(calls.length, 1);
+  assert.equal(page.pluginLinkResult.error, 'unavailable');
+  page.openPluginLink(url);
+  answers[1](new HostCallError('unknown_method', 'old'));
+  await drain();
+  assert.deepEqual(confirmations, []);
+  message.handleLinkTap({ url });
+  assert.deepEqual(confirmations, [url]);
+  assert.equal(calls.length, 2);
 });

@@ -21,6 +21,8 @@ const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
   ['sessions.discoverImportable', 120000],
   ['storage.clean', 120000],
   ['storage.scan', 120000],
+  ['plugins.refs', 30000],
+  ['plugins.linkCard', 30000],
   ['sessions.watch', 60000],
   ['sessions.snapshot', 60000],
   ['sessions.show', 60000],

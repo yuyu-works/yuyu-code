@@ -1,3 +1,5 @@
+import { parsePluginLinks } from './PluginPanelProtocol';
+import type { PluginLinkDecl } from './PluginPanelProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
@@ -215,6 +217,7 @@ export interface PluginRefSource {
   title: string;
   icon?: string;
   mentions: PluginMentionDecl[];
+  links: PluginLinkDecl[];
 }
 
 export interface PluginMentionItem {
@@ -1796,6 +1799,7 @@ function parsePluginRefs(value: unknown): PluginRefSource[] {
       title: text(row.title) || text(row.name) || pluginId,
       icon: text(row.icon) || undefined,
       mentions,
+      links: Array.isArray(row.links) ? parsePluginLinks(row.links) : [],
     });
   }
   return sources;
