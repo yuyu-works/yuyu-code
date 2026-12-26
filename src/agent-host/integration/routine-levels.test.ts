@@ -14,6 +14,8 @@ import { sanitizeRoutineTemplate, type PortableRoutineItem } from '../../main/sy
 import type { ChannelInboundMessage } from '../bots/channels/types'
 import type { InboundAnswer } from '../bots/channel-inbound'
 import { signWebhookBody } from '../bots/webhooks'
+import type { PermissionRequest } from '../connection'
+import type { Live } from '../sessions/live'
 import type { InstalledBotChannel } from '../plugins/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
@@ -90,7 +92,10 @@ type Tool = (
   input: unknown,
 ) => Promise<ToolAnswer>
 interface Inside {
-  sessions: { findByAcp(agentId: string, acpSessionId: string): object | undefined }
+  sessions: {
+    findByAcp(agentId: string, acpSessionId: string): object | undefined
+    live: Map<string, Live>
+  }
   plugins: { botChannels(): InstalledBotChannel[] }
   pluginHost: {
     activate(pluginId: string, trigger: string): Promise<void>
@@ -1086,5 +1091,136 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     const next = await reopen()
     await answer(next)
     expect(await approval(next, 'rm -rf build')).toBe('asked')
+  })
+
+  it('checks the current permission even if the host has kept the run open', async () => {
+    const { h, routineId, answer, approval } = await scheduled()
+    await h.window.request('routines.update', {
+      routineId,
+      changes: { scope: { level: 'read', web: false } },
+    })
+    expect(await answer(h)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(h)).toBe('asked')
+  })
+
+  it('does not assume a grant when the Bot lookup fails', async () => {
+    const { reopen, answer, approval } = await scheduled()
+    const next = await reopen()
+    vi.spyOn(next.bots, 'routineGrantLevel').mockRejectedValue(new Error('Unavailable'))
+    expect(await answer(next)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('keeps a one-run limit even if the saved Routine still has Full access', async () => {
+    const folder = await keptFolder()
+    const h = await startHost(folder)
+    const botId = await makeBot(h, 'full')
+    const routineId = await ownRoutine(h, {
+      botId,
+      projectPath: null,
+      botFullAccess: true,
+      permissionMode: undefined,
+    })
+    await h.host.host.routines.runNow(routineId, { level: 'read', outside: false })
+    const { sessionId } = await h.runOf(routineId, 'my own routine')
+    await h.sessions.cancel(sessionId)
+    await vi.waitFor(async () => expect((await h.routines())[0]!.activeRun).toBeNull())
+    await h.stop()
+    const next = await startHost(folder)
+    const session = await next.window.open(sessionId)
+    expect(session.session.config.find((o) => o.category === 'mode')?.value).toBe('read-only')
+    await next.sessions.queue(
+      sessionId,
+      [{ type: 'text', text: 'Check reports' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, source: 'session', from: { sessionId: 'other', title: 'Work' } },
+    )
+    expect(await next.sandboxOf('Check reports', sessionId)).toBe('readOnly')
+  })
+
+  it('grants nothing from a legacy run without an ownership record', async () => {
+    const { h, sessionId, reopen, answer, approval } = await scheduled()
+    delete h.inside.sessions.live.get(sessionId)!.record.routineRunHold
+    await h.window.request('sessions.pin', { sessionId, pinned: true })
+    const next = await reopen()
+    await answer(next)
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('keeps a plan and a form for the user and never answers a question itself', async () => {
+    const { sessionId, reopen, answer } = await scheduled()
+    const next = await reopen()
+    await answer(next)
+    const live = next.inside.sessions.live.get(sessionId)!
+    const request = (id: string, fields: Partial<PermissionRequest>, signal: AbortSignal) =>
+      live.target.requestPermission(
+        {
+          toolCallId: id,
+          toolEntryId: id,
+          options: [{ id: 'allow', kind: 'allow_once', name: 'Allow' }],
+          output: {
+            effects: [],
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  id,
+                  kind: 'tool',
+                  toolKind: 'other',
+                  title: id,
+                  status: 'in_progress',
+                  locations: [],
+                  content: [],
+                  permission: null,
+                  permissionResult: null,
+                  after: null,
+                },
+              },
+            ],
+          },
+          ...fields,
+        },
+        signal,
+      )
+    for (const [id, fields] of [
+      ['plan', { plan: 'Prepare the files' }],
+      [
+        'form',
+        { elicitation: { kind: 'form', server: 'test', message: 'Choose a name', fields: [] } },
+      ],
+    ] satisfies [string, Partial<PermissionRequest>][]) {
+      const controller = new AbortController()
+      const pending = request(id, fields, controller.signal).catch((error: unknown) => {
+        if (error !== controller.signal.reason) throw error
+      })
+      await vi.waitFor(() =>
+        expect(live.thread.byId[id]).toMatchObject({
+          kind: 'tool',
+          permission: { requestId: expect.any(String) },
+        }),
+      )
+      controller.abort()
+      await pending
+    }
+    expect(
+      await request(
+        'question',
+        {
+          questions: [
+            {
+              header: 'Confirm',
+              question: 'Proceed?',
+              options: [],
+              multiSelect: false,
+              allowsText: true,
+              secret: false,
+            },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ unsupported: expect.any(String) })
   })
 })
