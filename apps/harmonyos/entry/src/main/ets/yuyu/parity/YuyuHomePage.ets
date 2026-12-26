@@ -349,7 +349,7 @@ export struct YuyuHomePage {
 
   private tail(block: HomeBlock, choice: HomeSelection, stack: HomeStack): HomeRow {
     const w = homeWords(this.language);
-    const status = homeOther(stack.running, stack.waiting, stack.fresh, this.language);
+    const status = homeOther(stack.running, stack.waiting, stack.fresh, this.language, stack.kind !== 'sent');
     const names = stack.names.map((name: string): string => name || w.chat).join(' · ');
     const title = stack.kind === 'sent' ? homeSent(stack.total, this.language) :
       homeAll(stack.total, stack.kind === 'chats', this.language);

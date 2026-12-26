@@ -313,6 +313,23 @@ test('one tail per Bot, with hidden activity and a separate target only when eve
   assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
 });
 
+test('dispatched work only says more when it shares the remaining chats stack', () => {
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' }, scratch: true };
+  const source = input({ bots: [{ ...bot, chats: [...bot.chats,
+    { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
+    session('a', 'active', { ...work, phase: 'running' }),
+    session('a', 'result', { ...work, unread: true }),
+  ] });
+  const page = makePage({ input: source, language: 'zh-CN', onReadMode: () => 'full' });
+  assert.match(textOn(page), /派出去的 2 个会话 1 个运行中 .*1 个有新结果/);
+  page.language = 'en';
+  assert.match(textOn(page), /2 dispatched sessions 1 running .*1 new/);
+  page.maxCount = 1;
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 new/);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /全部 3 个对话 另有 1 个运行中 .*1 个有新结果/);
+});
+
 test('the project tail takes its marks, names and navigation from the omitted lines', () => {
   const calls = [];
   const source = input({ sessions: ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].map(name =>

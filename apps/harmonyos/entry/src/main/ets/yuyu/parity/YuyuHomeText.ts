@@ -89,10 +89,14 @@ export function homeSent(n: number, language: string): string {
   return language === 'zh-CN' ? '派出去的 ' + n + ' 个会话' : n + ' dispatched session' + (n === 1 ? '' : 's');
 }
 
-export function homeOther(running: number, waiting: number, fresh: number, language: string): string[] {
+export function homeOther(running: number, waiting: number, fresh: number, language: string,
+  additional: boolean = true): string[] {
   const labels: string[] = [];
   const zh = language === 'zh-CN';
-  if (running) labels.push(zh ? '另有 ' + homeRunning(running, language) : running + ' more running');
+  if (running) {
+    const label = homeRunning(running, language);
+    labels.push(additional ? (zh ? '另有 ' + label : running + ' more running') : label);
+  }
   if (waiting) labels.push(homeWaiting(waiting, language));
   if (fresh) labels.push(zh ? fresh + ' 个有新结果' : fresh + ' new');
   return labels;
