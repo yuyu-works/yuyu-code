@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -69,7 +71,6 @@ import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.answerBotChange
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
-import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
@@ -79,6 +80,30 @@ import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+
+internal suspend fun createAndOpenBot(
+    prefill: NewBotPrefill?,
+    initialHostId: String?,
+    homeId: String,
+    create: suspend () -> Result<String>,
+    launchAction: (suspend () -> Unit) -> Job,
+    answer: suspend (BotChangeOriginAnswer) -> Unit,
+    onCreated: (String, String) -> Unit,
+): Result<String> = create().onSuccess { id ->
+    val origin = resolveBotChangeOriginAnswer(prefill, initialHostId, homeId, id)
+    onCreated(homeId, id)
+    if (origin != null) {
+        launchAction {
+            try {
+                answer(origin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The Bot already exists. A lost reply must never invite another creation.
+            }
+        }
+    }
+}
 
 /**
  * Push-style Bot creation wizard matching iOS `NewBotPage.swift`:
@@ -782,6 +807,7 @@ fun NewBotScreen(
                     enabled = host != null && host.isOnline && name.trim().isNotEmpty() && !creating,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        if (creating) return@YuyuButton
                         val h = host ?: return@YuyuButton
                         creating = true
                         error = null
@@ -806,34 +832,25 @@ fun NewBotScreen(
                                 roleMarkdown = roleMarkdown.trim(),
                                 chatLevel = defaultChatLevel,
                             )
-                            h.createBot(draft)
-                                .onSuccess { created ->
-                                    val originAnswer = resolveBotChangeOriginAnswer(
-                                        prefill = prefill,
-                                        initialHostId = initialHostId,
-                                        createdOnHostId = h.id,
-                                        createdBotId = created.id,
+                            createAndOpenBot(
+                                prefill = prefill,
+                                initialHostId = initialHostId,
+                                homeId = h.id,
+                                create = { h.createBot(draft).map { it.id } },
+                                launchAction = app::launchPersistentAction,
+                                answer = { origin ->
+                                    app.hostById(origin.hostId)?.client?.answerBotChange(
+                                        sessionId = origin.sessionId,
+                                        entryId = origin.entryId,
+                                        decision = origin.decision,
+                                        createdBotId = origin.createdBotId,
                                     )
-                                    if (originAnswer != null) {
-                                        val originHost = app.hostById(originAnswer.hostId)
-                                        if (originHost != null) {
-                                            runCatching {
-                                                originHost.client.answerBotChange(
-                                                    sessionId = originAnswer.sessionId,
-                                                    entryId = originAnswer.entryId,
-                                                    decision = originAnswer.decision,
-                                                    createdBotId = originAnswer.createdBotId,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    creating = false
-                                    onCreated(h.id, created.id)
-                                }
-                                .onFailure { err ->
-                                    creating = false
-                                    error = err.message ?: YuyuStrings.t("Failed to create Bot")
-                                }
+                                },
+                                onCreated = onCreated,
+                            ).onFailure { err ->
+                                creating = false
+                                error = err.message ?: YuyuStrings.t("Failed to create Bot")
+                            }
                         }
                     },
                 )

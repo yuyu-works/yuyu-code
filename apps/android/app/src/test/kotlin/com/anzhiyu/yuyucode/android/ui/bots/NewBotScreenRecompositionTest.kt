@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.Project
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -361,6 +362,36 @@ class NewBotScreenRecompositionTest {
             assertNotNull(accessSel!!.pendingFullGrant)
             assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
         }
+
+    @Test
+    fun openCreatedBotWhileCardReplyIsPending() = runTest {
+        val reply = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val screen = launch {
+            createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+                initialHostId = "origin",
+                homeId = "home",
+                create = {
+                    events += "create"
+                    Result.success("bot")
+                },
+                launchAction = { block -> this@runTest.launch { block() } },
+                answer = {
+                    events += "answer"
+                    reply.await()
+                    events += "sent"
+                },
+                onCreated = { host, id -> events += "$host/$id" },
+            )
+        }
+        advanceUntilIdle()
+        assertEquals(listOf("create", "home/bot", "answer"), events)
+        screen.cancel()
+        reply.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("sent", events.last())
+    }
 
     @Test
     fun `creating a Bot from a card prefill after switching home computer sends confirmation back to the origin computer`() =
