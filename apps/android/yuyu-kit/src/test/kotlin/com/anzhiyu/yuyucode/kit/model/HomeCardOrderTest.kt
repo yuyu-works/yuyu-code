@@ -24,8 +24,15 @@ class HomeCardOrderTest {
         )
     }
 
+    @Test fun activitySortKeepsActiveTiesAndRefreshesReadRows() {
+        assertEquals(
+            listOf("ask1", "ask2", "run1", "run2", "new1", "new2", "main", "recent", "older"),
+            orderHomeCards(rows, null, previous, projectSort = SessionSort.ACTIVITY).map { it.id },
+        )
+    }
+
     @Test fun explicitProjectSortKeepsTheHostOrderInEveryGroup() {
-        for (sort in SessionSort.entries) {
+        for (sort in SessionSort.entries - SessionSort.ACTIVITY) {
             assertEquals(
                 listOf("ask2", "ask1", "run2", "run1", "new2", "new1", "main", "recent", "older"),
                 orderHomeCards(rows, null, previous, projectSort = sort).map { it.id },

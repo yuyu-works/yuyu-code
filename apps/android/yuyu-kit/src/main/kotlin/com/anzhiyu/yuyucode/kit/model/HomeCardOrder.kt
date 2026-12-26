@@ -10,6 +10,8 @@ fun orderHomeCards(
     compareBy<HomeListItem> { it.id != main }
         .thenBy { it.state }
         .thenBy {
-            if (projectSort == null && it.state != HomeListState.READ) previous[it.id] ?: Int.MAX_VALUE else 0
+            if (it.state != HomeListState.READ && (projectSort == null || projectSort == SessionSort.ACTIVITY)) {
+                previous[it.id] ?: Int.MAX_VALUE
+            } else 0
         },
 )
