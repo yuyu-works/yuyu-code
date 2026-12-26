@@ -7777,6 +7777,33 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.wakeDisplay).not.toHaveBeenCalled()
   })
 
+  it('writes A, paste and Enter in order while waiting for the Mac display to wake', async () => {
+    const s = await setup('control', false, 'darwin')
+    const wake = Promise.withResolvers<boolean>()
+    vi.spyOn(s.bridge, 'probe').mockResolvedValueOnce({ ...s.bridge.state, displays: [] })
+    s.wakeDisplay.mockReturnValueOnce(wake.promise)
+    try {
+      s.viewer.write({ type: 'video.pause', paused: true })
+      s.viewer.write({ type: 'video.pause', paused: false })
+      await vi.waitFor(() => expect(s.wakeDisplay).toHaveBeenCalledOnce())
+      s.viewer.write(pressA)
+      s.viewer.write(pasteText)
+      s.viewer.write(key)
+      await s.writing.promise
+      s.paste.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect.soft(s.inputs()).toEqual([])
+    } finally {
+      wake.resolve(true)
+    }
+    await vi.waitFor(() => expect(s.inputs()).toHaveLength(3))
+    expect(s.inputs()).toEqual([
+      pressA,
+      { type: 'input', event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] } },
+      key,
+    ])
+  })
+
   it('ignores late copies after control ends while the RPC viewer and video survive', async () => {
     const s = await setup('control', true)
     await s.connect()

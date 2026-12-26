@@ -4540,7 +4540,7 @@ export class RemoteDesktopHostService {
       ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
       : typedText(came.text)
     for (const event of input) {
-      await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+      await this.sendPluginControl(viewer, { type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
     if (kept) await delay(PASTE_MS)
