@@ -111,6 +111,63 @@ function texts(entries: ThreadEntry[], from: number, to: number): Map<string, nu
   return positions
 }
 
+/** Split a native gap at ordered, unique text matches. A repeated prompt may span
+ * several of these matches. Protect the whole span from becoming new anchors. */
+function textGaps(saved: ThreadEntry[], replay: ThreadEntry[], left: Pair, right: Pair, aliases: ReadonlyMap<string,string>): [Pair,Pair][] {
+  if(right.remote===left.remote+1) return []
+  if(right.local===left.local+1) return [[left,right]]
+  const local = texts(saved, left.local+1, right.local)
+  const remote = texts(replay,left.remote+1,right.remote)
+  const pairs = [left]
+  const ambiguous = new Set<string>()
+  for (const [key,j] of remote) {
+    const pos = local.get(key)
+    if (pos === undefined) continue
+    if (j < 0 || pos < 0) {
+      ambiguous.add(key)
+      continue
+    }
+    const a = ref(saved[pos]!)
+    const b = ref(replay[j]!)
+    if (a && b && a!==b) continue
+    if (pos <= pairs.at(-1)!.local) return []
+    pairs.push({local:pos,remote:j})
+  }
+  pairs.push(right)
+  const localRefs = new Set(saved.slice(left.local+1,right.local).map(ref))
+  const first = new Map<string,number>()
+  const until = new Map<number,number>()
+  const mark = (key:string,i:number) => {
+    const from = first.get(key) ?? i
+    first.set(key, from)
+    until.set(from, i)
+  }
+  for (let i=1;i<pairs.length;i++) {
+    const before=pairs[i-1]!
+    const after=pairs[i]!
+    for (let k=before.local+1;k<after.local;k++) {
+      const key=messageKey(saved[k]!)
+      if(key && ambiguous.has(key)) mark(key,i)
+    }
+    for (let j=before.remote+1;j<after.remote;j++) {
+      const entry=replay[j]!
+      const key=messageKey(entry)
+      if (key && ambiguous.has(key)) mark(key,i)
+      const nativeRef=ref(entry)
+      const alias=nativeRef && aliases.get(nativeRef)
+      if (alias && localRefs.has(alias)) mark('alias:'+alias,i)
+    }
+  }
+  // Merge overlapping spans without rescanning the rows for each duplicate.
+  let through=0
+  const result:[Pair,Pair][]=[]
+  for (let i=1;i<pairs.length;i++) {
+    through=Math.max(through,until.get(i)??0)
+    if (through<i) result.push([pairs[i-1]!,pairs[i]!])
+  }
+  return result
+}
+
 /** Only insert before a known match, after any local cards belonging to the preceding entry. */
 export function fillHistory(
   saved: ThreadEntry[],
@@ -123,64 +180,22 @@ export function fillHistory(
   const pairs = anchors(saved, replay, start, aliases)
   const entries = saved.slice(0, start)
   const ids = new Set(saved.map((entry) => entry.id))
-  for (let i = 1; i < pairs.length; i++) {
-    const left = pairs[i - 1]!
-    const right = pairs[i]!
-    let cursor = left.local + 1
-    const from = left.remote + 1
-    const local = texts(saved, cursor, right.local)
-    const remote = texts(replay, from, right.remote)
-    // A mapper may allocate a fresh local id for a plan or notice on every replay.
-    // Without a native id or message text, an existing row of that kind is ambiguous.
-    const gap = saved.slice(cursor, right.local)
-    const localKinds = new Set(gap.map((entry) => entry.kind))
-    const localRefs = new Set(gap.map(ref))
-    const offset = entries.length
-    let ambiguous = false
-    let pending: ThreadEntry[] = []
-    const flush = (at: number): void => {
-      while (cursor < at) entries.push(saved[cursor++]!)
-      // Even a stable reply would become a false anchor on the next read if its
-      // prompt cannot be placed relative to a local prompt and its cards.
-      if (!ambiguous) for (const entry of pending) entries.push(entry)
-      ambiguous = false
-      pending = []
-      if (at < saved.length) entries.push(saved[cursor++]!)
-    }
-    for (let j = from; j < right.remote; j++) {
-      const entry = replay[j]!
-      const key = messageKey(entry)
-      const nativeRef = ref(entry)
-      const alias = nativeRef && aliases.get(nativeRef)
-      if (alias && localRefs.has(alias)) {
-        // A unique timestamp would already have matched as an anchor.
-        ambiguous = true
-        continue
+  let cursor = start
+  for (let i=1;i<pairs.length;i++) {
+    const gaps = textGaps(saved,replay,pairs[i-1]!,pairs[i]!,aliases)
+    for(const [left,right] of gaps){
+      while(cursor<right.local) entries.push(saved[cursor++]!)
+      // A mapper may allocate a fresh local id for a plan or notice on every replay.
+      const kinds=new Set(saved.slice(left.local+1,right.local).map((entry)=>entry.kind))
+      for(let j=left.remote+1;j<right.remote;j++){
+        const entry=replay[j]!
+        if (!messageKey(entry) && !ref(entry) && /^e:\d+$/.test(entry.id) && kinds.has(entry.kind)) continue
+        if (ids.has(entry.id)) throw mismatch()
+        entries.push(entry)
       }
-      if (!key && !ref(entry) && /^e:\d+$/.test(entry.id) && localKinds.has(entry.kind)) continue
-      const pos = key ? local.get(key) : undefined
-      if (key && pos !== undefined) {
-        if (pos < 0 || remote.get(key) !== j) {
-          ambiguous = true
-          continue
-        }
-        if (!ref(entry) || !ref(saved[pos]!) || ref(entry) === ref(saved[pos]!)) {
-          if (pos < cursor) {
-            // Text matches crossed. Fall back to the two surrounding native anchors.
-            entries.length = offset
-            cursor = left.local + 1
-            ambiguous = true
-            break
-          }
-          flush(pos)
-          continue
-        }
-      }
-      if (ids.has(entry.id)) throw mismatch()
-      pending.push(entry)
     }
-    flush(right.local)
   }
+  while(cursor<saved.length) entries.push(saved[cursor++]!)
   const restored = restoredOrigins(entries, origins, ids)
   return entries.map((entry) => {
     const origin = !ids.has(entry.id) && restored.get(entry.id)

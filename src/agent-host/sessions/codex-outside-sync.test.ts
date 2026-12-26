@@ -589,6 +589,41 @@ describe('manual history reload', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
+  it('waits for a closed session insert before reviving it for a report', async()=>{
+    const saved = makeTurnEntries(1,'First','One')
+    const check = original(saved)
+    const extra = makeTurnEntries(2,'Second','Two')
+    const {sessions,id,threads}=await cached('codex',saved,replay([...saved,...extra]))
+    const begun = deferred<void>()
+    const gate = deferred<void>()
+    const save = threads.store.write.bind(threads.store)
+    const write = vi.spyOn(threads.store,'write').mockImplementationOnce(async(sid,change)=>{
+      begun.resolve()
+      await gate.promise
+      await save(sid,change)
+    })
+    const read = sessions.rereadHistory(id)
+    await begun.promise
+    const from = {sessionId:'child',title:'Child'}
+    const report = sessions.showBotReport(id,'Done',from)
+    try {
+      await new Promise<void>((resolve)=>setImmediate(resolve))
+      expect(write).toHaveBeenCalledTimes(1)
+    } finally {
+      gate.resolve()
+      await Promise.all([read,report])
+    }
+    await internals(sessions).live.get(id)!.lastWrite
+    const rows = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(rows)
+    expect(rows.slice(0,-1)).toEqual([...saved,...extra])
+    expect(rows.at(-1)).toMatchObject({kind:'user',from,shown:true})
+    expect((await sessions.open(id)).entries).toEqual(rows)
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it.each(['codex', 'claude-code', 'pi'] as const)(
     'fills %s gaps around the second identical prompt without moving its card',
     async (agentId) => {
@@ -683,6 +718,23 @@ describe('manual history reload', () => {
     const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
     check(entries)
     expect(entries).toEqual([...saved,...safe])
+    expect(second).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('does not split an ambiguous interval at a new reply between text matches', async () => {
+    const say = (id:string,text:string):ThreadEntry=>({kind:'user',id,content:[{type:'text',text}]})
+    const saved = [prompt('start','a','Start'), say('local-x','X'),say('local-y','Y'),say('local','Continue'),say('local-z','Z'),prompt('end','b','End')]
+    const check = original(saved)
+    const extra = makeTurnEntries(3,'New','Three')
+    const native = [saved[0]!,say('r1','Continue'),say('rx','X'),makeTurnEntries(1,'','One')[1]!,say('ry','Y'),say('r2','Continue'),say('rz','Z'),...extra,saved.at(-1)!]
+    const {sessions,id,threads}=await cached('codex',saved,replay(native))
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    const write = vi.spyOn(threads.store,'write')
+    const second = await sessions.rereadHistory(id)
+    const rows = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(rows)
+    expect(rows).toEqual([...saved.slice(0,-1),...extra,saved.at(-1)])
     expect(second).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
