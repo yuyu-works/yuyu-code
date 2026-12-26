@@ -2,11 +2,74 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
+
+function deliveryFiles() {
+  const reads = [];
+  const copies = [];
+  const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', { ...parts, ...load('theme/Typography.ets') });
+  const cards = load('components/TaskDeliverables.ets', {
+    ...parts, LocalFilePreviewSheet, ...load('theme/ArtifactStrings.ets'),
+    copyArtifactText: path => { copies.push(path); return true; },
+  });
+  const { TaskTimeline } = load('components/TaskTimeline.ets', { ...parts, ...cards });
+  const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards, TaskTimeline });
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, ...cards });
+  const file = { kind: 'file', title: 'Report', path: 'out/report.md' };
+  const summary = { id: 'release', hostId: 'mac', title: 'Ship', status: 'done', steps: [],
+    workflowName: 'Daily', projectPath: '/repo', worktreePath: '/work/release' };
+  const view = { summary, rounds: [], needs: [], deliverables: [file] };
+  const store = {
+    tasks: [{ ...summary, hostId: 'other', worktreePath: '/wrong' }],
+    taskViewFor: (host, id) => host === 'mac' && id === 'release' ? view : undefined,
+    isHostConnected: () => true, showToast() {}, textSizeIndex: 2,
+    readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
+  };
+  const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
+  const task = showDocsSheet => Object.assign(new TaskScreen.struct(), {
+    ...props, activeTab: showDocsSheet ? 'flowchart' : 'timeline', showDocsSheet,
+  });
+  const taskDelivery = { taskId: 'release', title: 'Ship', status: 'done', steps: 1, durationMs: 0, deliverables: [file] };
+  const chat = Object.assign(new StoreThreadEntryView.struct(), { ...props, folder: '/unrelated', strings: { language: 'en' },
+    row: { entries: [{ kind: 'task_delivery', taskDelivery }] } });
+  const list = page => mountedComponent(page, cards.TaskDeliverablesList);
+  function tap(page) {
+    const rows = list(page);
+    controls(rows).find(c => c.label.includes('Report')).press();
+    textOn(rows);
+  }
+  return { reads, copies, file, store, summary, task, chat, tap };
+}
+
+test('the task timeline, delivery menu and chat open files from the task computer and worktree', () => {
+  const f = deliveryFiles();
+  f.tap(f.task(false));
+  f.file.path = '/work/release/out/report.md';
+  f.tap(f.task(true));
+  f.tap(f.chat);
+  assert.deepEqual(f.reads, Array(3).fill(['mac', '/work/release', 'out/report.md']));
+  assert.deepEqual(f.copies, []);
+});
+
+test('delivery files use the matching task project or offer Copy path without guessing a folder', () => {
+  const f = deliveryFiles();
+  f.store.taskViewFor = () => undefined;
+  assert.match(textOn(f.chat), /Copy path/);
+  f.tap(f.chat);
+  assert.deepEqual(f.copies, ['out/report.md']);
+  assert.deepEqual(f.reads, []);
+  f.store.tasks.push({ ...f.summary, worktreePath: undefined });
+  f.tap(f.chat);
+  assert.deepEqual(f.reads, [['mac', '/repo', 'out/report.md']]);
+  f.file.path = '/repo-other/out/report.md';
+  f.tap(f.chat);
+  assert.deepEqual(f.copies, ['out/report.md', '/repo-other/out/report.md']);
+  assert.equal(f.reads.length, 1);
+});
 
 test('a task with no view distinguishes offline from a failed read and retries the same task', async () => {
   const reads = [];

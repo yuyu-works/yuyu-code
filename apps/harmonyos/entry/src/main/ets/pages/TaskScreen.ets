@@ -690,6 +690,9 @@ export struct TaskScreen {
 
             if ((this.taskView()?.deliverables?.length ?? 0) > 0) {
               TaskDeliverablesList({
+                store: this.store,
+                hostId: this.hostId,
+                taskId: this.taskId,
                 deliverables: this.taskView()!.deliverables!,
                 palette: this.palette,
                 lang: this.lang,
