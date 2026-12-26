@@ -18,6 +18,7 @@ import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
+import { computerWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
 
@@ -44,6 +45,7 @@ const parts = {
   ...sshVaultEdits,
   ...sshVaultProtocol,
   ...sshText,
+  computerWaitingCount,
   yuyuUiCopy,
   scaledFont: (size) => size,
   LengthMetrics: { vp: n => n },

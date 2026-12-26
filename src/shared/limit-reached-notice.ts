@@ -83,7 +83,13 @@ export interface ResolvedLimitReachedNotice {
 export function offersRetryWithAgent(
   summary: Pick<SessionSummary, 'origin' | 'lastTurn' | 'canRetryBotWorkWithAgent'> | undefined,
   noticeId?: string,
+  latestLimitNoticeId?: string,
 ): boolean {
+  // Limit stops have no switchAgentNoticeId. Only their current retryable notice owns the menu.
+  if (summary?.lastTurn?.reason === 'limit' && noticeId !== undefined) {
+    if (noticeId !== latestLimitNoticeId) return false
+    if (summary.origin === 'user') return true
+  }
   if (summary?.origin === 'bot_work') return summary.canRetryBotWorkWithAgent === true
   return (
     summary?.origin === 'user' &&
@@ -122,7 +128,12 @@ export interface SwitchAgentAvailabilityInput {
 }
 
 export type SwitchAgentBlockedReason =
-  'unavailable_session' | 'held_outside' | 'running' | 'loading_agents' | 'no_other_agent'
+  | 'unavailable_session'
+  | 'unconfirmed'
+  | 'held_outside'
+  | 'running'
+  | 'loading_agents'
+  | 'no_other_agent'
 
 export type SwitchAgentAvailability =
   | { available: true; alternativeCount: number }
@@ -354,8 +365,7 @@ export function evaluateSwitchAgentAvailability(
   if (
     input.origin === 'subagent' ||
     (input.origin === 'bot_work' &&
-      (!input.canRetryBotWorkWithAgent ||
-        input.lastTurnReason === 'cancelled' ||
+      (input.lastTurnReason === 'cancelled' ||
         !(
           input.retryableFailure ||
           input.status === 'failed' ||
@@ -378,6 +388,12 @@ export function evaluateSwitchAgentAvailability(
   if (!stopped) {
     return { available: false, reason: 'running', alternativeCount: 0 }
   }
+  if (input.origin === 'bot_work' && input.canRetryBotWorkWithAgent !== true) {
+    return { available: false, reason: 'unconfirmed', alternativeCount: 0 }
+  }
+  if (input.agentsLoaded === false) {
+    return { available: false, reason: 'loading_agents', alternativeCount: 0 }
+  }
 
   const alternativeCount = input.candidates.filter(
     (candidate) =>
@@ -390,9 +406,6 @@ export function evaluateSwitchAgentAvailability(
 
   if (alternativeCount > 0) {
     return { available: true, alternativeCount }
-  }
-  if (input.agentsLoaded === false) {
-    return { available: false, reason: 'loading_agents', alternativeCount: 0 }
   }
   return { available: false, reason: 'no_other_agent', alternativeCount: 0 }
 }

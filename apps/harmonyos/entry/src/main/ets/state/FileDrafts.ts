@@ -155,9 +155,9 @@ export class FileDrafts {
     return scope;
   }
 
-  forgetHost(hostId: string): void {
+  forgetHost(hostId: string, instance: string = this.instance): void {
     this.scopes.forEach((scope: FileDraftScope, key: string): void => {
-      if (scope.instance !== this.instance || scope.hostId !== hostId) return;
+      if (scope.instance !== instance || scope.hostId !== hostId) return;
       scope.clear();
       this.scopes.delete(key);
     });
