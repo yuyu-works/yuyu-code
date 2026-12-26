@@ -208,6 +208,52 @@ async function choose(app, hostId = 'h2') {
   await app.sheet.submitSaveDraft();
 }
 
+for (const target of ['session', 'bot']) {
+  test(`unread draft: sharing to a ${target} waits for a readable destination before uploading`, async () => {
+    const { store, sheet, disk, writes } = computers([photo, { content: 'shared' }]);
+    const bot = target === 'bot';
+    const key = bot ? store.botFirstDraftId('h1', 'bot') : 'h1/s1';
+    const original = { text: 'kept', held: [] };
+    disk.set(key, original);
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = id => id === key ? '{' : read(id);
+    const closed = [];
+    Object.assign(sheet, {
+      newSession: false, loading: false, hasPersonalAgentMode: () => bot,
+      selectedBot: () => ({ hostId: 'h1', id: 'bot', name: 'Helper' }),
+      selectedSession: () => ({ hostId: 'h1', id: key, title: 'Session' }),
+      onClose: reason => closed.push(reason), onOpenSession() {}, onOpenBot() {},
+    });
+    store.showToast = () => {};
+    await sheet.submitSaveDraft();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(closed, []);
+    assert.deepEqual(disk.get(key), original);
+    assert.match(sheet.submitError, /read.*draft/i);
+    store.draftStorage.read = read;
+    await sheet.submitSaveDraft();
+    assert.deepEqual(closed, ['drafted']);
+    assert.equal(disk.get(key).text, 'kept\n\nshared');
+    assert.equal(disk.get(key).attachments.length, 1);
+  });
+}
+
+test('unread draft: discarding a share without a note still asks for confirmation', async () => {
+  const { store, sheet, disk } = computers([{ content: 'shared' }]);
+  const key = store.newDraftKey('share-one');
+  disk.set(key, '{');
+  const dialogs = [];
+  const closed = [];
+  sheet.getUIContext = () => ({ getPromptAction: () => ({
+    showDialog: async dialog => { dialogs.push(dialog); return { index: 0 }; },
+  }) });
+  sheet.onClose = reason => closed.push(reason);
+  await sheet.discardShare();
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(closed, []);
+  assert.equal(disk.get(key), '{');
+});
+
 test('a late project list cannot redirect a photo, and only Send creates a session', async () => {
   const disk = new Map([['new-session', { text: 'keep me', held: [], options: { workflowId: 'old' } }]]);
   const app = computers([photo], disk);

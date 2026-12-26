@@ -747,7 +747,7 @@ import type {
   SessionDraft as CoordSessionDraft,
   SessionSwitchPick,
 } from './DraftTypes';
-import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
+import { joinDraftText } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
   stagedShareFileExists,
@@ -1759,8 +1759,13 @@ export class AppStore implements BotGrantLabelStore {
   private networkSeen: boolean = false;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
-    (id: string, problem: string): void => this.issue(id, problem));
-  private tileWatchers: Map<string, () => void> = new Map();
+    (id: string, problem: string): void => {
+      this.issue(id, problem);
+      if (problem === 'draft' && this.tileWatchers.has(id)) {
+        this.showToast(sessionStrings(this.effectiveAppLanguage()).draftFailed);
+      }
+    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft));
+  private tileWatchers: Map<string, (recoveredText?: string) => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
   readonly roleDrafts: Map<string, RoleEdit[]> = new Map();
@@ -5585,6 +5590,7 @@ export class AppStore implements BotGrantLabelStore {
 
   /** Why shared content could not be put where the user wanted it. */
   shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error.message === 'share_draft_read') return this.shareCopy().shareDraftUnread;
     if (error.message === 'share_draft_write') return this.shareCopy().shareNotStored;
     if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
     if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
@@ -5765,8 +5771,8 @@ export class AppStore implements BotGrantLabelStore {
       const projects = await this.listProjects(hostId, true);
       if (!current() || !projects.some((p: LiveProject): boolean =>
         !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
+      if (!this.drafts.retryRead(key)) throw new Error('storage');
       const draft = this.loadDraft(key);
-      if (this.sessionIssues.get(key) === 'draft' && !draft.sharedFileIds) throw new Error('storage');
       const previous = draft.sharedFileIds;
       const moving = previous !== undefined && draft.attachmentHost !== hostId;
       if (this.sharedSessionState(id, hostId, files.length) !== 'ready') throw new Error('offline');
@@ -5842,8 +5848,13 @@ export class AppStore implements BotGrantLabelStore {
     return this.loadDraft(this.newDraftKey(id));
   }
 
+  sharedDraftUnread(id: string): boolean {
+    return this.drafts.isUnread(this.newDraftKey(id));
+  }
+
   discardSharedDraft(id: string): void {
     const key = this.newDraftKey(id);
+    if (!this.drafts.retryRead(key)) return;
     this.attachmentDrafts.delete(key);
     this.drafts.replace(key, { text: '', held: [] });
     void this.persistDraft(key);
@@ -5875,6 +5886,7 @@ export class AppStore implements BotGrantLabelStore {
     shareId: string = '',
   ): Promise<void> {
     const id = this.shareDraftId(hostId, botId, fullSessionId);
+    if (!this.drafts.retryRead(id)) throw new Error('share_draft_read');
     const ids = this.importedFileIds(this.loadDraft(id), shareId);
     const missing: number[] = [];
     for (let i = 0; i < fileUris.length; i++) if (!ids[i]) missing.push(i);
@@ -8882,52 +8894,32 @@ export class AppStore implements BotGrantLabelStore {
     return new SessionSendCoordinator(adapter);
   }
 
-  private hydrateCoordDraft(id: string): void {
-    if (this.coordDraftsLoaded.has(id)) return;
+  private hydrateCoordDraft(id: string, draft: SessionDraft): void {
+    if (this.coordDraftsLoaded.has(id) || this.drafts.isUnread(id)) return;
     this.coordDraftsLoaded.add(id);
-    const encoded = this.draftStorage.read(id);
-    if (encoded.length === 0) return;
-    try {
-      const parsed = JSON.parse(encoded) as CoordSessionDraft;
-      if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.held)) return;
-      const normalized = normalizeLoadedDraft(parsed);
-      if (normalized.draft.switchTo !== undefined) {
-        this.switchDrafts.set(id, normalized.draft.switchTo);
+    const switchTo = draft.switchTo ?? draft.held.find((item: HeldMessage): boolean => item.switchTo !== undefined)?.switchTo;
+    if (switchTo !== undefined) this.switchDrafts.set(id, switchTo);
+    for (const item of draft.held) {
+      if (!this.coordHeldMeta.has(item.id) && (item.switchTo !== undefined || item.sent !== undefined)) {
+        this.coordHeldMeta.set(item.id, { switchTo: item.switchTo, sent: item.sent });
       }
-      for (let i = 0; i < normalized.draft.held.length; i++) {
-        const item = normalized.draft.held[i];
-        if (item.switchTo !== undefined || item.sent !== undefined) {
-          const meta: CoordHeldMeta = {};
-          if (item.switchTo !== undefined) meta.switchTo = item.switchTo;
-          if (item.sent !== undefined) meta.sent = item.sent;
-          this.coordHeldMeta.set(item.id, meta);
-        }
-      }
-      const hasLegacySent = parsed.held.some((item: HeldMessage): boolean =>
-        item.sending === true && (item.sent !== undefined || item.send !== undefined));
-      if (hasLegacySent) {
-        const current = this.drafts.load(id);
-        const restoredHeld: AppHeldMessage[] = normalized.draft.held.map((item: HeldMessage): AppHeldMessage => {
-          const mapped: AppHeldMessage = { id: item.id, text: item.text };
-          if (item.sending === true) mapped.sending = true;
-          if (item.compactBeforeSend === true) mapped.compactBeforeSend = true;
-          if (item.attachments !== undefined) mapped.attachments = item.attachments;
-          if (item.refs !== undefined) mapped.refs = item.refs;
-          if (item.switchTo !== undefined) mapped.switchTo = item.switchTo;
-          if (item.sent !== undefined) mapped.sent = item.sent;
-          if (item.send !== undefined) mapped.send = item.send;
-          return mapped;
-        });
-        const next: SessionDraft = withSessionChanges(current, {
-          text: normalized.draft.text,
-          held: restoredHeld,
-        });
-        if (normalized.draft.switchTo !== undefined) next.switchTo = normalized.draft.switchTo;
-        this.drafts.replace(id, next);
-      }
-    } catch {
-      // ComposerDrafts.load already reports unreadable JSON via this.issue(id, 'draft').
     }
+  }
+
+  private recoveredDraft(id: string, draft: SessionDraft): void {
+    if (this.sessionIssues.get(id) === 'draft') this.clearIssue(id);
+    this.showDraft(id, draft);
+    const box = this.attachmentDrafts.get(id);
+    if (box && (!draft.attachmentHost || draft.attachmentHost === box.hostId)) {
+      const missing = (draft.attachments ?? []).filter((file: AttachmentRecord): boolean =>
+        !box.items.some((tile: DraftTile): boolean => tile.record?.id === file.id || tile.expired?.id === file.id));
+      if (missing.length > 0) {
+        box.items = box.items.concat(missing.map((file: AttachmentRecord): DraftTile => restoredTile(file, true)));
+        if (id === this.newSessionDraftId) this.newTiles = box.items;
+        this.restoreAttachments(id, box.hostId);
+      }
+    }
+    this.tileWatchers.get(id)?.(draft.text);
   }
 
   private withHeldMeta(item: HeldMessage): AppHeldMessage {
@@ -9015,12 +9007,17 @@ export class AppStore implements BotGrantLabelStore {
 
   private loadDraft(id: string): SessionDraft {
     this.knownDraftIds.add(id);
-    this.drafts.load(id);
-    this.hydrateCoordDraft(id);
-    return this.drafts.load(id);
+    const draft = this.drafts.load(id);
+    this.hydrateCoordDraft(id, draft);
+    return draft;
   }
 
-  newSessionText(): string { return this.loadDraft(this.newSessionDraftId).text; }
+  newSessionText(changed?: (recoveredText?: string) => void): string {
+    const id = this.newSessionDraftId;
+    const draft = this.loadDraft(id);
+    if (changed && this.drafts.isUnread(id)) this.tileWatchers.set(id, changed);
+    return draft.text;
+  }
 
   newSessionDraftHost(): string | undefined {
     const key = this.newSessionDraftId;
@@ -9052,16 +9049,16 @@ export class AppStore implements BotGrantLabelStore {
   draftText(id: string): string { return this.loadDraft(id).text; }
 
   /** The attachments of a draft that belongs to no session yet, for the page that shows them. */
-  openDraftBox(id: string, hostId: string, changed: () => void): AttachmentDraft {
+  openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void): AttachmentDraft {
     this.tileWatchers.set(id, changed);
     const box = this.attachmentBox(id, hostId);
     this.restoreAttachments(id, hostId);
     return box;
   }
 
-  closeDraftBox(id: string, changed: () => void): void {
-    if (this.tileWatchers.get(id) === changed) this.tileWatchers.delete(id);
+  closeDraftBox(id: string, changed: (recoveredText?: string) => void): void {
     this.drafts.flush(id);
+    if (this.tileWatchers.get(id) === changed) this.tileWatchers.delete(id);
   }
 
   canUpload(hostId: string): boolean {
@@ -9278,7 +9275,7 @@ export class AppStore implements BotGrantLabelStore {
 
   private showDraft(id: string, draft: SessionDraft): void {
     this.knownDraftIds.add(id);
-    this.hydrateCoordDraft(id);
+    this.hydrateCoordDraft(id, draft);
     if (id !== this.activeSessionId) return;
     this.activeDraft.text = draft.text;
     this.activeDraft.held = draft.held.map((item: HeldMessage): AppHeldMessage => this.withHeldMeta(item));
@@ -9520,7 +9517,7 @@ export class AppStore implements BotGrantLabelStore {
     this.dropHeld(id, itemId);
     this.coordHeldMeta.delete(itemId);
     this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
-    this.issue(id, 'delivery');
+    if (!this.drafts.isUnread(id)) this.issue(id, 'delivery');
   }
 
   async removeHeld(id: string, itemId: string): Promise<void> {

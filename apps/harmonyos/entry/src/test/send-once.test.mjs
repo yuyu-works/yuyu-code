@@ -85,6 +85,60 @@ function phone(t, host) {
 }
 
 const text = (store) => store.loadDraft('h1/s1').text;
+
+test('unread draft: coordinator updates and returned messages wait for the original draft', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  const file = { id: 'old', name: 'notes.png', type: 'image' };
+  const ref = { kind: 'page', id: 'page', name: 'Docs' };
+  const saved = JSON.stringify({ text: 'saved', attachments: [file], attachmentHost: 'h1', refs: [ref],
+    held: [{ id: 'waiting', text: 'check', send: { requestId: 'r1', scope: 'prompt', options: '',
+      message: 'check', unsure: true, needsReview: true } }] });
+  app.saved.set(id, saved);
+  const store = app.start();
+  const adapter = store.sendCoordinator.adapter;
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  adapter.updateDraft(id, { text: '', held: [] });
+  assert.equal(await adapter.persistDraft(id), false);
+  const added = { ...file, id: 'new' };
+  adapter.putBackDraft(id, 'returned', [added], []);
+  assert.equal(app.saved.get(id), saved);
+  assert.equal(text(store), 'returned');
+  assert.equal(store.sessionIssue, 'draft');
+  store.draftStorage.read = read;
+  assert.equal(await adapter.persistDraft(id), true);
+  assert.equal(store.activeDraft.text, 'returned\n\nsaved');
+  assert.deepEqual(store.activeDraft.refs, [ref]);
+  assert.deepEqual(store.attachmentBox(id, 'h1').records(), [added, file]);
+  store.restoreHeld(id, 'waiting');
+  const recovered = app.start().loadDraft(id);
+  assert.equal(recovered.text, 'check\n\nreturned\n\nsaved');
+  assert.deepEqual(recovered.held, []);
+  assert.deepEqual(recovered.attachments, [added, file]);
+  assert.deepEqual(recovered.refs, [ref]);
+});
+
+test('unread draft: restoring a held message keeps it editable and reports a pending save', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  const saved = JSON.stringify({ text: 'saved', held: [] });
+  app.saved.set(id, saved);
+  const store = app.start();
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = () => '{';
+  store.sendCoordinator.adapter.updateDraft(id, { text: 'typed', held: [
+    { id: 'held', text: 'check', send: { unsure: true, needsReview: true } },
+  ] });
+  store.restoreHeld(id, 'held');
+  assert.equal(store.activeDraft.text, 'check\n\ntyped');
+  assert.equal(app.saved.get(id), saved);
+  assert.equal(store.sessionIssue, 'draft');
+  store.draftStorage.read = read;
+  store.flushDraft(id);
+  assert.equal(app.start().loadDraft(id).text, 'check\n\ntyped\n\nsaved');
+});
+
 async function send(store, message, action = 'send') {
   store.setDraft('h1/s1', message);
   const ok = await store.sendMessage('h1/s1', message, action);

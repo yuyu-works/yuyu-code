@@ -144,7 +144,9 @@ export struct NewSessionPage {
   private shareBox?: AttachmentDraft;
   @State retryableFiles: DraftTile[] = [];
   @State reuploading: boolean = false;
-  private tilesChanged: () => void = (): void => {
+  private tilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
+    if (recoveredText !== undefined && this.visible && this.shareCurrent()) this.prompt = recoveredText;
+    if (!this.shareId) return;
     this.sharedTiles = this.shareBox?.items ?? [];
     this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
       !!tile.expired && this.store.canReuploadShare(this.shareId, tile.key));
@@ -252,7 +254,8 @@ export struct NewSessionPage {
     }
     this.ownerDraftId = this.store.newSessionDraftId;
     this.ownerRevision = this.store.newDraftRevision;
-    this.prompt = this.initialPrompt.length > 0 ? this.initialPrompt : this.store.newSessionText();
+    const saved = this.store.newSessionText(this.tilesChanged);
+    this.prompt = this.initialPrompt.length > 0 ? this.initialPrompt : saved;
     if (this.initialNoProject) {
       this.noProject = true;
       this.projectPath = null;
@@ -285,8 +288,7 @@ export struct NewSessionPage {
     this.roleEvents?.();
     this.roleEvents = null;
     this.keepOptions();
-    if (this.shareId) this.store.closeDraftBox(this.draftId(), this.tilesChanged);
-    else this.store.flushDraft(this.draftId());
+    this.store.closeDraftBox(this.draftId(), this.tilesChanged);
     this.generation++;
     this.mentionGen++;
     this.discardCurrentPrepared(this.hostId);

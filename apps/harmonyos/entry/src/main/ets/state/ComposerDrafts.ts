@@ -71,7 +71,7 @@ export interface SessionDraft {
 }
 
 export interface DraftStorage {
-  /** The saved draft, or '' without one. */
+  /** The saved draft, or '' without one. Throws if the record cannot be read. */
   read(id: string): string;
   /** Null removes the saved draft. */
   write(id: string, encoded: string | null): Promise<void>;
@@ -120,7 +120,7 @@ function withUnanswered(draft: SessionDraft): SessionDraft {
   const outgoing = (draft.outgoing ?? []).map(unsure);
   const next = withSessionChanges(draft, { outgoing: undefined,
     held: draft.held.map((item: HeldMessage): HeldMessage =>
-      item.sending === true && item.send !== undefined ? unsure(item) : item) });
+      item.sending === true && (item.send !== undefined || item.sent !== undefined) ? unsure(item) : item) });
   if (outgoing.length === 0) return next;
   const first = outgoing[0];
   if (outgoing.length === 1 && boxIsEmpty(next)) {
@@ -235,25 +235,48 @@ export function decodeDraft(encoded: string): SessionDraft {
   });
 }
 
+/** Only edits made before the first successful read are in memory here. */
+function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
+  const files = edits.attachments ?? [];
+  const original = saved.attachments ?? [];
+  if (files.length && original.length && edits.attachmentHost && saved.attachmentHost &&
+    edits.attachmentHost !== saved.attachmentHost) throw new Error('Draft attachments belong to different hosts');
+  return withSessionChanges(saved, {
+    text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
+    attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
+      !files.some((item: AttachmentRecord): boolean => item.id === file.id))),
+    attachmentHost: files.length ? edits.attachmentHost ?? saved.attachmentHost : saved.attachmentHost ?? edits.attachmentHost,
+    refs: withRefs(edits.refs ?? [], saved.refs ?? []),
+    held: saved.held.concat(edits.held),
+    outgoing: edits.outgoing,
+    pending: edits.pending ?? saved.pending,
+    switchTo: edits.switchTo ?? saved.switchTo,
+    options: edits.options ?? saved.options,
+  });
+}
+
 export class ComposerDrafts {
   private readonly storage: DraftStorage;
   private readonly problem: (id: string, problem: DraftProblem) => void;
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
+  private readonly unread: Set<string> = new Set();
+  private readonly recovered?: (id: string, draft: SessionDraft) => void;
   private readonly timers: Map<string, number> = new Map();
   private openId: string | null = null;
 
-  constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000) {
+  constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000,
+    recovered?: (id: string, draft: SessionDraft) => void) {
     this.storage = storage;
     this.problem = problem;
     this.delay = delay;
+    this.recovered = recovered;
   }
 
-  load(id: string): SessionDraft {
-    const cached = this.drafts.get(id);
-    if (cached !== undefined) return cached;
-    let draft: SessionDraft = { text: '', held: [] };
-    try { draft = withUnanswered(decodeDraft(this.storage.read(id))); } catch { this.problem(id, 'draft'); }
+  private read(id: string): SessionDraft | undefined {
+    const encoded = this.storage.read(id);
+    if (encoded === '') return undefined;
+    let draft = withUnanswered(decodeDraft(encoded));
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = withSessionChanges(draft, {
@@ -265,11 +288,49 @@ export class ComposerDrafts {
       });
       this.problem(id, 'delivery');
     }
+    return draft;
+  }
+
+  load(id: string): SessionDraft {
+    const cached = this.drafts.get(id);
+    if (cached !== undefined) return cached;
+    let draft: SessionDraft = { text: '', held: [] };
+    try {
+      draft = this.read(id) ?? draft;
+    } catch {
+      this.unread.add(id);
+      this.problem(id, 'draft');
+    }
     this.drafts.set(id, draft);
     return draft;
   }
 
+  isUnread(id: string): boolean { return this.unread.has(id); }
+
+  /** Retry only on a write or an explicit action, never on a render or an options refresh. */
+  retryRead(id: string): boolean {
+    if (!this.drafts.has(id)) {
+      this.load(id);
+      return !this.unread.has(id);
+    }
+    if (!this.unread.has(id)) return true;
+    const edits = this.load(id);
+    let draft: SessionDraft;
+    try {
+      const saved = this.read(id);
+      draft = saved === undefined ? edits : recoverDraft(saved, edits);
+    } catch {
+      this.problem(id, 'draft');
+      return false;
+    }
+    this.unread.delete(id);
+    this.drafts.set(id, draft);
+    this.recovered?.(id, draft);
+    return true;
+  }
+
   replace(id: string, draft: SessionDraft): void {
+    this.load(id);
     this.drafts.set(id, draft);
   }
 
@@ -300,10 +361,11 @@ export class ComposerDrafts {
     let next = withSessionChanges(this.load(id), changes);
     if (next.pending !== undefined && boxIsEmpty(next)) next = withSessionChanges(next, { pending: undefined });
     this.drafts.set(id, next);
+    if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
     // Emptied or sent: gone at once, so that it does not come back when the app is stopped now.
     if (draftHasContent(next)) this.schedule(id);
     else void this.save(id);
-    return next;
+    return this.load(id);
   }
 
   /** The options to show again with a draft. Those of a message sent or emptied since are dropped. */
@@ -315,17 +377,20 @@ export class ComposerDrafts {
   }
 
   flush(id: string): void {
-    if (this.timers.has(id)) void this.save(id);
+    if (this.timers.has(id) || (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
   }
 
   flushAll(): void {
-    for (const id of Array.from(this.timers.keys())) this.flush(id);
+    const pending = new Set(this.timers.keys());
+    this.unread.forEach((id: string): void => { pending.add(id); });
+    for (const id of Array.from(pending)) this.flush(id);
   }
 
   async save(id: string): Promise<boolean> {
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     try {
+      if (!this.retryRead(id)) return false;
       const draft = this.load(id);
       await this.storage.write(id, draftHasContent(draft) ? JSON.stringify(draft) : null);
       return true;

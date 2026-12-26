@@ -298,6 +298,33 @@ test('an explicit workflow takes priority over the same project draft and rememb
   }
 });
 
+test('unread draft: the new session editor shows the recovered text for subsequent edits', () => {
+  const { store, disk } = openApp();
+  const id = store.newSessionDraftId;
+  const saved = { text: 'yesterday', held: [] };
+  disk.set(id, saved);
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  let failed = false;
+  store.draftStorage.read = key => {
+    if (key === id && !failed) {
+      failed = true;
+      throw new Error('unavailable');
+    }
+    return read(key);
+  };
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', { ...parts, NEW_SESSION_DRAFT: 'new-session' });
+  const page = Object.assign(new NewSessionPage.struct(), { store, hosts: [], strings, chooseHost() {} });
+  page.aboutToAppear();
+  store.setDraftOptions(id, { hostId: 'h1' });
+  assert.deepEqual(disk.get(id), saved);
+  page.editPrompt('today');
+  store.flushDraft(id);
+  assert.equal(page.prompt, 'today\n\nyesterday');
+  page.editPrompt(page.prompt + '!');
+  store.flushDraft(id);
+  assert.equal(disk.get(id).text, 'today\n\nyesterday!');
+});
+
 test('ordinary new-session drafts restore per server and account, including pending edits', async () => {
   const disk = new Map();
   const accountSession = { state: { status: 'signedOut' } };

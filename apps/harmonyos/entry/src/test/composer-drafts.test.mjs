@@ -33,6 +33,58 @@ function composer(drafts) {
 const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
 const file = { id: 'att-1', name: 'a.png', type: 'image' };
 
+test('unread draft: choosing options alone leaves the saved text untouched', () => {
+  const phone = device();
+  const saved = JSON.stringify({ text: 'yesterday', held: [] });
+  phone.saved.set('new', saved);
+  let reads = 0;
+  phone.storage.read = () => {
+    if (++reads === 1) throw new Error('unavailable');
+    return saved;
+  };
+  const drafts = phone.start();
+  drafts.open('new');
+  drafts.change('new', { options: { hostId: 'h' } });
+  drafts.close();
+  assert.equal(phone.saved.get('new'), saved);
+  assert.equal(reads, 1);
+});
+
+test('unread draft: a retry joins typed and saved text once and keeps both sets of files and refs', async () => {
+  const phone = device();
+  const original = { text: 'yesterday', held: [], attachments: [file], attachmentHost: 'h', refs: [page] };
+  phone.saved.set('new', JSON.stringify(original));
+  const drafts = phone.start();
+  const read = phone.storage.read;
+  phone.storage.read = () => { throw new Error('unavailable'); };
+  drafts.open('new');
+  const added = { ...file, id: 'new-file' };
+  const link = { ...page, id: 'new-page' };
+  drafts.type('new', 'today');
+  drafts.change('new', { attachments: [added], attachmentHost: 'h', refs: [link] });
+  assert.equal(await drafts.save('new'), false);
+  assert.equal(drafts.load('new').text, 'today');
+  assert.deepEqual(JSON.parse(phone.saved.get('new')), original);
+  phone.storage.read = read;
+  assert.equal(await drafts.save('new'), true);
+  assert.equal(await drafts.save('new'), true);
+  const recovered = phone.start().load('new');
+  assert.equal(recovered.text, 'today\n\nyesterday');
+  assert.deepEqual(recovered.refs, [link, page]);
+  assert.deepEqual(recovered.attachments, [added, file]);
+});
+
+test('unread draft: a replacement and an empty save leave undecodable records intact', async () => {
+  const phone = device();
+  const saved = JSON.stringify({ text: 'yesterday', held: [], attachments: [{ id: 'incomplete' }] });
+  phone.saved.set('h/a', saved);
+  const drafts = phone.start();
+  drafts.replace('h/a', { text: '', held: [] });
+  assert.equal(await drafts.save('h/a'), false);
+  assert.equal(phone.saved.get('h/a'), saved);
+  assert.deepEqual(phone.problems.at(-1), ['h/a', 'draft']);
+});
+
 test('a closing page that reports its emptied text area does not erase the draft', async () => {
   const phone = device();
   const drafts = phone.start();

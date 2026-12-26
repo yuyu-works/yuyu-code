@@ -146,8 +146,9 @@ export struct BotChatPage {
   });
   // Where an empty chat's draft is saved until its first message goes.
   private firstDraftId: string = '';
-  private readonly firstTilesChanged: () => void = (): void => {
+  private readonly firstTilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
     if (this.firstBox === null) return;
+    if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
     this.storeFirstDraft();
     this.syncFirstSend();
