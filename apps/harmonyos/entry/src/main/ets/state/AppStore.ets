@@ -898,6 +898,7 @@ export interface PairingFlowState {
 
 interface LiveSessionTarget {
   client: HostSessions;
+  generation: number;
   id: string;
 }
 
@@ -5825,7 +5826,7 @@ export class AppStore implements BotGrantLabelStore {
       (entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess))) {
       const before = JSON.stringify(entry);
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
-        this.target(fullSessionId)?.client !== target.client || entry?.outcome !== undefined ||
+        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
         JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) !== before) {
         throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       }
@@ -5853,7 +5854,7 @@ export class AppStore implements BotGrantLabelStore {
     if (decision !== 'decline' && (level ?? entry?.level) === 'full') {
       const before = JSON.stringify(entry);
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
-        this.target(fullSessionId)?.client !== target.client || entry?.outcome !== undefined ||
+        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
         JSON.stringify(this.botApproval(fullSessionId, entryId)?.botTargetAccess) !== before) {
         throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       }
@@ -6945,17 +6946,24 @@ export class AppStore implements BotGrantLabelStore {
     const session = this.findSession(sessionId);
     if (session !== undefined) {
       const client = this.clients.get(session.hostId);
-      return client === undefined ? undefined : { client, id: sessionId.substring(session.hostId.length + 1) };
+      return client === undefined ? undefined : {
+        client, id: sessionId.substring(session.hostId.length + 1), generation: this.hostConnectionGeneration(session.hostId),
+      };
     }
     const slash = sessionId.indexOf('/');
     if (slash > 0) {
       const hostId = sessionId.substring(0, slash);
       const client = this.clients.get(hostId);
       if (client !== undefined) {
-        return { client, id: sessionId.substring(slash + 1) };
+        return { client, id: sessionId.substring(slash + 1), generation: this.hostConnectionGeneration(hostId) };
       }
     }
     return undefined;
+  }
+
+  private sameSessionConnection(sessionId: string, before: LiveSessionTarget): boolean {
+    const current = this.target(sessionId);
+    return current !== undefined && current.client === before.client && current.generation === before.generation;
   }
 
   private clearIssue(id: string): void {
@@ -7176,11 +7184,11 @@ export class AppStore implements BotGrantLabelStore {
         const language = this.effectiveAppLanguage();
         const copy = yuyuSecurityText(language);
         const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
-        const client = this.target(sessionId)?.client;
+        const target = this.target(sessionId);
         const before = permissionToVerify(permission, optionId);
-        if (client === undefined || before === undefined ||
+        if (target === undefined || before === undefined ||
           await securityLock.verifySensitiveAction(prompt) !== 'success' ||
-          this.target(sessionId)?.client !== client ||
+          !this.sameSessionConnection(sessionId, target) ||
           permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
@@ -8780,15 +8788,15 @@ export class AppStore implements BotGrantLabelStore {
     if (matchesPendingConfig(option, value)) return;
     const localPick = this.configOverrides.get(id)?.get(optionId);
     if (picksFullAccess(option, value) || (localPick !== undefined && picksFullAccess(option, value, localPick.value))) {
-      const client = this.target(id)?.client;
-      if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
+      const connection = this.target(id);
+      if (connection === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
       // A text patch rebuilds every config object even if no mode changed.
       const previous = option.value;
       const pending = option.pending?.value;
       const wait = option.pending?.wait;
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
       const current = this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId);
-      if (this.activeSessionId !== id || this.target(id)?.client !== client || current?.category !== 'mode' ||
+      if (this.activeSessionId !== id || !this.sameSessionConnection(id, connection) || current?.category !== 'mode' ||
         this.configOverrides.get(id)?.get(optionId) !== localPick ||
         current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
         !current.choices.some((choice: ConfigChoice): boolean => choice.value === value) ||

@@ -977,3 +977,33 @@ test('selecting the unchanged Full access mode needs no extra prompt', async () 
   assert.equal(app.calls.length, 1);
   assert.equal(app.store.activeThread.config[0].value, full);
 });
+
+for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
+  test('verification belongs to the current host connection for ' + kind, async () => {
+    const app = verifyingSession();
+    const id = 'h1/s';
+    const connection = app.store.connections.get('h1');
+    connection.connectionGeneration = 1;
+    const entry = { id: 'e', kind };
+    let answer;
+    if (kind === 'mode') {
+      answer = app.change();
+    } else if (kind === 'permission') {
+      answer = app.allow();
+    } else {
+      if (kind === 'bot_change') {
+        entry.botChange = { id: 'e', action: 'update', bot: { grants: [folder] } };
+      } else {
+        entry.botTargetAccess = { id: 'e', level: 'full' };
+      }
+      app.store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+      answer = kind === 'bot_change' ? app.store.answerBotChange(id, 'e', 'confirm')
+        : app.store.answerBotTargetAccess(id, 'e', 'allow_once', 'all_projects', [], 'full');
+    }
+    connection.connectionGeneration++;
+    app.finish(kind === 'permission' ? 'success' : true);
+    if (kind === 'mode') await answer;
+    else await assert.rejects(answer);
+    assert.deepEqual(app.calls, []);
+  });
+}
