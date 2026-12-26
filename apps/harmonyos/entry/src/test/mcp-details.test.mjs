@@ -418,3 +418,19 @@ test('MCP calls can read the last thirty days while keeping the tool and failure
   assert.equal(reads[0][4], 'search');
   assert.ok(reads[0][3] >= before - span && reads[0][3] <= Date.now() - span);
 });
+
+test('MCP call history groups days and counts failures even without error text', async () => {
+  const { page, store } = detail();
+  const now = new Date(2026, 5, 2, 12).getTime();
+  store.fetchMcpCalls = async () => [
+    { at: now - 86400000, tool: 'older', result: 'ok', ms: 1 },
+    { at: now, tool: 'recent', result: 'refused', agentId: 'one', ms: 2 },
+    { at: now - 5000, tool: 'second', result: 'tool-error', app: 'Editor', error: 'Stopped', ms: 3 },
+  ];
+  page.tab = 'calls';
+  await page.loadCalls();
+  const words = textOn(page);
+  assert.match(words, /Failed.*2.*recent.*First agent.*second.*Editor.*Stopped.*older/);
+  assert.equal(words.split(new Date(now).toLocaleDateString()).length, 2);
+  assert.ok(words.includes(new Date(now - 86400000).toLocaleDateString()));
+});

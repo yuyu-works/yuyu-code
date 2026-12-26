@@ -482,7 +482,7 @@ export struct McpServerPage {
       const days = range === '30d' ? 30 : (range === '7d' ? 7 : 1);
       const spanMs = (range === '1h' ? 1 : days * 24) * 3600 * 1000;
       const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
-      if (current()) this.calls = list;
+      if (current()) this.calls = list.slice().sort((a: McpCallRecord, b: McpCallRecord): number => b.at - a.at);
     } catch {
       if (current()) this.callsReadFailed = true;
     } finally {
@@ -1837,6 +1837,18 @@ export struct McpServerPage {
     .width('100%');
   }
 
+  private failedCallsLabel(): string {
+    const failures = this.calls.filter((call: McpCallRecord): boolean => call.result !== 'ok').length;
+    return failures > 0 ? `${this.ms().callsFailed} (${failures})` : this.ms().callsFailed;
+  }
+
+  private callSource(call: McpCallRecord): string {
+    const agent = this.hostAgents().find((item: LiveAgent): boolean => item.id === call.agentId);
+    const source = call.app || agent?.name || call.agentId || call.folder;
+    const time = new Date(call.at).toLocaleTimeString();
+    return source ? `${time} · ${source}` : time;
+  }
+
   @Builder
   private CallsTab() {
     Column({ space: 10 }) {
@@ -1862,7 +1874,7 @@ export struct McpServerPage {
           .backgroundColor(!this.callsFailedOnly ? this.palette.primaryBg : this.palette.subtle)
           .onClick((): void => { this.callsFailedOnly = false; void this.loadCalls(); });
 
-        Text(this.ms().callsFailed)
+        Text(this.failedCallsLabel())
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.callsFailedOnly ? this.palette.dangerStrong : this.palette.ink2)
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
@@ -1906,6 +1918,12 @@ export struct McpServerPage {
           .textAlign(TextAlign.Center);
       } else {
         ForEach(this.calls, (call: McpCallRecord, idx: number) => {
+          if (idx === 0 || new Date(call.at).toDateString() !== new Date(this.calls[idx - 1].at).toDateString()) {
+            Text(new Date(call.at).toLocaleDateString())
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink2);
+          }
           Column({ space: 5 }) {
             Row({ space: 8 }) {
               Text(call.tool)
@@ -1923,13 +1941,18 @@ export struct McpServerPage {
               Text(call.result)
                 .fontSize(scaledFont(11, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(call.error !== undefined ? this.palette.danger : this.palette.success)
+                .fontColor(call.result !== 'ok' ? this.palette.danger : this.palette.success)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(call.error !== undefined ? this.palette.dangerTint : this.palette.successTint);
+                .backgroundColor(call.result !== 'ok' ? this.palette.dangerTint : this.palette.successTint);
             }
             .width('100%');
 
+            Text(this.callSource(call))
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (call.error !== undefined && call.error.length > 0) {
               Text(call.error)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
