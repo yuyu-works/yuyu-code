@@ -32,7 +32,7 @@ export function taskDocumentOwner(store: AppStore, hostId: string): string {
 
 // Only the computer that owns the document can name its session. A task can have several sessions.
 export async function readDocumentHead(store: AppStore, hostId: string, id: string): Promise<DocumentHead | null> {
-  const rows = await store.requestHost(hostId, 'artifacts.list', {}) as DocumentHead[];
+  const rows = await store.requestHost(hostId, 'artifacts.list') as DocumentHead[];
   if (!Array.isArray(rows)) return null;
   return rows.find((row: DocumentHead): boolean => row.id === id && row.deletedAt == null) ?? null;
 }
