@@ -561,7 +561,9 @@ struct BotWorkEditChangesTests {
   }
 
   @Test func workLinksRequireTheNamedComputer() throws {
-    for path in ["Bots/BotThreadCardsV2", "Requests/RequestCard", "Requests/RequestDock"] {
+    for path in [
+      "Bots/BotThreadCardsV2", "Bots/BotPersonalAgentCards", "Requests/RequestCard", "Requests/RequestDock",
+    ] {
       let source = try Self.repoFile("YuyuCode/\(path).swift")
       #expect(!source.contains("entry.workHostId.flatMap"))
       #expect(source.contains("workSessionHost("))
