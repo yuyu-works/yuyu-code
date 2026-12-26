@@ -222,7 +222,16 @@ export interface MarketplaceAttentionCounts {
   updatesAvailable: number;
 }
 
+// A null check list means the entire request failed. Otherwise only the listed IDs need a retry.
+interface InstalledReadIssues {
+  plugins: boolean;
+  ownPlugins: boolean;
+  skills: string[] | null;
+  community: string[] | null;
+}
+
 export interface MarketplaceInstalledSummary {
+  unread?: InstalledReadIssues;
   items: MarketplaceInstalledItem[];
   attentionCount: number;
   problemCount: number;
@@ -305,6 +314,7 @@ export interface MarketplaceLocalizedText {
 }
 
 export interface MarketplaceInstalledRawSources {
+  unread?: InstalledReadIssues;
   ownPlugins?: Object | null;
   skillUpdates?: Object | null;
   mcpStatus?: Object | null;
@@ -1439,6 +1449,29 @@ function installedSortRank(item: MarketplaceInstalledItem): number {
   return 5;
 }
 
+// Keep a failed check for display without reviving offers omitted by a successful empty response.
+function updateChecks(next: Object | null | undefined, previous: Object | null | undefined,
+  field: string, failed: string[]): WireRecord | null {
+  const entries = asRecord(asRecord(next)?.[field]);
+  if (!entries) return null;
+  const old = asRecord(asRecord(previous)?.[field]);
+  const results: WireRecord = {};
+  for (const id of Object.keys(entries)) {
+    const item = asRecord(entries[id]);
+    const valid = field === 'updates' ? typeof item?.['hasUpdate'] === 'boolean' && !item['error'] :
+      item?.['state'] === 'gone' || item?.['state'] === 'taken-down' ||
+      ((item?.['state'] === 'listed' || item?.['state'] === 'unlisted') && typeof item['current'] === 'string');
+    if (valid) results[id] = entries[id];
+    else {
+      failed.push(id);
+      if (old?.[id] !== undefined) results[id] = old[id];
+    }
+  }
+  const result: WireRecord = {};
+  result[field] = results;
+  return result;
+}
+
 export interface InstalledRead {
   sources: MarketplaceInstalledRawSources;
   failed: MarketplaceCategory[];
@@ -1466,11 +1499,18 @@ export function mergeInstalledSources(
   const skillList = asRecord(next.skills);
   const localSkills: WireRecord = { own: skillList?.['own'], builtIn: skillList?.['builtIn'] };
   const themes = asRecord(next.themes);
+  const pluginsRead = Array.isArray(next.plugins) || Array.isArray(asRecord(next.plugins)?.['plugins']);
+  const ownRead = Array.isArray(asRecord(next.ownPlugins)?.['plugins']);
+  const failedSkills: string[] = [];
+  const failedListings: string[] = [];
+  const updates = updateChecks(next.skillUpdates, last?.skillUpdates, 'updates', failedSkills);
+  const standings = updateChecks(next.communityInstalled, last?.communityInstalled, 'standings', failedListings);
   const sources: MarketplaceInstalledRawSources = {
     settings,
-    plugins: read('plugin', Array.isArray(next.plugins) || Array.isArray(asRecord(next.plugins)?.['plugins']),
-      next.plugins, last?.plugins),
-    ownPlugins: read('plugin', Array.isArray(asRecord(next.ownPlugins)?.['plugins']), next.ownPlugins, last?.ownPlugins),
+    unread: { plugins: !pluginsRead, ownPlugins: !ownRead, skills: updates ? failedSkills : null,
+      community: standings ? failedListings : null },
+    plugins: read('plugin', pluginsRead, next.plugins, last?.plugins),
+    ownPlugins: ownRead ? next.ownPlugins : last?.ownPlugins,
     skills: read('skill', Array.isArray(localSkills['own']), localSkills, last?.skills),
     workflows: read('workflow', Array.isArray(next.workflows) || Array.isArray(asRecord(next.workflows)?.['workflows']),
       next.workflows, last?.workflows),
@@ -1481,8 +1521,8 @@ export function mergeInstalledSources(
     mcpChecks: next.mcpChecks ?? last?.mcpChecks,
     connections: next.connections ?? last?.connections,
     mcpToolChanges: next.mcpToolChanges ?? last?.mcpToolChanges,
-    communityInstalled: next.communityInstalled,
-    skillUpdates: next.skillUpdates,
+    communityInstalled: standings ?? last?.communityInstalled,
+    skillUpdates: updates ?? last?.skillUpdates,
   };
   return { sources, failed };
 }
@@ -2155,6 +2195,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     attentionCounts: attention,
     installedListingIds,
     installedFingerprints: fingerprints,
+    unread: sources.unread,
     counts,
   };
 }

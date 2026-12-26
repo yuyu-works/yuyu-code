@@ -414,6 +414,7 @@ export struct BotAddResourceSheet {
                     text: this.extraFolderPath,
                     placeholder: '/path/to/folder',
                   })
+                    .placeholderColor(this.palette.faint)
                     .layoutWeight(1)
                     .height(40)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
