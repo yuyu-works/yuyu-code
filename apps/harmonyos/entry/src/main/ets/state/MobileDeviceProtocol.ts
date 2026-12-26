@@ -88,6 +88,17 @@ export function parseMobileDeviceInfo(raw: unknown): MobileDeviceInfo | null {
   };
 }
 
+// Booting an AVD moves the lease from avd:<name> to the running emulator serial.
+export function deviceOpenMatches(request: MobileDeviceInfo, opened: MobileDeviceInfo,
+  session: string, latest: MobileDeviceInfo[]): boolean {
+  if (!session || opened.sessionId !== session || opened.state === 'unavailable') return false;
+  const current = latest.find((d: MobileDeviceInfo): boolean => d.id === opened.id);
+  if (current?.sessionId && current.sessionId !== session) return false;
+  if (request.id === opened.id) return current !== undefined;
+  return request.kind === 'emulator' && request.id.startsWith('avd:') &&
+    opened.kind === 'emulator' && opened.id.startsWith('android:emulator-');
+}
+
 export function parseMobileDeviceList(raw: unknown): MobileDeviceInfo[] {
   if (!Array.isArray(raw)) return [];
   const out: MobileDeviceInfo[] = [];

@@ -6,6 +6,14 @@ export interface DevicePreviewText {
   movieShort: string;
   movieDenied: string;
   movieCancelled: string;
+  devices: string;
+  inUse: string;
+  free: string;
+  chooseSession: string;
+  noSessions: string;
+  noDevices: string;
+  noTools: string;
+  refreshOwner: string;
   previewReleased: string;
   previewCodec: string;
   previewLegacy: string;
@@ -20,6 +28,14 @@ const EN: DevicePreviewText = {
   movieShort: 'The recording was only partially written.',
   movieDenied: 'Photos access was denied.',
   movieCancelled: 'Saving the recording was cancelled.',
+  devices: 'Devices',
+  inUse: 'In use',
+  free: 'Free',
+  chooseSession: 'Choose a session on this computer',
+  noSessions: 'Create a session on this computer first.',
+  noDevices: 'No devices found. Connect a phone or start a simulator.',
+  noTools: 'No devices found. Connect a phone or install Xcode or the Android SDK.',
+  refreshOwner: 'Device or session unavailable. Refresh the device list.',
   previewReleased: 'This session no longer holds the device. Refresh the device list.',
   previewCodec: 'Video decoding is unavailable. Showing snapshots.',
   previewLegacy: 'This computer only supports snapshots.',
@@ -34,6 +50,14 @@ const ZH: DevicePreviewText = {
   movieShort: '录屏文件未写完整。',
   movieDenied: '相册未授权，无法保存录屏。',
   movieCancelled: '已取消保存录屏。',
+  devices: '设备',
+  inUse: '使用中',
+  free: '空闲',
+  chooseSession: '选择这台电脑上的会话',
+  noSessions: '请先在这台电脑上创建会话。',
+  noDevices: '未发现设备。请连接手机或启动模拟器。',
+  noTools: '未发现设备。请连接手机，或安装 Xcode 或 Android SDK。',
+  refreshOwner: '找不到设备或所属会话，请刷新设备列表。',
   previewReleased: '设备已不属于此会话，请刷新设备列表。',
   previewCodec: '当前设备无法解码视频，已改为逐张刷新。',
   previewLegacy: '这台电脑只支持逐张刷新。',

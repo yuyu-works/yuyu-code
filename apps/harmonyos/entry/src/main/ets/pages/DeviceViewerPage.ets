@@ -123,6 +123,7 @@ export struct DeviceViewerPage {
   private isOnScreen: boolean = false;
   private unsub: HostEventUnsubscribe | null = null;
   onClose: () => void = () => {};
+  onStart?: (device: MobileDeviceInfo) => void;
   onDeviceChange?: (next: MobileDeviceInfo) => void;
 
   aboutToAppear(): void {
@@ -817,7 +818,7 @@ export struct DeviceViewerPage {
                 Text(this.copy().deviceBootingHint).fontSize(12.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
                 Button(this.copy().startDevice)
                   .height(38).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                  .onClick((): void => { void this.startStream(); });
+                  .onClick((): void => this.onStart?.(this.device));
               }.justifyContent(FlexAlign.Center).layoutWeight(1).padding(24);
             } else if (this.device.state === 'unavailable') {
               Text(this.copy().deviceUnavailable).fontSize(15).fontColor(this.palette.ink3);
