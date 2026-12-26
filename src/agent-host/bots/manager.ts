@@ -15362,12 +15362,12 @@ export class BotManager {
     if (request.waitingTitle !== undefined) request.waitingTitle = null
     if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
     if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
-    const rearmedUpdatedAt = this.now()
+    const rearmedAt = this.now()
     // Resuming a turn clears its stall and hands it over to the new instruction.
     if (request.delivery) {
       let nextDelivery = request.delivery
       if (botDeliveryWaits(nextDelivery)) {
-        nextDelivery = deliveryPassed(nextDelivery, rearmedUpdatedAt)
+        nextDelivery = deliveryPassed(nextDelivery, rearmedAt)
       } else if (nextDelivery.stoppedAt !== undefined) {
         nextDelivery = { ...nextDelivery }
         delete nextDelivery.stoppedAt
@@ -15376,14 +15376,15 @@ export class BotManager {
       // The user goes on after the change was merged or thrown away: what comes is a new one.
       if (options.byUser && botDeliveryOver(nextDelivery)) delete request.delivery
     }
-    request.updatedAt = rearmedUpdatedAt
-    snapshot.rearmedUpdatedAt = rearmedUpdatedAt
+    // Keep the actual turn boundary separate from the time clients use to order updates.
+    request.updatedAt = Math.max(snapshot.updatedAt, rearmedAt)
+    snapshot.rearmedUpdatedAt = request.updatedAt
     snapshot.rearmedDelivery = request.delivery
     this.reworkRearmTokens.set(request, token)
     this.clearWorkStallMonitor(request.id)
     if (!wasRunningUnarchived) {
       this.pendingRework.set(request.id, {
-        rearmedAt: rearmedUpdatedAt,
+        rearmedAt,
         priorTurnEndedAt,
         remote: request.targetHostId !== null,
       })
@@ -15414,7 +15415,11 @@ export class BotManager {
   }
 
   /** 根据快照原地还原任务字段与关联内存标记。 */
-  private restoreReworkRearm(request: BotRequest, snapshot: BotRequestReworkSnapshot): void {
+  private restoreReworkRearm(
+    request: BotRequest,
+    snapshot: BotRequestReworkSnapshot,
+    updatedAt = snapshot.updatedAt,
+  ): void {
     this.reworkRearmTokens.delete(request)
     request.status = snapshot.status
     request.endedAt = snapshot.endedAt
@@ -15422,7 +15427,7 @@ export class BotManager {
     setWorkErrorTemplate(request, snapshot.error, snapshot.errorCode, snapshot.errorParams)
     if (snapshot.failureSeen !== undefined) request.failureSeen = snapshot.failureSeen
     request.archivedAt = snapshot.archivedAt
-    request.updatedAt = snapshot.updatedAt
+    request.updatedAt = updatedAt
     if (snapshot.delivery === undefined) delete request.delivery
     else request.delivery = snapshot.delivery
     if (snapshot.cutAt === undefined) delete request.cutAt
@@ -15527,7 +15532,8 @@ export class BotManager {
         if (rolledBack || this.disposed) return
         rolledBack = true
         if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
-        this.restoreReworkRearm(request, snapshot)
+        // Clients already saw running. Restoring the previous result is a new update.
+        this.restoreReworkRearm(request, snapshot, Math.max(snapshot.rearmedUpdatedAt, this.now()))
         if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
         await this.persistRequests()
         if (snapshot.delivery !== snapshot.rearmedDelivery) {
@@ -15695,7 +15701,7 @@ export class BotManager {
       : null
     const titledBot = titleSync?.bot ?? botBeforeSync
     if (request.status === 'running') {
-      request.updatedAt = this.now()
+      request.updatedAt = Math.max(request.updatedAt, this.now())
       await this.persistRequests().catch(note)
       if (request.delivery !== snapshot.delivery) {
         await this.syncRemoteDelivery(request).catch(() => {})
