@@ -3153,6 +3153,11 @@ class AppModel(val context: Context) {
      * App Shortcut URIs, and `kettu://session/...`).
      */
     fun handleIncomingUri(uri: Uri, preferredHostId: String? = null, fromHistory: Boolean = false) {
+        // A Marketplace link cannot be a callback, even if a slug says "callback" or a query carries a code.
+        if (YuyuLink.isMarketplaceUri(uri.toString())) {
+            if (!fromHistory) handleYuyuDeepLink(uri.toString(), preferredHostId)
+            return
+        }
         val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
             uri.pathSegments.firstOrNull() == "invite"
         if (YuyuBrand.TEAM_INSTANCES && isInvitation) {
@@ -3214,13 +3219,16 @@ class AppModel(val context: Context) {
         }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
+            val instance = activeScope
             val hosts = { hostModels.values.map(::HostModelLinkHandle) }
             var opening: YuyuToast? = null
-            val onWait = {
+            val onWait: () -> Unit = wait@{
+                if (opening != null) return@wait
                 val toast = YuyuToast(
                     message = when (parsed) {
                         is YuyuLink.Artifact -> YuyuStrings.t("Opening artifact…")
                         is YuyuLink.Session -> YuyuStrings.t("Opening session…")
+                        is YuyuLink.Marketplace -> YuyuStrings.t("Opening Marketplace listing…")
                         else -> YuyuStrings.t("Connecting…")
                     },
                     actionLabel = YuyuStrings.t("Cancel"),
@@ -3231,7 +3239,14 @@ class AppModel(val context: Context) {
                 _state.update { it.copy(toast = toast) }
             }
             val resolution = try {
-                awaitLinkHosts(parsed, hosts, onWait)
+                awaitLinkHosts(parsed, hosts, hostsInitialized = { visibleHostsInitialized }, onWait = onWait)
+                if (parsed is YuyuLink.Marketplace) {
+                    if (activeScope !== instance) return@launch
+                    if (!currentInstancePolicy().allowPublicMarketplace) {
+                        showToast(YuyuInstanceStrings.t("Marketplace isn’t available here"))
+                        return@launch
+                    }
+                }
                 resolveYuyuLink(
                     rawUri = rawUri,
                     hosts = hosts,
@@ -3243,6 +3258,10 @@ class AppModel(val context: Context) {
             } finally {
                 // Another notice may have taken its place.
                 if (opening != null && _state.value.toast == opening) dismissToast()
+            }
+            currentCoroutineContext().ensureActive()
+            if (parsed is YuyuLink.Marketplace && (activeScope !== instance || !currentInstancePolicy().allowPublicMarketplace)) {
+                return@launch
             }
             when (resolution) {
                 is YuyuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
