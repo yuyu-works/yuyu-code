@@ -3,22 +3,25 @@ import Foundation
 /// The local days requested from each computer for the Usage widget.
 public struct WidgetUsage: Sendable {
   public let range: DayRange
+  private let today: Double
   public let starts: [Double]
   public var readings: [String: (days: [DayUsage], at: ContinuousClock.Instant)] = [:]
 
   public init(now: Date = .now, calendar: UsageCalendar = UsageCalendar(), previous: Self? = nil) {
-    let today = calendar.day(of: now.timeIntervalSince1970 * 1000)
+    today = calendar.day(of: now.timeIntervalSince1970 * 1000)
     range = calendar.range(.days(30), today: today, first: nil)
     starts = calendar.dayStarts(range)
-    if let previous { readings = previous.readings }
+    // Host day indexes are relative to the requested boundaries, even on a reconnect.
+    if let previous, previous.starts == starts { readings = previous.readings }
   }
 
   public func apply(
     to snapshot: inout UsageSnapshot, harness: (String) -> String, name: (String) -> String, other: String
   ) {
+    guard !readings.isEmpty else { return }
+    // The final boundary closes today's interval.
+    let days = starts.count - 1
     let rows = readings.values.flatMap(\.days)
-    let days = starts.count
-    let today = starts.last ?? 0
     func total(_ rows: [DayUsage]) -> (tokens: Int, cost: Double?, costs: [UsageSnapshot.Spend.CurrencyAmount]?) {
       let summed = rows.reduce(into: TokenParts()) { $0.add($1.parts) }
       let priced = summed.pricedCurrencies.compactMap { entry in
@@ -32,12 +35,12 @@ public struct WidgetUsage: Sendable {
     let shown = Array(ranked.prefix(ranked.count > 5 ? 4 : 5))
     let first = days - UsageSnapshot.Spend.shownDays
     let bars = (first..<days).map { day in
-      let today = rows.filter { $0.day == day }
+      let entries = rows.filter { $0.day == day }
       var parts = shown.map { agent in
-        today.filter { harness($0.agentId) == agent }.reduce(0) { $0 + $1.parts.total }
+        entries.filter { harness($0.agentId) == agent }.reduce(0) { $0 + $1.parts.total }
       }
       if ranked.count > 5 {
-        parts.append(today.filter { !shown.contains(harness($0.agentId)) }.reduce(0) { $0 + $1.parts.total })
+        parts.append(entries.filter { !shown.contains(harness($0.agentId)) }.reduce(0) { $0 + $1.parts.total })
       }
       return parts
     }

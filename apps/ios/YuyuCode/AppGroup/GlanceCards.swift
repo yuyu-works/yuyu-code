@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import UIKit
 import WidgetKit
+import YuyuKit
 import os
 
 /// What the widgets, the Live Activities and Siri know of the Bots, the projects and what ended,
@@ -289,10 +289,10 @@ extension AppModel {
 
   /// Adds up what the computers' agents used, for the Usage widget: when one connects, and then
   /// every quarter hour while the app is in front.
-  func keepSpend(_ file: AppGroupFile<UsageSnapshot>) async {
-    var usage = WidgetUsage()
+  func keepSpend(_ pending: ObservedValue<WidgetUsage>) async {
+    var previous: WidgetUsage?
     while !Task.isCancelled {
-      usage = WidgetUsage(previous: usage)
+      var usage = WidgetUsage(previous: previous)
       var changed = false
       if UIApplication.shared.applicationState == .active {
         for host in hosts where host.state == .connected && !host.wasRemoved {
@@ -305,20 +305,16 @@ extension AppModel {
           changed = true
         }
       }
-      if changed, var snapshot = await Self.readFile(file) {
-        let previous = snapshot.spend
-        usage.apply(to: &snapshot, harness: AgentMark.harness, name: LiveNames.agent, other: String(localized: "Other"))
-        if snapshot.spend != previous {
-          try? await Self.writeFile(snapshot, to: file)
-          WidgetCenter.shared.reloadTimelines(ofKind: "usage")
-        }
+      // A reply can arrive after midnight or a time zone change. Ask again with the new boundaries.
+      if changed {
+        guard usage.starts == WidgetUsage().starts else { continue }
+        pending.value = usage
       }
-      let connected = Set(hosts.filter { $0.state == .connected }.map(\.id))
-      if connected.subtracting(usage.readings.keys).isEmpty {
-        try? await Task.sleep(for: .seconds(900))
-      } else {
-        try? await Task.sleep(for: .seconds(20))
-      }
+      previous = usage
+      let connected = Set(hosts.filter { $0.state == .connected && !$0.wasRemoved }.map(\.id))
+      let delay = connected.subtracting(usage.readings.keys).isEmpty ? 900.0 : 20.0
+      let untilMidnight = usage.range.to / 1000 - Date.now.timeIntervalSince1970
+      try? await Task.sleep(for: .seconds(min(delay, max(0, untilMidnight))))
     }
   }
 }
