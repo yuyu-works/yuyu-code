@@ -1249,9 +1249,9 @@ async function run(
       })
       // An aborted fetch can leave a TLS handshake keeping the event loop alive.
       if (interrupted) {
-        const written = [process.stdout, process.stderr].map(
-          (stream) => new Promise<void>((resolve) => void stream.write('', () => resolve())),
-        )
+        const written = [process.stdout, process.stderr]
+          .filter((stream) => stream.writableLength > 0)
+          .map((stream) => new Promise<void>((resolve) => void stream.write('', () => resolve())))
         await Promise.race([Promise.all(written), delay(1000)])
         process.exit(code)
       }
