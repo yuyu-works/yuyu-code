@@ -149,7 +149,6 @@ struct HomeBotRow: View {
       unread: bot.unread, isPrivate: bot.isPrivate, offline: host.isOffline, host: host, botId: bot.id,
       fallbackName: bot.name, showStatusDot: false
     )
-    .faceRow(FaceFlight.key(host, bot.id))
   }
 
   private func word(_ state: HomeBotLine.State) -> Text? {
