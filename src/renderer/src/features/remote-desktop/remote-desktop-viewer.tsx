@@ -384,7 +384,7 @@ export function RemoteDesktopViewer({
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
     const sink = {
-      cursorStyle: canvas?.style,
+      canvas,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }

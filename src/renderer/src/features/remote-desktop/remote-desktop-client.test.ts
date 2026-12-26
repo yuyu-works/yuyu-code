@@ -31,6 +31,7 @@ import {
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopKeyEvent,
+  setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
@@ -1707,7 +1708,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       idleSuspendMs: 300_000,
     })
     vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-    const sink = { ...noopCanvasSink, cursorStyle: style }
+    const sink = { ...noopCanvasSink, canvas: { style } }
     attachRemoteDesktopViewer('pointer', 'Mac', sink, { initialMode: mode })
     fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
     const frame = (seq: number, cursorIncluded = false) =>
@@ -1842,6 +1843,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
     t.control({ ...t.state, x: 0.5, visible: false })
     expect(t.snapshot().cursor.visible).toBe(false)
+  })
+
+  it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
+    const t = cursorSession('view')
+    t.frame(1)
+    await Promise.resolve()
+    t.control(t.state)
+    const pane = { style: { cursor: '' } }
+    const sink = { ...noopCanvasSink, canvas: pane }
+    attachRemoteDesktopViewer('pointer', 'Mac', sink)
+    expect(pane.style.cursor).toBe('')
+    const mode = (mode: 'control' | 'view') =>
+      t.control({ type: 'mode.changed', mode, viewerId: 'v', activeController: null })
+    mode('control')
+    expect(pane.style.cursor).toBe('pointer')
+    t.control({ ...t.state, shape: 'ibeam' })
+    expect(pane.style.cursor).toBe('text')
+    setRemoteDesktopCanvasInteractive('pointer', pane, false)
+    expect(pane.style.cursor).toBe('')
+    setRemoteDesktopCanvasInteractive('pointer', pane, true)
+    expect(pane.style.cursor).toBe('text')
+    mode('view')
+    expect(pane.style.cursor).toBe('')
+    mode('control')
+    const full = { style: { cursor: '' } }
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
+    expect(pane.style.cursor).toBe('')
+    expect(full.style.cursor).toBe('text')
   })
 
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {

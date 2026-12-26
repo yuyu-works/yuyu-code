@@ -69,6 +69,7 @@ import {
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
+  setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
   useRemoteDesktopSessionsStore,
@@ -328,7 +329,8 @@ function RemoteScreenWatch({
   const interactiveRef = useRef(interactive)
   useEffect(() => {
     interactiveRef.current = interactive
-  }, [interactive])
+    setRemoteDesktopCanvasInteractive(hostId, canvasRef.current, interactive)
+  }, [hostId, interactive])
 
   const controlKindRef = useRef(control.kind)
   useEffect(() => {
@@ -413,6 +415,8 @@ function RemoteScreenWatch({
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
     const sink = {
+      canvas,
+      interactive: interactiveRef.current,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }

@@ -110,7 +110,8 @@ export interface RemoteDesktopActivityEntry {
 }
 
 export interface RemoteDesktopCanvasSink {
-  cursorStyle?: Pick<CSSStyleDeclaration, 'cursor'>
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
   resizeCanvas(width: number, height: number): void
 }
@@ -297,6 +298,30 @@ function createEmptySnapshot(
   }
 }
 
+function syncNativeCursor(entry: ManagedSession): void {
+  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
+  entry.pointer.attach(
+    phase === 'live' &&
+      mode === 'control' &&
+      entry.sink?.interactive !== false &&
+      hasFirstFrame &&
+      !cursorIncluded
+      ? entry.sink?.canvas?.style
+      : undefined,
+  )
+}
+
+export function setRemoteDesktopCanvasInteractive(
+  hostId: string,
+  canvas: RemoteDesktopCanvasSink['canvas'],
+  interactive: boolean,
+): void {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (!canvas || !entry?.sink || entry.sink.canvas !== canvas) return
+  entry.sink.interactive = interactive
+  syncNativeCursor(entry)
+}
+
 function showWatchedCursor(entry: ManagedSession): void {
   if (entry.snapshot.mode !== 'view') return
   const cursor = entry.pointer.watched()
@@ -313,12 +338,7 @@ function commitSnapshot(
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
   entry.snapshot = { ...entry.snapshot, ...patch }
-  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
-  entry.pointer.attach(
-    phase === 'live' && mode === 'control' && hasFirstFrame && !cursorIncluded
-      ? entry.sink?.cursorStyle
-      : undefined,
-  )
+  syncNativeCursor(entry)
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
     ...(options?.setLastActive ? { lastActiveKey: entry.key } : {}),
