@@ -37,6 +37,7 @@ struct PhoneReportPage: View {
   @State private var packing = false
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
+  @State private var reviewReceipt: CrashReportStore.Review?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
   @State private var sending = false
   @State private var sent: String?
@@ -45,11 +46,11 @@ struct PhoneReportPage: View {
 
   init(crash: Bool = false) {
     self.crash = crash
-    _withCrash = State(initialValue: crash || CrashReports.shared.notice)
+    _withCrash = State(initialValue: crash || CrashReports.shared.store.notice)
   }
 
   private var description: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var crashes: [URL] { CrashReports.shared.files }
+  private var crashes: [URL] { CrashReports.shared.store.files }
   @State private var metrics = MetricReports.shared.files
   private var online: [HostModel] { app.hosts.filter(\.state.isConnected) }
   private var device: String { UIDevice.current.model }
@@ -78,7 +79,7 @@ struct PhoneReportPage: View {
       }
     }
     .failureAlert($failure, title: "Couldn't report the problem")
-    .onAppear { if crash { CrashReports.shared.closeNotice() } }
+    .onAppear { if crash { CrashReports.shared.store.closeNotice() } }
     .task(id: online.map(\.id)) { await drafting(force: false) }
     .task(id: withCrash) {
       // Signed out, the crash report can still be shared by hand.
@@ -475,7 +476,8 @@ struct PhoneReportPage: View {
     packing = true
     let facts = deviceFacts
     let includeLog = withLog
-    let crashFiles = withCrash ? crashes : []
+    let receipt = CrashReports.shared.store.review(includingFiles: withCrash)
+    let crashFiles = receipt.files
     let metricFiles = withMetrics ? metrics : []
     let shotList = screenshots.map { (data: $0.data, kind: $0.kind) }
     let chosenRange = computerRange
@@ -503,6 +505,7 @@ struct PhoneReportPage: View {
         }
       }
       packed = found
+      reviewReceipt = receipt
       bundle = made
     }
   }
@@ -526,7 +529,7 @@ struct PhoneReportPage: View {
         let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: zipURL) }.value
         let full = ([description] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(separator: "\n\n")
         sent = try await app.account.submitReport(bundle: data, description: full)
-        if withCrash { CrashReports.shared.sent() }
+        reviewReceipt?.sent()
         bundle.discard()
         self.bundle = nil
       } catch {

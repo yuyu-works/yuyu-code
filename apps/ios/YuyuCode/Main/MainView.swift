@@ -193,7 +193,7 @@ struct MainView: View {
     }
     .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
-      if CrashReports.shared.notice && app.toast == nil
+      if CrashReports.shared.store.notice && app.toast == nil
         && (app.paths[.home]?.isEmpty ?? true)
       {
         CrashNotice()
@@ -202,7 +202,7 @@ struct MainView: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.snappy, value: CrashReports.shared.notice)
+    .animation(.snappy, value: CrashReports.shared.store.notice)
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
@@ -330,7 +330,7 @@ private struct CrashNotice: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button {
-        CrashReports.shared.closeNotice()
+        CrashReports.shared.store.closeNotice()
       } label: {
         Image(icon: .close)
           .font(.system(size: 16))

@@ -16,12 +16,7 @@ private nonisolated struct UncheckedDiagnosticPayloads: @unchecked Sendable {
 final class CrashReports: NSObject, MXMetricManagerSubscriber {
   static let shared = CrashReports()
 
-  /// The kept reports, newest first.
-  private(set) var files: [URL] = []
-  /// A report came that the notice has not been closed for.
-  private(set) var notice = false
-
-  private static let seenKey = "crashNoticeSeen"
+  let store = CrashReportStore(folder: CrashReports.folder, defaults: .standard)
   private static let kept: TimeInterval = 7 * 24 * 3600
 
   nonisolated static var folder: URL {
@@ -30,7 +25,7 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
 
   func start() {
     MXMetricManager.shared.add(self)
-    load()
+    store.load()
     serializeAndKeep(MXMetricManager.shared.pastDiagnosticPayloads)
   }
 
@@ -66,7 +61,7 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
         let file = Self.folder.appending(path: "crash-\(Int(crash.ended.timeIntervalSince1970)).json")
         // iOS hands the past ones again on each launch; one kept or sent already stays as it is.
         guard Date.now.timeIntervalSince(crash.ended) < Self.kept,
-          !FileManager.default.fileExists(atPath: file.path()), !sentStamps.contains(file.lastPathComponent)
+          !FileManager.default.fileExists(atPath: file.path()), !store.sentStamps.contains(file.lastPathComponent)
         else { continue }
         try crash.json.write(to: file, options: .atomic)
       }
@@ -74,43 +69,6 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
       Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "crash").error(
         "Could not keep a crash report: \(error.localizedDescription)")
     }
-    load()
-  }
-
-  private func load() {
-    let manager = FileManager.default
-    let found =
-      (try? manager.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey]))
-      ?? []
-    let now = Date.now
-    var kept: [(URL, Date)] = []
-    for url in found where url.pathExtension == "json" {
-      let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? now
-      if now.timeIntervalSince(date) > Self.kept { try? manager.removeItem(at: url) } else { kept.append((url, date)) }
-    }
-    files = kept.sorted { $0.1 > $1.1 }.map(\.0)
-    let newest = kept.map(\.1).max()
-    let seen = UserDefaults.standard.double(forKey: Self.seenKey)
-    notice = newest.map { $0.timeIntervalSince1970 > seen } ?? false
-  }
-
-  /// The notice was closed or followed: it shows again only for a later crash.
-  func closeNotice() {
-    UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: Self.seenKey)
-    notice = false
-  }
-
-  /// The reports sent already, by file name, so iOS handing them again keeps none.
-  private var sentStamps: Set<String> {
-    get { Set(UserDefaults.standard.stringArray(forKey: "crashReportsSent") ?? []) }
-    set { UserDefaults.standard.set(Array(newValue.suffix(50)), forKey: "crashReportsSent") }
-  }
-
-  /// Forgets the reports once they were sent.
-  func sent() {
-    sentStamps.formUnion(files.map(\.lastPathComponent))
-    files.forEach { try? FileManager.default.removeItem(at: $0) }
-    files = []
-    closeNotice()
+    store.load()
   }
 }
