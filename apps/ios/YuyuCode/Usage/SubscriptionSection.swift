@@ -130,6 +130,8 @@ struct SubscriptionSection: View {
     }
   }
 
+  private var editable: [SubscriptionTarget] { targets.filter(\.canEdit) }
+
   private func available(_ computer: HostModel) -> Bool {
     computer.state.isConnected && computer.known.contains(.agents) && computer.gaps[.agents] == nil
   }
@@ -163,7 +165,7 @@ struct SubscriptionSection: View {
         Button(action: changeAccount) { Text("Choose another account", tableName: "Yuyu") }
           .buttonStyle(.borderless)
       }
-      if !stopped {
+      if !stopped, app.planReadings.accountKey(of: agent) != nil {
         Divider()
         Toggle(isOn: Binding(get: { plan.renews }, set: { save(.renews($0)) })) {
           VStack(alignment: .leading, spacing: 3) {
@@ -172,14 +174,14 @@ struct SubscriptionSection: View {
               .font(.footnote).foregroundStyle(Palette.ink3)
           }
         }
-        .disabled(working || targets.isEmpty)
+        .disabled(working || editable.isEmpty)
         if plan.renewsSet == true {
           Button {
             save(.renews(nil))
           } label: {
             Text("Use default reminder setting", tableName: "Yuyu")
           }
-          .buttonStyle(.borderless).disabled(working || targets.isEmpty)
+          .buttonStyle(.borderless).disabled(working || editable.isEmpty)
         }
         Divider()
         Button {
@@ -192,7 +194,7 @@ struct SubscriptionSection: View {
             Image(icon: .chevronRight).foregroundStyle(Palette.faint)
           }
         }
-        .buttonStyle(.plain).disabled(working || targets.isEmpty)
+        .buttonStyle(.plain).disabled(working || editable.isEmpty)
       }
       if !editing { feedback }
     }
@@ -211,6 +213,7 @@ struct SubscriptionSection: View {
           Text("Detected \(UsageFormat.monthDayTime(ended.at))", tableName: "Yuyu")
         } else {
           if let remaining = words.remaining { Text(verbatim: remaining) }
+          if words.left == 0, plan.renews == false { Text(verbatim: words.date) }
           Text(verbatim: words.source)
           if plan.date?.source == "exact", (words.left ?? 0) < 0 {
             Text("No new date has been confirmed.", tableName: "Yuyu")
@@ -270,7 +273,7 @@ struct SubscriptionSection: View {
           }
           .datePickerStyle(.graphical).environment(\.calendar, SubscriptionDay.calendar())
           .background(Palette.card, in: RoundedRectangle(cornerRadius: 18)).disabled(working)
-          Text("Choose the day shown on the website. Saves only on \(names(targets)).", tableName: "Yuyu")
+          Text("Choose the day shown on the website. Saves only on \(names(editable)).", tableName: "Yuyu")
             .font(.footnote).foregroundStyle(Palette.ink3)
           if SubscriptionDay.string(selection) < words.today {
             Text("This date has already passed.", tableName: "Yuyu").foregroundStyle(Palette.att)
@@ -281,12 +284,12 @@ struct SubscriptionSection: View {
           } label: {
             Text("Save as \(SubscriptionWords.display(SubscriptionDay.string(selection)))", tableName: "Yuyu")
               .frame(maxWidth: .infinity, minHeight: 40)
-          }.buttonStyle(.borderedProminent).disabled(working || targets.isEmpty)
+          }.buttonStyle(.borderedProminent).disabled(working || editable.isEmpty)
           Button {
             save(.day(nil))
           } label: {
             Text("Use the reported date", tableName: "Yuyu").frame(maxWidth: .infinity, minHeight: 40)
-          }.disabled(working || targets.isEmpty)
+          }.disabled(working || editable.isEmpty)
         }.padding(16)
       }
     }.drawerHeight(.half(620))
@@ -294,16 +297,21 @@ struct SubscriptionSection: View {
 
   private func save(_ change: SubscriptionChange) {
     guard !working, stillHere else { return }
-    let destinations = retry == change ? failed : targets
+    let destinations = retry == change ? failed : editable
     guard !destinations.isEmpty else { return }
+    let generation = host.welcomeGeneration
+    let connections = Dictionary(uniqueKeysWithValues: app.hosts.map { ($0.id, $0.welcomeGeneration) })
     working = true
     checkFailed = false
     operation = Task {
       defer { working = false }
       let errors = await change.write(to: destinations) { target in
-        stillHere ? current(target) : nil
+        guard stillHere, host.welcomeGeneration == generation,
+          let before = connections[target.host], app.host(target.host)?.welcomeGeneration == before
+        else { return nil }
+        return current(target)
       }
-      guard !Task.isCancelled, stillHere else { return }
+      guard !Task.isCancelled, stillHere, host.welcomeGeneration == generation else { return }
       failed = errors
       retry = errors.isEmpty ? nil : change
       if errors.isEmpty, case .day = change { editing = false }

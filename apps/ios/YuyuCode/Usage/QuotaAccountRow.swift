@@ -68,6 +68,9 @@ struct QuotaAccountRow: View {
             Text(verbatim: words.title).foregroundStyle(words.plan.date == nil ? Palette.primaryInk : Palette.ink)
             if let asOf = words.plan.date?.asOf {
               Text("As of \(SubscriptionWords.display(asOf))", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+            } else if words.plan.date?.source == "user" {
+              Text(verbatim: [words.source, words.remaining].compactMap { $0 }.joined(separator: " · "))
+                .foregroundStyle(Palette.ink3)
             } else if let remaining = words.remaining {
               Text(verbatim: remaining).foregroundStyle(Palette.ink3)
             } else if words.plan.date == nil {
