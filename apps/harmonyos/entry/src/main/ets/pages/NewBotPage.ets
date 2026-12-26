@@ -54,9 +54,10 @@ import { checkBotProjects, NewBotProposal } from '../yuyu/YuyuNewBotProposal';
 import type { ProposalPrefill } from '../yuyu/YuyuNewBotProposal';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
-import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { botActionErrorWords, botCreationRefused } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
+  botCreationUnknown,
   fullAccessVerifyPrompt,
   proposalErrorText,
   homeComputerSwitchedText,
@@ -113,6 +114,7 @@ export struct NewBotPage {
   @State addResourceOpen: boolean = false;
   @State creating: boolean = false;
   @State createError: string = '';
+  @State creationUncertain: boolean = false;
   @State homeSwitchedNotice: string = '';
   private created: boolean = false;
   private lastKnownHostName: string = '';
@@ -387,6 +389,7 @@ export struct NewBotPage {
     this.handleEditedManually = true;
     this.description = yuyuBotExampleDescription(spec.id, this.lang());
     this.avatar = spec.avatar;
+    this.verifiedFullChatLevel = false;
     this.chatLevel = spec.defaultChatLevel;
     this.limits = {
       maxConcurrent: spec.limits.maxConcurrent,
@@ -404,6 +407,7 @@ export struct NewBotPage {
     this.handleEditedManually = false;
     this.description = '';
     this.avatar = defaultBotAvatar();
+    this.verifiedFullChatLevel = false;
     this.chatLevel = BOT_DEFAULT_CHAT_LEVEL;
     this.limits = standardBotLimits();
     this.roleMarkdown = '';
@@ -439,7 +443,7 @@ export struct NewBotPage {
   }
 
   private canCreate(): boolean {
-    return !this.closed && !this.created && !this.creating && !this.fullConfirmDialogOpen &&
+    return !this.closed && !this.created && !this.creating && !this.creationUncertain && !this.fullConfirmDialogOpen &&
       this.hostId.length > 0 && isPairedBotHomeHost(this.store.hostById(this.hostId)) &&
       this.store.isHostConnected(this.hostId) &&
       this.name.trim().length > 0 &&
@@ -447,7 +451,6 @@ export struct NewBotPage {
   }
 
   private hasUnverifiedFullAccess(): boolean {
-    if (this.chatLevel === 'full' && !this.verifiedFullChatLevel) return true;
     return this.grants.some((g: BotGrant): boolean =>
       botGrantIsFullAccess(g) && !this.verifiedFullGrantIds.has(botGrantId(g)),
     );
@@ -455,9 +458,13 @@ export struct NewBotPage {
 
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
+    if (this.chatLevel === 'full' && !this.verifiedFullChatLevel) {
+      this.chatLevel = BOT_DEFAULT_CHAT_LEVEL;
+      this.pendingFullChatLevel = true;
+    }
     const unconfirmed = this.grants.filter((g: BotGrant): boolean => g.kind === 'ssh' && g.level === 'exec' &&
       (!this.verifiedSsh.has(botGrantId(g)) || this.verifiedSsh.get(botGrantId(g)) !== this.sshKey(g)));
-    if (unconfirmed.length > 0) {
+    if (unconfirmed.length > 0 || this.pendingFullChatLevel) {
       this.pendingFullGrants = unconfirmed;
       this.grants = this.grants.filter((g: BotGrant): boolean => !unconfirmed.includes(g));
       this.presentNextFullAccessConfirm();
@@ -493,6 +500,8 @@ export struct NewBotPage {
       roleMarkdown: this.roleMarkdown,
       chatLevel: this.chatLevel,
     };
+    const grantsKey = JSON.stringify(draft.grants);
+    let submitted = false;
     this.creating = true;
     this.createError = '';
     try {
@@ -530,13 +539,15 @@ export struct NewBotPage {
           return;
         }
       }
-      if (this.closed || securityLock.isLocked || securityLock.lockCount !== locks || this.hostId !== targetHostId ||
-        !isPairedBotHomeHost(store.hostById(targetHostId)) || !store.isHostConnected(targetHostId) ||
-        generation !== store.hostConnectionGeneration(targetHostId) || this.name.trim() !== trimmedName ||
-        this.agentId !== draft.agentId || this.chatLevel !== draft.chatLevel ||
-        exec.some((g: BotGrant): boolean => this.sshKey(g) !== this.verifiedSsh.get(botGrantId(g))) ||
-        JSON.stringify(this.grants) !== JSON.stringify(draft.grants)) return;
-      const created: BotView = await store.createBot(targetHostId, draft);
+      const current = (): boolean => !this.closed && !securityLock.isLocked && securityLock.lockCount === locks &&
+        this.hostId === targetHostId && isPairedBotHomeHost(store.hostById(targetHostId)) &&
+        store.isHostConnected(targetHostId) && generation === store.hostConnectionGeneration(targetHostId) &&
+        this.name.trim() === trimmedName && this.agentId === draft.agentId && this.chatLevel === draft.chatLevel &&
+        exec.every((g: BotGrant): boolean => this.sshKey(g) === this.verifiedSsh.get(botGrantId(g))) &&
+        JSON.stringify(this.grants) === grantsKey && proposal?.currentAction() !== 'block';
+      if (!current()) return;
+      submitted = true;
+      const created: BotView = await store.createBot(targetHostId, draft, current);
       this.created = true;
       if (shouldSetCreatedBotAsPersonal(setAsPersonal, store.hostSupportsPersonalAgent(targetHostId))) {
         const failed = personalAgentCopy(this.lang()).personalSetupSetPersonalFailed;
@@ -551,12 +562,19 @@ export struct NewBotPage {
         if (answer !== null) {
           void finishInBackground(async (): Promise<void> => {
             if (await proposal.check() !== 'createAndAnswer') return;
-            await store.answerBotChange(answer.sessionId, answer.entryId, answer.decision, undefined, answer.createdBotId);
+            await store.answerBotChange(answer.sessionId, answer.entryId, answer.decision, undefined,
+              answer.createdBotId, undefined, undefined, (): boolean => proposal.currentAction() === 'createAndAnswer');
           }).catch((): void => { /* The Bot already exists even if the card has expired. */ });
         }
       }
       if (!this.closed) this.onCreated(targetHostId, created.id);
     } catch (error) {
+      if (submitted && !this.created && !botCreationRefused(error as Error)) {
+        this.creationUncertain = true;
+        this.createError = botCreationUnknown(this.lang(), trimmedName, targetHostName || targetHostId);
+        store.showToast(this.createError, '', undefined, 'alert');
+        return;
+      }
       this.createError = setAsPersonal
         ? botActionErrorWords(error as Error, trimmedName, personalAgentCopy(this.lang()).jobActionFailed,
           this.lang(), targetHostName)
@@ -676,7 +694,7 @@ export struct NewBotPage {
       Column({ space: 0 }) {
         // Top bar
         Row({ space: 10 }) {
-          if (this.step === 'form' && this.prefill === null) {
+          if (this.step === 'form' && this.prefill === null && !this.creationUncertain) {
             Row({ space: 4 }) {
               BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.step = 'pick'; } });
               Text(botV2Strings(this.lang()).templatesBackLabel)
@@ -1263,7 +1281,8 @@ export struct NewBotPage {
         }
       }
       .width('100%')
-      .height('100%');
+      .height('100%')
+      .enabled(!this.creating);
 
       if (this.avatarPickerOpen) {
         BotAvatarPickerSheet({

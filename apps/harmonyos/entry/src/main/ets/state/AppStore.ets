@@ -6345,39 +6345,41 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
-  async createBot(hostId: string, draft: BotDraft): Promise<BotView> {
-    const client = this.requireBotClient(hostId);
+  async createBot(hostId: string, draft: BotDraft, current?: () => boolean): Promise<BotView> {
+    const client = this.requireHostClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
+    const send = (origami: boolean): Promise<LiveSessionUpdate> => client.call(
+      client.wire.createBot(this.withWireDraftAvatar(draft, origami, supportsPa)), undefined, current, 'noReplay',
+    );
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, supports, supportsPa)));
+      res = await send(supports);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (supports && draft.avatar !== undefined && draft.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
-        this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false, supportsPa)));
-      } else {
-        throw error instanceof Error ? error : new Error(msg);
-      }
+      if (!(error instanceof HostCallError) || error.code !== 'invalid_params' || !supports ||
+        draft.avatar?.kind !== 'preset' || !isInvalidBotAvatarError(error.hostText)) throw error as Error;
+      this.markLegacyBotAvatarHost(hostId);
+      res = await send(false);
     }
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     this.upsertBot(res.botChanged);
     return res.botChanged;
   }
 
-  async updateBot(hostId: string, botId: string, changes: BotChanges): Promise<BotView> {
+  async updateBot(hostId: string, botId: string, changes: BotChanges, current?: () => boolean): Promise<BotView> {
     const client = this.requireBotClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)));
+      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)),
+        undefined, current, current ? 'noReplay' : undefined);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
         this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)));
+        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)),
+          undefined, current, current ? 'noReplay' : undefined);
       } else {
         throw error instanceof Error ? error : new Error(msg);
       }
@@ -6565,6 +6567,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     createdBotId?: string,
     shown?: string[],
     check?: AnswerCheck,
+    current?: () => boolean,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -6581,6 +6584,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
+      undefined, current, current ? 'noReplay' : undefined,
     );
   }
 

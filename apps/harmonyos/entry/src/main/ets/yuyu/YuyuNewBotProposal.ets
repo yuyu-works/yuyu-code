@@ -45,6 +45,13 @@ export class NewBotProposal {
     return 'createAndAnswer';
   }
 
+  currentAction(): OriginAction {
+    if (!this.connected()) return 'block';
+    const cached = this.store.getThread(this.sessionId).entries.find((item: ThreadEntry): boolean => item.id === this.entryId);
+    if (cached !== undefined) return this.action(cached);
+    return this.expiresAt !== undefined && this.expiresAt > 0 && this.expiresAt <= Date.now() ? 'createOnly' : 'createAndAnswer';
+  }
+
   async check(): Promise<OriginAction> {
     const session = this.sessionId.substring(this.hostId.length + 1);
     if (!session || !this.entryId.trim() || !this.connected()) throw new Error('Proposal unavailable');
@@ -53,8 +60,7 @@ export class NewBotProposal {
     if (!this.connected() || result.hydratedEntry === undefined) throw new Error('Proposal unavailable');
     const action = this.action(result.hydratedEntry);
     // A decision may have arrived while the single-entry response was in flight.
-    const cached = this.store.getThread(this.sessionId).entries.find((item: ThreadEntry): boolean => item.id === this.entryId);
-    const local = cached !== undefined ? this.action(cached) : 'createAndAnswer';
+    const local = this.currentAction();
     if (action === 'block' || local === 'block') return 'block';
     return local === 'createOnly' ? local : action;
   }

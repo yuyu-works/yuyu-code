@@ -420,6 +420,7 @@ export struct BotSettingsPage {
       const bot = this.bot();
       if (bot === undefined) return;
       const grants = changes.grants !== undefined ? this.grants(bot) : [];
+      let canSend: (() => boolean) | undefined;
       const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
         botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
           botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
@@ -477,8 +478,9 @@ export struct BotSettingsPage {
             return;
           }
         }
+        canSend = (): boolean => current() && sameTargets();
       }
-      await this.store.updateBot(this.hostId, this.botId, changes);
+      await this.store.updateBot(this.hostId, this.botId, changes, canSend);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
     }

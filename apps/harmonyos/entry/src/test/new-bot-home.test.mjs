@@ -1,17 +1,11 @@
 import test from 'node:test';
+import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
-import {
-  fullAccessVerifyPrompt,
-  proposalErrorText,
-  homeComputerSwitchedText,
-  reconfirmFullAccessGrantMessage,
-  reconfirmFullChatLevelMessage,
-} from '../main/ets/yuyu/YuyuNewBotText.ts';
-
 const palette = {
   ink: '#111111',
   ink2: '#333333',
@@ -145,13 +139,9 @@ function loadNewBotPage(extraParts = {}) {
   return load('pages/NewBotPage.ets', {
     ...kit,
     ...accessText,
+    botCreationRefused,
     ...load('yuyu/YuyuNewBotProposal.ets', kit),
-    proposalErrorText,
     finishInBackground: (work) => work(),
-    homeComputerSwitchedText,
-    reconfirmFullAccessGrantMessage,
-    reconfirmFullChatLevelMessage,
-    fullAccessVerifyPrompt,
     securityLock: { async confirmRoutineFullAccess() { return true; } },
     botStrings: () => botS,
     ...examples,
@@ -643,14 +633,14 @@ test('HarmonyOS NewBot text and Home computer row sanitize embedded newlines and
   const dirtyTarget = 'Linux\nBox · /work\u202E';
 
   for (const lang of ['zh-CN', 'en']) {
-    const sw = homeComputerSwitchedText(lang, dirtyHostFrom, dirtyHostTo);
-    assert.ok(!sw.includes('\n') && !sw.includes('\r') && !sw.includes('\u202E'), `homeComputerSwitchedText(${lang}) leaked newline/BiDi: ${JSON.stringify(sw)}`);
+    const sw = accessText.homeComputerSwitchedText(lang, dirtyHostFrom, dirtyHostTo);
+    assert.ok(!sw.includes('\n') && !sw.includes('\r') && !sw.includes('\u202E'), `accessText.homeComputerSwitchedText(${lang}) leaked newline/BiDi: ${JSON.stringify(sw)}`);
 
-    const grantMsg = reconfirmFullAccessGrantMessage(lang, dirtyBot, dirtyTarget);
-    assert.ok(!grantMsg.includes('\n') && !grantMsg.includes('\r') && !grantMsg.includes('\u202E'), `reconfirmFullAccessGrantMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(grantMsg)}`);
+    const grantMsg = accessText.reconfirmFullAccessGrantMessage(lang, dirtyBot, dirtyTarget);
+    assert.ok(!grantMsg.includes('\n') && !grantMsg.includes('\r') && !grantMsg.includes('\u202E'), `accessText.reconfirmFullAccessGrantMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(grantMsg)}`);
 
-    const chatMsg = reconfirmFullChatLevelMessage(lang, dirtyBot, dirtyHostTo);
-    assert.ok(!chatMsg.includes('\n') && !chatMsg.includes('\r') && !chatMsg.includes('\u202E'), `reconfirmFullChatLevelMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(chatMsg)}`);
+    const chatMsg = accessText.reconfirmFullChatLevelMessage(lang, dirtyBot, dirtyHostTo);
+    assert.ok(!chatMsg.includes('\n') && !chatMsg.includes('\r') && !chatMsg.includes('\u202E'), `accessText.reconfirmFullChatLevelMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(chatMsg)}`);
   }
 
   // Rendered Home computer row on NewBotPage (pick step, form step, offline banner, and HostMenu)
@@ -942,7 +932,7 @@ test('an unanswered origin card cannot delay opening the Bot or cause a second c
   page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card', sourceProposal: '{}' };
   page.store.createBot = async () => ({ id: 'bot-' + ++creates });
   page.store.answerBotChange = async (...args) => {
-    replies.push(args);
+    replies.push(args.slice(0, 5));
     await reply.promise;
   };
   const creating = page.submitCreate();
@@ -976,7 +966,7 @@ test('an undelivered decline after creating elsewhere does not fail creation', a
   page.selectHomeHost(page.store.hostById('b'));
   page.store.createBot = async () => ({ id: 'bot' });
   page.store.answerBotChange = async (...args) => {
-    replies.push(args);
+    replies.push(args.slice(0, 5));
     throw new Error('Offline');
   };
   await page.submitCreate();
@@ -1012,7 +1002,7 @@ test('creating with unverified Full chat access requires verification even witho
   let creates = 0;
   const page = newBotForm({
     securityLock: { confirmRoutineFullAccess: async () => { prompts++; return false; } },
-  });
+  }, { getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }) });
   page.chatLevel = 'full';
   page.store.createBot = async () => { creates++; return { id: 'bot' }; };
   await page.submitCreate();
@@ -1256,4 +1246,79 @@ test('full chat access is an explicit choice for this home, cancel keeps the sel
   assert.equal(page.chatLevel, 'full');
   await page.submitCreate();
   assert.equal(creates[0].draft.chatLevel, 'full');
+});
+
+test('a lost creation receipt blocks a second create and directs the user to the correct computer', async () => {
+  for (const error of [
+    new Error('network disconnected'), new HostCallError('internal', 'failed'),
+    new HostCallError('timeout', 'timed out'), new HostCallError('host_restarted', 'restarted'),
+    new HostCallError('host_offline', 'offline'), new Error('Missing bot in host response'),
+  ]) {
+    const { page, calls } = proposalForm();
+    page.store.createBot = async () => { calls.push(['sent']); throw error; };
+    await page.submitCreate();
+    assert.match(page.createError, /First/);
+    assert.match(page.createError, /Bot list/i);
+    assert.equal(page.canCreate(), false);
+    page.store.setOnline('a', false);
+    page.store.setOnline('a', true);
+    await page.submitCreate();
+    assert.deepEqual(calls.map((call) => call[0]), ['read', 'sent']);
+  }
+});
+
+test('a local pre-send failure or explicit refusal leaves the draft available to retry', async () => {
+  for (const error of [new Error('offline'), new HostRequestNotStarted('stopped'),
+    new HostCallError('invalid_params', 'name unavailable'), new HostCallError('forbidden', 'denied')]) {
+    const page = newBotForm();
+    page.store.createBot = async () => { throw error; };
+    await page.submitCreate();
+    assert.ok(page.createError);
+    assert.doesNotMatch(page.createError, /Bot list/i);
+    assert.equal(page.canCreate(), true);
+    page.store.createBot = async () => ({ id: 'ok' });
+    await page.submitCreate();
+    assert.equal(page.created, true);
+  }
+});
+
+test('a queued creation rechecks the displayed grant and origin decision before sending', async () => {
+  const { page, current } = proposalForm();
+  let eligible;
+  page.grants = [{ kind: 'computer', hostId: null, level: 'read' }];
+  page.store.createBot = async (_host, _draft, canSend) => {
+    eligible = canSend;
+    assert.equal(canSend(), true);
+    page.grants[0].level = 'full';
+    assert.equal(canSend(), false);
+    page.grants[0].level = 'read';
+    page.store.getThread = () => ({ entries: [
+      { id: 'card', kind: 'bot_change', botChange: { ...current, outcome: { kind: 'declined' } } },
+    ] });
+    assert.equal(canSend(), false);
+    throw new HostRequestNotStarted('stale');
+  };
+  await page.submitCreate();
+  assert.equal(typeof eligible, 'function');
+  assert.equal(page.canCreate(), true);
+  assert.equal(page.created, false);
+});
+
+test('prefilled Full chat access is unchanged on open and must be confirmed before creating', async () => {
+  const dialogs = [];
+  const page = newBotForm({}, {
+    prefill: {
+      name: 'Assistant', handle: 'assistant', description: '', avatar: kit.defaultBotAvatar(),
+      agentId: 'codex', grants: [], roleMarkdown: '', limits: kit.standardBotLimits(), chatLevel: 'full',
+    },
+    getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+  });
+  page.store.createBot = async () => ({ id: 'bot' });
+  assert.equal(page.chatLevel, 'full');
+  assert.equal(dialogs.length, 0);
+  await page.submitCreate();
+  assert.equal(page.created, false);
+  assert.equal(dialogs.length, 1);
+  dialogs[0].cancel();
+  assert.equal(page.chatLevel, kit.BOT_DEFAULT_CHAT_LEVEL);
 });

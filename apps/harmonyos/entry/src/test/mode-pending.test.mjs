@@ -5,7 +5,6 @@ import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
-import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
@@ -603,7 +602,7 @@ function gate() {
 
 function modePage(name, lock, props = {}, parts = {}) {
   const deps = {
-    ...kit, ...accessText, fullAccessVerifyPrompt, securityLock: lock, scaledFont: (size) => size,
+    ...kit, ...accessText, securityLock: lock, scaledFont: (size) => size,
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
@@ -1226,6 +1225,10 @@ test('Bot settings require explicit consent and verification for new or upgraded
     dialogs.shift().secondaryButton.action();
     await setImmediate();
     assert.equal(sent.length, 1);
+    const current = sent[0][3];
+    assert.equal(current(), true);
+    server.port = 22;
+    assert.equal(current(), false);
     bot.grants = sent[0][2].grants;
     assert.equal(bot.grants[0].level, 'exec');
     await page.patchBot({ grants: bot.grants, chatLevel: 'read' });

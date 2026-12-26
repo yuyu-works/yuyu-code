@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import {
@@ -1440,4 +1440,35 @@ test('checking a Bot proposal reads the requested entry without replacing a newe
   assert.equal(fresh.hydratedEntry.botChange.action, 'create');
   assert.equal(fresh.thread, undefined);
   assert.equal(wire.threads.get('s').entries[0], current);
+});
+
+test('Bot creation never replays and only retries an explicit unsupported avatar', async () => {
+  for (const code of ['internal', 'timeout', 'invalid_params']) {
+    const { store } = openApp();
+    const client = store.clients.get('h1');
+    const attempts = [];
+    store.hostSupportsOrigamiAvatars = () => true;
+    store.upsertBot = () => {};
+    client.call = async (request, _upload, current, mode) => {
+      attempts.push({ method: request.method, current, mode });
+      if (attempts.length === 1) throw new HostCallError(code, 'Invalid Bot avatar.');
+      return { botChanged: { id: 'new' } };
+    };
+    const current = () => true;
+    const result = store.createBot('h1', {
+      name: 'Helper', agentId: 'codex', avatar: kit.defaultBotAvatar(), grants: [],
+    }, current);
+    if (code === 'invalid_params') {
+      assert.equal((await result).id, 'new');
+      assert.equal(attempts.length, 2);
+    } else {
+      await assert.rejects(result, /Invalid Bot avatar/);
+      assert.equal(attempts.length, 1);
+    }
+    for (const call of attempts) {
+      assert.equal(call.method, 'bots.create');
+      assert.equal(call.mode, 'noReplay');
+      assert.equal(call.current(), true);
+    }
+  }
 });

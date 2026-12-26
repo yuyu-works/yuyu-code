@@ -90,3 +90,11 @@ export function sshServerChangedText(language: string): string {
   return isZh(language) ? '无法核实 SSH 服务器的名称和地址，请重新选择。' :
     'Could not verify the SSH server name and address. Select the server again.';
 }
+
+export function botCreationUnknown(language: string, botName: string, home: string): string {
+  const bot = visibleInlineText(botName);
+  const computer = visibleInlineText(home);
+  return isZh(language)
+    ? `无法确认「${bot}」是否已创建。请先查看「${computer}」上的 Bot 列表，以免重复创建。`
+    : `“${bot}” may already exist. Check the Bot list on “${computer}” before creating it again.`;
+}
