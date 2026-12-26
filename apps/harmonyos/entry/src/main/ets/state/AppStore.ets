@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -249,6 +250,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -785,7 +787,6 @@ import { UsageCalendar } from './UsageCalendar';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
 import { createDemoPairedHosts, DemoHostResponder } from './DemoHostResponder';
 import {
-  buildSessionsSnapshotParams,
   deriveSwarmSidebarMembers,
   extractSwarmFromHostEvent,
   extractSwarmPendingApprovals,
@@ -794,6 +795,7 @@ import {
   registerSwarmMemberInfo,
   resolveSwarmMemberSessionId,
   swarmBadgeSummaryOf,
+  swarmEventSessionId,
   swarmFullSnapshotOf,
   swarmMemberInfoOf,
 } from './SwarmProtocol';
@@ -916,6 +918,11 @@ interface PendingSessionShow {
   request?: LiveSessionRequest;
   timer: number;
   delay: number;
+}
+
+interface SwarmFollower {
+  sessionId: string;
+  coordinator: string | null;
 }
 
 interface SessionRead {
@@ -1173,6 +1180,8 @@ export class AppStore implements BotGrantLabelStore {
   swarmRevision: number = 0;
   pendingSwarmApprovalOpen: SwarmApprovalOpenTarget | null = null;
   swarmFocusById: Record<string, string> = {};
+  private panelReads: Map<string, LiveSessionRequest> = new Map();
+  private swarmFollowers: Map<string, SwarmFollower> = new Map();
   private swarmFetchInFlight: Set<string> = new Set();
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
@@ -7397,6 +7406,95 @@ export class AppStore implements BotGrantLabelStore {
     return deriveSwarmSidebarMembers(true, snapshot, subagents);
   }
 
+  /** Read panel metadata separately from an open thread and its read-ahead cache. */
+  async readPanelSnapshot(hostId: string, rawId: string): Promise<Object | null> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return null;
+    const fullId = hostId + '/' + rawId;
+    const before = swarmFullSnapshotOf(fullId);
+    const request = client.wire.panelSnapshot(rawId);
+    this.panelReads.set(fullId, request);
+    let update: LiveSessionUpdate;
+    let latest = false;
+    try {
+      update = await client.call(request);
+    } finally {
+      latest = this.panelReads.get(fullId) === request;
+      if (latest) this.panelReads.delete(fullId);
+    }
+    if (this.clients.get(hostId) !== client) return null;
+    const raw = update.result as Object | null;
+    const state = parseSwarmFromSessionSnapshot(raw, rawId);
+    if (state.memberInfo !== null && (latest || swarmMemberInfoOf(fullId) === undefined)) {
+      registerSwarmMemberInfo(rawId, state.memberInfo);
+      registerSwarmMemberInfo(fullId, state.memberInfo);
+    }
+    // A live update may already have overtaken this snapshot.
+    if (latest && state.snapshot !== null && swarmFullSnapshotOf(fullId) === before) {
+      registerSwarmFullSnapshot(rawId, state.snapshot);
+      registerSwarmFullSnapshot(fullId, state.snapshot);
+      this.swarmRevision++;
+    }
+    return raw;
+  }
+
+  async followSwarm(token: string, sessionId: string): Promise<void> {
+    const hostId = sessionId.split('/')[0];
+    this.unfollowSwarm(token);
+    const follower: SwarmFollower = { sessionId, coordinator: null };
+    this.swarmFollowers.set(token, follower);
+    if (this.swarmCoordinatorIdFor(sessionId) === null) {
+      await this.readPanelSnapshot(hostId, rawSessionIdOf(sessionId)).catch(() => null);
+    }
+    if (this.swarmFollowers.get(token) !== follower) return;
+    const coordinator = this.swarmCoordinatorIdFor(sessionId);
+    if (coordinator === null || !coordinator.startsWith(hostId + '/')) return;
+    const watching = this.followsSwarm(coordinator);
+    follower.coordinator = coordinator;
+    if (!watching) await this.watchSwarm(coordinator);
+  }
+
+  private followsSwarm(id: string): boolean {
+    return Array.from(this.swarmFollowers.values()).some((f: SwarmFollower): boolean => f.coordinator === id);
+  }
+
+  unfollowSwarm(token: string): void {
+    const coordinator = this.swarmFollowers.get(token)?.coordinator;
+    this.swarmFollowers.delete(token);
+    if (!coordinator || coordinator === this.activeSessionId || this.followsSwarm(coordinator)) return;
+    const client = this.clients.get(coordinator.split('/')[0]);
+    if (client === undefined) return;
+    void client.call(client.wire.unwatchSession(rawSessionIdOf(coordinator))).catch((): void => {});
+  }
+
+  private async watchSwarm(coordinator: string): Promise<void> {
+    const hostId = coordinator.split('/')[0];
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    const rawId = rawSessionIdOf(coordinator);
+    if (coordinator !== this.activeSessionId) {
+      await client.call(client.wire.watchSwarm(rawId)).catch((): void => {});
+    }
+    // Read after subscribing, including on hosts that only support snapshots.
+    if (this.followsSwarm(coordinator) && this.clients.get(hostId) === client) {
+      await this.readPanelSnapshot(hostId, rawId).catch(() => null);
+    }
+  }
+
+  private async restoreSwarmWatches(hostId: string): Promise<void> {
+    const coordinators = new Set<string>();
+    const reads: Promise<void>[] = [];
+    Array.from(this.swarmFollowers.keys()).forEach((token: string): void => {
+      const follower = this.swarmFollowers.get(token);
+      if (follower === undefined) return;
+      if (!follower.sessionId.startsWith(hostId + '/')) return;
+      if (follower.coordinator === null) reads.push(this.followSwarm(token, follower.sessionId));
+      else coordinators.add(follower.coordinator);
+    });
+    coordinators.forEach((id: string): void => { reads.push(this.watchSwarm(id)); });
+    await Promise.all(reads);
+  }
+
   async ensureSwarmSnapshot(fullSessionId: string, force: boolean = false): Promise<SwarmSnapshot | null> {
     if (fullSessionId.length === 0) return null;
     const slash = fullSessionId.indexOf('/');
@@ -7416,33 +7514,14 @@ export class AppStore implements BotGrantLabelStore {
     }
     this.swarmFetchInFlight.add(fetchKey);
     try {
-      const raw = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(rawId));
-      const state = parseSwarmFromSessionSnapshot(raw, rawId);
-      if (state.memberInfo !== null) {
-        registerSwarmMemberInfo(rawId, state.memberInfo);
-        registerSwarmMemberInfo(fullSessionId, state.memberInfo);
+      await this.readPanelSnapshot(hostId, rawId);
+      const coordinator = this.swarmCoordinatorIdFor(fullSessionId);
+      if (coordinator !== null && coordinator !== fullSessionId && coordinator.startsWith(hostId + '/')) {
+        await this.readPanelSnapshot(hostId, rawSessionIdOf(coordinator));
       }
-      if (state.snapshot !== null) {
-        registerSwarmFullSnapshot(rawId, state.snapshot);
-        registerSwarmFullSnapshot(fullSessionId, state.snapshot);
-        this.swarmRevision++;
-        this.refreshSwarmMemberAsks(fullSessionId);
-        return state.snapshot;
-      }
-      if (state.coordinatorSessionId !== null && state.coordinatorSessionId !== rawId) {
-        const coordRaw = state.coordinatorSessionId;
-        const coordFull = `${hostId}/${coordRaw}`;
-        const rawCoord = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(coordRaw));
-        const coordState = parseSwarmFromSessionSnapshot(rawCoord, coordRaw);
-        if (coordState.snapshot !== null) {
-          registerSwarmFullSnapshot(coordRaw, coordState.snapshot);
-          registerSwarmFullSnapshot(coordFull, coordState.snapshot);
-          this.swarmRevision++;
-          this.refreshSwarmMemberAsks(coordFull);
-          return coordState.snapshot;
-        }
-      }
-      return null;
+      const snapshot = this.swarmSnapshotFor(fullSessionId);
+      if (snapshot !== null) this.refreshSwarmMemberAsks(coordinator ?? fullSessionId);
+      return snapshot;
     } catch {
       return this.swarmSnapshotFor(fullSessionId);
     } finally {
@@ -9439,6 +9518,8 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.swarmFollowers.clear();
+    this.panelReads.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.deviceListWatchersByHost.forEach((watcher: MobileDeviceListWatcher): void => {
@@ -10081,11 +10162,9 @@ export class AppStore implements BotGrantLabelStore {
           });
         }
       }
-      if (ev.type === 'session.patch' || ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
-        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
-        const rawSid = rawObj !== null && rawObj !== undefined && typeof rawObj['sessionId'] === 'string'
-          ? (rawObj['sessionId'] as string)
-          : '';
+      if (ev.type === 'session.patches' || ev.type === 'session.patch' ||
+        ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
+        const rawSid = swarmEventSessionId(ev.type, ev.raw);
         if (rawSid.length > 0) {
           const swSnap = extractSwarmFromHostEvent(ev.type, ev.raw, rawSid);
           if (swSnap !== null) {
@@ -10405,7 +10484,9 @@ export class AppStore implements BotGrantLabelStore {
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
     if (client) {
-      void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
+      const rawId = id.substring(hostId.length + 1);
+      const request = this.followsSwarm(id) ? client.wire.watchSwarm(rawId) : client.wire.unwatchSession(rawId);
+      void client.call(request).catch(() => {});
       this.reportSession(hostId, null);
     }
     this.readAheads.get(hostId)?.update();
@@ -10799,6 +10880,76 @@ export class AppStore implements BotGrantLabelStore {
       return update.sideAgents ?? [];
     } catch {
       return [];
+    }
+  }
+
+  private setupTarget(id: string): LiveSessionTarget {
+    const target = this.target(id);
+    const summary = this.activeSummary;
+    if (target === undefined || this.activeSessionId !== id || summary?.id !== id ||
+        !this.isLive(id) || !this.desktopReachable(summary.hostId)) throw new Error('offline');
+    return target;
+  }
+
+  // There is no setup flag in welcome. Probe with the read-only call before offering either write.
+  async worktreeSetupLog(id: string): Promise<string | null> {
+    const target = this.setupTarget(id);
+    try {
+      const update = await target.client.call(target.client.wire.worktreeSetupLog(target.id));
+      if (!this.sameSessionConnection(id, target) || update.worktreeSetupLog === undefined) throw new Error('offline');
+      return update.worktreeSetupLog;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return null;
+      throw cause;
+    }
+  }
+
+  worktreeFailureRevision(id: string): number {
+    const target = this.target(id);
+    return target === undefined ? 0 : target.client.wire.setupFailureRevision(target.id);
+  }
+
+  async recheckWorktreeSetup(id: string, current: () => boolean): Promise<void> {
+    const target = this.setupTarget(id);
+    const opened = this.openGeneration;
+    const request = target.client.wire.sessionSummary(target.id);
+    const timer = setTimeout((): void => target.client.cancelRequest(request.id, 'Request timed out'), 15000);
+    try {
+      const update = await target.client.call(request);
+      if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
+          !this.isLive(id) || !current()) return;
+      target.client.receive(target.client.wire.worktreeSetupEvent(target.id, update));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  canRunWorktreeSetup(id: string): boolean {
+    const summary = this.activeSummary;
+    return summary?.id === id && summary.worktree?.state === 'setup-failed' && !summary.worktree.externalWorktree &&
+      summary.archivedAt === undefined && summary.origin !== 'bot_work' && summary.origin !== 'subagent' &&
+      !this.activeThread.heldOutside && this.activeThread.status !== 'auth_required';
+  }
+
+  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean,
+    onRetryAck: (failureRevision: number) => void): Promise<boolean> {
+    const target = this.setupTarget(id);
+    if (!this.canRunWorktreeSetup(id)) throw new Error('Worktree setup changed');
+    const wire = target.client.wire;
+    const opened = this.openGeneration;
+    const canSend = (): boolean => opened === this.openGeneration && this.activeSessionId === id &&
+      this.sameSessionConnection(id, target) && this.isLive(id) && this.activeSummary !== undefined &&
+      this.desktopReachable(this.activeSummary.hostId) && this.canRunWorktreeSetup(id) && current();
+    try {
+      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id, onRetryAck) : wire.skipWorktreeSetup(target.id);
+      await target.client.call(request, undefined, canSend);
+      if (!this.sameSessionConnection(id, target)) throw new Error('offline');
+      return true;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return false;
+      throw cause;
     }
   }
 
@@ -12349,6 +12500,7 @@ export class AppStore implements BotGrantLabelStore {
       if (resumed) deviceListWatcher.resumed();
       else deviceListWatcher.reconnected();
     }
+    void this.restoreSwarmWatches(host.id);
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
     void this.refreshHostRemoteStatus(host.id);
@@ -12561,8 +12713,8 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
-        link.send(raw, upload, onRawResponse),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void, canSend?: () => boolean): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
@@ -13705,6 +13857,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

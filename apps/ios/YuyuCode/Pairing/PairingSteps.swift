@@ -92,6 +92,7 @@ struct PairingFailureView: View {
 
   private var title: Text {
     switch error {
+    case .storage: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
     case .conflict: Text("Device conflict", tableName: "Yuyu")
     case .requestRevoked: Text("Request revoked", tableName: "Yuyu")
     case .updateRequired: Text("Update required", tableName: "Yuyu")
@@ -111,6 +112,9 @@ struct PairingFailureView: View {
 
   private var detail: Text {
     switch error {
+    case .storage:
+      Text(
+        "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
     case .conflict:
       Text(
         "Get a new pairing code from your computer to retry the same sign-in request.", tableName: "Yuyu")
@@ -157,7 +161,7 @@ struct PairingFailureView: View {
 
   @ViewBuilder private var actions: some View {
     switch error {
-    case .authentication, .updateRequired: EmptyView()
+    case .storage, .authentication, .updateRequired: EmptyView()
     case .unreachable, .dropped:
       Button(action: model.retry) { Text("Try again", tableName: "Yuyu") }
         .buttonStyle(.primary(.large, fill: true))

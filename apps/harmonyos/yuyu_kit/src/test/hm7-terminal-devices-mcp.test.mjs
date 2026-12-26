@@ -113,6 +113,74 @@ test('Vt100Emulator handles ANSI SGR, cursor movement, alt screen, DECCKM, scrol
   assert.equal(lock.locked, false);
 });
 
+test('Vt100Emulator.resize keeps newest lines and prompt on shrink, restores from scrollback on grow, and handles alt screen', () => {
+  const rowText = (cells) => cells.map((c) => c.ch).join('').replace(/\s+$/, '');
+  const emu = new Vt100Emulator(40, 27);
+  for (let i = 1; i <= 60; i++) {
+    emu.feed(`apples ${i}\r\n`);
+  }
+  emu.feed('$ ');
+  assert.equal(emu.plainLines()[0], 'apples 35');
+  assert.equal(emu.plainLines()[25], 'apples 60');
+  assert.equal(emu.plainLines()[26], '$');
+  assert.equal(emu.cursorRow, 26);
+  const beforeScrollback = emu.scrollbackLength;
+  assert.equal(beforeScrollback, 34);
+
+  // Shrink height (keyboard opens): bottom lines and prompt stay on screen, older lines move into scrollback.
+  emu.resize(40, 11);
+  assert.equal(emu.cursorRow, 10);
+  assert.equal(emu.scrollbackLength, 50);
+  assert.deepEqual(emu.plainLines(), [
+    'apples 51', 'apples 52', 'apples 53', 'apples 54', 'apples 55',
+    'apples 56', 'apples 57', 'apples 58', 'apples 59', 'apples 60', '$',
+  ]);
+  // Scrolling back reveals the lines pushed up by the resize.
+  assert.equal(rowText(emu.getViewportRow(0, 16)), 'apples 35');
+  assert.equal(rowText(emu.getViewportRow(10, 16)), 'apples 45');
+  // A SIGWINCH prompt redraw overwrites the prompt row in place without wiping output lines.
+  emu.feed('\r\x1b[K$ ');
+  assert.equal(emu.plainLines()[9], 'apples 60');
+  assert.equal(emu.plainLines()[10], '$');
+
+  // Grow back (keyboard closes): lines return from scrollback so the screen matches before.
+  emu.resize(40, 27);
+  assert.equal(emu.cursorRow, 26);
+  assert.equal(emu.scrollbackLength, 34);
+  assert.equal(emu.plainLines()[0], 'apples 35');
+  assert.equal(emu.plainLines()[25], 'apples 60');
+  assert.equal(emu.plainLines()[26], '$');
+
+  // Rotation (wider and shorter, then back): preserves latest lines and cursor row.
+  emu.resize(80, 12);
+  assert.equal(emu.cursorRow, 11);
+  assert.equal(emu.plainLines()[10], 'apples 60');
+  assert.equal(emu.plainLines()[11], '$');
+  emu.resize(40, 27);
+  assert.equal(emu.cursorRow, 26);
+  assert.equal(emu.plainLines()[0], 'apples 35');
+  assert.equal(emu.plainLines()[26], '$');
+
+  // Cursor above new bottom: no lines are pushed to scrollback.
+  const spare = new Vt100Emulator(40, 24);
+  spare.feed('one\r\ntwo\r\n$ ');
+  spare.resize(40, 10);
+  assert.equal(spare.scrollbackLength, 0);
+  assert.equal(spare.cursorRow, 2);
+  assert.deepEqual(spare.plainLines().slice(0, 3), ['one', 'two', '$']);
+
+  // Alt screen resize keeps alt rows out of scrollback while adapting the saved main grid too.
+  emu.feed('\x1b[?1049hVIM');
+  emu.resize(40, 11);
+  assert.equal(emu.plainLines()[0], 'VIM');
+  emu.feed('\x1b[?1049l');
+  assert.equal(emu.rows, 11);
+  assert.equal(emu.plainLines()[10], '$');
+  assert.equal(emu.plainLines()[9], 'apples 60');
+  assert.equal(rowText(emu.getViewportRow(0, 1)), 'apples 50');
+  assert.equal(rowText(emu.getViewportRow(0, 16)), 'apples 35');
+});
+
 test('MobileDeviceModels queues & coalesces moves, gates keyframes, coalesces acks & converts Annex-B', async () => {
   const sent = [];
   const ended = Promise.withResolvers();

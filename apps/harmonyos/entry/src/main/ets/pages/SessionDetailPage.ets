@@ -127,6 +127,7 @@ import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
 import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
+import { WorktreeSetupCard } from '../components/WorktreeSetupCard';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -766,17 +767,28 @@ export struct SessionDetailPage {
     }
   }
 
+  private followToEnd(): void {
+    this.cancelSearch();
+    clearTimeout(this.revealTimer);
+    this.followReplies = true;
+    this.hasNewBelow = false;
+    this.toBottom();
+  }
+
   private didScroll(y: number, state: ScrollState): void {
     const atEnd = this.scroller.isAtEnd();
-    const moved = this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
-    if (this.searching) return;
-    if (state !== ScrollState.Idle) {
-      this.cancelSearch();
-      clearTimeout(this.revealTimer);
-      this.followReplies = atEnd;
-      if (atEnd) this.hasNewBelow = false;
-    } else if (y < 0 && moved) {
+    this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
+    // The keyboard can move the list before ArkUI reports its new end.
+    if (this.searching || state === ScrollState.Idle) return;
+    this.cancelSearch();
+    clearTimeout(this.revealTimer);
+    if (atEnd) {
+      this.followReplies = true;
+      this.hasNewBelow = false;
+    } else if (y < 0) {
       this.followReplies = false;
+    } else if (this.followReplies) {
+      this.toBottom();
     }
   }
 
@@ -1190,6 +1202,7 @@ export struct SessionDetailPage {
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
     const targetAgent = this.store.activeDraft.switchAgentId;
     if (targetAgent.length === 0) return false;
+    this.followToEnd();
     return await this.store.switchSessionAgent(
       this.sessionId,
       targetAgent,
@@ -2005,6 +2018,7 @@ export struct SessionDetailPage {
 
   private compactNow(): void {
     this.sheetOpen = false;
+    this.followToEnd();
     void this.store.sendMessage(this.sessionId, '/compact', 'send');
   }
 
@@ -2545,6 +2559,15 @@ export struct SessionDetailPage {
                   reduceMotion: this.store.reduceMotion,
                 });
               }
+              if (!this.hideComposer && !this.isBotWorkSession() && !this.isSubAgentSession() &&
+                this.store.activeSummary?.id === this.sessionId && this.store.activeSummary.archivedAt === undefined &&
+                (this.store.activeSummary.worktree?.state === 'creating' || this.store.activeSummary.worktree?.state === 'setup' ||
+                  this.store.activeSummary.worktree?.state === 'setup-failed')) {
+                WorktreeSetupCard({
+                  store: this.store, sessionId: this.sessionId, palette: this.palette,
+                  lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                });
+              }
               if (this.swarmThreadMemberApprovals().length > 0) {
                 SwarmThreadApprovalRows({
                   approvals: this.swarmThreadMemberApprovals(),
@@ -2633,10 +2656,7 @@ export struct SessionDetailPage {
                 .border({ width: 0.5, color: this.palette.line })
                 .accessibilityText(sessionStrings(this.strings.language).bottom)
                 .onClick((): void => {
-                  this.cancelSearch();
-                  this.followReplies = true;
-                  this.hasNewBelow = false;
-                  this.toBottom();
+                  this.followToEnd();
                 });
                 if (this.hasNewBelow || this.pendingDockRequests().length > 0) {
                   Circle()
@@ -2981,8 +3001,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
             onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> => {
+              this.followToEnd();
+              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft);
+            },
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
@@ -3013,6 +3035,7 @@ export struct SessionDetailPage {
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
             onCompactBeforeSend: async (): Promise<void> => {
+              this.followToEnd();
               await this.store.sendMessage(this.sessionId, '/compact', 'send');
             },
             onGeometry: (geometry: ComposerGeometry): void => {

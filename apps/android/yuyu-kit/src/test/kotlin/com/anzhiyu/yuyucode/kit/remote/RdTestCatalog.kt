@@ -16,6 +16,7 @@ internal class RdTestCatalog(
     var account: String,
     val nowMs: () -> Long = System::currentTimeMillis,
     file: File? = null,
+    consent: RdNodeConsent? = null,
 ) {
     private val seed = ByteArray(32) { it.toByte() }
     val main = "https://main.example"
@@ -135,7 +136,7 @@ internal class RdTestCatalog(
             "fallback"
         },
         exchangeRelayToken = { accountService.relayToken("account-access", rd = true) },
-        rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { ping(it.origin) },
+        rdConsent = consent, rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { ping(it.origin) },
         fetcher = AccountHttpFetcher { request ->
             when (request.url) {
                 main + Relay.INFO_PATH -> AccountHttpResponse(

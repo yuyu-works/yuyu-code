@@ -12,6 +12,7 @@ import {
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
+import { canonicalPluginId, stablePluginSyncId } from '@shared/plugin-sync-id'
 import { settingTravels } from '@shared/plugin-settings'
 import {
   checkSetting,
@@ -30,7 +31,6 @@ import { GithubDownloadError } from './published-package'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
-import { stablePluginSyncId } from './uninstalled'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -76,7 +76,7 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   packageDir(record: PluginRecord): string
   accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
-  idOf(source: PluginSource): string
+  idOf(source: PluginSource, file: PluginsFile): string
   fetch(source: PluginSource, revision: string | null): Promise<Fetched>
   verifySync?(source: PluginSource, fetched: Fetched, item: HostSyncPluginItem): void
   /** Whether an update from one to the other waits for the user, whatever it changes. */
@@ -146,15 +146,8 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       }
     }
     const file = await this.host.load()
-    const targetId = this.host.idOf(source)
-    let record =
-      file.plugins[targetId] ??
-      Object.values(file.plugins).find(
-        (candidate) =>
-          !candidate.development &&
-          candidate.source.kind !== 'local' &&
-          stablePluginSyncId(candidate.source) === item.id,
-      )
+    const targetId = this.host.idOf(source, file)
+    let record = file.plugins[targetId]
 
     if (record) {
       if (record.development || record.source.kind === 'local') {
@@ -257,7 +250,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       (candidate) =>
         !candidate.development &&
         candidate.source.kind !== 'local' &&
-        stablePluginSyncId(candidate.source) === stableId,
+        stablePluginSyncId(candidate.source) === canonicalPluginId(stableId),
     )
     if (!target) return { removed: false }
     try {

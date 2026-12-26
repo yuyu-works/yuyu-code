@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Update on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到电脑上更新。"
+          }
+        }
+      }
+    },
+    "Default send-back limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认最多退回次数"
+          }
+        }
+      }
+    },
+    "This phone is not paired with that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没连上那台电脑。"
+          }
+        }
+      }
+    },
+    "Removed from the sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从侧边栏移除"
+          }
+        }
+      }
+    },
+    "Project removal declined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝移除项目"
+          }
+        }
+      }
+    },
     "A terminal opens in a project’s folder, and %@ has no project to use.": {
       "extractionState": "manual",
       "localizations": {
@@ -470,6 +525,17 @@
         }
       }
     },
+    "%lld computers have to be paired again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台电脑要重新配对"
+          }
+        }
+      }
+    },
     "%lld devices": {
       "extractionState": "manual",
       "localizations": {
@@ -777,6 +843,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 台待核准"
+          }
+        }
+      }
+    },
+    "1 computer has to be paired again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 台电脑要重新配对"
           }
         }
       }
@@ -2510,6 +2587,17 @@
         }
       }
     },
+    "Clear the list": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空列表"
+          }
+        }
+      }
+    },
     "Close another viewing session for this account and try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -3447,6 +3535,17 @@
         }
       }
     },
+    "Damaged entries stay on this device until you pair again or remove them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "损坏的记录会留在这台设备上，直到你重新配对或移除。"
+          }
+        }
+      }
+    },
     "Decision: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -3620,6 +3719,160 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有核准你的新手机"
+          }
+        }
+      }
+    },
+    "Nothing was removed. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有移除任何记录，请重试。"
+          }
+        }
+      }
+    },
+    "Pair again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新配对"
+          }
+        }
+      }
+    },
+    "Remove the damaged entries?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除损坏的记录？"
+          }
+        }
+      }
+    },
+    "Start over with an empty list?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空列表，重新开始？"
+          }
+        }
+      }
+    },
+    "Start over…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开始…"
+          }
+        }
+      }
+    },
+    "The computers that are listed stay. To use a removed one, pair it as a new computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表里的电脑都会保留。要再用被移除的电脑，把它当作新电脑配对即可。"
+          }
+        }
+      }
+    },
+    "The copy could not be saved. You can start over once there is a copy.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副本没有存成。存好副本之后才能重新开始。"
+          }
+        }
+      }
+    },
+    "The file is damaged. Yuyu Code did not change it and saved a copy on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已损坏。鱼鱼 Code 没有改动它，并在这台设备上另存了一份。"
+          }
+        }
+      }
+    },
+    "The file is damaged. Yuyu Code did not change it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已损坏。鱼鱼 Code 没有改动它。"
+          }
+        }
+      }
+    },
+    "The list of paired computers can't be opened": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打不开已配对电脑的列表"
+          }
+        }
+      }
+    },
+    "The list of paired computers couldn't be read or updated. Check Computers, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取或更新配对列表。请前往“电脑”页查看详情，然后重试。"
+          }
+        }
+      }
+    },
+    "The pairing could not be stored on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对没能存到这台设备上。"
+          }
+        }
+      }
+    },
+    "This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。"
+          }
+        }
+      }
+    },
+    "Tried again just now, without success.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才又试了一次，还是不行。"
           }
         }
       }

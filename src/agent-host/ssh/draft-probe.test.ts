@@ -175,6 +175,17 @@ describe('probeSshDraft', () => {
     expect(sentPassword(s.attempts)).toBe(false)
   })
 
+  it('reports a host file read error before sign-in', async () => {
+    const s = await sshd(key)
+    const result = await probeSshDraft(
+      params(s.port),
+      options({ knownHosts: { userFiles: [dir], kettuFile: kettuKnownHosts } }),
+    )
+    expect(result).toMatchObject({ status: 'error', errorCode: 'known_hosts_unreadable' })
+    expect(result.error).toContain(dir)
+    expect(sentPassword(s.attempts)).toBe(false)
+  })
+
   it('signs in without asking when the user known_hosts lists the key, hashed', async () => {
     const s = await sshd(key)
     const salt = randomBytes(20)
