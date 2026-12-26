@@ -1229,7 +1229,7 @@ import {
   commitRenewal,
 } from './sessions/switch-back'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
-import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
+import { BY_AGENT, type RoutineCreateTurn, SessionWorkOrigins } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
 /** What a turn begins with that goes on with the session's last one and brings no message. */
@@ -31159,6 +31159,7 @@ export class SessionManager {
     }
     live.turn = turn
     live.stopped = false
+    if (this.fullAccessBotMain(live)) this.workOrigins.beginRoutineCreation(live, turn)
     this.ownerTurns.refresh(live)
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
@@ -43335,6 +43336,29 @@ export class SessionManager {
 
   actsForUser(sessionId: string): boolean {
     return this.workOrigins.actsForUser(sessionId)
+  }
+
+  private fullAccessBotMain(live: Live): boolean {
+    const { id, record } = live
+    const bot = record.bot
+    return (
+      record.origin === 'bot_main' &&
+      bot?.role === 'main' &&
+      bot.homeHostId == null &&
+      !record.startedOutside &&
+      !live.botTurn &&
+      !record.botTurnRestore &&
+      this.isSessionFullAccess(id) &&
+      canUseFullAccessTier(record, live, this.deps) &&
+      this.deps.botChatName?.(bot.botId, id)?.main === true &&
+      this.deps.botChatCeiling?.(bot.botId, id) === 'full'
+    )
+  }
+
+  routineCreateTurn(sessionId: string): RoutineCreateTurn | undefined {
+    const live = this.live.get(sessionId)
+    if (live && this.fullAccessBotMain(live)) return this.workOrigins.routineCreateTurn(live)
+    return undefined
   }
 
   /** Whether the session's turn, or what else may run in it, goes by someone else's text. */

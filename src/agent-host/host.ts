@@ -2038,7 +2038,7 @@ export class AgentHost {
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft, by) => this.routines.create(draft, by),
+      create: (draft, by, check) => this.routines.create(draft, by, check),
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
       runNow: async (routineId, by, sessionId) => {
@@ -2088,12 +2088,11 @@ export class AgentHost {
       },
       folder: (value) => this.projects.resolveDirectory(value).catch(() => null),
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
-      settle: (sessionId, entryId, outcome) =>
-        this.sessions.routineSettled(sessionId, entryId, outcome),
+      settle: (...args) => this.sessions.routineSettled(...args),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      routineCreateTurn: (sessionId) => this.sessions.routineCreateTurn(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
-      recordApplied: (sessionId, ask, outcome) =>
-        this.sessions.routineApplied(sessionId, ask, outcome),
+      recordApplied: (...args) => this.sessions.routineApplied(...args),
     })
     const botLibrary = new BotLibrary({
       library: () => this.settings.marketplace,
