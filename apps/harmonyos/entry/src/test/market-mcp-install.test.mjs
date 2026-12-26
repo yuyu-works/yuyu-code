@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import * as mcp from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { openApp } from './app-store.mjs';
 
+const strings = load('theme/MarketplaceStrings.ets');
 const old = {
   id: 'example.org/test', name: 'kept', title: 'Original', version: '1', source: 'registry',
   spec: { type: 'http', url: 'https://example.org/old' }, on: false, agents: ['agent'],
@@ -44,7 +45,7 @@ function install(previous = [old]) {
     return { marketplace: { mcp: structuredClone(state[host]) } };
   };
   const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
-    ...deps, marketplaceStrings: () => ({ actionCancel: 'Cancel' }),
+    ...deps, ...strings, scaledFont: n => n, DARK_PALETTE: { app: 'dark' },
     setInterval: () => 1, clearInterval() {},
   });
   const page = Object.assign(new MarketplaceInstallSheet.struct(), {
@@ -643,4 +644,41 @@ test('a pending dismissal still works after reconnection completed the restore',
   assert.equal(s.page.change, null);
   s.dialog.secondaryButton.action();
   assert.equal(s.closed, true);
+});
+
+test('MCP installation freezes fields and access, including prior callbacks, until a failed read returns', async () => {
+  const { page } = install([]);
+  page.item.oauthFlow = null;
+  page.item.specRaw.headers = [{ name: 'workspace', input: true }];
+  page.store.hostAgentsByHost = { B: [{ id: 'one', name: 'First agent' }, { id: 'two', name: 'Second agent' }] };
+  const choose = label => controls(page).find(button => button.label.includes(label)).press;
+  const input = () => all(page, 'TextInput')[0];
+  const type = input().onChange[0];
+  type('first');
+  const some = choose('Only some agents');
+  some();
+  const first = choose('First agent');
+  const everyone = choose('All agents');
+  assert.deepEqual(page.selectedAgentIds, ['one', 'two']);
+  const read = Promise.withResolvers();
+  page.store.requestHost = () => read.promise;
+  const pending = page.submitInstall();
+  assert.equal(page.submitting, true);
+  assert.equal(input().enabled?.[0], false);
+  assert.ok(!controls(page).some(button => /All agents|Only some agents|First agent/.test(button.label)));
+  type('late');
+  first();
+  everyone();
+  assert.deepEqual(page.inputValues, { workspace: 'first' });
+  assert.equal(page.allAgentsMode, false);
+  assert.deepEqual(page.selectedAgentIds, ['one', 'two']);
+  read.reject(new Error('offline'));
+  await pending;
+  assert.equal(page.submitting, false);
+  assert.notEqual(input().enabled?.[0], false);
+  assert.deepEqual(page.inputValues, { workspace: 'first' });
+  type('second');
+  first();
+  assert.deepEqual(page.inputValues, { workspace: 'second' });
+  assert.deepEqual(page.selectedAgentIds, ['two']);
 });
