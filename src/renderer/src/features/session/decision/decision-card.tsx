@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
@@ -302,10 +303,7 @@ export function DecisionFullCard({
         <div className="ks-dec__head">
           <div className="ks-dec__head-main">
             {interactive && !hideHeaderStatus && (
-              <div className="ks-dec__verdict">
-                <span className="ks-dec__verdict-dot" aria-hidden />
-                <span>{t('decision.waitingLabel')}</span>
-              </div>
+              <Badge variant="attention">{t('decision.waitingLabel')}</Badge>
             )}
             <div className="ks-dec__title-row">
               <h3 className="ks-dec__title" data-search-body="">
