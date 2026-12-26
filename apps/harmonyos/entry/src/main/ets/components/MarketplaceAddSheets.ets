@@ -62,6 +62,17 @@ interface McpImportDraftRow {
   another: boolean;
 }
 
+type SkillImportChoice = 'skip' | 'replace' | 'rename';
+
+interface SkillImportReply {
+  status: string;
+  existing?: SkillImportExisting;
+}
+
+interface SkillImportExisting {
+  name: string;
+}
+
 interface SkillImportDraftRow {
   id: string;
   name: string;
@@ -103,7 +114,14 @@ export struct MarketplaceImportAllSheet {
   @State private submitting: boolean = false;
   @State private errorText: string = '';
 
+  @State private conflictName: string = '';
+  @State private conflictPath: string = '';
+  @State private choice: SkillImportChoice = 'skip';
+  private resolveChoice?: (choice: SkillImportChoice) => void;
+  private closed: boolean = false;
+
   aboutToAppear(): void {
+    this.closed = false;
     const nextMcp: McpImportDraftRow[] = [];
     for (let i = 0; i < this.mcpRows.length; i++) {
       const r = this.mcpRows[i];
@@ -133,6 +151,35 @@ export struct MarketplaceImportAllSheet {
     this.skillDrafts = nextSkills;
   }
 
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.answerConflict();
+  }
+
+  private closeImport(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.answerConflict();
+    this.onClose();
+  }
+
+  private chooseConflict(name: string, path: string): Promise<SkillImportChoice> {
+    this.choice = 'skip';
+    this.conflictName = name;
+    this.conflictPath = path;
+    return new Promise<SkillImportChoice>((resolve): void => {
+      this.resolveChoice = resolve;
+    });
+  }
+
+  private answerConflict(): void {
+    const resolve = this.resolveChoice;
+    if (resolve === undefined) return;
+    this.resolveChoice = undefined;
+    this.conflictName = '';
+    resolve(this.closed ? 'skip' : this.choice);
+  }
+
   private ms(): MarketplaceStrings {
     return marketplaceStrings(this.strings.language);
   }
@@ -149,7 +196,7 @@ export struct MarketplaceImportAllSheet {
   }
 
   private canSubmit(): boolean {
-    if (this.submitting || this.totalSelected() === 0) return false;
+    if (this.closed || this.submitting || this.totalSelected() === 0) return false;
     for (let i = 0; i < this.mcpDrafts.length; i++) {
       if (this.mcpDrafts[i].selected && !isValidMcpServerName(this.mcpDrafts[i].name.trim())) {
         return false;
@@ -191,7 +238,11 @@ export struct MarketplaceImportAllSheet {
     if (!this.canSubmit()) return;
     this.submitting = true;
     this.errorText = '';
+    let importedCount = 0;
+    const hostId = this.hostId;
     try {
+      const valid = this.store.hostWriteGuard(hostId);
+      const current = (): boolean => !this.closed && hostId === this.hostId && valid();
       const mcpChoices: McpImportChoice[] = [];
       for (let i = 0; i < this.mcpDrafts.length; i++) {
         const d = this.mcpDrafts[i];
@@ -204,25 +255,83 @@ export struct MarketplaceImportAllSheet {
           another: d.another ? true : undefined,
         });
       }
-      let importedCount = 0;
-      if (mcpChoices.length > 0) {
-        await this.store.importMcp(this.hostId, mcpChoices);
+      if (mcpChoices.length > 0 && current()) {
+        await this.store.importMcp(hostId, mcpChoices);
         importedCount += mcpChoices.length;
+        for (let i = 0; i < this.mcpDrafts.length; i++) {
+          if (this.mcpDrafts[i].selected) this.toggleMcp(i);
+        }
       }
-      for (let i = 0; i < this.skillDrafts.length; i++) {
+      for (let i = 0; i < this.skillDrafts.length && current(); i++) {
         const sk = this.skillDrafts[i];
         if (!sk.selected) continue;
-        await this.store.importExternalSkill(this.hostId, sk.path, 'all', 'replace');
+        // A check also imports a skill when the name is free.
+        let reply = await this.store.importExternalSkill(hostId, sk.path, 'all', 'check') as SkillImportReply | null;
+        if (reply?.status === 'conflict') {
+          if (!current()) break;
+          const choice = await this.chooseConflict(reply.existing?.name || sk.name || sk.path, sk.path);
+          if (!current()) break;
+          if (choice === 'skip') {
+            this.toggleSkill(i);
+            continue;
+          }
+          reply = await this.store.importExternalSkill(hostId, sk.path, 'all', choice) as SkillImportReply | null;
+        }
+        if (reply?.status !== 'imported') {
+          throw new Error(this.strings.language === 'zh-CN'
+            ? '电脑没有确认导入，请先查看已安装的技能。'
+            : 'The computer did not confirm the import. Check your installed skills first.');
+        }
         importedCount++;
+        this.toggleSkill(i);
       }
-      this.onImported();
-      this.store.showToast(this.ms().importAllDoneToast.replace('{n}', String(importedCount)));
-      this.onClose();
     } catch (err) {
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.submitting = false;
+      if (importedCount > 0) this.onImported();
+      if (importedCount > 0 || this.closed || !this.errorText) {
+        this.store.showToast(this.ms().importAllDoneToast.replace('{n}', String(importedCount)));
+      }
+      if (!this.errorText) this.closeImport();
     }
+  }
+
+  @Builder
+  private ConflictChoice(value: SkillImportChoice, label: string) {
+    Row({ space: 10 }) {
+      Text(label)
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontColor(value === 'replace' ? this.palette.danger : this.palette.ink)
+        .layoutWeight(1);
+      MarketRadioDot({ selected: this.choice === value, palette: this.palette });
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .onClick((): void => { this.choice = value; });
+  }
+
+  @Builder
+  private SkillConflict() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text(this.strings.language === 'zh-CN'
+          ? `已有同名技能「${this.conflictName}」。替换会覆盖已有的修改。`
+          : `A skill named “${this.conflictName}” already exists. Replacing it overwrites your changes.`)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontColor(this.palette.ink);
+        Text(this.conflictPath)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink3);
+        this.ConflictChoice('skip', this.strings.language === 'zh-CN' ? '跳过' : 'Skip');
+        this.ConflictChoice('rename', this.strings.language === 'zh-CN' ? '两份都留' : 'Keep both');
+        this.ConflictChoice('replace', this.ms().themeConflictReplace);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .padding(20)
+      .width('100%');
+    }
+    .layoutWeight(1);
   }
 
   build() {
@@ -246,7 +355,7 @@ export struct MarketplaceImportAllSheet {
         .width(36)
         .height(36)
         .backgroundColor(this.palette.subtle)
-        .onClick((): void => this.onClose());
+        .onClick((): void => this.closeImport());
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 16, bottom: 12 })
@@ -267,7 +376,9 @@ export struct MarketplaceImportAllSheet {
         .margin({ left: 16, right: 16, bottom: 8 });
       }
 
-      if (this.mcpDrafts.length === 0 && this.skillDrafts.length === 0) {
+      if (this.conflictName.length > 0) {
+        this.SkillConflict();
+      } else if (this.mcpDrafts.length === 0 && this.skillDrafts.length === 0) {
         Column({ space: 10 }) {
           YuyuIcon({ icon: 'check-circle', iconSize: 28, tint: this.palette.success });
           Text(this.ms().importAllEmpty.replace('{host}', this.hostName))
@@ -333,8 +444,9 @@ export struct MarketplaceImportAllSheet {
                     }
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                    .enabled(!this.submitting)
                     .onClick((): void => this.toggleMcp(idx));
-                  }, (row: McpDiscoveryRowFull): string => row.id);
+                  }, (row: McpDiscoveryRowFull, idx: number): string => row.id + String(this.mcpDrafts[idx]?.selected));
                 }
                 .width('100%')
                 .borderRadius(20)
@@ -393,8 +505,9 @@ export struct MarketplaceImportAllSheet {
                     }
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                    .enabled(!this.submitting)
                     .onClick((): void => this.toggleSkill(idx));
-                  }, (sk: SkillImportDraftRow): string => sk.id);
+                  }, (sk: SkillImportDraftRow): string => sk.id + String(sk.selected));
                 }
                 .width('100%')
                 .borderRadius(20)
@@ -416,7 +529,7 @@ export struct MarketplaceImportAllSheet {
       Column({ space: 10 }) {
         if (this.mcpDrafts.length > 0 || this.skillDrafts.length > 0) {
           Button(this.submitting
-            ? this.ms().actionInstalling
+            ? (this.conflictName ? this.ms().addGitHubSubmit : this.ms().actionInstalling)
             : this.ms().importAllSubmit.replace('{n}', String(this.totalSelected())))
             .type(ButtonType.Capsule)
             .width('100%')
@@ -424,10 +537,11 @@ export struct MarketplaceImportAllSheet {
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .backgroundColor(this.canSubmit() ? this.palette.control : this.palette.disabled)
-            .enabled(this.canSubmit())
+            .backgroundColor(this.conflictName.length > 0 || this.canSubmit() ? this.palette.control : this.palette.disabled)
+            .enabled(this.conflictName.length > 0 || this.canSubmit())
             .onClick((): void => {
-              void this.submitImportAll();
+              if (this.conflictName) this.answerConflict();
+              else void this.submitImportAll();
             });
         }
         Button(this.ms().actionCancel)
@@ -438,7 +552,7 @@ export struct MarketplaceImportAllSheet {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onClose());
+          .onClick((): void => this.closeImport());
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 24 });
