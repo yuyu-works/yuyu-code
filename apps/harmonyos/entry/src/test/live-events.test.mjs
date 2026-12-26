@@ -172,6 +172,7 @@ function storeClass() {
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
     ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
     currentHostStorageScope: () => 'official',
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
