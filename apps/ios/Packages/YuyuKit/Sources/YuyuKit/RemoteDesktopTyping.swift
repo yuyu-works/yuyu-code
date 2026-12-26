@@ -3,6 +3,7 @@ import Observation
 /// The field that the phone's keyboard types into.
 @MainActor
 public protocol RemoteDesktopTypingField: AnyObject {
+  var markedLetters: String? { get }
   func deleteBackward()
   /// Ends the word being put together with its letters as they are.
   func keepLetters()
@@ -24,8 +25,17 @@ public final class RemoteDesktopTyping {
   /// being put together, as on the keyboard itself. Any other key, or one without such a word, is
   /// the computer's.
   public func press(_ code: String, send: () -> Void) {
+    if code == "Backspace" {
+      guard let field, let letters = field.markedLetters, !letters.isEmpty else { return send() }
+      // Deleting the last letter in the field alone leaves it in the keyboard's next word.
+      if letters.count == 1, letters.first?.isASCII == true {
+        field.dropLetters()
+      } else {
+        field.deleteBackward()
+      }
+      return
+    }
     switch composing.isEmpty ? nil : code {
-    case "Backspace": field?.deleteBackward()
     case "Enter": field?.keepLetters()
     case "Escape": field?.dropLetters()
     default: send()
