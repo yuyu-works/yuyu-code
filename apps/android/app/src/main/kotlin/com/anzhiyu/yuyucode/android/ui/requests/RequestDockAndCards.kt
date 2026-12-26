@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.answerKey
@@ -4558,7 +4559,12 @@ private fun BotChangeRequestBody(
     val pairedHosts = host?.app?.state?.collectAsState()?.value?.hosts.orEmpty()
     val grantLookup = remember(hostState, pairedHosts) { BotGrantLookup.from(hostState, pairedHosts) }
     val allCardGrants = remember(entry) { entry.bot.grants.orEmpty() + entry.before?.grants.orEmpty() }
-    val missingLookup = remember(allCardGrants, grantLookup) { botGrantsMissingLookup(allCardGrants, grantLookup) }
+    val missingLookup = remember(entry, grantLookup) {
+        val missing = botGrantsMissingLookup(allCardGrants, grantLookup)
+        if (entry.sshTargets(grantLookup.selfHostId, grantLookup.sshServers) == null) {
+            missing.copy(needsSshServers = true)
+        } else missing
+    }
     BotGrantLookupRefresher(
         cardKey = request.id,
         hostId = host?.id,
@@ -5053,7 +5059,7 @@ private fun BotChangeRequestBody(
                         val payload = if (entry.action == BotChangeEntry.Action.DELETE) {
                             mapOf("keepSessions" to keepSessions)
                         } else {
-                            emptyMap()
+                            mapOf("sshTargets" to presentation.sshTargets)
                         }
                         onAnswer("confirm", payload)
                     },

@@ -533,6 +533,30 @@ class BotChangePresentationTest {
     }
 
     @Test
+    fun sshGrantIncreasesNeedATrustedNameAndEndpoint() {
+        val read = BotGrant.Ssh("one", "proposed")
+        val exec = read.copy(level = BotSshGrantLevel.EXEC)
+        val before = BotChangeEntry.CardFields(name = "Dev", grants = listOf(read))
+        val entry = BotChangeEntry(
+            id = "change", action = BotChangeEntry.Action.UPDATE, before = before,
+            bot = before.copy(grants = listOf(exec)),
+        )
+        val server = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        fun lookup(vararg servers: ManagedSshServer) = BotGrantLookup.from(
+            HostUiState(id = "home", name = "Home", sshServers = servers.toList()),
+        )
+        for (change in listOf(entry, entry.copy(action = BotChangeEntry.Action.CREATE, before = null))) {
+            assertTrue(buildBotChangePresentation(change).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(host = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(alias = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(deletedAt = 1.0))).incompleteOnPhone)
+            assertFalse(buildBotChangePresentation(change, lookup(server)).incompleteOnPhone)
+        }
+        assertFalse(buildBotChangePresentation(entry.copy(before = entry.bot, bot = before)).incompleteOnPhone)
+        assertFalse(buildBotChangePresentation(entry.copy(bot = before.copy(grants = emptyList()))).incompleteOnPhone)
+    }
+
+    @Test
     fun namedSshGrantShowsVerifiedEndpoint() {
         val server = YuyuJson.decodeFromString<ManagedSshServer>(
             """{"id":"db","alias":"db-1","name":"生产库","username":"ops","host":"10.0.1.10"}""",

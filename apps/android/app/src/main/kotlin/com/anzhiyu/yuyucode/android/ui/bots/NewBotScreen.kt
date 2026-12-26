@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -81,7 +82,6 @@ import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
-import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -238,6 +238,7 @@ fun NewBotScreen(
     accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
     val latestAccess by rememberUpdatedState(accessState)
     val grants = accessState.grants
+    val shownSsh = grants.sshTargets(selectedHostId, hostState?.sshServers.orEmpty())
     val defaultChatLevel = accessState.defaultChatLevel
     val grantLookup = remember(hostState, appState.hosts) {
         BotGrantLookup.from(hostState, appState.hosts)
@@ -861,11 +862,12 @@ fun NewBotScreen(
                 YuyuButton(
                     text = if (creating) YuyuStrings.t("Creating…") else YuyuStrings.t("Create Bot"),
                     style = YuyuButtonStyle.Primary,
-                    enabled = host != null && host.isOnline && name.trim().isNotEmpty() && !creating,
+                    enabled = host != null && host.isOnline && name.trim().isNotEmpty() && !creating && shownSsh != null,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (creating || accessState.confirmFullChatLevel || accessState.pendingFullGrant != null) return@YuyuButton
                         val h = host ?: return@YuyuButton
+                        val expectedSsh = shownSsh ?: return@YuyuButton
                         val verifyFull = verificationEnabled
                         creating = true
                         error = null
@@ -907,6 +909,7 @@ fun NewBotScreen(
                                 create = {
                                     if (latestHomeId == h.id && app.hostById(h.id) === h && h.isOnline &&
                                         latestAccess.grants == draft.grants && latestAccess.defaultChatLevel == draft.chatLevel &&
+                                        expectedSsh == grants.sshTargets(h.id, h.state.value.sshServers) &&
                                         verifyFull == app.lock.confirmFullAccess.value
                                     ) {
                                         h.createBot(draft).map { it.id }
@@ -951,12 +954,12 @@ fun NewBotScreen(
             existingGrants = grants,
             onAdd = { added ->
                 addResourceOpen = false
-                if (added is BotGrant.Ssh && added.level == BotSshGrantLevel.EXEC) {
-                    scope.launch {
-                        accessState.requestSshExecution(added, sheetHostId) { app.lock.mayChooseFullAccess() }
-                    }
-                } else {
-                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+            },
+            onSshExecution = { grant, server ->
+                addResourceOpen = false
+                scope.launch {
+                    accessState.requestSshExecution(grant, sheetHostId, server) { app.lock.mayChooseFullAccess() }
                 }
             },
             onDismiss = { addResourceOpen = false },

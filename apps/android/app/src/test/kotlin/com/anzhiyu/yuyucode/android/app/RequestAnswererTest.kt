@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -177,6 +178,47 @@ class RequestAnswererTest {
             gate.complete(true)
             assertEquals(if (current == progress) 1 else 0, channel.recorded.size)
             assertEquals(current == progress, answers.of("member").hides(request))
+        }
+    }
+
+    @Test
+    fun botChangeVerifiesTheDisplayedSshTarget() {
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val entry = BotChangeEntry(
+            id = "change", action = BotChangeEntry.Action.CREATE,
+            bot = BotChangeEntry.CardFields(name = "Helper", grants = listOf(grant)),
+        )
+        val change = ThreadRequest.BotChange(entry)
+        val server = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        val original = HostUiState(id = "home", name = "Home", sshServers = listOf(server))
+        val shown = mapOf("sshTargets" to entry.sshTargets(original.id, original.sshServers))
+        val changed = listOf(
+            original.copy(id = "other"),
+            original.copy(sshServers = emptyList()),
+            original.copy(sshServers = listOf(server.copy(id = "two"))),
+            original.copy(sshServers = listOf(server.copy(alias = "New name"))),
+            original.copy(sshServers = listOf(server.copy(username = "admin"))),
+            original.copy(sshServers = listOf(server.copy(host = "second.example"))),
+            original.copy(sshServers = listOf(server.copy(port = 2222))),
+            original,
+        )
+        for (next in changed) {
+            val gate = CompletableDeferred<Boolean>()
+            var host = original
+            val channel = FixtureChannel().respondOk("bots.answerChange")
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                computerName = { "Test" },
+                currentRequest = { _, _ -> change },
+                currentHost = { host },
+            )
+            assertTrue(answers.answer("s", change, "confirm", shown))
+            host = next
+            gate.complete(true)
+            assertEquals(if (next == original) 1 else 0, channel.recorded.size)
+            assertEquals(next == original, answers.of("s").hides(change))
         }
     }
 

@@ -1499,6 +1499,7 @@ class HostModel(
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        currentHost = { _state.value },
         currentRequest = { sessionId, requestId ->
             // Read the underlying requests even while an optimistic answer hides a card.
             val model = sessionModels[sessionId]

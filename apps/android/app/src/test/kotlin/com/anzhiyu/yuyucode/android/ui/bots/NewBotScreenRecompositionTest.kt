@@ -262,6 +262,33 @@ class NewBotScreenRecompositionTest {
     }
 
     @Test
+    fun manualSshExecutionRechecksTheSelectedEndpoint() = runCompositionTest { setContent, recompose ->
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val first = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        var server by mutableStateOf(first)
+        lateinit var access: NewBotFullAccessState
+        setContent {
+            access = rememberNewBotFullAccessState(
+                "form", "home", emptyList(), BotGrantLevel.READ, sshServers = { listOf(server) },
+            )
+        }
+        access.requestSshExecution(grant, "home", first) {
+            server = first.copy(port = 2222)
+            true
+        }
+        recompose()
+        assertFalse(grant in access.grants)
+        assertEquals(grant, access.pendingFullGrant)
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertTrue(grant in access.grants)
+        assertFalse(access.hasUnverifiedFullAccess)
+        server = first.copy(username = "admin")
+        recompose()
+        assertTrue(access.hasUnverifiedFullAccess)
+    }
+
+    @Test
     fun pendingSshExecutionWaitsForServerDetails() = runCompositionTest { setContent, recompose ->
         val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
         lateinit var access: NewBotFullAccessState
@@ -317,7 +344,12 @@ class NewBotScreenRecompositionTest {
                     access = rememberNewBotFullAccessState(
                         "form", host, listOf(first, second, read, remote), BotGrantLevel.READ,
                         verificationEnabled = verify,
-                        sshServers = { listOf(ManagedSshServer("one", host = "gateway.example")) },
+                        sshServers = {
+                            listOf(
+                                ManagedSshServer("one", alias = "Gateway", host = "gateway.example"),
+                                ManagedSshServer("two", alias = "Other", host = "other.example"),
+                            )
+                        },
                     )
                 }
             }
@@ -360,8 +392,9 @@ class NewBotScreenRecompositionTest {
             assertEquals(listOf(read, remote), access.grants)
             confirm(true)
             assertEquals(if (verify) 3 else 0, checks)
-            access.requestSshExecution(second, "b") { false }
-            access.requestSshExecution(second, "a") { true }
+            val selected = ManagedSshServer("two", alias = "Other", host = "other.example")
+            access.requestSshExecution(second, "b", selected) { false }
+            access.requestSshExecution(second, "a", selected) { true }
             recompose()
             assertFalse(second in access.grants)
             assertFalse(access.hasUnverifiedFullAccess)

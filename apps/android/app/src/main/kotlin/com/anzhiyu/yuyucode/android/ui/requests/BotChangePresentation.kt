@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.app.BotSshTarget
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -42,6 +44,7 @@ internal data class BotGrantLookup(
     val sshNamesById: Map<String, String> = emptyMap(),
     val sshEndpointsById: Map<String, String> = emptyMap(),
     val namedSshIds: Set<String> = emptySet(),
+    val sshServers: List<ManagedSshServer> = emptyList(),
 ) {
     private fun hostNameCount(name: String): Int {
         var count = 0
@@ -223,7 +226,8 @@ internal data class BotGrantLookup(
             val ssh = linkedMapOf<String, String>()
             val sshEndpoints = linkedMapOf<String, String>()
             val namedSshIds = mutableSetOf<String>()
-            hostState?.sshServers.orEmpty().forEach { srv ->
+            val servers = hostState?.sshServers.orEmpty().filter { it.deletedAt == null }
+            servers.forEach { srv ->
                 val id = srv.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
                 val address = formatSshServerAddress(srv)
                 if (address != null) {
@@ -242,6 +246,7 @@ internal data class BotGrantLookup(
                 sshNamesById = ssh,
                 sshEndpointsById = sshEndpoints,
                 namedSshIds = namedSshIds,
+                sshServers = servers,
             )
         }
     }
@@ -276,8 +281,10 @@ internal data class BotChangePresentation(
     val createGrantRows: List<BotChangeGrantRow>,
     val roleChange: BotChangeRoleChange?,
     val showCreateGrantsList: Boolean,
-    val incompleteOnPhone: Boolean,
+    val unsupported: Boolean,
+    val sshTargets: List<BotSshTarget>? = emptyList(),
 ) {
+    val incompleteOnPhone: Boolean get() = unsupported || sshTargets == null
     val hasStructuredChanges: Boolean
         get() = diffRows.isNotEmpty() || toolRows.isNotEmpty() || grantDiffRows.isNotEmpty() || roleChange != null
 }
@@ -363,7 +370,9 @@ internal fun resolveBotGrantDisplay(
         val rawTitle = lookup.resolveSshName(grant.serverId) ?: grant.serverId
         BotGrantDisplay(
             title = visibleRequestSingleLine(rawTitle),
-            detail = null,
+            detail = lookup.sshEndpointsById[grant.serverId]
+                ?.takeIf { rawTitle == lookup.sshNamesById[grant.serverId] && it != rawTitle }
+                ?.let(::visibleRequestSingleLine),
         )
     }
     is BotGrant.McpTool -> BotGrantDisplay(
@@ -490,10 +499,11 @@ internal fun buildBotChangePresentation(
             createGrantRows = deleteGrants,
             roleChange = null,
             showCreateGrantsList = deleteGrants.isNotEmpty(),
-            incompleteOnPhone = false,
+            unsupported = false,
         )
     }
 
+    val sshTargets = entry.sshTargets(grantLookup.selfHostId, grantLookup.sshServers)
     val after = entry.bot
     val before = entry.before
     val diffRows = mutableListOf<BotChangeDiffRow>()
@@ -573,7 +583,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = createGrants,
             roleChange = roleChange,
             showCreateGrantsList = createGrants.isNotEmpty(),
-            incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            unsupported = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            sshTargets = sshTargets,
         )
     }
 
@@ -752,7 +763,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = incomplete,
+            unsupported = incomplete,
+            sshTargets = sshTargets,
         )
     }
 
@@ -769,7 +781,7 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = entry.hasUnknownFieldDiff,
+            unsupported = entry.hasUnknownFieldDiff,
         )
     }
 
@@ -814,7 +826,8 @@ internal fun buildBotChangePresentation(
         createGrantRows = snapshotGrants,
         roleChange = roleChange,
         showCreateGrantsList = snapshotGrants.isNotEmpty(),
-        incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        unsupported = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        sshTargets = sshTargets,
     )
 }
 internal enum class BotChangeTimelineStatusTone {

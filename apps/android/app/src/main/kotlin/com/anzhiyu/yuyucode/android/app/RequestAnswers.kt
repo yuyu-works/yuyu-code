@@ -124,6 +124,7 @@ private fun ToolEntry.approvalSubject() = copy(
 )
 
 private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
+    is ThreadRequest.BotChange -> copy(entry = entry.copy(after = null))
     is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
     is ThreadRequest.PlanApproval -> copy(tool = tool.approvalSubject())
     is ThreadRequest.Elicitation -> copy(tool = tool.approvalSubject())
@@ -154,6 +155,7 @@ class RequestAnswerer(
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
     private val gone: (sessionId: String) -> Unit = {},
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
+    private val currentHost: () -> HostUiState? = { null },
 ) {
     constructor(
         client: HostClient,
@@ -272,6 +274,7 @@ class RequestAnswerer(
             sessionId = sessionId,
             requestId = request.answerKey,
             request = request,
+            payload = payload,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
@@ -321,6 +324,7 @@ class RequestAnswerer(
             sessionId = trackingSessionId,
             requestId = request.answerKey,
             request = request,
+            payload = payload,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = { primaryCall(targetClient) },
@@ -365,6 +369,7 @@ class RequestAnswerer(
         call: suspend (HostClient) -> Any?,
         grantsFullAccess: Boolean = false,
         request: ThreadRequest? = null,
+        payload: Map<String, Any?> = emptyMap(),
         skipVerification: Boolean = false,
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
@@ -396,8 +401,16 @@ class RequestAnswerer(
                     }
                     if (!authorized) return@launch
                 }
-                fun changedWhileWaiting() = (waited || batchAllow) &&
-                    currentRequest(sessionId, requestId)?.approvalSubject() != subject
+                fun changedWhileWaiting(): Boolean {
+                    if ((waited || batchAllow) && currentRequest(sessionId, requestId)?.approvalSubject() != subject) {
+                        return true
+                    }
+                    val change = (subject as? ThreadRequest.BotChange)?.entry ?: return false
+                    if (change.increasedSshGrants().isEmpty()) return false
+                    val host = currentHost() ?: return true
+                    val targets = change.sshTargets(host.id, host.sshServers) ?: return true
+                    return targets != payload["sshTargets"]
+                }
                 if (changedWhileWaiting()) return@launch
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {

@@ -9,6 +9,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.BotSshTarget
+import com.anzhiyu.yuyucode.android.app.botSshTarget
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.formatSshServerAddress
 import com.anzhiyu.yuyucode.android.ui.requests.namedSshServerLabel
@@ -102,9 +104,10 @@ internal class NewBotFullAccessState(
     val pendingFullGrantPrompt: PendingFullGrant?,
     val pendingSshLabel: String?,
     val hasUnverifiedFullAccess: Boolean,
+    private val currentSshTarget: (String) -> BotSshTarget?,
     private val creating: () -> Boolean,
     private val onHomeSwitched: (String?) -> Unit,
-    private val onAddGrant: (BotGrant, String?, Boolean) -> Unit,
+    private val onAddGrant: (BotGrant, String?, BotSshTarget?) -> Unit,
     private val onRemoveGrant: (String) -> Unit,
     private val onConfirmPendingGrant: (String?, String) -> Unit,
     private val onDismissPendingGrant: () -> Unit,
@@ -123,12 +126,21 @@ internal class NewBotFullAccessState(
     }
 
     fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = edit {
-        onAddGrant(grant, expectedHostId, false)
+        onAddGrant(grant, expectedHostId, null)
     }
 
-    suspend fun requestSshExecution(grant: BotGrant.Ssh, expectedHostId: String, verify: suspend () -> Boolean) {
-        if (!creating() && grant.level == BotSshGrantLevel.EXEC && verify()) {
-            edit { onAddGrant(grant, expectedHostId, true) }
+    suspend fun requestSshExecution(
+        grant: BotGrant.Ssh,
+        expectedHostId: String,
+        selected: ManagedSshServer,
+        verify: suspend () -> Boolean,
+    ) {
+        if (creating() || grant.level != BotSshGrantLevel.EXEC) return
+        val shown = selected.botSshTarget(expectedHostId)
+        if (shown == null || shown != currentSshTarget(grant.serverId)) {
+            requestAddGrant(grant, expectedHostId)
+        } else if (verify()) {
+            edit { onAddGrant(grant, expectedHostId, shown.takeIf { it == currentSshTarget(grant.serverId) }) }
         }
     }
 
@@ -341,24 +353,27 @@ internal fun rememberNewBotFullAccessState(
     var verifiedFullGrantIds by remember(prefillKey, verificationEnabled) { mutableStateOf<Set<String>>(emptySet()) }
     var verifiedFullChatLevel by remember(prefillKey, verificationEnabled) { mutableStateOf(false) }
 
+    var verifiedSsh by remember(prefillKey, verificationEnabled, currentHostId) {
+        mutableStateOf<Map<String, BotSshTarget>>(emptyMap())
+    }
+    val latestServers by rememberUpdatedState(sshServers)
+    fun currentTarget(id: String) = latestServers().botSshTarget(latestHostId, id)
+
     val hasUnverifiedFullAccess = (defaultChatLevel == BotGrantLevel.FULL && !verifiedFullChatLevel) ||
         grants.any {
-            it.needsAccessConfirmation && it.id !in verifiedFullGrantIds
+            if (it is BotGrant.Ssh && it.level == BotSshGrantLevel.EXEC) {
+                val verified = verifiedSsh[it.id]
+                verified == null || verified != currentTarget(it.serverId)
+            } else it.needsAccessConfirmation && it.id !in verifiedFullGrantIds
         }
 
     val prompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull()
     val ssh = prompt?.grant as? BotGrant.Ssh
-    val latestServers by rememberUpdatedState(sshServers)
-    fun serverForPrompt(): ManagedSshServer? {
-        if (ssh == null || prompt?.hostId != latestHostId) return null
-        return latestServers().singleOrNull { it.id == ssh.serverId && it.deletedAt == null }
+    val server = ssh?.takeIf { prompt?.hostId == currentHostId }?.let { grant ->
+        sshServers().singleOrNull { it.id == grant.serverId && it.deletedAt == null }
     }
-    val server = serverForPrompt()
-    val label = server?.let {
-        val address = formatSshServerAddress(it) ?: return@let null
-        val name = it.name?.takeIf(String::isNotBlank) ?: it.alias.ifBlank { it.host }
-        namedSshServerLabel(name, address)
-    }
+    val target = server?.botSshTarget(currentHostId)
+    val label = target?.let { namedSshServerLabel(it.name, requireNotNull(formatSshServerAddress(requireNotNull(server)))) }
 
     return NewBotFullAccessState(
         grants = grants,
@@ -367,6 +382,7 @@ internal fun rememberNewBotFullAccessState(
         confirmFullChatLevelHostId = confirmFullChatLevelHostId,
         pendingFullGrantPrompt = prompt,
         pendingSshLabel = label,
+        currentSshTarget = ::currentTarget,
         hasUnverifiedFullAccess = hasUnverifiedFullAccess,
         creating = creating,
         onHomeSwitched = { toHostId ->
@@ -386,21 +402,26 @@ internal fun rememberNewBotFullAccessState(
                 confirmFullChatLevelHostId = null
             }
         },
-        onAddGrant = { added, expectedHostId, verifiedSsh ->
+        onAddGrant = { added, expectedHostId, verified ->
             if (expectedHostId != null && latestHostId != expectedHostId) {
                 return@NewBotFullAccessState
             }
-            if (added.needsAccessConfirmation && !verifiedSsh) {
+            if (added.needsAccessConfirmation && verified == null) {
                 pendingFullGrants = pendingFullGrants.filterNot { it.grant.id == added.id } +
                     PendingFullGrant(added, latestHostId)
             } else {
                 grants = BotGrant.merging(grants, listOf(added))
-                verifiedFullGrantIds = if (verifiedSsh) verifiedFullGrantIds + added.id else verifiedFullGrantIds - added.id
+                if (verified != null) {
+                    verifiedSsh = verifiedSsh + (added.id to verified)
+                } else {
+                    verifiedFullGrantIds = verifiedFullGrantIds - added.id
+                }
             }
         },
         onRemoveGrant = { grantId ->
             grants = grants.filterNot { it.id == grantId }
             verifiedFullGrantIds = verifiedFullGrantIds - grantId
+            verifiedSsh = verifiedSsh - grantId
         },
         onConfirmPendingGrant = { expectedHostId, expectedGrantId ->
             val head = pendingFullGrants.firstOrNull() ?: return@NewBotFullAccessState
@@ -409,12 +430,16 @@ internal fun rememberNewBotFullAccessState(
             ) {
                 return@NewBotFullAccessState
             }
-            if (head.grant is BotGrant.Ssh && (head !== prompt || label == null || server != serverForPrompt())) {
-                return@NewBotFullAccessState
+            if (head.grant is BotGrant.Ssh) {
+                if (head !== prompt || target == null || target != currentTarget(head.grant.serverId)) {
+                    return@NewBotFullAccessState
+                }
+                verifiedSsh = verifiedSsh + (head.grant.id to target)
+            } else {
+                verifiedFullGrantIds = verifiedFullGrantIds + head.grant.id
             }
             pendingFullGrants = pendingFullGrants.drop(1)
             grants = BotGrant.merging(grants, listOf(head.grant))
-            verifiedFullGrantIds = verifiedFullGrantIds + head.grant.id
         },
         onDismissPendingGrant = {
             if (pendingFullGrants.isNotEmpty()) {
