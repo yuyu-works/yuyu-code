@@ -26,6 +26,7 @@ import type {
 } from '@shared/terminal-host'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { isWindowsUncPath } from '../agent-host/mapped-paths'
 import { movePath } from '../agent-host/project-move/rule'
 import { BlockFiles } from './command-block'
 import { commandTitle, typedTitle } from './command-title'
@@ -49,6 +50,7 @@ import {
   shellEnvironment,
   type ShellLog,
   type ShellSpec,
+  uncShellArgs,
 } from './shell'
 import {
   EMPTY_LINE_LIMIT_MS,
@@ -209,6 +211,8 @@ function hasUserKeystroke(data: string): boolean {
 
 interface Terminal {
   info: TerminalInfo
+  /** Canonical directory kept for restart re-verification when a Windows mapped drive changes. */
+  canonicalCwd: string
   cwd: string
   shell: ShellSpec
   cols: number
@@ -468,11 +472,11 @@ export class TerminalManager {
       if (!project) {
         throw new TerminalError('restricted', t('terminal.unknownProject'))
       }
-      const cwd =
+      const canonicalCwd =
         params.folder === undefined
           ? project.cwd
           : await this.options.projects.folderIn(project, params.folder)
-      if (cwd === null) {
+      if (canonicalCwd === null) {
         throw new TerminalError('restricted', t('terminal.outsideProject'))
       }
       const shell = await this.resolveShellSpec()
@@ -500,7 +504,8 @@ export class TerminalManager {
           localUrl: null,
           ...(naming.home ? { signIn: true as const } : {}),
         },
-        cwd,
+        canonicalCwd,
+        cwd: canonicalCwd,
         shell,
         cols: params.cols,
         rows: params.rows,
@@ -1551,6 +1556,10 @@ export class TerminalManager {
       const previousExitCode = terminal.info.exitCode
       this.stopWindowsBusyWatch(terminal)
       this.stopPty(terminal)
+      if (!terminal.info.signIn) {
+        terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+        this.ensureOpen(terminal)
+      }
       let pty: PtyProcess
       try {
         pty = this.spawnPtyProcess(terminal, spawnPty, shell, false)
@@ -1783,7 +1792,11 @@ export class TerminalManager {
       const env = authCommand
         ? applyTerminalProxy(shellEnv, this.proxy, this.options.platform)
         : shellEnv
-      return spawnPty(shell.file, shell.args, {
+      const args =
+        this.options.platform === 'win32' && isWindowsUncPath(terminal.cwd)
+          ? uncShellArgs(shell, terminal.cwd, env)
+          : shell.args
+      return spawnPty(shell.file, args, {
         name: 'xterm-256color',
         cols: terminal.cols,
         rows: terminal.rows,
@@ -1822,6 +1835,9 @@ export class TerminalManager {
 
   private async spawn(terminal: Terminal): Promise<void> {
     const spawnPty = await this.loadPty()
+    if (!terminal.info.signIn) {
+      terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+    }
     if (this.disposed || terminal.closed) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
     }

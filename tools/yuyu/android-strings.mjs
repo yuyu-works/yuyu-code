@@ -23,11 +23,24 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strings.mjs'
+import {
+  brand,
+  MAC_CONTROL,
+  MAC_PERMISSION_TEXT,
+  MAC_SCREEN,
+  MOBILE_ACCOUNT_TEXT,
+  OLD_DEVICE_LIMIT_KEYS,
+} from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
 const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
+const ACCOUNT_SEARCH = 'You › Sign in, profile and plan'
+const STALE_DEVICE_KEYS = [
+  ...OLD_DEVICE_LIMIT_KEYS,
+  'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
+  'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
@@ -153,6 +166,8 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Account limits', '账号额度'],
+    [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
     ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
     ['SSH server %@ was not found on this computer.', '这台电脑上找不到 SSH 服务器 %@。'],
@@ -1022,7 +1037,7 @@ function brandTable(source) {
       'The cloud content has a new recovery code. Enter it on the computer.',
       '云端内容的恢复码换过了。请在电脑上输入新的恢复码。',
     ],
-    ['The current account plan does not include cloud sync.', '现在的账号套餐不能使用云同步。'],
+    ['The current account plan does not include cloud sync.', '当前账号不支持云同步。'],
     ['Extra content', '扩展内容'],
     ['Other content', '其他内容'],
     ['No name', '没有名称'],
@@ -1116,12 +1131,17 @@ function brandTable(source) {
   ]) {
     if (chinese.delete(key)) changed++
   }
-  for (const [key, en, zh] of [...MAC_PERMISSION_TEXT, ...ANDROID_MAC_PERMISSION_TEXT]) {
+  for (const [key, en, zh] of [
+    ...MOBILE_ACCOUNT_TEXT,
+    ...MAC_PERMISSION_TEXT,
+    ...ANDROID_MAC_PERMISSION_TEXT,
+  ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
+  // Drop old pairing prompts and dormant Pro relay entitlement copy.
   for (const key of [
+    ...STALE_DEVICE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1131,6 +1151,7 @@ function brandTable(source) {
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    [ACCOUNT_SEARCH, 'You › Sign in, profile and account limits'],
     ['Run now · %@', 'By hand · %@'],
     ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
     ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
