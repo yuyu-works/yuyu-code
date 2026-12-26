@@ -1,19 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Sessions the agents kept outside Kettu on a computer, by project, to bring in several at once.
 struct ImportSessionsPage: View {
   let host: HostModel
-  @Environment(AppModel.self) private var app
-  @State private var found: [FoundSession]?
-  @State private var cursor: String?
-  @State private var readingMore = false
-  @State private var total = 0
+  private var state: SessionImportState { host.sessionImports }
+  private var connection: Int? { host.state.isConnected ? host.welcomeGeneration : nil }
   @State private var filter = Filter.all
-  @State private var picked: Set<String> = []
-  @State private var importing = false
-  @State private var failure: String?
-  @State private var notice: String?
 
   private enum Filter: Hashable {
     case all, week
@@ -37,58 +30,67 @@ struct ImportSessionsPage: View {
           .padding(.horizontal, 16)
           .padding(.bottom, 12)
           .formBareRow()
-        if let found, !found.isEmpty { chips(found).padding(.horizontal, -16).formBareRow() }
+        if !state.rows.isEmpty { chips(state.rows).padding(.horizontal, -16).formBareRow() }
       }
-      if let found {
-        if found.isEmpty {
-          Section {
-            Text("Nothing left to import from this computer.").foregroundStyle(Palette.ink3)
-          }
-        }
-        ForEach(groups(found)) { group in
-          section(group)
-        }
-        if cursor != nil {
-          Section {
-            Button {
-              Task { await more() }
-            } label: {
-              HStack {
-                Text("Show more")
-                Spacer()
-                if readingMore { DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3) }
-              }
-              .foregroundStyle(Palette.primaryInk)
-            }
-            .disabled(readingMore)
-          }
-        }
-      } else if host.state.isConnected {
-        Section { FormLoadingRow() }
-      } else {
+      status
+      if !host.state.isConnected {
         Section { LoadingRow(host: host) }
+      } else if state.loading || (!state.ready && !state.sending && !state.loadFailed) {
+        Section { FormLoadingRow() }
+      } else if state.rows.isEmpty && !state.incomplete && !state.loadFailed && !state.interrupted {
+        Section {
+          Text("Nothing left to import from this computer.").foregroundStyle(Palette.ink3)
+        }
+      }
+      ForEach(groups(state.rows)) { group in
+        section(group)
       }
     }
     .formPage(Text("Import sessions"), computer: host)
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if !picked.isEmpty { bar.transition(.move(edge: .bottom).combined(with: .opacity)) }
-    }
-    .animation(.snappy, value: picked.isEmpty)
-    .overlay(alignment: .bottom) {
-      if let notice {
-        ToastPill(icon: .check, text: Text(verbatim: notice))
-          .padding(.bottom, 24)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .task(id: notice) {
-            AccessibilityNotification.Announcement(notice).post()
-            try? await Task.sleep(for: .seconds(4))
-            withAnimation { self.notice = nil }
-          }
+      if state.sending || !state.selected.isEmpty {
+        bar.transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .refreshable { await read() }
-    .task(id: host.state.isConnected) { if found == nil { await read() } }
-    .failureAlert($failure)
+    .animation(.snappy, value: state.sending || !state.selected.isEmpty)
+    .refreshable { await state.refresh() }
+    .task(id: connection) {
+      guard !Task.isCancelled else { return }
+      await state.sync()
+    }
+    .onDisappear { state.leave() }
+    .onChange(of: state.rows) {
+      if case .harness(let id) = filter, !state.rows.contains(where: { $0.harnessId == id }) { filter = .all }
+    }
+  }
+
+  @ViewBuilder private var status: some View {
+    if state.interrupted || state.incomplete || state.loadFailed || (!state.sending && state.total > 0) {
+      Section {
+        if state.interrupted {
+          Text("It’s unclear which sessions were imported. Check before continuing.", tableName: "Yuyu")
+            .foregroundStyle(Palette.att)
+        } else if !state.sending && state.total > 0 {
+          progress
+        }
+        if state.incomplete {
+          Text("Some sessions couldn’t be read. The list may be incomplete.", tableName: "Yuyu")
+            .foregroundStyle(Palette.att)
+        }
+        if state.loadFailed {
+          Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.att)
+          Button("Refresh") { Task { await state.refresh() } }
+            .disabled(!host.state.isConnected)
+        } else if state.canRetry && !state.sending {
+          Button {
+            Task { await state.run(onlyFailures: true) }
+          } label: {
+            Text("Retry failed imports", tableName: "Yuyu")
+          }
+          .disabled(!state.ready)
+        }
+      }
+    }
   }
 
   // MARK: The list
@@ -97,7 +99,7 @@ struct ImportSessionsPage: View {
     let harnesses = Dictionary(grouping: found, by: \.harnessId).mapValues(\.count).sorted { $0.value > $1.value }
     return ScrollView(.horizontal) {
       HStack(spacing: 8) {
-        FilterChip(title: Text("All \(max(total, found.count))"), on: filter == .all, large: true) {
+        FilterChip(title: Text("All \(found.count)"), on: filter == .all, large: true) {
           filter = .all
         }
         ForEach(harnesses, id: \.key) { harness, count in
@@ -148,8 +150,8 @@ struct ImportSessionsPage: View {
   }
 
   private func section(_ group: Group) -> some View {
-    let ids = Set(group.sessions.map(\.id))
-    let all = ids.isSubset(of: picked)
+    let ids = state.selectableKeys(in: group.sessions)
+    let all = !ids.isEmpty && ids.isSubset(of: state.selected)
     return Section {
       ForEach(group.sessions) { row($0) }
     } header: {
@@ -160,8 +162,11 @@ struct ImportSessionsPage: View {
         Text(verbatim: group.path.isEmpty ? String(localized: "No project") : host.projectName(group.path)).lineLimit(1)
         Spacer(minLength: 8)
         Button(all ? "Select none" : "Select all") {
-          if all { picked.subtract(ids) } else { picked.formUnion(ids) }
+          state.toggleAll(in: group.sessions)
         }
+        .disabled(!state.ready || ids.isEmpty)
+        .layoutPriority(1)
+        .fixedSize(horizontal: false, vertical: true)
         .font(Typography.scaled(14, .medium, relativeTo: .footnote))
         .foregroundStyle(Palette.primaryInk)
         .buttonStyle(.plain)
@@ -170,9 +175,9 @@ struct ImportSessionsPage: View {
   }
 
   private func row(_ session: FoundSession) -> some View {
-    let on = picked.contains(session.id)
+    let on = state.selected.contains(session.id)
     return Button {
-      if on { picked.remove(session.id) } else { picked.insert(session.id) }
+      state.toggle(session.id)
     } label: {
       HStack(spacing: 12) {
         Label {
@@ -181,6 +186,11 @@ struct ImportSessionsPage: View {
             if let note = note(session) {
               Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
             }
+            reasons(session)
+              .font(.footnote)
+              .foregroundStyle(Palette.att)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
           }
         } icon: {
           AgentMark(session.agentId ?? session.harnessId, size: 21)
@@ -199,6 +209,7 @@ struct ImportSessionsPage: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .disabled(!state.ready || session.tooLarge == true)
     .accessibilityAddTraits(on ? .isSelected : [])
     .sensoryFeedback(.selection, trigger: on)
   }
@@ -220,71 +231,81 @@ struct ImportSessionsPage: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
+  @ViewBuilder private func reasons(_ session: FoundSession) -> some View {
+    if session.tooLarge == true {
+      Text("This session’s history is too large to import.", tableName: "Yuyu")
+    }
+    if state.possibleCopy(session.id) {
+      Text("A copy may already exist. Check your session list first.", tableName: "Yuyu")
+    }
+    if let code = state.errors[session.id] {
+      switch code {
+      case "cwd_missing": Text("Restore the missing working folder first.", tableName: "Yuyu")
+      case "held_outside": Text("Close the session in the other tool and try again.", tableName: "Yuyu")
+      case "unregistered_config_dir":
+        Text("Add an agent for this configuration folder on the computer first.", tableName: "Yuyu")
+      case "not_found": Text("The original session couldn’t be found. Refresh the list.", tableName: "Yuyu")
+      case "busy": Text("This session is busy. Try again later.", tableName: "Yuyu")
+      case "agent_unavailable": Text("The agent is unavailable. Check its setup on the computer.", tableName: "Yuyu")
+      case "invalid_params": Text("The session details are invalid. Refresh and try again.", tableName: "Yuyu")
+      default: Text("The computer couldn’t import this session. Try again later.", tableName: "Yuyu")
+      }
+    }
+  }
+
+  private var progress: some View {
+    Text("\(state.imported) of \(state.total) imported", tableName: "Yuyu").monospacedDigit()
+  }
+
+  @ViewBuilder private var barCount: some View {
+    if state.sending {
+      progress
+    } else {
+      Text("\(state.selected.count) selected").foregroundStyle(Palette.ink3).monospacedDigit()
+    }
+  }
+
+  @ViewBuilder private var barAction: some View {
+    if state.sending {
+      Button {
+        state.stop()
+      } label: {
+        SwiftUI.Group {
+          if state.stopping {
+            Text("Stopping after this batch…", tableName: "Yuyu")
+          } else {
+            Text("Stop after this batch", tableName: "Yuyu")
+          }
+        }
+        .lineLimit(nil)
+      }
+      .disabled(state.stopping)
+    } else {
+      Button {
+        Task { await state.run() }
+      } label: {
+        Text("Import \(state.selected.count)")
+      }
+      .disabled(!state.ready)
+    }
+  }
+
   private var bar: some View {
     GlassBar {
-      Text("\(picked.count) selected").foregroundStyle(Palette.ink3).monospacedDigit().padding(.leading, 14)
-      Spacer(minLength: 8)
-      Button(action: bringIn) {
+      ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
-          if importing { DotMatrix(phase: .think, size: 13, tint: Palette.primaryInk) }
-          Text("Import \(picked.count)")
+          barCount.padding(.leading, 14)
+          Spacer(minLength: 0)
+          barAction
         }
+        VStack(spacing: 8) {
+          barCount.padding(.top, 6)
+          barAction
+        }
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
       }
       .buttonStyle(.primary(.large, pill: true))
-      .disabled(importing || !host.state.isConnected)
-    }
-  }
-
-  // MARK: Reading and importing
-
-  private func read() async {
-    guard host.state.isConnected else { return }
-    do {
-      let page = try await host.client.findSessions()
-      found = page.sessions
-      total = page.total
-      cursor = page.nextCursor
-      picked.formIntersection(page.sessions.map(\.id))
-    } catch is CancellationError {
-    } catch {
-      found = found ?? []
-      failure = error.localizedDescription
-    }
-  }
-
-  private func more() async {
-    guard let cursor, !readingMore else { return }
-    readingMore = true
-    defer { readingMore = false }
-    do {
-      let page = try await host.client.findSessions(cursor: cursor)
-      let known = Set((found ?? []).map(\.id))
-      found = (found ?? []) + page.sessions.filter { !known.contains($0.id) }
-      self.cursor = page.nextCursor
-    } catch {
-      failure = error.localizedDescription
-    }
-  }
-
-  private func bringIn() {
-    let chosen = (found ?? []).filter { picked.contains($0.id) }
-    guard !chosen.isEmpty, !importing else { return }
-    importing = true
-    Task {
-      defer { importing = false }
-      do {
-        let done = try await host.client.importSessions(chosen)
-        picked = []
-        await read()
-        withAnimation {
-          notice =
-            done.failedCount == 0
-            ? Inflected.text("^[\(done.importedCount) session](inflect: true) imported")
-            : String(localized: "\(done.importedCount) imported, \(done.failedCount) could not be")
-        }
-      } catch {
-        failure = error.localizedDescription
-      }
     }
   }
 }
