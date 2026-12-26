@@ -453,7 +453,7 @@ struct HomeView: View {
         }
         if let preview = item.preview {
           HomePreviewTail(
-            preview: preview, title: Text("All \(item.nodes.count) sessions", tableName: "Yuyu"),
+            preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
             shortened: shortened, dim: item.host.isOffline,
             agent: { $0.nodes.first?.cardAgent(in: app) },
             name: { $0.nodes.first?.title ?? "" },

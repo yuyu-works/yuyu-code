@@ -25,7 +25,7 @@ struct HomeProjectRow: View {
       if empty { item.openProjectPage(in: app) } else { toggle() }
     } label: {
       HomeFolderTitle(
-        title: item.name, count: item.nodes.count, open: open,
+        title: item.name, count: item.sessionCount, open: open,
         counts: HomeTitleCounts(
           waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
         pinned: item.isPinned, computer: place

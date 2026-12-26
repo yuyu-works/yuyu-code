@@ -8,12 +8,22 @@ struct HomeProject: Identifiable, Equatable {
   /// Nil for No project.
   let project: Project?
   let nodes: [HomeNode]
+  /// The project total includes sessions that Home lists separately in Pinned.
+  let sessionCount: Int
   var preview: HomePreview<HomeRow>?
+
+  init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
+    self.host = host
+    self.project = project
+    self.nodes = nodes
+    self.sessionCount = sessionCount ?? nodes.count
+  }
 
   var id: String { "\(host.id)/\(project?.path ?? ":none")" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes && lhs.preview == rhs.preview
+    lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
+      && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
