@@ -791,14 +791,17 @@ export struct SessionWorkbenchPanelContent {
           onMentionPath: (rel: string): void => this.handleReference(`@${rel} `),
         });
       } else if (this.target.kind === 'changes') {
-        ChangesPage({
-          store: this.store,
-          hostId: this.resolvedHostId(),
-          projectPath: this.resolvedFolder(),
-          palette: this.palette,
-          language: this.strings.language,
-          onHandoffToComposer: this.onHandoffToComposer,
-        });
+        // A docked pane can stay open while the user selects another repository.
+        ForEach([this.resolvedFolder()], (folder: string) => {
+          ChangesPage({
+            store: this.store,
+            hostId: this.resolvedHostId(),
+            projectPath: folder,
+            palette: this.palette,
+            language: this.strings.language,
+            onHandoffToComposer: this.onHandoffToComposer,
+          });
+        }, (folder: string): string => JSON.stringify([this.resolvedHostId(), folder]));
       } else if (this.target.kind === 'terminal' || this.target.kind === 'devices') {
         SurfacesPage({
           store: this.store,

@@ -220,6 +220,35 @@ function diffPage() {
   return { screen, page, payload, openFile, gaps };
 }
 
+test('a docked Changes panel shows the new project instead of the previous commit', async () => {
+  const { SessionWorkbenchPanelContent } = load('components/SessionWorkbenchSheet.ets', { ChangesPage });
+  const { page } = changes();
+  const reads = [];
+  page.store.gitFullStatus = async (host, path) => {
+    reads.push([host, path]);
+    return { ...branch(1, 0), projectPath: path };
+  };
+  await tick();
+  page.store.gitCommitDetails = async () => ({
+    oid: '0000001', subject: 'First project', files: [], body: '', authorName: 'Author',
+  });
+  const panel = open(SessionWorkbenchPanelContent, {
+    store: page.store, hostId: 'mac', projectPath: '/first', sessionId: 'mac/one',
+    target: { kind: 'changes' }, palette: {}, strings: { language: 'en' },
+  });
+  textOn(panel);
+  await tick();
+  controls(panel).find(c => c.label === 'Local-1!').press();
+  await tick();
+  assert.match(textOn(panel), /First project/);
+  panel.projectPath = '/second';
+  panel.sessionId = 'mac/two';
+  textOn(panel);
+  await tick();
+  assert.deepEqual(reads, [['mac', '/first'], ['mac', '/second']]);
+  assert.doesNotMatch(textOn(panel), /First project/);
+});
+
 test('a late commit or file read cannot replace the last selection in Changes', async () => {
   const { page, payload, openFile } = diffPage();
   await tick();
