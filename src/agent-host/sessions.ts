@@ -11150,6 +11150,7 @@ export class SessionManager {
   }
 
   private nextId(live: Live, prefix = 'e'): string {
+    if (live.historyWrite) live.counter = Math.max(live.counter, live.historyWrite.counter)
     return `${prefix}:${++live.counter}`
   }
 
@@ -11204,6 +11205,11 @@ export class SessionManager {
       return
     }
     if (!live.record.acpSessionId || !this.hasChanges(live)) return
+    if (live.historyWrite) {
+      live.historyWrite.final ||= final
+      live.historyWrite.afterShutdown ||= afterShutdown
+      return
+    }
     if (!final && live.inFlightWrites > 0) {
       // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
       live.checkpointPending = true
@@ -24465,6 +24471,11 @@ export class SessionManager {
     try {
       const live = await this.revive(sessionId, true)
       await this.notingTail.get(sessionId)
+      await live.lastWrite
+      // A retry still refers to the old positions, including the start of any cut.
+      if (live.writeFailures || live.cutAt !== null || live.rewrite || live.setAsideDirty)
+        throw new HostError('busy', t('session.reloadBusy'))
+      await this.flushed(live)
       await this.ensureWhole(live)
       const origins = await this.keptOrigins(sessionId)
       const filled = await rereadHistory(
@@ -24476,9 +24487,20 @@ export class SessionManager {
             !this.isArchived(record) &&
             !this.isTeardownPending(sessionId) &&
             this.holdsWholeThread(live) &&
+            !live.inFlightWrites &&
+            !live.writeFailures &&
+            !this.hasChanges(live) &&
             !this.userActions.has(sessionId) &&
             this.holdReason(live, { ignoreHistoryEdit: true }) === null,
-          commit: (entries, images) => commitHistory(live, this.deps, entries, images),
+          commit: (entries, images) => {
+            const pending = { counter: live.counter, final: false, afterShutdown: false }
+            live.historyWrite = pending
+            live.lastWrite = commitHistory(live, this.deps, entries, images).finally(() => {
+              live.historyWrite = undefined
+              this.checkpoint(live, pending)
+            })
+            return live.lastWrite
+          },
         },
         origins,
       )

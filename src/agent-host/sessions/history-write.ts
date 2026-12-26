@@ -65,6 +65,11 @@ export async function commitHistory(
   for (const item of prepareEntryImagesForWrite(inserted, bytes).entries) {
     positioned[item.pos] = item
   }
+  // Appends during the transaction must not reuse a replay-generated id.
+  const pending = live.historyWrite
+  if (pending) {
+    for (const { entry } of inserted) pending.counter = Math.max(pending.counter, idNumber(entry.id))
+  }
   try {
     await deps.threads!.write(live.id, {
       head: { agentId, acpSessionId },
@@ -78,6 +83,10 @@ export async function commitHistory(
   // The history reservation still holds. Keep any in-place updates (e.g. a card answered
   // during the write) and publish a single batch without making the entries dirty again.
   const previous = live.thread
+  // Retain concurrent appends. Their dirty entries will be checkpointed at the new positions.
+  for (const id of previous.order) {
+    if (!candidate.byId[id]) candidate.order.push(id)
+  }
   live.queue.push({ op: 'thread.reset' })
   live.positions.clear()
   for (const [pos, id] of candidate.order.entries()) {

@@ -511,6 +511,39 @@ describe('manual history reload', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
+  it('waits for an ordinary checkpoint before moving any positions',async()=>{
+    const saved = makeTurnEntries(1,'First','One')
+    const extra = makeTurnEntries(2,'Next','Two')
+    const {sessions,threads,id} = await cached('codex',saved,replay([...saved,...extra]))
+    const host = internals(sessions)
+    const live = await host.revive(id)
+    const gate = deferred<void>()
+    const save = threads.store.write.bind(threads.store)
+    const order:string[] = []
+    const write = vi.spyOn(threads.store,'write').mockImplementationOnce(async(sid,change)=>{
+      await gate.promise
+      await save(sid,change)
+      order.push('checkpoint')
+    }).mockImplementation(async(sid,change)=>{
+      order.push('history')
+      await save(sid,change)
+    })
+    live.dirty.add('a-1')
+    host.checkpoint(live)
+    const loading = sessions.rereadHistory(id)
+    try {
+      await new Promise<void>((resolve)=>setImmediate(resolve))
+    } finally {
+      gate.resolve()
+    }
+    expect(await loading).toBe(true)
+    expect(order).toEqual(['checkpoint','history'])
+    expect(threads.stored.get(id)!.entries.map(({entry})=>entry)).toEqual([...saved,...extra])
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it.each([true,false])('saves a concurrent report after a history commit (success %s)', async (success) => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
