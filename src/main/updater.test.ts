@@ -181,7 +181,6 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
   function createUpdater(options?: {
     platform?: 'win32' | 'darwin' | 'linux'
     userDataDir?: string
-    missedUpdate?: string
     requestRestart?: () => boolean
     source?: 'auto' | 'github'
     cacheDir?: string
@@ -201,7 +200,6 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       },
       platform: options?.platform ?? 'win32',
       userDataDir: options?.userDataDir,
-      missedUpdate: options?.missedUpdate,
       cacheDir: options?.cacheDir,
       requestRestart,
       waitableSessions: async () => 0,
@@ -774,33 +772,6 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     }
   })
 
-  it('reports a missed Mac update before the first check and when ready until dismissed', async () => {
-    const missedUpdate = '0.1.82'
-    const { updater } = createUpdater({ platform: 'darwin', missedUpdate })
-    expect(updater.getStatus()).toMatchObject({ missedUpdate, state: { kind: 'idle' } })
-    await updater.check()
-    mockState.autoUpdater?.emit('update-downloaded', { version: missedUpdate, releaseNotes: null })
-    mockState.squirrel?.emit('update-downloaded')
-    expect(updater.getStatus()).toMatchObject({ missedUpdate, state: { kind: 'ready' } })
-    updater.dismiss()
-    expect(updater.getStatus().missedUpdate).toBeUndefined()
-    expect(isUpdateSilenced(updater.getStatus(), missedUpdate)).toBe(true)
-  })
-
-  it.each(['update-not-available', 'update-available'])(
-    'retires the missed version on %s for a different release',
-    async (event) => {
-      const { updater } = createUpdater({ platform: 'darwin', missedUpdate: '0.1.82' })
-      await updater.check()
-      expect(updater.getStatus().missedUpdate).toBe('0.1.82')
-      mockState.autoUpdater?.emit(event, {
-        version: event === 'update-available' ? '0.1.83' : '0.1.81',
-        files: [],
-      })
-      expect(updater.getStatus().missedUpdate).toBeUndefined()
-    },
-  )
-
   it('still reports genuine Squirrel.Mac errors while preparing a ready macOS update', async () => {
     const { updater } = createUpdater({ platform: 'darwin' })
     const auto = mockState.autoUpdater!
@@ -1025,9 +996,11 @@ describe('how often updates are checked by themselves', () => {
     stableCheck: AppState['stableCheck'] = null,
     automatic: SettingsFile['updates']['automatic'] = 'notify',
     skippedUpdate: string | null = null,
+    missedUpdate?: string,
   ) {
     const settings = makeSettings()
-    let state = { ...makeAppState().get(), stableCheck, skippedUpdate }
+    const dismissedUpdate = missedUpdate ?? null
+    let state = { ...makeAppState().get(), stableCheck, skippedUpdate, dismissedUpdate }
     const appState = {
       get: () => state,
       update: (changes: Partial<AppState>) => {
@@ -1037,19 +1010,63 @@ describe('how often updates are checked by themselves', () => {
     const updater = new Updater({
       appState,
       settings: () => ({ ...settings, updates: { ...settings.updates, channel, automatic } }),
-      platform: 'win32',
+      platform: missedUpdate ? 'darwin' : 'win32',
+      missedUpdate,
+      checkBundleWritable: async () => {},
+      deviceOf: async () => 1,
       requestRestart: () => true,
       waitableSessions: async () => 0,
       requestMove: () => false,
     })
     updater.start()
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(missedUpdate ? 0 : 30_000)
     return {
       updater,
       appState,
       checks: () => mockState.autoUpdater!.checkForUpdates.mock.calls.length,
     }
   }
+
+  const missed = '0.1.82'
+
+  it('resumes a dismissed update once with updates off and waits for Restart', async () => {
+    const auto = mockState.autoUpdater
+    if (!auto) throw new Error('Missing test updater')
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      auto.emit('update-downloaded', { version: missed, releaseNotes: null })
+      mockState.squirrel?.emit('update-downloaded')
+      return []
+    })
+    const { updater, appState, checks } = await launch('stable', null, 'off', null, missed)
+    await vi.waitFor(() => expect(updater.getStatus().phase).toBe('ready'))
+    expect(updater.getStatus().missedUpdate).toBe(missed)
+    expect(appState.get().dismissedUpdate).toBeNull()
+    expect(isUpdateSilenced(updater.getStatus(), missed)).toBe(false)
+    auto.emit('update-not-available', { version: '0.1.81' })
+    expect(updater.getStatus().missedUpdate).toBeUndefined()
+    await launch('stable', null, 'off')
+    expect(checks()).toBe(1)
+    expect(auto.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it.each(['newer', 'withdrawn'])('does not resume a %s release', async (result) => {
+    const found = result === 'newer'
+    mockState.autoUpdater?.checkForUpdates.mockImplementationOnce(async () => {
+      const updateInfo = { version: found ? '0.1.83' : '0.1.81', files: [] }
+      mockState.autoUpdater?.emit(found ? 'update-available' : 'update-not-available', updateInfo)
+      return { isUpdateAvailable: found, updateInfo }
+    })
+    const { updater, checks } = await launch('stable', null, 'off', null, missed)
+    await vi.waitFor(() => expect(checks()).toBe(1))
+    expect(updater.getStatus().state.kind).toBe(found ? 'available' : 'idle')
+    expect(updater.getStatus().missedUpdate).toBeUndefined()
+    expect(mockState.autoUpdater?.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it('leaves a skipped update alone even after a missed restart', async () => {
+    const { checks } = await launch('stable', null, 'off', missed, missed)
+    expect(checks()).toBe(0)
+  })
 
   it('checks once a day on Stable, and whenever the user asks', async () => {
     const { updater, checks } = await launch('stable')

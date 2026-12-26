@@ -399,6 +399,11 @@ export function isUpdateSilenced(status: UpdateStatus, version: string): boolean
   return status.dismissed === version || isUpdateSkipped(status, version)
 }
 
+/** Only an actionable notice for the same release can describe a missed restart. */
+export function isMissedUpdate({ state, missedUpdate }: UpdateStatus): boolean {
+  return (state.kind === 'ready' || state.kind === 'available') && state.version === missedUpdate
+}
+
 /** The version found or downloaded, when it is the one the user skipped. */
 export function skippedVersionOnOffer(status: UpdateStatus | null | undefined): string | null {
   const state = status?.state

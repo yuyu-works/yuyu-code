@@ -357,19 +357,23 @@ deadline=$(( $(/bin/date +%s) + 120 ))
 while /bin/ps -p "$1,$2" >/dev/null 2>&1 && [ "$(/bin/date +%s)" -lt "$deadline" ]; do
   /bin/sleep 0.2
 done
+/usr/bin/grep -Fq "$6" "$5" || exit 0
 exec "$3" "$4"
 `
 
 export async function startMacReopen(
   shipItPid: number,
   bundle: string,
-  { shell = '/bin/sh', open = '/usr/bin/open', appPid = process.pid } = {},
+  receipt: { path: string; startedAt: number; shell?: string; open?: string; appPid?: number },
 ): Promise<void> {
-  const child = spawn(
-    shell,
-    ['-c', MAC_REOPEN_SCRIPT, 'reopen', String(shipItPid), String(appPid), open, bundle],
-    { detached: true, stdio: 'ignore' },
-  )
+  const { shell = '/bin/sh', open = '/usr/bin/open', appPid = process.pid } = receipt
+  // writeUpdateHandoff writes compact JSON. An intervening launch consumes this receipt.
+  const stamp = `"startedAt":${receipt.startedAt},`
+  const args = [String(shipItPid), String(appPid), open, bundle, receipt.path, stamp]
+  const child = spawn(shell, ['-c', MAC_REOPEN_SCRIPT, 'reopen', ...args], {
+    detached: true,
+    stdio: 'ignore',
+  })
   // once rejects on an asynchronous spawn error (e.g. ENOENT).
   await once(child, 'spawn')
   child.unref()
@@ -386,7 +390,7 @@ export async function evaluatePriorVersionRelaunchGuard(options: {
   userDataDir?: string
   macBundle?: string | null
   isShipItRunning?: (bundle: string) => Promise<number | null>
-  startMacReopen?: (pid: number, bundle: string) => Promise<void>
+  startMacReopen?: typeof startMacReopen
 }): Promise<PriorVersionRelaunchDecision> {
   const { platform, currentVersion, handoff } = options
   if (platform === 'darwin' && handoff?.macRelaunch) {
@@ -417,7 +421,10 @@ export async function evaluatePriorVersionRelaunchGuard(options: {
             ...handoff,
             macRelaunch: { ...macRelaunch, deferred: true },
           })
-          await (options.startMacReopen ?? startMacReopen)(pid, macRelaunch.bundle)
+          await (options.startMacReopen ?? startMacReopen)(pid, macRelaunch.bundle, {
+            path: updateHandoffPath(options.userDataDir),
+            startedAt,
+          })
           return { action: 'defer-exit', toVersion, reason: 'shipit-running' }
         }
       } catch {

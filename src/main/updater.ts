@@ -409,7 +409,6 @@ type BaseUpdateStatus = Pick<
   | 'offSystemVolume'
   | 'current'
   | 'updatedFrom'
-  | 'missedUpdate'
   | 'dismissed'
   | 'restartWhenIdle'
 >
@@ -614,7 +613,7 @@ export class Updater {
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
   /** The check `runCheck` works on, which may still wait for the one before it. */
-  private activeCheck: ChannelCheck | null = null
+  private activeCheck: (ChannelCheck & { resumeVersion?: string }) | null = null
   private readonly channelChecks = new ChannelChecks(log)
   /** What electron-updater kept of the check whose update is offered. */
   private foundRelease: unknown = null
@@ -673,7 +672,6 @@ export class Updater {
       readOnly: false,
       current,
       updatedFrom: this.buildBlock ? null : updatedFrom(lastRunVersion, current),
-      missedUpdate: deps.missedUpdate,
       dismissed: dismissedUpdate,
       restartWhenIdle: null,
     })
@@ -718,9 +716,19 @@ export class Updater {
           log,
         }),
       )
+    // Resume just the requested release once. A later check follows the usual settings.
+    const missed = this.deps.missedUpdate
+    const resume = missed && !this.isSkipped(missed) ? missed : undefined
     if (this.afterMove) void this.continueAfterMove()
+    else if (resume) {
+      if (this.status.dismissed === resume) {
+        this.deps.appState.update({ dismissedUpdate: null })
+        this.publish({ ...this.status, dismissed: null })
+      }
+      void this.automaticCheck(resume)
+    }
     setTimeout(() => {
-      if (!this.stableUpToDateToday()) void this.automaticCheck()
+      if (!resume && !this.stableUpToDateToday()) void this.automaticCheck()
       let looks = 0
       setInterval(() => {
         looks++
@@ -1698,10 +1706,10 @@ export class Updater {
   }
 
   dismiss(): void {
-    const target = this.status.missedUpdate ?? dismissTarget(this.status)
-    if (!target || (target === this.status.dismissed && !this.status.missedUpdate)) return
+    const target = dismissTarget(this.status)
+    if (!target || target === this.status.dismissed) return
     this.deps.appState.update({ dismissedUpdate: target })
-    this.publish({ ...this.status, dismissed: target, missedUpdate: undefined })
+    this.publish({ ...this.status, dismissed: target })
   }
 
   /**
@@ -2867,7 +2875,9 @@ export class Updater {
       this.mode === 'install' &&
       !this.readOnly &&
       this.afterMove === null &&
-      (automatic === 'download' || automatic === 'restart')
+      (automatic === 'download' ||
+        automatic === 'restart' ||
+        version === this.activeCheck?.resumeVersion)
     )
   }
 
@@ -3189,9 +3199,9 @@ export class Updater {
     }
   }
 
-  private async automaticCheck(): Promise<void> {
+  private async automaticCheck(resumeVersion?: string): Promise<void> {
     if (this.deps.publicUpdatesAllowed?.() === false) return
-    if (this.deps.settings().updates.automatic === 'off') return
+    if (!resumeVersion && this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.
     if (
@@ -3201,7 +3211,7 @@ export class Updater {
     ) {
       return
     }
-    await this.runCheck(false)
+    await this.runCheck(false, resumeVersion)
   }
 
   /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
@@ -3210,7 +3220,7 @@ export class Updater {
     return check !== null && check.generation !== this.channelGeneration
   }
 
-  private runCheck(manual: boolean): Promise<void> {
+  private runCheck(manual: boolean, resumeVersion?: string): Promise<void> {
     if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
@@ -3218,7 +3228,7 @@ export class Updater {
     }
     this.manual = manual
     const checkGen = this.channelGeneration
-    const check: ChannelCheck = { channel: this.updateChannel(), generation: checkGen }
+    const check = { channel: this.updateChannel(), generation: checkGen, resumeVersion }
     this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
@@ -3825,6 +3835,8 @@ export class Updater {
         lifecycleChanged = true
         break
       case 'not-available':
+        // A withdrawn release can stay ready, but the check no longer offers it.
+        if (this.status.missedUpdate) lifecycleChanged = true
         if (event.clearReady) {
           this.acceptedPhase = false
           this.outcome = null
@@ -3835,11 +3847,7 @@ export class Updater {
         break
     }
     if (state !== this.status.state || lifecycleChanged) {
-      const missedUpdate =
-        event.type === 'channel-reset' || (event.type === 'not-available' && state.kind === 'idle')
-          ? undefined
-          : this.status.missedUpdate
-      this.publish({ ...this.status, state, missedUpdate })
+      this.publish({ ...this.status, state })
     }
   }
 
@@ -3874,11 +3882,8 @@ export class Updater {
       ...(base.offSystemVolume ? { offSystemVolume: true } : {}),
       current: base.current,
       updatedFrom: base.updatedFrom,
-      ...(base.missedUpdate &&
-      state.kind !== 'off' &&
-      (!('version' in state) || state.version === base.missedUpdate) &&
-      !this.isSkipped(base.missedUpdate)
-        ? { missedUpdate: base.missedUpdate }
+      ...(this.lastAvailable === this.deps.missedUpdate
+        ? { missedUpdate: this.lastAvailable }
         : {}),
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),

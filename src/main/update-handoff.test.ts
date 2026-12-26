@@ -311,7 +311,7 @@ describe('macOS update restart', () => {
   async function launch(
     userDataDir: string,
     isShipItRunning: () => Promise<number | null>,
-    reopen: (pid: number, bundle: string) => Promise<void> = vi.fn(),
+    reopen: typeof startMacReopen = vi.fn(),
     currentVersion = marker.fromVersion,
   ) {
     return evaluatePriorVersionRelaunchGuard({
@@ -332,7 +332,10 @@ describe('macOS update restart', () => {
     const running = vi.fn(async () => pid)
     const reopen = vi.fn()
     expect((await launch(dir, running, reopen)).action).toBe('defer-exit')
-    expect(reopen).toHaveBeenCalledWith(pid, bundle)
+    expect(reopen).toHaveBeenCalledWith(pid, bundle, {
+      path: updateHandoffPath(dir),
+      startedAt: marker.startedAt,
+    })
     expect(await launch(dir, running, reopen)).toEqual({
       action: 'continue',
       clearHandoff: true,
@@ -342,36 +345,41 @@ describe('macOS update restart', () => {
     expect(reopen).toHaveBeenCalledOnce()
   })
 
-  it.skipIf(process.platform === 'win32').each(['ShipIt', 'the old app'])(
-    'waits for both processes before reopening when %s exits last',
-    async (last) => {
-      const dir = await makeTempDir()
-      const open = join(dir, 'fake open')
-      const log = open + '.log'
-      await writeFile(open, '#!/bin/sh\nprintf "%s\\n" "$1" >> "$0.log"\n', { mode: 0o755 })
-      await writeUpdateHandoff(dir, marker)
-      const first = spawn('/bin/sh', ['-c', 'exit'])
-      await once(first, 'exit')
-      const second = spawn('/bin/sh', ['-c', 'sleep 1; echo finished >> "$1"', 'last', log])
-      const exited = once(second, 'exit')
-      if (!first.pid || !second.pid) throw new Error('Failed to start test processes')
-      const installerPid = last === 'ShipIt' ? second.pid : first.pid
-      const appPid = last === 'ShipIt' ? first.pid : second.pid
-      const decision = await launch(
-        dir,
-        async () => installerPid,
-        (pid, target) => startMacReopen(pid, target, { open, appPid }),
-      )
-      expect(decision.action).toBe('defer-exit')
-      await exited
-      await vi.waitFor(
-        async () => {
-          expect(await readFile(log, 'utf8')).toBe(`finished\n${bundle}\n`)
-        },
-        { timeout: 3000 },
-      )
-    },
-  )
+  it.skipIf(process.platform === 'win32').each([
+    ['ShipIt', 'unchanged'],
+    ['the old app', 'unchanged'],
+    ['ShipIt', 'cleared'],
+    ['ShipIt', 'replaced'],
+  ])('waits for %s and checks the %s receipt before reopening', async (last, receipt) => {
+    const dir = await makeTempDir()
+    const open = join(dir, 'fake open')
+    const shell = join(dir, 'shell')
+    const log = open + '.log'
+    await writeFile(shell, '#!/bin/sh\n/bin/sh "$@"\necho done >> "$0.done"\n', { mode: 0o755 })
+    await writeFile(open, '#!/bin/sh\nprintf "%s\\n" "$1" >> "$0.log"\n', { mode: 0o755 })
+    const deferred = { ...marker, macRelaunch: { bundle, deferred: true } }
+    await writeUpdateHandoff(dir, deferred)
+    const first = spawn('/bin/sh', ['-c', 'exit'])
+    await once(first, 'exit')
+    const second = spawn('/bin/sh', ['-c', 'sleep 1; echo finished >> "$1"', 'last', log])
+    const exited = once(second, 'exit')
+    if (!first.pid || !second.pid) throw new Error('Failed to start test processes')
+    const installerPid = last === 'ShipIt' ? second.pid : first.pid
+    await startMacReopen(installerPid, bundle, {
+      shell,
+      open,
+      appPid: last === 'ShipIt' ? first.pid : second.pid,
+      path: updateHandoffPath(dir),
+      startedAt: marker.startedAt,
+    })
+    if (receipt === 'cleared') await clearUpdateHandoff(dir)
+    if (receipt === 'replaced') await writeUpdateHandoff(dir, { ...deferred, startedAt: now })
+    await exited
+    await vi.waitFor(() => readFile(shell + '.done'), { timeout: 3000 })
+    expect(await readFile(log, 'utf8')).toBe(
+      receipt === 'unchanged' ? `finished\n${bundle}\n` : 'finished\n',
+    )
+  })
 
   it.each(['missing', 'invalid'])(
     'keeps opening when the helper executable is %s',
@@ -382,7 +390,8 @@ describe('macOS update restart', () => {
       const decision = await launch(
         dir,
         async () => pid,
-        (pid, target) => startMacReopen(pid, target, { shell, open: join(dir, 'unused') }),
+        (pid, target, receipt) =>
+          startMacReopen(pid, target, { ...receipt, shell, open: join(dir, 'unused') }),
       )
       expect(decision).toEqual({
         action: 'continue',
