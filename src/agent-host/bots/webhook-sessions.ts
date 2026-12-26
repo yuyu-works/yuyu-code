@@ -388,11 +388,9 @@ export class WebhookSessions {
     if (session && this.isRepeat(session, call)) return { outcome: 'repeat' }
     if (!this.host.hasSlot(bot)) this.host.assertQueueRoom(bot)
     if (session && this.keyWaitingCount(session) >= BOT_QUEUE_MAX) {
-      throw new HostError(
-        'conflict',
-        t('bot.webhook.conversationFull'),
-        { reason: 'conversation_full' },
-      )
+      throw new HostError('conflict', t('bot.webhook.conversationFull'), {
+        reason: 'conversation_full',
+      })
     }
     if (!this.fitsStorage(call)) {
       throw new HostError('restricted', t('bot.webhook.storageFull'), {

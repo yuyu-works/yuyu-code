@@ -301,7 +301,6 @@ import type {
   SessionInterruptedReason,
   SlashCommand,
   StopReason,
-  ThreadEntry,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
