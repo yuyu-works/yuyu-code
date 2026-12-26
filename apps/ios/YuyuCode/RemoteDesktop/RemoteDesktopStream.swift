@@ -1072,8 +1072,8 @@ final class RemoteDesktopStream {
       app.setPreferredRelay(choice)
       if routeKind == .lanDirect || routeKind == .direct || routeKind == .p2p {
         notice = Notice(
-          code: .unknown, rawCode: "direct", message: RemoteDesktopText.string("Connected directly. No node is needed."),
-          isOwn: true)
+          code: .unknown, rawCode: "direct",
+          message: RemoteDesktopText.string("Connected directly. No node is needed."), isOwn: true)
       }
       return
     }
@@ -1096,15 +1096,19 @@ final class RemoteDesktopStream {
     askingToSwitch = true
     Task {
       defer { askingToSwitch = false }
-      guard await approveNode(target, generation: gen, switching: true),
+      let approve: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
+        await self?.approveNode(node, generation: gen, switching: true) ?? false
+      }
+      guard let consent = try? await ClientDataLane.awaitApproval(target, approve: approve),
         generation == gen, started, sceneActive, terms == currentTerms, host.remote != nil
       else { return }
-      guard availableNodes.contains(where: { $0.sameRoute(as: target) }) else {
+      if case .timedOut = consent {
         notice = Notice(
-          code: .unknown, rawCode: "node_unavailable", message: RemoteDesktopText.string("Couldn’t switch nodes."),
-          isOwn: true)
+          code: .unknown, rawCode: "approval_timeout",
+          message: RemoteDesktopText.string("Relay node approval timed out"), isOwn: true)
         return
       }
+      guard case .answered(true) = consent, canSwitch(to: target) else { return }
       nodeChange = change
       previousNode = nil
       requiresManualRetry = false
@@ -1136,8 +1140,19 @@ final class RemoteDesktopStream {
           self.resolveNodeApproval(false)
         }
       }
-      return accepted && generation == gen && started && sceneActive
+      guard accepted, generation == gen, started, sceneActive else { return false }
+      return !switching || canSwitch(to: node)
     }
+  }
+
+  private func canSwitch(to node: RDNode) -> Bool {
+    guard availableNodes.contains(where: { $0.sameRoute(as: node) }) else {
+      notice = Notice(
+        code: .unknown, rawCode: "node_unavailable", message: RemoteDesktopText.string("Couldn’t switch nodes."),
+        isOwn: true)
+      return false
+    }
+    return true
   }
 
   /// Whether the user agreed to `node` before.

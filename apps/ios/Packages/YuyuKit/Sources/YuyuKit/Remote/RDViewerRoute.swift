@@ -238,9 +238,16 @@ extension HostRequestError {
 
 extension ClientDataLane {
   /// How somebody asked about a node answered.
-  enum ApprovalOutcome: Sendable {
+  public enum ApprovalOutcome: Sendable {
     case answered(Bool)
     case timedOut
+  }
+
+  /// A switch asks while the old viewer is still open, with the same deadline as a new viewer.
+  public static func awaitApproval(
+    _ node: RDNode, approve: @escaping @Sendable (RDNode) async -> Bool
+  ) async throws -> ApprovalOutcome {
+    try await awaitApproval(node, timeout: RDViewerBinding.approvalTimeout, approve: approve)
   }
 
   static func awaitApproval(
