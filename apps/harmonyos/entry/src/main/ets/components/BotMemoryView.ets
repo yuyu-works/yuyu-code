@@ -508,7 +508,7 @@ export struct BotMemoryView {
     await this.pendingActions.run(
       `prop:${prop.id}:${remember ? 'allow' : 'deny'}`,
       async (): Promise<void> => {
-        await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
+        await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember, prop.digest);
         if (remember) {
           await this.reloadAll();
         }

@@ -200,7 +200,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
-import { BotMemoryProposals } from './memory-proposals'
+import { BotMemoryProposals, type BotMemoryReview, type ProposalDraft } from './memory-proposals'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -856,6 +856,7 @@ export class BotManager {
     () => this.saveRuntimeSoon(),
     (event) => this.deps.emit(event),
     () => this.now(),
+    async (botId, id) => this.deps.readBotMemory?.(botId, id) ?? null,
   )
   /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
@@ -4275,11 +4276,7 @@ export class BotManager {
   }
 
   /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
-  noteMemoryProposal(
-    sessionId: string,
-    entryId: string,
-    proposal: Pick<BotMemoryProposal, 'title' | 'description' | 'body'>,
-  ): void {
+  noteMemoryProposal(sessionId: string, entryId: string, proposal: ProposalDraft): void {
     if (!this.loaded || this.disposed) return
     const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
@@ -4294,17 +4291,18 @@ export class BotManager {
     botId: string,
     sessionId: string,
     entryId: string,
-    answer: () => Promise<void>,
+    answer: (review?: BotMemoryReview) => Promise<void>,
+    approval?: { digest?: string },
   ): Promise<void> {
     await this.load()
-    await this.memoryProposals.answer(botId, sessionId, entryId, answer)
+    await this.memoryProposals.answer(botId, sessionId, entryId, answer, approval)
   }
 
   /** The Bot memories waiting for the user's answer, oldest first. */
   async listMemoryProposals(botId: string): Promise<BotMemoryProposal[]> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    return [...(this.memoryProposals.get(botId) ?? [])]
+    return this.memoryProposals.list(botId)
   }
 
   /** Stamps when work started waiting on a card, and forgets it once it no longer waits. */

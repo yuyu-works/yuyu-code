@@ -975,6 +975,7 @@ export function botsValidators(
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: memoryDecision(o),
+        ...(typeof o.digest === 'string' && o.digest.length === 64 ? { digest: o.digest } : {}),
       }
     },
     'control.answerAsk': (params) => {

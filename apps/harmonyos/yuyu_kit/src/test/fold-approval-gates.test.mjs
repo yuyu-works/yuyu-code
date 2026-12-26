@@ -780,7 +780,7 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
   const { BotMemoryView } = load('components/BotMemoryView.ets', { ...parts, hostAdminStrings: () => ({ memoryViewAllOnHost: 'All' }) });
   const answers = [];
   const opened = [];
-  const proposal = { id: 's:e', sessionId: 's', entryId: 'e', title: 'Rule', description: '', createdAt: 0 };
+  const proposal = { id: 's:e', sessionId: 's', entryId: 'e', title: 'Rule', description: '', createdAt: 0, action: 'remember', digest: 'v1' };
   let current = { ...proposal, body: longBody };
   const view = open(BotMemoryView, {
     hostId: 'h', bot: { id: 'b', name: 'Bot' }, palette, lang: 'en',
@@ -803,17 +803,17 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
     assert.deepEqual(answers, []);
     clock += 1000;
     await press(view, 'Remember');
-    assert.deepEqual(answers.pop(), ['h', 'b', 's', 'e', true]);
+    assert.deepEqual(answers.pop(), ['h', 'b', 's', 'e', true, 'v1']);
   } finally {
     Date.now = realNowMem;
   }
   current = { ...proposal, body: longBody + ' updated' };
   assert.doesNotMatch(textOn(view), /Memory body line 12/);
   await press(view, 'Don’t');
-  assert.deepEqual(answers, [['h', 'b', 's', 'e', false]]);
+  assert.deepEqual(answers, [['h', 'b', 's', 'e', false, 'v1']]);
   current = { ...proposal, body: 'Short' };
   await press(view, 'Remember');
-  assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true]);
+  assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true, 'v1']);
   for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true }]) {
     assert.ok(!controls(view).some(c => ['Remember', 'Don’t'].includes(c.label)));
     await press(view, 'Open session');

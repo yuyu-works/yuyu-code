@@ -592,6 +592,7 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["session.status.running", { en: "running", zh: "正在运行" }],
   ["session.status.starting", { en: "starting", zh: "正在启动" }],
   ["session.subagent.noPrompt", { en: "A subagent session takes its instructions from its parent", zh: "子智能体会话从父会话接收指令" }],
+  ["session.waiting.memoryProposal.review", { en: "Please review the full proposal in the original conversation before answering.", zh: "请到原来的对话里看全这条记忆提议后再答复。" }],
   ["session.worktreeGone", { en: "This session's worktree and its branch were removed, so it can't continue.", zh: "这个会话的工作树和分支都已删除，不能再继续对话。" }],
   ["sync.issues.body", { en: "Everything else keeps syncing.", zh: "其余内容照常同步。" }],
   ["sync.issues.close", { en: "Close", zh: "关闭" }],

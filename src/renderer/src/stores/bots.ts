@@ -2160,6 +2160,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         sessionId: proposal.sessionId,
         entryId: proposal.entryId,
         decision,
+        digest: decision === 'remember' ? proposal.digest : undefined,
       })
     } finally {
       await get()

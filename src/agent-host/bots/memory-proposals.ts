@@ -1,15 +1,67 @@
+import { createHash } from 'node:crypto'
 import { isRecordDamaged, type HostEvent } from '@shared/agent-host'
 import type { BotMemoryProposal } from '@shared/bots'
 import { botProposalBody } from '@shared/bot-memory-draft'
-import { HostError, notFound } from '../errors'
+import type { MemoryEntry } from '@shared/memory'
+import type { MemoryWriteEntry } from '@shared/thread'
+import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { WatchedMap } from './manager-state'
 
-export class BotMemoryProposals extends WatchedMap<string, BotMemoryProposal[]> {
+export type StoredProposal = BotMemoryProposal & { memoryId?: string | null }
+export type ProposalDraft = Pick<
+  StoredProposal,
+  'title' | 'description' | 'body' | 'action' | 'memoryId'
+>
+
+export function storedProposalFields(
+  raw: Record<string, unknown>,
+): Pick<StoredProposal, 'action' | 'memoryId' | 'body' | 'bodyIncomplete'> {
+  const { action, memoryId } = raw
+  return {
+    ...botProposalBody(raw.body, raw.bodyIncomplete),
+    action:
+      action === 'remember' || action === 'update' || action === 'forget' ? action : undefined,
+    memoryId: typeof memoryId === 'string' || memoryId === null ? memoryId : undefined,
+  }
+}
+
+export interface BotMemoryReview {
+  botId: string
+  checkDraft(entry: MemoryWriteEntry): (current: MemoryEntry | null) => void
+}
+
+function version(item: ProposalDraft, current: MemoryEntry | null): string | undefined {
+  const { action, memoryId, title, description, body } = item
+  if (action === 'remember') {
+    if (memoryId !== null) return
+  } else if (!action || !current?.title.trim() || current.id !== memoryId) {
+    return
+  }
+  if (action !== 'forget' && !botProposalBody(body).body) return
+  const draft = action === 'forget' ? null : [title, description, body]
+  const target = current && [
+    current.id,
+    current.title,
+    current.description,
+    current.body,
+    current.createdAt,
+    current.updatedAt,
+    current.source.agentId,
+    current.source.sessionId,
+    current.readOnly,
+  ]
+  return createHash('sha256')
+    .update(JSON.stringify([action, memoryId, draft, target]))
+    .digest('hex')
+}
+
+export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
   constructor(
     changed: () => void,
     private readonly emit: (event: HostEvent) => void,
     private readonly now: () => number,
+    private readonly read: (botId: string, id: string) => Promise<MemoryEntry | null>,
   ) {
     super(changed)
   }
@@ -18,16 +70,49 @@ export class BotMemoryProposals extends WatchedMap<string, BotMemoryProposal[]> 
     botId: string,
     sessionId: string,
     entryId: string,
-    proposal: Pick<BotMemoryProposal, 'title' | 'description' | 'body'>,
+    proposal: ProposalDraft,
+    publish = true,
   ): void {
     const list = this.get(botId) ?? []
-    if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
-    const { title, description, body } = proposal
-    this.set(botId, [
-      ...list,
-      { sessionId, entryId, title, description, ...botProposalBody(body), createdAt: this.now() },
-    ])
-    this.emitMemoryProposals(botId)
+    const previous = list.find((item) => item.sessionId === sessionId && item.entryId === entryId)
+    const { title, description, body, action, memoryId } = proposal
+    const next = {
+      sessionId,
+      entryId,
+      title,
+      description,
+      action,
+      memoryId,
+      ...botProposalBody(body),
+      createdAt: previous?.createdAt ?? this.now(),
+    }
+    this.set(
+      botId,
+      previous ? list.map((item) => (item === previous ? next : item)) : [...list, next],
+    )
+    if (publish) void this.publish(botId)
+  }
+
+  async list(botId: string): Promise<BotMemoryProposal[]> {
+    const items = this.get(botId) ?? []
+    return Promise.all(
+      items.map(async (item) => {
+        const { memoryId, ...card } = item
+        const current = memoryId ? await this.read(botId, memoryId).catch(() => null) : null
+        const digest = version(item, current)
+        return {
+          ...card,
+          ...(current && { targetTitle: current.title }),
+          ...(digest && { digest }),
+        }
+      }),
+    )
+  }
+
+  private async publish(botId: string): Promise<void> {
+    const items = this.get(botId)
+    const proposals = await this.list(botId)
+    if (items === this.get(botId)) this.emit({ type: 'bot.memoryProposals', botId, proposals })
   }
 
   /** Forgets a proposal once it was answered, wherever that happened. */
@@ -37,27 +122,59 @@ export class BotMemoryProposals extends WatchedMap<string, BotMemoryProposal[]> 
       if (kept.length === list.length) continue
       if (kept.length > 0) this.set(botId, kept)
       else this.delete(botId)
-      this.emitMemoryProposals(botId)
+      void this.publish(botId)
     }
   }
 
-  /**
-   * Answers a proposal listed for `botId` with `answer`, which writes or declines it in its
-   * session, then forgets it; one its session no longer holds is forgotten too.
-   */
   async answer(
     botId: string,
     sessionId: string,
     entryId: string,
-    answer: () => Promise<void>,
+    answer: (review?: BotMemoryReview) => Promise<void>,
+    approval?: { digest?: string },
   ): Promise<void> {
-    const listed = this.get(botId) ?? []
-    if (!listed.some((item) => item.sessionId === sessionId && item.entryId === entryId)) {
-      throw notFound(t('session.waiting.memoryProposal.gone'))
+    const listed = this.get(botId)?.find(
+      (item) => item.sessionId === sessionId && item.entryId === entryId,
+    )
+    if (!listed) throw notFound(t('session.waiting.memoryProposal.gone'))
+    const stale = () => invalidParams(t('session.waiting.memoryProposal.review'))
+    const checkDraft = (entry: MemoryWriteEntry) => {
+      const actual: ProposalDraft = {
+        action: entry.action,
+        memoryId: entry.memoryId,
+        ...(entry.draft ?? { title: entry.title, description: '' }),
+      }
+      if (
+        !entry.draft ||
+        entry.action === 'forget' ||
+        entry.action !== listed.action ||
+        entry.memoryId !== listed.memoryId ||
+        actual.title !== listed.title ||
+        actual.description !== listed.description ||
+        actual.body !== listed.body
+      ) {
+        if (this.get(botId)?.includes(listed)) this.note(botId, sessionId, entryId, actual, false)
+        throw stale()
+      }
+      return (current: MemoryEntry | null) => {
+        if (!this.get(botId)?.includes(listed) || version(actual, current) !== approval?.digest) {
+          throw stale()
+        }
+      }
     }
     try {
-      await answer()
+      if (
+        approval &&
+        (!approval.digest ||
+          !listed.body ||
+          listed.bodyIncomplete ||
+          !listed.action ||
+          listed.action === 'forget')
+      )
+        throw stale()
+      await answer(approval ? { botId, checkDraft } : undefined)
     } catch (error) {
+      if (error instanceof HostError && error.code === 'invalid_params') await this.publish(botId)
       if (
         error instanceof HostError &&
         error.code === 'not_found' &&
@@ -68,13 +185,5 @@ export class BotMemoryProposals extends WatchedMap<string, BotMemoryProposal[]> 
       throw error
     }
     this.drop(sessionId, entryId)
-  }
-
-  private emitMemoryProposals(botId: string): void {
-    this.emit({
-      type: 'bot.memoryProposals',
-      botId,
-      proposals: [...(this.get(botId) ?? [])],
-    })
   }
 }

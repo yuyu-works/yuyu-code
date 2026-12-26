@@ -1879,6 +1879,9 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
   public var description: String
   public var body: String?
   public var bodyIncomplete: Bool?
+  public var action: String?
+  public var targetTitle: String?
+  public var digest: String?
   public var createdAt: Double
 
   public var id: String { "\(sessionId):\(entryId)" }
@@ -1906,6 +1909,9 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     body = try c.decodeIfPresent(String.self, forKey: .body)
     bodyIncomplete = try c.decodeIfPresent(Bool.self, forKey: .bodyIncomplete)
+    action = try c.decodeIfPresent(String.self, forKey: .action)
+    targetTitle = try c.decodeIfPresent(String.self, forKey: .targetTitle)
+    digest = try c.decodeIfPresent(String.self, forKey: .digest)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
   }
 }

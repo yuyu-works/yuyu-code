@@ -743,7 +743,7 @@ internal fun BotAVSegmentPreview(
                                     onAnswer = { remember ->
                                         answeringProposalId = prop.id
                                         scope.launch {
-                                            host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember)
+                                            host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember, prop.digest)
                                                 .onSuccess { onMemoryChanged() }
                                                 .onFailure { app.showToast(it.message ?: YuyuStrings.t("Action failed")) }
                                             answeringProposalId = null

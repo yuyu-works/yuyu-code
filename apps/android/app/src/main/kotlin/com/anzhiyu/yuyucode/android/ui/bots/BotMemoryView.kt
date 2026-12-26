@@ -355,6 +355,7 @@ fun BotMemoryView(
                                 sessionId = prop.sessionId,
                                 entryId = prop.entryId,
                                 remember = rememberIt,
+                                digest = prop.digest,
                             ).onSuccess {
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 reload()

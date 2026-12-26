@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import type { MemoryAction } from '@shared/memory'
+import { startTestHost, type TestHost } from '../testing/harness'
+
+let running: TestHost
+afterEach(async () => running?.stop())
+
+const owner = { agentId: null, sessionId: null }
+const draft = (body: string) => ({ title: 'Schedule', description: 'Delivery day', body })
+
+async function setup() {
+  running = await startTestHost()
+  const { host } = running
+  const window = running.connect()
+  const phone = running.connect({ id: 'phone', name: 'Phone' })
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Ops',
+    handle: 'ops',
+    agentId: 'fake-agent',
+  })
+  const { sessionId } = await window.request('bots.sendMain', { botId, text: 'Hello' })
+  const scope = { layer: 'bot', botId } as const
+  const list = () => phone.request('bots.memoryProposals', { botId })
+  const propose = async (action: MemoryAction = 'remember', memoryId: string | null = null) => {
+    const result = host.artifactService['deps'].memory!.proposed(sessionId, {
+      layer: 'bot',
+      action,
+      memoryId,
+      title: 'Schedule',
+      draft: action === 'forget' ? null : draft('Friday'),
+    })
+    expect(result).toBe('added')
+    const [proposal] = await list()
+    return proposal
+  }
+  const answer = (entryId: string, digest?: string, decision: 'remember' | 'skip' = 'remember') =>
+    phone.request('bots.answerMemoryProposal', { botId, sessionId, entryId, decision, digest })
+  return { host, phone, window, botId, sessionId, scope, list, propose, answer }
+}
+
+describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () => {
+  it('requires a reviewed draft to save but not to skip', async () => {
+    const { host, phone, scope, list, propose, answer } = await setup()
+    const { entryId } = await propose()
+    phone.events.length = 0
+    await expect(answer(entryId)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await host.memory.list(scope)).toHaveLength(0)
+    expect(phone.events.some((e) => e.type === 'bot.memoryProposals')).toBe(true)
+    await answer(entryId, undefined, 'skip')
+    expect(await list()).toEqual([])
+  })
+
+  it('keeps the original memory when a forget proposal has no reviewed draft', async () => {
+    const { host, scope, propose, answer, phone, sessionId, list } = await setup()
+    const { entry } = await host.memory.save(scope, null, draft('Monday'), owner)
+    const proposal = await propose('forget', entry.id)
+    await expect(answer(proposal.entryId)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await host.memory.get(scope, entry.id))?.body).toBe('Monday')
+    expect(proposal).toMatchObject({ action: 'forget', targetTitle: 'Schedule' })
+    await expect(answer(proposal.entryId, proposal.digest)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await phone.request('sessions.answerMemory', {
+      sessionId,
+      entryId: proposal.entryId,
+      decision: 'remember',
+    })
+    expect(await host.memory.get(scope, entry.id)).toBeNull()
+    expect(await list()).toEqual([])
+  })
+
+  it('refreshes the same entry when the session draft changes', async () => {
+    const { host, scope, sessionId, list, propose, answer } = await setup()
+    const { entryId, digest } = await propose()
+    expect(digest).toMatch(/^[a-f0-9]{64}$/)
+    const entry = host.sessions['live'].get(sessionId)!.thread.byId[entryId]
+    if (entry.kind !== 'memory') throw new Error('Expected a proposed memory')
+    entry.draft = draft('Tuesday')
+    await expect(answer(entryId, digest)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await host.memory.list(scope)).toHaveLength(0)
+    const [next] = await list()
+    expect(next.body).toBe('Tuesday')
+    expect(next.digest).not.toBe(digest)
+    await answer(entryId, next.digest)
+    expect((await host.memory.list(scope))[0].body).toBe('Tuesday')
+  })
+})

@@ -1698,6 +1698,9 @@ data class BotMemoryProposal(
     val createdAt: Double = 0.0,
     val body: String? = null,
     val bodyIncomplete: Boolean = false,
+    val action: String? = null,
+    val targetTitle: String? = null,
+    val digest: String? = null,
 ) {
     val id: String get() = "$sessionId:$entryId"
     val reviewBody: String? get() = body?.takeIf { !bodyIncomplete && it.isNotBlank() }

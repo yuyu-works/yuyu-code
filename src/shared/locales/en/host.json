@@ -153,6 +153,7 @@
         "answered": "This problem report was already answered"
       },
       "memoryProposal": {
+        "review": "Please review the full proposal in the original conversation before answering.",
         "gone": "This memory proposal is no longer waiting for an answer",
         "answered": "This memory proposal was already answered",
         "noForget": "This proposal names no memory to forget",

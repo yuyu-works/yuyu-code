@@ -29,6 +29,7 @@ import type {
 } from '@shared/bots'
 import type { BotToolFields, BotToolItem } from '@shared/bot-tools'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
+import type { MemoryEntry } from '@shared/memory'
 import type { NoticeTemplates } from '@shared/message-templates'
 import type { ModeRank } from '@shared/permission-modes'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
@@ -619,6 +620,7 @@ export interface BotManagerDeps {
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
+  readBotMemory?(botId: string, id: string): Promise<MemoryEntry | null>
   memoryIndex?(botId: string, sessionId?: string): Promise<string>
   /** Reads metadata of a local artifact when recording Bot work deliverables. */
   readArtifactMeta?(artifactId: string): Promise<{
