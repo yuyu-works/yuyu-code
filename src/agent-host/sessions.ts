@@ -24731,17 +24731,17 @@ export class SessionManager {
     live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
     if (left.length === 0) this.linkless.add(live.id)
     const {
-      config,
-      commands,
-      usage,
+      config = [],
+      commands = [],
+      usage = null,
       context,
       sideChat,
       speed,
-      lastRequest,
+      lastRequest = null,
       turnCache,
       subagent,
       swarm,
-    } = stored.session
+    } = stored.session ?? {}
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     live.thread = {
