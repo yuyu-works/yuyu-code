@@ -248,3 +248,17 @@ test('empty file trees distinguish filters, no changes and no matching names', a
   assert.match(textOn(page), /out/);
   assert.ok(page.showIgnored);
 });
+
+test('new items next to a file start in its parent and retain the root and folder cases', async () => {
+  const { page } = browser(() => ({ paths: ['src/lib/item.ts'] }));
+  await tick();
+  const cases = [['src/lib/item.ts', false, 'src/lib/'], ['main', false, ''], ['src', true, 'src/']];
+  for (const [path, folder, expected] of cases) {
+    for (const [label, mode] of [['New file', 'createFile'], ['New folder', 'createFolder']]) {
+      page.rowMenu({ path, folder }).find(item => item.value === label).action();
+      assert.equal(page.promptInput, expected);
+      assert.equal(page.promptMode, mode);
+      assert.equal(page.promptOpen, true);
+    }
+  }
+});

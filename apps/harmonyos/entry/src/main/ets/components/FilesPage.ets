@@ -507,10 +507,9 @@ export struct FilesPage {
 
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
-    if (row.folder) {
-      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', row.path) });
-      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', row.path) });
-    }
+    const folder = row.folder ? row.path : parentFolderOf(row.path);
+    items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', folder) });
+    items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', folder) });
     items.push({
       value: this.copy().copyPath,
       action: (): void => this.copyString(`${this.projectPath.replace(/[\\/]+$/, '')}/${row.path}`),
@@ -522,7 +521,7 @@ export struct FilesPage {
     if (this.onOpenInTerminal !== undefined) {
       items.push({
         value: this.copy().openInTerminal,
-        action: (): void => { this.onOpenInTerminal?.(row.folder ? row.path : parentFolderOf(row.path)); },
+        action: (): void => { this.onOpenInTerminal?.(folder); },
       });
     }
     items.push({ value: this.copy().rename, action: (): void => this.openRenamePrompt(row.path) });
