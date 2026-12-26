@@ -21,8 +21,34 @@ export async function pickHostUpload(context: common.UIAbilityContext): Promise<
   }
 }
 
-export interface LocalHostDownload extends HostFileSink {
-  file: LocalDeliverable;
+export class LocalHostDownload implements HostFileSink {
+  readonly file: LocalDeliverable;
+  private readonly folder: string;
+  private readonly handle: fileIo.File;
+  private closed: boolean = false;
+
+  constructor(folder: string, handle: fileIo.File, file: LocalDeliverable) {
+    this.folder = folder;
+    this.handle = handle;
+    this.file = file;
+  }
+
+  write(bytes: Uint8Array): Promise<number> {
+    return fileIo.write(this.handle.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  }
+
+  async finish(): Promise<number> {
+    await fileIo.fsync(this.handle.fd);
+    await fileIo.close(this.handle);
+    this.closed = true;
+    return (await fileIo.stat(this.file.path)).size;
+  }
+
+  async discard(): Promise<void> {
+    if (!this.closed) await fileIo.close(this.handle).catch((): void => {});
+    await fileIo.unlink(this.file.path).catch((): void => {});
+    await fileIo.rmdir(this.folder);
+  }
 }
 
 export async function openHostDownload(context: common.UIAbilityContext, name: string): Promise<LocalHostDownload> {
@@ -32,24 +58,7 @@ export async function openHostDownload(context: common.UIAbilityContext, name: s
   await fileIo.mkdir(folder);
   try {
     const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
-    let closed = false;
-    const sink: LocalHostDownload = {
-      file: { path, name },
-      write: (bytes: Uint8Array): Promise<number> =>
-        fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer),
-      finish: async (): Promise<number> => {
-        await fileIo.fsync(file.fd);
-        await fileIo.close(file);
-        closed = true;
-        return (await fileIo.stat(path)).size;
-      },
-      discard: async (): Promise<void> => {
-        if (!closed) await fileIo.close(file).catch((): void => {});
-        await fileIo.unlink(path).catch((): void => {});
-        await fileIo.rmdir(folder);
-      },
-    };
-    return sink;
+    return new LocalHostDownload(folder, file, { path, name });
   } catch (error) {
     await fileIo.rmdir(folder).catch((): void => {});
     throw error as Error;
