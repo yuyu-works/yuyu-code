@@ -2697,21 +2697,36 @@ class RemoteChannel private constructor(
             suspend fun resolveEndpoints(): List<RelayEndpoint> {
                 var resolved: List<RelayEndpoint>? = null
                 if (regions != null) {
+                    // A foreground comparison may have seen expired grants. Keep the current
+                    // relay in this one ranking until the dial's fresh grants decide the pick.
+                    val checkPick = hasTierFilter && routePref == HostRelayPreference.FOLLOW &&
+                        allowOfficialWithToken && regions.currentPreferenceNow() is RelayPreference.Official
                     val combined = regions.rankedEndpoints(
                         hostId = hostId,
                         hostRelay = hostRelay,
                         includeOfficial = allowOfficialWithToken,
-                        excluding = excluding,
+                        excluding = if (checkPick) null else excluding,
                         routePreference = routePref,
                         includeFastestRegions = isPairing,
-                        lastRelay = lastRelay,
+                        lastRelay = if (checkPick) null else lastRelay,
                     )
                     if (combined.isNotEmpty()) {
                         resolved = synchronized(lock) {
                             val at = nowMonotonicMs()
-                            combined.map { ep ->
+                            val ranked = combined.map { ep ->
                                 val cooling = ep.coolingDown || times.isCoolingDown("relay ${ep.origin}", at)
                                 ep.copy(coolingDown = cooling)
+                            }
+                            if (!checkPick) return@synchronized ranked
+                            val currentTier = exactTier ?: maxTier?.plus(1) ?: return@synchronized ranked
+                            val pick = ranked.firstOrNull {
+                                it.isPicked && !it.coolingDown && (it.tier ?: Int.MAX_VALUE) <= currentTier
+                            }
+                            if (pick != null) {
+                                trial?.renewedPick = pick.origin
+                                if (pick.origin == excluding) emptyList() else listOf(pick)
+                            } else {
+                                ranked.filterNot { it.origin == excluding }
                             }
                         }
                     }
@@ -3654,7 +3669,7 @@ class RemoteChannel private constructor(
     private suspend fun compareOpened(
         prep: ComparePrep,
         snap: CompareSnapshot,
-        preferredOrigin: String?,
+        initialPreferredOrigin: String?,
         lockedOnPreferred: Boolean,
         failing: Boolean,
         picked: Boolean,
@@ -3666,6 +3681,7 @@ class RemoteChannel private constructor(
         val toClose = ArrayList<Transport>()
         try {
             val probed = probeCandidates(prep)
+            val preferredOrigin = initialPreferredOrigin ?: synchronized(lock) { trial.renewedPick }
             for (result in probed) if (result is ProbeResult.Opened) toClose.add(result.route.transport)
             val beside = if (prep.beside != null) (probed.last() as? ProbeResult.Opened)?.route else null
             val routes = prep.candidates.indices.mapNotNull { i -> (probed[i] as? ProbeResult.Opened)?.route }
