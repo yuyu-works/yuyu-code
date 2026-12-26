@@ -20,12 +20,14 @@ const LOCAL_PATH = /(?:^|[\\/])(?:users|home|accounts|data[\\/]storage)[\\/]/i;
 // Keep the original lines for field detection, including fields whose value follows.
 function pairingCodeMask(text: string): Uint8Array {
   const mask = new Uint8Array(text.length);
-  const pattern = /(?:^|[^a-z\d])([2-9a-hjkmnp-z](?:[\s\-\u2010-\u2015]*[2-9a-hjkmnp-z]){7})(?![a-z\d])/gi;
+  const pattern = /(?:^|[^a-z\d])([2-9a-hjkmnp-z]{4}\s*(?:[-\u2010-\u2015]\s*)?[2-9a-hjkmnp-z]{4})(?![a-z\d])/gi;
   let match = pattern.exec(text);
   while (match !== null) {
     const code = match[1];
     const start = pattern.lastIndex - code.length;
-    if (code.length > 8 || /\d/.test(code)) mask.fill(1, start, pattern.lastIndex);
+    if (/[\d\-\u2010-\u2015]/.test(code) || code === code.toUpperCase()) {
+      mask.fill(1, start, pattern.lastIndex);
+    }
     // A preceding four-letter word can also match with the first half of a code.
     pattern.lastIndex = start + 1;
     match = pattern.exec(text);
@@ -46,7 +48,7 @@ export function safeReportText(value: string): string {
     offset += line.length + 1;
     if (line.trim().length === 0) continue;
     const field = SECRET_FIELD.test(line);
-    const shortCode = /^[2-9a-hjkmnp-z]{8}$/i.test(line.replace(/[\s\-\u2010-\u2015]/g, ''));
+    const shortCode = /^[2-9a-hjkmnp-z]{8}$/i.test(line.trim());
     if (nextValue || field || shortCode || paired || LOCAL_PATH.test(line) || SECRET_VALUE.test(line)) {
       lines[i] = '[redacted]';
     }

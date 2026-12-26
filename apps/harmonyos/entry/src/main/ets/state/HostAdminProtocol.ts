@@ -2,6 +2,7 @@
 // host.info, settings.*, diagnostics.*, host.report, computer.*, updates.*, host.load.*,
 // sharing.*, plugins.*, remote.*, notifications.*, sessions.idleRelease.
 
+import { PLUGIN_NOTICE_KINDS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
   CloudflareAccountChoice,
   CloudflareConnectionResult,
@@ -38,6 +39,7 @@ import type {
   OwnRelayConfig,
   PluginAllowanceItem,
   PluginContents,
+  PluginChannelDecl,
   PluginHeldUpdate,
   PluginItem,
   PluginServer,
@@ -927,7 +929,21 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     }
   }
   const scriptObj = obj(cObj.script);
+  const channels: PluginChannelDecl[] = [];
+  const channelKinds: Record<string, string[]> = {};
+  const choices = obj(o.channelKinds);
+  if (Array.isArray(cObj.channels)) {
+    for (const rawChannel of cObj.channels) {
+      const channel = obj(rawChannel);
+      const key = optStr(channel?.id);
+      if (!channel || !key || key === '__proto__' || channels.some((c: PluginChannelDecl): boolean => c.id === key)) continue;
+      channels.push({ id: key, title: strMap(channel.title), description: strMap(channel.description) });
+      const selected = strArray(choices?.[key]);
+      channelKinds[key] = PLUGIN_NOTICE_KINDS.filter((kind: string): boolean => selected.includes(kind));
+    }
+  }
   const contents: PluginContents = {
+    channels,
     name: str(cObj.name) || id,
     title: str(cObj.title) || str(cObj.name) || id,
     description: str(cObj.description),
@@ -1008,6 +1024,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const plugin: InstalledYuyuPlugin = {
     id,
+    channelKinds,
     source,
     development: bool(o.development, false),
     enabled: bool(o.enabled, true),

@@ -1,5 +1,7 @@
+import { backSteps } from '../state/BackSteps';
 import type { MediaItem } from '@yuyu/kit';
 import { TOP_INSET_KEY } from '../entryability/EntryAbility';
+import type { DraftImageReader } from '../state/AttachmentPreview';
 import type { DraftTile } from '../state/AttachmentDraft';
 import {
   buildDraftImageViewerSelection,
@@ -31,6 +33,13 @@ function attachmentFailure(item: DraftTile, strings: YuyuStrings): string {
 export struct AttachmentTray {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @Prop @Watch('onItemsChanged') items: DraftTile[] = [];
+  @Prop @Watch('closeImagePreview') draftHost: string = '';
+  @Prop @Watch('closeImagePreview') draftOwner: string = '';
+  @Prop readUnsupported: boolean = false;
+  readDraftImage?: DraftImageReader;
+  private viewerReader?: DraftImageReader;
+  private viewerGeneration: number = 0;
+  @State private viewerHost: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -59,13 +68,23 @@ export struct AttachmentTray {
   private openImagePreview(key: string): void {
     const selection = buildDraftImageViewerSelection(this.items, key);
     if (selection === null) return;
+    const generation = ++this.viewerGeneration;
+    this.viewerHost = this.draftHost;
+    this.viewerReader = async (host: string, id: string, valid: () => boolean): Promise<string | undefined> => {
+      const current = (): boolean => valid() && generation === this.viewerGeneration && this.viewerOpen &&
+        this.draftHost === host && this.viewerItems.some((item: MediaItem): boolean => item.attachmentId === id);
+      if (!current() || this.readDraftImage === undefined) return undefined;
+      return this.readDraftImage(host, id, current);
+    };
     this.viewerItems = selection.items;
     this.viewerInitialKey = selection.initialSourceKey;
     this.viewerActiveKey = selection.initialSourceKey;
     this.viewerOpen = true;
   }
 
-  private closeImagePreview(): void {
+  closeImagePreview(): void {
+    this.viewerGeneration++;
+    this.viewerReader = undefined;
     this.viewerOpen = false;
     this.viewerItems = [];
     this.viewerInitialKey = '';
@@ -75,6 +94,8 @@ export struct AttachmentTray {
   @Builder
   private ImageViewer() {
     MediaViewerSheet({
+      hostId: this.viewerHost,
+      readDraftImage: this.viewerReader,
       items: this.viewerItems,
       initialSourceKey: this.viewerInitialKey,
       zh: this.strings.language === 'zh-CN',
@@ -92,6 +113,7 @@ export struct AttachmentTray {
         ForEach(this.items, (tile: DraftTile) => {
           ListItem() {
             AttachmentTile({
+              readUnsupported: this.readUnsupported,
               item: tile, palette: this.palette, strings: this.strings, textSizeIndex: this.textSizeIndex,
               pasteAvailable: this.onPasteAsText !== undefined,
               onRemove: (key: string): void => this.onRemoveAttachment(key),
@@ -115,6 +137,7 @@ export struct AttachmentTray {
     .padding({ left: 14, right: 14, bottom: 6 })
     .onTouch((event: TouchEvent): void => event.stopPropagation())
     .bindContentCover($$this.viewerOpen, this.ImageViewer, {
+      onWillAppear: (): void => backSteps.notifyCover(),
       modalTransition: ModalTransition.ALPHA,
       onDisappear: (): void => this.closeImagePreview(),
     });
@@ -124,6 +147,7 @@ export struct AttachmentTray {
 @Component
 struct AttachmentTile {
   @Prop item: DraftTile;
+  @Prop readUnsupported: boolean = false;
   @State previewing: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -143,8 +167,13 @@ struct AttachmentTile {
     return this.item.name;
   }
 
+  private canPreview(): boolean {
+    return isPreviewableDraftImage(this.item) && (!this.readUnsupported ||
+      this.item.localUri !== undefined || this.item.thumb !== undefined);
+  }
+
   private previewHint(): string {
-    return isPreviewableDraftImage(this.item) ? yuyuMediaPreviewStrings(this.strings.language).openImagePreview : '';
+    return this.canPreview() ? yuyuMediaPreviewStrings(this.strings.language).openImagePreview : '';
   }
 
   private lines(): string {
@@ -229,8 +258,11 @@ struct AttachmentTile {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
           .bindMenu(this.PasteMenu)
-          .bindSheet($$this.previewing, this.Preview, { height: SheetSize.LARGE, showClose: false });
-      } else if (isPreviewableDraftImage(this.item)) {
+          .bindSheet($$this.previewing, this.Preview, {
+            onWillAppear: (): void => backSteps.notifyCover(),
+            height: SheetSize.LARGE, showClose: false,
+          });
+      } else if (this.canPreview()) {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
           .onClick((): void => this.onPreviewImage(this.item.key));

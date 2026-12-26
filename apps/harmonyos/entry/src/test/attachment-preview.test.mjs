@@ -346,3 +346,39 @@ test('a video with a pager ends above it, so that the whole bar of the player ca
   const controls = viewerSource.slice(viewerSource.indexOf('// Bottom capsule controls'));
   assert.match(controls, /\.position\(\{ x: 0, y: `\$\{MEDIA_CONTROLS_TOP\}%` \}\)/);
 });
+
+test('image records without local previews still open, but invalid records do not', async () => {
+  const { isPreviewableDraftImage, draftTileToMediaItem } = await import('../main/ets/state/AttachmentPreview.ts');
+  const record = { id: 'held', type: 'image', name: 'pic.png', mimeType: 'image/png', size: 345 };
+  const tile = { key: 'i', name: record.name, record };
+  assert.equal(isPreviewableDraftImage(tile), true);
+  assert.equal(draftTileToMediaItem(tile).attachmentId, record.id);
+  assert.equal(draftTileToMediaItem({ ...tile, localUri: 'file://old' }).attachmentId, record.id);
+  for (const patch of [{ type: 'file' }, { id: ' ' }, { mimeType: 'text/html' }, { size: 0 }, { size: 21 * 1024 * 1024 }]) {
+    assert.equal(draftTileToMediaItem({ ...tile, record: { ...record, ...patch } }), undefined);
+  }
+});
+test('the tray scopes readers to one opening, and older hosts keep local previews only', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const preview = await import('../main/ets/state/AttachmentPreview.ts');
+  const { AttachmentTray, AttachmentTile } = load('components/AttachmentTray.ets', preview);
+  const record = { id: 'held', type: 'image', name: 'pic.png', mimeType: 'image/png', size: 345 };
+  const item = { key: 'held', name: record.name, record };
+  const tray = Object.assign(new AttachmentTray.struct(), { items: [item], draftHost: 'a', draftOwner: 'a/s',
+    readDraftImage: async (host, id, current) => current() ? host + '/' + id : undefined });
+  tray.openImagePreview(item.key);
+  assert.equal(tray.viewerOpen, true);
+  const read = tray.viewerReader;
+  assert.equal(await read('a', 'held', () => true), 'a/held');
+  assert.equal(await read('b', 'held', () => true), undefined);
+  tray.closeImagePreview();
+  tray.openImagePreview(item.key);
+  assert.equal(await read('a', 'held', () => true), undefined);
+  tray.items = [];
+  tray.onItemsChanged();
+  assert.equal(tray.viewerOpen, false);
+  const tile = Object.assign(new AttachmentTile.struct(), { item, readUnsupported: true });
+  assert.equal(tile.canPreview(), false);
+  tile.item = { ...item, localUri: 'file://kept' };
+  assert.equal(tile.canPreview(), true);
+});

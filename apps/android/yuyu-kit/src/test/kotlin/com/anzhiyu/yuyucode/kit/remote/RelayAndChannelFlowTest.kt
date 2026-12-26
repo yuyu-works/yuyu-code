@@ -490,7 +490,7 @@ class RelayAndChannelFlowTest {
                 RelayEndpoint("https://b.relay.kettu.sh"),
             ),
             id = hostId,
-            token = "tok",
+            token = { "tok" },
             timeoutMs = 2_000L,
             staggerMs = 50L,
             open = { url, _ ->
@@ -507,7 +507,7 @@ class RelayAndChannelFlowTest {
                 RelayEndpoint("https://b.relay.kettu.sh"),
             ),
             id = hostId,
-            token = "tok",
+            token = { "tok" },
             timeoutMs = 1_000L,
             staggerMs = 20L,
             open = { url, _ ->
