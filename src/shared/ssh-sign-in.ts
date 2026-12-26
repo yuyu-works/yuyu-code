@@ -2,6 +2,21 @@
 // one-time code, which only the user answers, in a Kettu window. The answers are used once: never
 // stored, logged or given to an agent.
 
+/**
+ * A lost reply can mean the host has already assigned this sign-in to the caller.
+ * Retry once immediately, leaving an uncertain claim pending for the next attempt.
+ */
+export async function claimSignIn(
+  request: () => Promise<{ taken: boolean }>,
+  current: () => boolean,
+): Promise<boolean | undefined> {
+  for (let attempt = 0; attempt < 2 && current(); attempt++) {
+    const reply = await request().catch(() => undefined)
+    if (typeof reply?.taken === 'boolean' && current()) return reply.taken
+  }
+  return undefined
+}
+
 export interface SshSignInPrompt {
   /** The server's own text, cleaned by `cleanServerText`; empty when it sent none. */
   text: string

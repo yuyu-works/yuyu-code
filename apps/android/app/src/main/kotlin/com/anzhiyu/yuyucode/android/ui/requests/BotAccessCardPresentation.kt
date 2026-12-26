@@ -96,16 +96,26 @@ internal data class BotSshAccessCardSummary(
         }
 }
 
+internal fun BotSshAccessEntry.serverLabel(fallback: String = YuyuStrings.t("SSH access")): String {
+    val displayName = name?.takeIf { it.isNotBlank() }
+    val address = endpoint.ifBlank { alias.ifBlank { serverId } }
+    return if (displayName != null && address.isNotBlank()) {
+        namedSshServerLabel(displayName, address)
+    } else {
+        visibleRequestSingleLine(alias.ifBlank { endpoint.ifBlank { fallback } })
+    }
+}
+
 internal fun buildBotSshAccessCardSummary(
     entry: BotSshAccessEntry,
     selectedLevel: BotSshGrantLevel = entry.level,
 ): BotSshAccessCardSummary {
-    val alias = entry.alias.trim()
-    val endpoint = entry.endpoint.trim()
-    val rawTitle = alias.ifEmpty { endpoint.ifEmpty { YuyuStrings.t("SSH server") } }
+    val endpoint = entry.endpoint.takeIf { it.isNotBlank() }
+    val title = entry.name?.takeIf { it.isNotBlank() && endpoint != null }?.let(::visibleRequestSingleLine)
+        ?: entry.serverLabel(YuyuStrings.t("SSH server"))
     return BotSshAccessCardSummary(
-        title = visibleRequestText(rawTitle),
-        endpoint = endpoint.takeIf { it.isNotEmpty() }?.let(::visibleRequestText),
+        title = title,
+        endpoint = endpoint?.let(::visibleRequestSingleLine),
         levelLabel = BotV2Labels.sshLevelLabel(selectedLevel),
         productionLabel = if (entry.production) YuyuStrings.t("Production") else null,
         reason = entry.reason.trim().takeIf { it.isNotEmpty() }?.let(::visibleRequestText),

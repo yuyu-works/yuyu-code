@@ -382,7 +382,8 @@ export function serverHeaders(
   const waits = missingSecrets(server, own)
   if (waits.length > 0) throw new Error(waitingText(server, waits))
   const values = filled(server, own, shell)
-  return Object.fromEntries((values?.values ?? []).map((value) => [value.name, value.value]))
+  if (!values) return `${server.name} is missing a required value`
+  return Object.fromEntries(values.values.map((value) => [value.name, value.value]))
 }
 
 /**
@@ -464,13 +465,6 @@ function sameToolPrefix(name: string): string {
 /** A server's name without an `mcp_` of its own. */
 function bareName(name: string): string {
   return name.replace(/^(?:mcp[-_]+)+(?=[A-Za-z0-9])/i, '')
-}
-
-/** Whether a server can run with what the host has: its required inputs set, its runtime there. */
-function runnable(server: MarketServer, keys: MarketKeys, node: NodeRuntime | undefined): boolean {
-  const { spec } = server
-  if (spec.type === 'stdio' && spec.runtime === 'node' && !node) return false
-  return filled(server, keys.get(server.id)) !== null
 }
 
 /** A server the agent's own configuration sets up, by where it connects or what it starts. */
@@ -652,6 +646,7 @@ export function libraryServers(
     }
     return replaces.length > 0 ? { name, replaces } : { name }
   }
+  const shell = { env: options.env ?? {}, platform: options.platform }
   const router = options.router ?? null
   const gated: string[] = []
   let declared = 0
@@ -663,18 +658,19 @@ export function libraryServers(
     ) {
       continue
     }
-    const { spec } = server
-    if (!runnable(server, keys, options.node)) {
-      if (filled(server, keys.get(server.id)) === null) options.skipped?.(server, 'key')
-      continue
-    }
-    if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) {
-      options.skipped?.(server, 'sign-in')
-      continue
-    }
     const mine = already(server)
     if (mine) {
       options.handed?.(server, mine.name, 'own')
+      continue
+    }
+    const { spec } = server
+    if (!filled(server, keys.get(server.id), shell)) {
+      options.skipped?.(server, 'key')
+      continue
+    }
+    if (spec.type === 'stdio' && spec.runtime === 'node' && !options.node) continue
+    if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) {
+      options.skipped?.(server, 'sign-in')
       continue
     }
     const keepsSecret = serverSecretKeys(server).length > 0

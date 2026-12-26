@@ -1044,7 +1044,7 @@ function HostInstalledView({
   )
 
   const installedCounts = countInstalledTabs({
-    plugins: (installedPlugins ?? []).length,
+    plugins: pluginsError ? null : (installedPlugins?.length ?? null),
     nativePlugins: allNativeInstalled.length,
     mcp: allKeptServers.length,
     skills: keptSkills.length,
@@ -1052,7 +1052,7 @@ function HostInstalledView({
     userThemes: installedThemes.length,
     avatarPacks: installedAvatarPacks.length,
   })
-  const pluginsTabCount = installedCounts.plugins
+  const visiblePlugins = pluginsList.length + allNativeInstalled.length
   const mcpTabCount = installedCounts.mcp
   const skillsTabCount = installedCounts.skills
   const workflowsTabCount = installedCounts.workflows
@@ -1071,7 +1071,7 @@ function HostInstalledView({
   }
 
   const loadingInitial =
-    pluginsLoading && !workflowsLoaded && pluginsTabCount + allKeptServers.length === 0
+    pluginsLoading && !workflowsLoaded && visiblePlugins + allKeptServers.length === 0
 
   if (loadingInitial) {
     return <SkeletonRows rows={4} />
@@ -1089,12 +1089,14 @@ function HostInstalledView({
     : null
 
   const installedCountLabel =
-    scope.hostId === null
-      ? t('marketplace:installedView.onThisComputerShort', { count: headerTotalCount })
-      : t('marketplace:installedView.onComputerShort', {
-          count: headerTotalCount,
-          host: hostName(scope.hostId),
-        })
+    headerTotalCount === undefined
+      ? null
+      : scope.hostId === null
+        ? t('marketplace:installedView.onThisComputerShort', { count: headerTotalCount })
+        : t('marketplace:installedView.onComputerShort', {
+            count: headerTotalCount,
+            host: hostName(scope.hostId),
+          })
 
   const checkedText = checkingUpdates
     ? t('marketplace:updates.checking')
@@ -1109,8 +1111,8 @@ function HostInstalledView({
       {modelLine(chosen)}
       {' · '}
       {stateLine(chosen)}
-      {' · '}
-      {t('marketplace:computers.installedItemsCount', { count: headerTotalCount })}
+      {headerTotalCount !== undefined &&
+        ` · ${t('marketplace:computers.installedItemsCount', { count: headerTotalCount })}`}
       {checkedText && ` · ${checkedText}`}
     </>
   ) : (
@@ -1159,7 +1161,7 @@ function HostInstalledView({
     {
       id: 'plugins',
       label: t('marketplace:installedView.tabs.plugins'),
-      count: pluginsTabCount,
+      count: installedCounts.plugins,
       dot: tabDot(['plugins']),
     },
     {
@@ -1265,8 +1267,8 @@ function HostInstalledView({
             ))}
 
           {subtab === 'plugins' &&
-            (installedPlugins !== null || pluginsTabCount > 0) &&
-            (pluginsTabCount === 0 ? (
+            (installedPlugins !== null || visiblePlugins > 0) &&
+            (visiblePlugins === 0 ? (
               <div className="mk4-tab-empty">
                 <EmptyState
                   title={t('marketplace:installedView.pluginsTab.emptyTitle')}

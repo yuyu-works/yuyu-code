@@ -18,6 +18,8 @@ import path from 'node:path'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { HostTargetProject } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
+import { HostError } from '../errors'
+import { t } from '../i18n'
 import { folderName, isInside, pathKey, samePath } from '../paths'
 import {
   AGENT_DIR_MAX_BYTES,
@@ -1408,7 +1410,7 @@ export async function countContainerExtraFiles(input: {
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      return
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: dir }))
     }
     for (const entry of entries) {
       if (count >= MAX_CONTAINER_EXTRA_FILES) return
@@ -1419,7 +1421,7 @@ export async function countContainerExtraFiles(input: {
       try {
         info = await lstat(target)
       } catch {
-        continue
+        throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       }
       if (info.isSymbolicLink()) continue
       if (info.isDirectory()) {

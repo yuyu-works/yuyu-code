@@ -16035,6 +16035,84 @@
           }
         }
       }
+    },
+    "Generation only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只算生成"
+          }
+        }
+      }
+    },
+    "Average first token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均等首 token"
+          }
+        }
+      }
+    },
+    "%@ s · %lld request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "%@ s · %lld requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "Reading the agents’ logs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading the agents’ logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取智能体的日志"
+          }
+        }
+      }
+    },
+    "Since %@. Usage appears when the logs are read.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Since %@. Usage appears when the logs are read."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 起，读完自动补上"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

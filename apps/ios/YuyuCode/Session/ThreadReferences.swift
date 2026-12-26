@@ -158,7 +158,7 @@ final class ThreadRefDirectory {
   /// Told apart cheaply, since every text of a thread is asked at each drawing.
   private static func mayName(_ run: AttributedString.Runs.Run, in text: AttributedString, sent: SentSessions?) -> Bool
   {
-    if let link = run.link { return link.scheme == "kettu" }
+    if let link = run.link { return link.scheme.map(ThreadRefs.schemes.contains) ?? false }
     guard sent == nil else { return true }
     guard run.inlinePresentationIntent?.contains(.code) == true else { return false }
     return ThreadRefs.parse(inlineCode: String(text[run.range].characters)) != nil

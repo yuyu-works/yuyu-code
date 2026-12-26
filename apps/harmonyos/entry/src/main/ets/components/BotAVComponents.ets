@@ -1327,7 +1327,10 @@ export struct BotChatSwitcherSheet {
         } else if (this.sessionFor(chat)?.phase === 'background') {
           BackgroundDots({ palette: this.palette });
         } else if (this.sessionFor(chat)?.phase === 'needs_you' || (this.sessionFor(chat)?.pendingRequestCount ?? 0) > 0) {
-          YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
+          Stack() {
+            YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
+          }
+          .accessibilityText(botV2Strings(this.lang).waitingForYou);
         } else if (chat.kind === 'channel') {
           YuyuIcon({ icon: chat.channel?.direct === true ? 'user' : 'users', iconSize: 14, tint: this.palette.ink2 });
         } else if (isBotDefaultChat(this.bot, chat)) {
