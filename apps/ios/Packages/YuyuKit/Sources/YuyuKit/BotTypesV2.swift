@@ -1369,7 +1369,14 @@ public enum BotChannelOwnerIdentity: String, Codable, Hashable, Sendable {
 }
 
 /// 外部渠道（或 Webhook）绑定的目标代码项目。
-public struct BotChannelProject: Codable, Hashable, Sendable {
+public struct BotChannelProject: Codable, Hashable, Sendable, Identifiable {
+  public struct ID: Hashable, Sendable {
+    public let hostId: String?
+    public let path: String
+  }
+
+  public var id: ID { ID(hostId: hostId, path: path) }
+
   public var hostId: String?
   public var path: String
   public var name: String
@@ -1714,7 +1721,7 @@ public struct BotWebhookInput: Hashable, Sendable {
     callbackUrl: String,
     authMode: BotWebhookAuthMode,
     authHeader: String,
-    selectedProjectPath: String,
+    selectedProjectId: BotChannelProject.ID?,
     projectChanged: Bool,
     grantedProjects: [BotChannelProject]
   ) -> BotWebhookInput {
@@ -1730,10 +1737,10 @@ public struct BotWebhookInput: Hashable, Sendable {
     let nextProject: BotChannelProject?? =
       if !projectChanged {
         nil
-      } else if selectedProjectPath.isEmpty {
+      } else if selectedProjectId == nil {
         existing.project == nil ? nil : .some(nil)
-      } else if let matched = grantedProjects.first(where: { $0.path == selectedProjectPath }) {
-        existing.project?.path == matched.path && existing.project?.hostId == matched.hostId
+      } else if let matched = grantedProjects.first(where: { $0.id == selectedProjectId }) {
+        existing.project?.id == matched.id
           ? nil : .some(matched)
       } else {
         nil

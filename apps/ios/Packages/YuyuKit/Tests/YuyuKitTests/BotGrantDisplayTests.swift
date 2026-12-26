@@ -393,6 +393,31 @@ struct BotGrantDisplayTests {
     #expect(cards.contains("diffText(VisibleText.singleLine(before.name), VisibleText.singleLine(after.name))"))
   }
 
+  @Test func samePathProjectsKeepTheirComputer() throws {
+    let local = BotChannelProject(path: "/repo", name: "Local")
+    let remote = BotChannelProject(hostId: "remote", path: "/repo", name: "Remote")
+    let projects = [local, remote]
+    let webhook = BotWebhook(
+      id: "hook", name: "Alerts", instruction: "Check", maxLevel: .read, project: remote)
+    let update = BotWebhookInput.makeUpdate(
+      existing: webhook, name: "Alerts", instruction: "Check", maxLevel: .read, callbackUrl: "",
+      authMode: .signature, authHeader: "", selectedProjectId: remote.id, projectChanged: true,
+      grantedProjects: projects)
+    #expect(update.json["project"] == nil)
+    let checked = projects.filter { webhook.project?.id == $0.id }
+    #expect(checked == [remote])
+    let localHook = BotWebhook(
+      id: "hook", name: "Alerts", instruction: "Check", maxLevel: .read, project: local)
+    let switched = BotWebhookInput.makeUpdate(
+      existing: localHook, name: "Alerts", instruction: "Check", maxLevel: .read, callbackUrl: "",
+      authMode: .signature, authHeader: "", selectedProjectId: remote.id, projectChanged: true,
+      grantedProjects: projects)
+    #expect(switched.json["project"]?["hostId"] == "remote")
+    let channel = try String(
+      contentsOf: Self.iosRoot.appendingPathComponent("YuyuCode/Bots/BotChannelPages.swift"), encoding: .utf8)
+    #expect(channel.contains("binding.project?.id == project.id"))
+  }
+
   @Test func webhookSaveOmitsUnchangedProjectBinding() throws {
     let ctx = sampleContext()
     let grants: [BotGrant] = [
@@ -420,7 +445,7 @@ struct BotGrantDisplayTests {
       callbackUrl: "",
       authMode: .signature,
       authHeader: "",
-      selectedProjectPath: "/repo/x",
+      selectedProjectId: boundToUnsupported.project?.id,
       projectChanged: false,
       grantedProjects: grantedProjects
     )
@@ -437,7 +462,7 @@ struct BotGrantDisplayTests {
       callbackUrl: "",
       authMode: .signature,
       authHeader: "",
-      selectedProjectPath: "/repo/x",
+      selectedProjectId: boundToUnsupported.project?.id,
       projectChanged: true,
       grantedProjects: grantedProjects
     )
@@ -453,7 +478,7 @@ struct BotGrantDisplayTests {
       callbackUrl: "",
       authMode: .signature,
       authHeader: "",
-      selectedProjectPath: "",
+      selectedProjectId: nil,
       projectChanged: true,
       grantedProjects: grantedProjects
     )
@@ -468,7 +493,7 @@ struct BotGrantDisplayTests {
       callbackUrl: "",
       authMode: .signature,
       authHeader: "",
-      selectedProjectPath: "/Users/dev/yuyu-code",
+      selectedProjectId: grantedProjects.first?.id,
       projectChanged: true,
       grantedProjects: grantedProjects
     )
