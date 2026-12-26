@@ -427,66 +427,86 @@ it('keeps the old id and download URL together after a settings edit', async () 
   })
 })
 
-it('converges after both computers upgrade with two old ids for one plugin', async () => {
-  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
-  expect(live()).toHaveLength(2)
-  await settle()
-  expect(live()).toHaveLength(1)
+it('keeps both old ids for a third computer that removes plugins by their exact id', async () => {
+  const { a, b, gateway, live, repos, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  const c = await pluginComputer(gateway, repos, 'dev-c', a)
+  const { id } = await c.host().install(MIXED)
+  const notes = await keepNotes(c, id)
   const writes = gateway.writes('acc', 'plugins')
+  const downloads = repos.downloads
   await settle()
+  // An older computer treats the loss of its exact key as an uninstall.
+  if (!live().includes(encodeSyncItemId(`github:${MIXED}`))) await c.host().plugins.uninstall(id)
+  expect(await readFile(notes, 'utf8')).toBe(NOTES)
+  expect(live()).toHaveLength(2)
   expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+  expect(repos.downloads).toBe(downloads)
+  for (const each of [a, b]) {
+    const path = join(each.list, '..', '..', 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8'))
+    for (const url of [MIXED, `${REVIEW_KIT}.git`]) {
+      expect(state.items[`plugins\0github:${url}`].pendingApply).toBeUndefined()
+    }
+  }
+  for (const each of [a, b, c]) {
+    expect(each.removed).toEqual([])
+    expect(await each.names()).toEqual(['review-kit'])
+  }
+})
+
+it('downloads a plugin behind two old ids once per attempt and shows one issue', async () => {
+  const { a, gateway, repos, live } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  const c = await pluginComputer(gateway, repos, 'dev-c', a)
+  // Earlier hosts omitted the uninstall list. Both keys still refer to the visible plugin.
+  c.reads.as = (snapshot) => {
+    delete snapshot.uninstalledPlugins
+    return snapshot
+  }
+  const { downloads } = repos
+  delete repos.files[REVIEW_KIT]
+  await c.sync.sync()
+  expect(repos.downloads).toBe(downloads + 1)
+  expect((await c.sync.getStatus()).issues).toMatchObject([{ reason: 'plugin_download_failed' }])
+  await c.sync.sync({ automatic: true })
+  expect(repos.downloads).toBe(downloads + 1)
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+  await c.sync.sync()
+  expect(repos.downloads).toBe(downloads + 2)
+  expect(await c.names()).toEqual(['review-kit'])
+  expect((await c.sync.getStatus()).issues).toEqual([])
+  expect(live()).toHaveLength(2)
+})
+
+it('settles edits to two old ids and deletes both only on uninstall', async () => {
+  const { a, b, gateway, live, repos, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
   const [plugin] = await a.host().plugins.list()
   const id = plugin!.id
-  await a.host().plugins.setSetting(id, 'team', 'blue')
-  await settle()
-  expect((await b.host().plugins.list())[0]?.values).toEqual({ team: 'blue' })
-  await b.host().plugins.setSetting(id, 'team', 'red')
-  await settle(b, a)
-  expect((await a.host().plugins.list())[0]?.values).toEqual({ team: 'red' })
+  const downloads = repos.downloads
+  for (const [writer, reader, team] of [
+    [a, b, 'blue'],
+    [b, a, 'red'],
+  ] as const) {
+    await writer.host().plugins.setSetting(id, 'team', team)
+    await settle(writer, reader)
+    expect(await reader.host().plugins.list()).toMatchObject([{ values: { team } }])
+    expect(live()).toHaveLength(2)
+    const writes = gateway.writes('acc', 'plugins')
+    for (let round = 0; round < 3; round++) await settle()
+    expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+    for (const each of [a, b]) {
+      expect(await each.sync.getStatus()).toMatchObject({ issues: [], unresolvedConflicts: 0 })
+    }
+  }
+  expect(repos.downloads).toBe(downloads)
+  const c = await pluginComputer(gateway, repos, 'dev-c', a)
+  await settle(c, a)
+  expect(await c.host().plugins.list()).toMatchObject([{ values: { team: 'red' } }])
+  expect(repos.downloads).toBe(downloads + 1)
   await a.host().plugins.uninstall(id)
   await settle()
-  expect(await a.names()).toEqual([])
-  expect(await b.names()).toEqual([])
+  await settle(c, a)
+  for (const each of [a, b, c]) expect(await each.names()).toEqual([])
   expect(live()).toEqual([])
-})
-
-it.each(['put', 'delete'])('keeps both old ids until a failed %s can be retried', async (step) => {
-  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
-  gateway.fault = (request) =>
-    request.step === step ? { status: 400, error: 'invalid_request' } : null
-  await a.sync.sync()
-  expect(live()).toHaveLength(2)
-  gateway.fault = null
-  const at = gateway.writes('acc', 'plugins').length
-  a.sync = a.open()
-  expect(await a.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
-  expect(live()).toHaveLength(1)
-  if (step === 'delete') {
-    expect(gateway.writes('acc', 'plugins').slice(at)).toEqual([
-      `DELETE ${encodeSyncItemId(`github:${MIXED}`)}`,
-    ])
-  }
-  await settle()
-  for (const each of [a, b]) {
-    expect(each.removed).toEqual([])
-    expect(await each.names()).toEqual(['review-kit'])
-  }
-})
-
-it('keeps one of two old ids when two upgrades overlap', async () => {
-  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
-  gateway.before = async ({ step }) => {
-    if (step !== 'delete') return
-    gateway.before = null
-    expect(await b.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
-  }
-  await settle()
-  expect(gateway.before).toBeNull()
-  expect(live()).toHaveLength(1)
-  for (const each of [a, b]) {
-    expect(each.removed).toEqual([])
-    expect(await each.names()).toEqual(['review-kit'])
-  }
 })
 
 it('removes both old ids when uninstalled before the first sync after upgrade', async () => {

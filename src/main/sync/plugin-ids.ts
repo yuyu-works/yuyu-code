@@ -1,49 +1,68 @@
-import { encodeSyncItemId } from '@shared/config-sync'
 import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
 import { wasUninstalled } from './deletions'
-import type { SyncRunResult } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
 import type { ExportedSyncItems } from './provider'
 
 interface PluginEntry extends PendingApply {
   record: CollectionItemRecord
-  etag: string | null
-  remoteItemId?: string
-  pendingUpload?: boolean
-  conflictHold?: boolean
-  gated?: boolean
-  /** Local receipt for a successful refresh whose duplicate may still need retiring. */
-  pluginDuplicate?: { id: string; etag: string }
+  revision: number
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
 
-function priority(entry: PluginEntry, here: string): number {
+function priority(entry: PluginEntry): number {
   if (entry.record.deleted) return 0
-  if (entry.pluginDuplicate) return 4
-  if (entry.pendingApplyReason === 'not_visible') return 1
-  return entry.record.itemId === here ? 3 : 2
+  return entry.pendingApplyReason === 'not_visible' ? 1 : 2
+}
+
+/** Keep every key for older clients. Use the latest visible cloud revision for edits. */
+function preferredKeys(items: Tracked): Map<string, PluginEntry> {
+  const matches = new Map<string, PluginEntry>()
+  for (const entry of Object.values(items)) {
+    if (entry.record.domain !== 'plugins') continue
+    const key = canonicalPluginId(entry.record.itemId)
+    const current = matches.get(key)
+    if (
+      !current ||
+      priority(entry) > priority(current) ||
+      (priority(entry) === priority(current) && entry.revision > current.revision)
+    ) {
+      matches.set(key, entry)
+    }
+  }
+  return matches
+}
+
+/** Apply one version per source, even when the download fails and needs a retry. */
+export function latestUpdates<T extends { domain: string; itemId: string }>(
+  updates: T[],
+  items: Tracked,
+): T[] {
+  if (!updates.some(({ domain }) => domain === 'plugins')) return updates
+  const matches = preferredKeys(items)
+  return updates.filter(({ domain, itemId }) => {
+    if (domain !== 'plugins') return true
+    const latest = matches.get(canonicalPluginId(itemId))
+    if (!latest || latest.record.itemId === itemId) return true
+    // Until the selected download lands, this key is missing locally, not uninstalled.
+    const entry = items[`plugins\0${itemId}`]!
+    entry.pendingApply = 'deferred'
+    entry.pendingApplyReason = 'not_visible'
+    return false
+  })
 }
 
 /** The two reads around a remote uninstall must agree even after its entry became a tombstone. */
 export function matchPluginIds(exported: ExportedSyncItems, items: Tracked): void {
   const { plugins, untouchedPlugins } = exported
-  const local = new Map(Object.keys(plugins).map((id) => [canonicalPluginId(id), id]))
-  if (!local.size) return
-  const matches = new Map<string, PluginEntry>()
-  for (const entry of Object.values(items)) {
-    const { record } = entry
-    if (record.domain !== 'plugins') continue
-    const here = local.get(canonicalPluginId(record.itemId))
-    if (!here) continue
-    const current = matches.get(here)
-    if (!current || priority(entry, here) > priority(current, here)) matches.set(here, entry)
-  }
-  for (const [here, { record }] of matches) {
-    const id = record.itemId
-    if (here === id) continue
+  const ids = Object.keys(plugins)
+  if (!ids.length) return
+  const matches = preferredKeys(items)
+  for (const here of ids) {
+    const id = matches.get(canonicalPluginId(here))?.record.itemId
+    if (!id || here === id) continue
     plugins[id] = { ...plugins[here]!, id }
     delete plugins[here]
     if (untouchedPlugins?.includes(here)) untouchedPlugins.push(id)
@@ -98,7 +117,7 @@ export function normalizePluginRecord(record: CollectionItemRecord): void {
   record.checksum = checksum
 }
 
-/** Retiring one of two cloud keys must not uninstall the one plugin they refer to. */
+/** A deletion of just one old key leaves the installation under its other key. */
 export function otherPluginEntry(id: string, items: Tracked): boolean {
   const canonical = canonicalPluginId(id)
   return Object.values(items).some(
@@ -110,81 +129,20 @@ export function otherPluginEntry(id: string, items: Tracked): boolean {
   )
 }
 
+/** A local export has only one key, even when an older host omits the uninstall list. */
+export function installedAlias(entry: PluginEntry, local: ExportedSyncItems): boolean {
+  const plugin = pluginAt(local.plugins, entry.record.itemId)
+  if (!plugin) return false
+  if (
+    entry.pendingApplyReason === 'not_visible' &&
+    entry.record.checksum === computeSyncChecksum(plugin)
+  ) {
+    clearPendingApply(entry)
+  }
+  return true
+}
+
 /** An old uninstall does not cancel a later download that has yet to succeed. */
 export function uninstalledAlias(entry: PluginEntry, local: ExportedSyncItems): boolean {
   return entry.pendingApplyReason === 'not_visible' && wasUninstalled(entry.record, local)
-}
-
-/**
- * Two old clients stored the very same install twice. Each recognized its own key and marked
- * the other as not visible. Keep the other's key: an older peer still uses it for uninstall.
- * Refresh it conditionally first so two upgrades cannot each delete the other's last copy.
- */
-export function duplicates<T extends PluginEntry>(
-  items: Record<string, T>,
-  exported: ExportedSyncItems,
-  { deviceId }: { deviceId: string },
-  canWrite: (entry: T) => boolean,
-): Map<T, T> {
-  const duplicates = new Map<T, T>()
-  const local = new Map(Object.keys(exported.plugins).map((id) => [canonicalPluginId(id), id]))
-  if (!local.size) return duplicates
-  for (const other of Object.values(items)) {
-    const { domain, itemId, deleted } = other.record
-    if (domain !== 'plugins' || deleted) continue
-    const retry = other.pluginDuplicate
-    if (retry ? other.pendingApply : other.pendingApplyReason !== 'not_visible') continue
-    const canonical = canonicalPluginId(itemId)
-    const here = retry?.id ?? local.get(canonical)
-    if (!here || here === itemId) continue
-    const own = items[`plugins\0${here}`]
-    if (!own?.etag || own.record.deviceId !== deviceId || own.pendingApply || own.record.deleted)
-      continue
-    if (
-      retry &&
-      (retry.etag !== own.etag || canonicalPluginId(here) !== canonical || !local.has(canonical))
-    )
-      continue
-    if (
-      ![own, other].every(
-        (entry) =>
-          entry.etag &&
-          !entry.pendingUpload &&
-          !entry.gated &&
-          !entry.conflictHold &&
-          entry.remoteItemId === encodeSyncItemId(entry.record.itemId) &&
-          entry.record.checksum === entry.record.baseChecksum &&
-          entry.record.checksum ===
-            computeSyncChecksum(pluginAt(exported.plugins, entry.record.itemId)),
-      )
-    )
-      continue
-    const keep: T = { ...other, record: { ...other.record, deviceId }, pendingUpload: true }
-    clearPendingApply(keep)
-    if (!canWrite(keep) || !canWrite({ ...own, pendingUpload: true })) continue
-    if (retry) delete keep.pendingUpload
-    keep.pluginDuplicate = { id: here, etag: own.etag }
-    duplicates.set(keep, own)
-  }
-  return duplicates
-}
-
-/** A failed refresh or conditional delete leaves the old key and its baseline intact. */
-export async function retire<T extends PluginEntry>(
-  copies: Map<T, T>,
-  items: Record<string, T>,
-  remove: (copy: T) => Promise<SyncRunResult | null>,
-): Promise<SyncRunResult | null> {
-  for (const [keep, old] of copies) {
-    if (keep.pendingUpload) continue
-    items[`plugins\0${keep.record.itemId}`] = keep
-    const copy = { ...old }
-    const stopped = await remove(copy)
-    if (stopped) return stopped
-    if (copy.etag === null) {
-      delete items[`plugins\0${old.record.itemId}`]
-      delete keep.pluginDuplicate
-    }
-  }
-  return null
 }

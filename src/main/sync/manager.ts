@@ -4420,7 +4420,7 @@ export class ConfigSyncManager {
     const retried = retries.filter(lands)
     await this.holdProviderPairs(round, before, incoming, retried)
     this.matchKeys(state, before, batch, retried)
-    batch.upserts.push(...retried)
+    batch.upserts = pluginIds.latestUpdates([...batch.upserts, ...retried], state.items)
     if (changes() === 0) return before
     // Where two keys mean one entry, its own key goes first and the newest version last.
     const places = state.places ?? {}
@@ -5471,6 +5471,7 @@ export class ConfigSyncManager {
         ) {
           continue
         }
+        if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
         if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
@@ -6201,10 +6202,6 @@ export class ConfigSyncManager {
       else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
     }
 
-    const canWrite = (entry: PersistedItemState) => this.isDue(state, local, entry)
-    const copies = pluginIds.duplicates(state.items, local.exported, this.options, canWrite)
-    uploads.push(...[...copies.keys()].filter((entry) => entry.pendingUpload))
-
     // A key goes after the addresses it was given for, and only if they were taken.
     const keysLast = (a: PersistedItemState, b: PersistedItemState): number =>
       Number(a.record.domain === 'secrets') - Number(b.record.domain === 'secrets')
@@ -6333,10 +6330,6 @@ export class ConfigSyncManager {
       })
       if (stopped) return stopped
     }
-    const retired = await pluginIds.retire(copies, state.items, (copy) =>
-      this.pushDeletion(round, copy, copy.record),
-    )
-    if (retired) return retired
     for (const [groupId, notice] of notices) {
       const known = state.noticeGroups[groupId]
       if (unreadable.has(groupId) || (known?.notice.id === notice.id && !known.pendingUpload))
