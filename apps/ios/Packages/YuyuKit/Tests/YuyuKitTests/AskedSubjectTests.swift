@@ -208,6 +208,22 @@ struct AskedSubjectTests {
     #expect(call.text == "{\n  \"id\": 4\n}" && call.preview == "{ \"id\": 4 }" && call.agentTitle == "tracker: close")
   }
 
+  @Test func swarmTitleStaysReadableWhenTheRequestArrives() throws {
+    let raw = "mcp__github__create_issue"
+    let entry = json(title: raw, kind: "other", raw: "{}")
+    let call = try tool(entry)
+    let activity = SessionActivity(entryId: call.id, toolKind: call.toolKind, title: call.title, startedAt: 1)
+    #expect(activity.displayText == "github: create_issue")
+    let full = try #require(approval(entry))
+    #expect(full.title == activity.displayText)
+    #expect(full.subject == AskedSubject(call))
+    #expect(full.subject?.agentTitle == raw)
+
+    let command = try #require(approval(json(raw: raw)))
+    #expect(command.title == raw)
+    #expect(command.subject?.text == raw)
+  }
+
   @Test func swarmApprovalBlocksAlwaysOnlyDestructiveExtraAccessAndDiff() throws {
     // 1. Only allow_always (no allow_once): never falls back to allow_always; Reject stays available.
     var alwaysOnly = json(raw: "npm test")
@@ -387,6 +403,19 @@ struct AskedSubjectTests {
       top: 560, bottom: 660, roomTop: 100, roomBottom: 600, whole: true)
     #expect(mostlyOffScreen == false)
     #expect(!longCommand.allowsInOneStep(lineFits: false, cardShown: mostlyOffScreen))
+  }
+
+  @Test func pictographSelectorsStayVisibleWithoutHidingText() {
+    for emoji in ["ℹ️", "‼️", "↔️", "®️", "©️", "1️⃣", "\u{2606}\u{FE0F}", "👍🏽\u{FE0F}"] {
+      #expect(VisibleText.marked(emoji) == emoji)
+      #expect(VisibleText.marked(emoji, strict: true) == emoji)
+    }
+    for strict in [false, true] {
+      #expect(VisibleText.marked("a\u{FE0F}", strict: strict) == "a⟨U+FE0F⟩")
+      #expect(VisibleText.marked("1\u{FE0F}", strict: strict) == "1⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
+    }
   }
 
   private static let marks: [(String, String)] = [

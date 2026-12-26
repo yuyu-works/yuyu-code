@@ -20,7 +20,7 @@ import type {
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
-  OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
+  OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
@@ -140,6 +140,7 @@ import type { AutoCompactSettings } from './SessionInfoModel';
 import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+import { withSessionChanges } from './SessionUpdates';
 
 export type { AttachmentRecord } from '../../../../../yuyu_kit/src/main/ets/index';
 export type { AgentStartOptions } from './BotProtocol';
@@ -173,6 +174,8 @@ export interface LiveAgentStatus {
   hidden?: boolean;
   signIn?: string;
   credentialExpired?: boolean;
+  /** The vendor refuses its requests, as the plan ended or a payment is due. */
+  subscriptionStopped?: boolean;
   cliInstalled: boolean;
   cliTooOld?: boolean;
   packageInstalled?: boolean;
@@ -270,25 +273,6 @@ export interface GitFileDiffResult {
   tooLarge: boolean;
   patch?: string;
   tooLargeReason?: FileDiffTooLargeReason;
-}
-
-export interface GitPullRequestDetail {
-  url: string;
-  owner: string;
-  repo: string;
-  number: number;
-  title: string;
-  state: string;
-  head: string;
-  base: string;
-  checksState: string;
-  checksPassed: number;
-  checksFailed: number;
-  checksPending: number;
-  additions?: number;
-  deletions?: number;
-  changedFiles?: number;
-  authorLogin?: string;
 }
 
 export interface HostFileList {
@@ -524,6 +508,7 @@ export interface LiveSessionUpdate {
   thread?: SessionThread;
   agents?: LiveAgent[];
   allAgents?: LiveAgentStatus[];
+  agentChanged?: LiveAgentStatus;
   detectedPrograms?: string[];
   agentStartOptions?: AgentStartOptions[];
   conversationSearch?: ConversationSearch;
@@ -620,7 +605,6 @@ export interface LiveSessionUpdate {
   gitStatus?: GitPanelStatus;
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
-  pullRequestDetail?: GitPullRequestDetail;
   fileList?: HostFileList;
   fileContent?: HostFileContent;
   terminals?: HostTerminalInfo[];
@@ -645,6 +629,7 @@ export interface LiveSessionUpdate {
   sessionFind?: SessionFindResult;
   sideAgents?: SideChatAgent[];
   worktreeInspection?: WorktreeInspection;
+  worktreeSetupLog?: string;
   taskWorktreeRemoved?: TaskWorktreeRemoved;
   savedCommits?: WorktreeSavedCommits[];
   taskOutput?: TaskOutputResult;
@@ -740,6 +725,8 @@ interface PendingRequest {
   listSyncEpoch: number;
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
+  panelOnly?: boolean;
+  onRetryAck?: (failureRevision: number) => void;
 }
 
 interface WireThread {
@@ -762,6 +749,44 @@ const STATE_ONLY = Number.MAX_SAFE_INTEGER;
 function readsThread(request: LiveSessionRequest): boolean {
   return request.method === 'sessions.open' ||
     (request.method === 'sessions.snapshot' && request.params?.from !== STATE_ONLY);
+}
+
+function parseLiveAgentStatus(agent: WireObject): LiveAgentStatus {
+  const id = identifier(agent.id);
+  const name = text(agent.name) || id;
+  const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
+  const cli = optionalObject(agent.cli);
+  const accountObj = optionalObject(agent.account);
+  const taskObj = optionalObject(agent.task);
+  const subscription = optionalObject(agent.subscription);
+  const stateStr = text(agent.state);
+  const accountEmail = text(accountObj?.email) || undefined;
+  const cliInstalledObj = optionalObject(cli?.installed);
+  const cliProblemObj = optionalObject(cliInstalledObj?.problem);
+  const cliWrongProgram = isWrongCliProgram(cliProblemObj);
+  return {
+    id,
+    name,
+    harnessId: text(agent.harnessId) || undefined,
+    harnessName: text(agent.harnessName) || undefined,
+    state: stateStr,
+    registered: agent.registered !== false,
+    uninstalled: agent.uninstalled === true,
+    disabled: agent.disabled === true ? true : undefined,
+    hidden: agent.hidden === true ? true : undefined,
+    signIn: text(agent.signIn) || undefined,
+    credentialExpired: agent.credentialExpired === true ? true : undefined,
+    subscriptionStopped: optionalObject(subscription?.stopped) !== undefined ? true : undefined,
+    cliInstalled:
+      cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
+    cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
+    packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
+    packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
+    hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
+    taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
+    taskError: text(taskObj?.error) || undefined,
+    accountEmail,
+  };
 }
 
 function isWrongCliProgram(problem: Record<string, unknown> | undefined): boolean {
@@ -891,7 +916,7 @@ function mapSpeedTotals(value: unknown): OutputSpeedTotals | undefined {
   return totals;
 }
 
-function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
+export function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
   const rawLast = optionalObject(raw.last);
@@ -905,6 +930,10 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   };
   const firstTokenMs = optionalNumber(rawLast.firstTokenMs);
   if (firstTokenMs !== undefined && firstTokenMs >= 0) last.firstTokenMs = firstTokenMs;
+  const streamedTokens = optionalNumber(rawLast.streamedTokens);
+  if (streamedTokens !== undefined && streamedTokens >= 0) {
+    last.streamedTokens = Math.round(streamedTokens);
+  }
   const recent: OutputSpeedReading[] = [];
   if (Array.isArray(raw.recent)) {
     for (const item of raw.recent) {
@@ -913,7 +942,17 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
       recent.push({ rate: Math.max(0, number(row.rate)), approx: row.approx === true });
     }
   }
-  return { last, recent, turn, session };
+  const speed: OutputSpeed = { last, recent, turn, session };
+  const rawFirstToken = optionalObject(raw.firstToken);
+  if (rawFirstToken !== undefined) {
+    const ms = optionalNumber(rawFirstToken.ms);
+    const requests = optionalNumber(rawFirstToken.requests);
+    if (ms !== undefined && ms >= 0 && requests !== undefined && Math.round(requests) > 0) {
+      const firstToken: OutputSpeedFirstToken = { ms, requests: Math.round(requests) };
+      speed.firstToken = firstToken;
+    }
+  }
+  return speed;
 }
 
 function mapLastRequest(value: unknown): LastRequest | undefined {
@@ -1006,6 +1045,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     baseOid: text(raw.baseOid),
     state,
   };
+  if (raw.externalWorktree === true) wt.externalWorktree = true;
   const rawFail = optionalObject(raw.failure);
   if (rawFail !== undefined) {
     const failure: WorktreeFailure = {
@@ -1014,6 +1054,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     };
     const code = optionalNumber(rawFail.exitCode);
     if (code !== undefined) failure.exitCode = Math.round(code);
+    if (rawFail.timedOut === true) failure.timedOut = true;
     wt.failure = failure;
   }
   const kept = parseWorktreeKept(raw.kept);
@@ -1161,6 +1202,10 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
     changeCount,
     changes,
   };
+  const github = optionalObject(optionalObject(raw.remote)?.github);
+  if (hasRepo && raw.stale !== true && github && text(github.owner) && text(github.repo)) {
+    status.github = { owner: text(github.owner), repo: text(github.repo) };
+  }
   const branch = text(head?.branch);
   if (branch.length > 0) status.branch = branch;
   const headOid = text(head?.oid);
@@ -1201,35 +1246,6 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   const reason = normalizeFileDiffTooLargeReason(raw.tooLargeReason);
   if (reason !== undefined) res.tooLargeReason = reason;
   return res;
-}
-
-function mapPullRequestDetail(value: unknown): GitPullRequestDetail {
-  const raw = object(value);
-  const checks = optionalObject(raw.checks);
-  const author = optionalObject(raw.author);
-  const detail: GitPullRequestDetail = {
-    url: text(raw.url),
-    owner: text(raw.owner),
-    repo: text(raw.repo),
-    number: Math.round(number(raw.number)),
-    title: text(raw.title),
-    state: text(raw.state) || 'open',
-    head: text(raw.head),
-    base: text(raw.base),
-    checksState: text(checks?.state) || 'none',
-    checksPassed: Math.max(0, Math.round(number(checks?.passed))),
-    checksFailed: Math.max(0, Math.round(number(checks?.failed))),
-    checksPending: Math.max(0, Math.round(number(checks?.pending))),
-  };
-  const additions = optionalNumber(raw.additions);
-  if (additions !== undefined) detail.additions = Math.max(0, Math.round(additions));
-  const deletions = optionalNumber(raw.deletions);
-  if (deletions !== undefined) detail.deletions = Math.max(0, Math.round(deletions));
-  const changedFiles = optionalNumber(raw.changedFiles);
-  if (changedFiles !== undefined) detail.changedFiles = Math.max(0, Math.round(changedFiles));
-  const login = text(author?.login);
-  if (login.length > 0) detail.authorLogin = login;
-  return detail;
 }
 
 function mapFileList(value: unknown): HostFileList {
@@ -2465,8 +2481,11 @@ export class LiveSessions {
   private nextId: number = 1;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
+  private setupFailures: Map<string, number> = new Map();
+  private nextSetupFailure: number = 1;
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
+  private swarmsOnly: Set<string> = new Set();
   private agentNames: Map<string, string> = new Map();
   private installLogs: Map<string, string[]> = new Map();
   private latestListId: number = 0;
@@ -3307,6 +3326,36 @@ export class LiveSessions {
     return this.request('sessions.sideAgents', { sessionId: identifier(sessionId) });
   }
 
+  setupFailureRevision(sessionId: string): number {
+    return this.setupFailures.get(sessionId) ?? 0;
+  }
+
+  // Only sessions.summary carries worktree state. Preserve unrelated changes since the lookup.
+  worktreeSetupEvent(sessionId: string, update: LiveSessionUpdate): WireObject {
+    const raw = optionalObject(object(update.result).summary);
+    const previous = this.summaries.get(sessionId);
+    if (raw?.id !== sessionId || previous === undefined || !mapSessionWorktree(raw.worktree)?.state) {
+      throw new Error('Missing or mismatched worktree summary');
+    }
+    const summary = withSessionChanges(previous, { worktree: raw.worktree });
+    return { type: 'session.summary', summary };
+  }
+
+  worktreeSetupLog(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.setupLog', { sessionId: identifier(sessionId) });
+  }
+
+  retryWorktreeSetup(sessionId: string, onRetryAck: (failureRevision: number) => void): LiveSessionRequest {
+    const request = this.request('worktrees.retrySetup', { sessionId: identifier(sessionId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.onRetryAck = onRetryAck;
+    return request;
+  }
+
+  skipWorktreeSetup(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.skipSetup', { sessionId: identifier(sessionId) });
+  }
+
   inspectWorktree(sessionId: string): LiveSessionRequest {
     return this.request('worktrees.inspect', { sessionId: identifier(sessionId) });
   }
@@ -3346,10 +3395,6 @@ export class LiveSessions {
 
   fileDiff(projectPath: string, path: string, oldPath: string | null = null, ref: string | null = null): LiveSessionRequest {
     return this.request('git.fileDiff', { projectPath, path, oldPath, ref });
-  }
-
-  pullRequest(url: string): LiveSessionRequest {
-    return this.request('git.pullRequest', { url });
   }
 
   listFiles(projectPath: string): LiveSessionRequest {
@@ -3572,8 +3617,26 @@ export class LiveSessions {
 
   openSession(sessionId: string): LiveSessionRequest[] {
     identifier(sessionId);
+    this.swarmsOnly.delete(sessionId);
     this.buffered.set(sessionId, []);
     return [this.request('sessions.watch', { sessionId }), this.request('sessions.open', { sessionId })];
+  }
+
+  watchSwarm(sessionId: string): LiveSessionRequest {
+    this.swarmsOnly.add(identifier(sessionId));
+    return this.request('sessions.watch', { sessionId });
+  }
+
+  /** A panel needs session metadata without publishing a thread or draining an open in progress. */
+  panelSnapshot(sessionId: string): LiveSessionRequest {
+    const request = this.sessionState(sessionId);
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.panelOnly = true;
+    return request;
+  }
+
+  isPanelSnapshot(requestId: number): boolean {
+    return this.pending.get(requestId)?.panelOnly === true;
   }
 
   snapshotSession(sessionId: string): LiveSessionRequest {
@@ -3634,7 +3697,7 @@ export class LiveSessions {
 
   unwatchSession(sessionId: string): LiveSessionRequest {
     identifier(sessionId);
-    this.buffered.delete(sessionId);
+    if (!this.swarmsOnly.delete(sessionId)) this.buffered.delete(sessionId);
     return this.request('sessions.unwatch', { sessionId });
   }
 
@@ -4171,7 +4234,12 @@ export class LiveSessions {
   // Agents, Harnesses & Providers
   agentEnvironment(): LiveSessionRequest { return this.request('agents.environment', null); }
   reloadEnvironment(): LiveSessionRequest { return this.request('agents.reloadEnvironment', null); }
-  checkAgents(): LiveSessionRequest { return this.request('agents.check', null); }
+  checkAgents(agentId?: string): LiveSessionRequest {
+    if (agentId !== undefined && agentId.length > 0) {
+      return this.request('agents.check', { agentId: identifier(agentId) });
+    }
+    return this.request('agents.check', null);
+  }
   checkAgentUpdates(): LiveSessionRequest { return this.request('agents.checkUpdates', null); }
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
@@ -4457,9 +4525,11 @@ export class LiveSessions {
   reset(): void {
     this.pending.clear();
     this.summaries.clear();
+    this.setupFailures.clear();
     this.summaryCache.clear();
     this.threads.clear();
     this.buffered.clear();
+    this.swarmsOnly.clear();
     this.agentNames.clear();
     this.optimistic.clear();
     this.sessionListRev = undefined;
@@ -4515,6 +4585,10 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        // A summary can arrive before the promise continuation runs. Capture the boundary here.
+        if (pending.onRetryAck !== undefined && sessionId !== undefined) {
+          pending.onRetryAck(this.setupFailureRevision(sessionId));
+        }
         update.result = raw.result;
         const ack: LiveSessionAck = { requestId: id, method: request.method, sessionId };
         if (request.method === 'sessions.queue') {
@@ -4549,8 +4623,10 @@ export class LiveSessions {
           : { pluginsChanged: true, hostEvent };
       }
       if (event.type === 'agent.status') {
-        const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
-        return rich !== undefined ? { richAgentChanged: this.keepInstallLog(rich) } : {};
+        const raw = event.agent ?? event.status ?? event;
+        const rich = parseRichAgentStatus(raw);
+        if (rich === undefined) return {};
+        return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
       if (event.type === 'agents.signInLink') {
         const agentId = text(event.agentId);
@@ -4739,6 +4815,10 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
+        // Count reports, including pin and title changes. Only a retry receipt gives this count meaning.
+        if (optionalObject(summary.worktree)?.state === 'setup-failed') {
+          this.setupFailures.set(identifier(summary.id), this.nextSetupFailure++);
+        }
         for (const pending of this.pending.values()) {
           if (pending.request.params?.sessionId === summary.id) pending.summary = summary;
         }
@@ -4762,6 +4842,13 @@ export class LiveSessions {
       if (event.type === 'session.patches') {
         const batch = object(event.batch);
         sessionId = identifier(batch.sessionId);
+        if (this.swarmsOnly.has(sessionId)) {
+          const bringsSwarm = array(batch.patches ?? []).some((value: unknown): boolean => {
+            const patch = optionalObject(value);
+            return optionalObject(patch?.changes)?.swarm !== undefined || optionalObject(patch?.session)?.swarm !== undefined;
+          });
+          return bringsSwarm ? { hostEvent: wireEvent(event) } : {};
+        }
         resyncSessionId = sessionId;
         const waiting = this.buffered.get(sessionId);
         if (waiting !== undefined) {
@@ -4775,7 +4862,8 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
-      if (eventType === 'git.pr' ||
+      if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
+        eventType === 'git.pr' || eventType === 'git.reference' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
         eventType === 'host:attention' ||
@@ -5590,53 +5678,22 @@ export class LiveSessions {
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
-    if (request.method === 'agents.list') {
+    if (request.method === 'agents.list' || (request.method === 'agents.check' && Array.isArray(result))) {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
       for (const value of array(result)) {
         const agent = object(value);
-        const id = identifier(agent.id);
-        const name = text(agent.name) || id;
-        names.set(id, name);
-        const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
-        const cli = optionalObject(agent.cli);
-        const accountObj = optionalObject(agent.account);
-        const taskObj = optionalObject(agent.task);
+        const status = parseLiveAgentStatus(agent);
+        allAgents.push(status);
+        names.set(status.id, status.name);
         const capabilities = optionalObject(agent.capabilities);
-        const stateStr = text(agent.state);
-        const accountEmail = text(accountObj?.email) || undefined;
-        const cliInstalledObj = optionalObject(cli?.installed);
-        const cliProblemObj = optionalObject(cliInstalledObj?.problem);
-        const cliWrongProgram = isWrongCliProgram(cliProblemObj);
-        const statusEntry: LiveAgentStatus = {
-          id,
-          name,
-          harnessId: text(agent.harnessId) || undefined,
-          harnessName: text(agent.harnessName) || undefined,
-          state: stateStr,
-          registered: agent.registered !== false,
-          uninstalled: agent.uninstalled === true,
-          disabled: agent.disabled === true ? true : undefined,
-          hidden: agent.hidden === true ? true : undefined,
-          signIn: text(agent.signIn) || undefined,
-          credentialExpired: agent.credentialExpired === true ? true : undefined,
-          cliInstalled:
-            cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
-          cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
-          packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
-          packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
-          hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || undefined,
-          taskError: text(taskObj?.error) || undefined,
-          accountEmail,
-        };
-        allAgents.push(statusEntry);
-        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.disabled !== true && agent.hidden !== true &&
-          (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
-          const entry: LiveAgent = { id, name };
-          if (accountEmail !== undefined) entry.accountEmail = accountEmail;
+        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(status.state);
+        if (!missing && status.registered && !status.uninstalled &&
+          !status.disabled && !status.hidden &&
+          (status.packageInstalled !== false || (agent.cli !== undefined && agent.cli !== null))) {
+          const entry: LiveAgent = { id: status.id, name: status.name };
+          if (status.accountEmail !== undefined) entry.accountEmail = status.accountEmail;
           if (capabilities !== undefined) {
             if (typeof capabilities.forkSession === 'boolean') entry.forkSession = capabilities.forkSession;
             entry.capabilities = {
@@ -5654,12 +5711,16 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
+      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      if (request.method === 'agents.check') {
+        return { agents, allAgents, richAgents };
+      }
       this.summaryCache.clear();
       const lists = this.partitionedLists();
       return {
         agents,
         allAgents,
-        richAgents: parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent)),
+        richAgents,
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
@@ -5764,6 +5825,11 @@ export class LiveSessions {
     if (request.method === 'sessions.summary') {
       return { savedCommits: parseSummarySavedCommits(result) };
     }
+    if (request.method === 'worktrees.setupLog') {
+      const raw = object(result);
+      if (typeof raw.log !== 'string') throw new Error('Invalid worktree setup log');
+      return { worktreeSetupLog: raw.log };
+    }
     if (request.method === 'worktrees.inspect' || request.method === 'tasks.inspectWorktree') {
       return { worktreeInspection: parseWorktreeInspection(result) };
     }
@@ -5782,9 +5848,6 @@ export class LiveSessions {
     }
     if (request.method === 'git.fileDiff') {
       return { gitFileDiff: mapGitFileDiff(result) };
-    }
-    if (request.method === 'git.pullRequest') {
-      return { pullRequestDetail: mapPullRequestDetail(result) };
     }
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };
@@ -5878,6 +5941,7 @@ export class LiveSessions {
     if (request.method === 'sessions.snapshot' && !readsThread(request)) {
       const session = object(object(result).session);
       if (session.id !== request.params?.sessionId) throw new Error('Snapshot session does not match request');
+      if (pending.panelOnly === true) return {};
       return { sessionState: this.mapSummary(session) };
     }
     if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') {
@@ -6076,6 +6140,9 @@ export class LiveSessions {
       const mapped = this.mapSummary(summary);
       all.push(mapped);
       byId.set(mapped.id, mapped);
+    }
+    for (const id of this.setupFailures.keys()) {
+      if (byId.get(id)?.worktree?.state !== 'setup-failed') this.setupFailures.delete(id);
     }
     const topLevel: SessionSummary[] = [];
     const subSessions: SessionSummary[] = [];

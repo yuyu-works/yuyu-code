@@ -13,6 +13,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { markHidden } from '@shared/hidden-text'
 import { CATALOG, parseToolId, sameValue } from '@shared/settings-catalog'
 import type { SettingChangeItem, SettingsChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -29,7 +30,9 @@ import { cn } from '@renderer/lib/utils'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
 import { revealWaiting } from './helpers'
+import { HiddenTextNotice } from './tool-parts'
 import { useSessionHost } from './session-host'
 import { useAnswering } from './use-answering'
 
@@ -71,22 +74,23 @@ function SettingsRows({ items }: { items: SettingChangeItem[] }) {
         <li key={item.id}>
           <div className="ks-settings-rows__row">
             <span className="ks-settings-rows__name">
-              <span className="ks-settings-rows__place">{item.place} › </span>
-              {item.name}
+              <span className="ks-settings-rows__place">{markHidden(item.place)} › </span>
+              {markHidden(item.name)}
             </span>
             <span className="ks-settings-rows__value">
-              <del>{item.from.text}</del>
+              <del>{markHidden(item.from.text)}</del>
               <span aria-hidden className="ks-settings-rows__arrow">
                 →
               </span>
-              <ins>{item.to.text}</ins>
+              <ins>{markHidden(item.to.text)}</ins>
             </span>
           </div>
           {item.warning && (
             <p className="ks-settings-rows__warn">
               <Icon icon={Shield01Icon} size={14} />
               <span>
-                {item.warning} {t('settingsChange.alwaysAsks')}
+                {markHiddenLines(item.warning)}{' '}
+                {!item.workflowStep && t('settingsChange.alwaysAsks')}
               </span>
             </p>
           )}
@@ -135,11 +139,19 @@ function SettingsCard({
   const count = entry.items.length
   const who =
     name !== null
-      ? t('settingsChange.whoOther', { agent: agentName, computer: name })
+      ? t('settingsChange.whoOther', { agent: agentName, computer: markHidden(name) })
       : isMac
         ? t('settingsChange.whoMac', { agent: agentName })
         : t('settingsChange.whoComputer', { agent: agentName })
+  const hiddenDetected =
+    hasMarkedHidden(
+      name,
+      ...entry.items.flatMap((item) => [item.place, item.name, item.from.text, item.to.text]),
+    ) || hasMarkedHiddenLines(...entry.items.map((item) => item.warning))
   const first = entry.items[0]
+  const title = first?.workflowStep
+    ? t('settingsChange.workflowSteps', { count })
+    : t('settingsChange.title', { count })
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -147,7 +159,7 @@ function SettingsCard({
         <PermissionRequest
           className="ks-permission ks-settings-card"
           agent={{ name: agentName, avatar: <Icon icon={Settings02Icon} size={16} /> }}
-          action={t('settingsChange.title', { count })}
+          action={title}
           target={who}
           risk="risky"
           scopes={['once']}
@@ -158,7 +170,8 @@ function SettingsCard({
           revocable={false}
           disabled={answering !== null || changing || away}
           actions={
-            first && (
+            first &&
+            !first.workflowStep && (
               <button
                 type="button"
                 className="ui-prc__btn ks-permission__other ks-settings-card__view"
@@ -170,7 +183,7 @@ function SettingsCard({
             )
           }
           labels={{
-            title: () => <b>{t('settingsChange.title', { count })}</b>,
+            title: () => <b>{title}</b>,
             risk: () => t('status.needsApproval'),
             allow: () => (
               <>
@@ -186,6 +199,7 @@ function SettingsCard({
             ),
           }}
         >
+          {hiddenDetected && <HiddenTextNotice />}
           <SettingsRows items={entry.items} />
         </PermissionRequest>
         {error && (
@@ -237,7 +251,8 @@ function SettingsLine({
   const live = changed && !undone && outcome.stale !== true
   const stands = useStands(hostId, entry.items, live)
   const items = entry.items
-  const one = items.length === 1 ? items[0]! : null
+  const one = items.length === 1 ? items[0] : null
+  const expandable = !one || !!one.workflowStep
   const what = (item: SettingChangeItem) => `${item.place} › ${item.name}`
   const values = one
     ? { what: what(one), from: one.from.text, to: one.to.text }
@@ -284,7 +299,7 @@ function SettingsLine({
         <span className="min-w-0 truncate">
           <Trans t={t} i18nKey={key} values={values} components={{ b: <b /> }} />
         </span>
-        {!one && (
+        {expandable && (
           <button
             type="button"
             className="ks-settings-line__toggle"
@@ -316,8 +331,8 @@ function SettingsLine({
           </Button>
         )}
       </div>
-      {!one && open && (
-        <ul className="ks-settings-line__rows" data-selectable="">
+      {expandable && open && (
+        <ul className="ks-settings-line__rows wrap-anywhere" data-selectable="">
           {items.map((item) => (
             <li key={item.id}>
               {t('settingsChange.row', {

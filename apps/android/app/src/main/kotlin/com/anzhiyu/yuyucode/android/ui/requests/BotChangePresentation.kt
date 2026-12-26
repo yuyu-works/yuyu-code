@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.app.BotSshTarget
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -41,6 +43,8 @@ internal data class BotGrantLookup(
     val projectNamesByHostAndPath: Map<Pair<String, String>, String> = emptyMap(),
     val sshNamesById: Map<String, String> = emptyMap(),
     val sshEndpointsById: Map<String, String> = emptyMap(),
+    val namedSshIds: Set<String> = emptySet(),
+    val sshServers: List<ManagedSshServer> = emptyList(),
 ) {
     private fun hostNameCount(name: String): Int {
         var count = 0
@@ -134,7 +138,7 @@ internal data class BotGrantLookup(
     }
 
     /**
-     * Trusted SSH server alias/endpoint for [serverId]; null falls back to [serverId].
+     * A named server always shows its address. Older hosts supply only the alias.
      * When multiple servers share an alias, appends username and address (and ID if identical)
      * so each server stays distinguishable on approval cards and grant pickers.
      */
@@ -142,8 +146,16 @@ internal data class BotGrantLookup(
         val cleanId = serverId.trim()
         if (cleanId.isEmpty()) return null
         val name = sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (sshNameCount(name) <= 1) return name
         val endpoint = sshEndpointsById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId in namedSshIds) {
+            val target = when {
+                endpoint == null -> cleanId
+                sshNameAndEndpointCount(name, endpoint) > 1 -> "$endpoint, $cleanId"
+                else -> endpoint
+            }
+            return namedSshServerLabel(name, target)
+        }
+        if (sshNameCount(name) <= 1) return name
         if (endpoint == null || endpoint == name) {
             return "$name ($cleanId)"
         }
@@ -213,16 +225,17 @@ internal data class BotGrantLookup(
 
             val ssh = linkedMapOf<String, String>()
             val sshEndpoints = linkedMapOf<String, String>()
-            hostState?.sshServers.orEmpty().forEach { srv ->
+            val namedSshIds = mutableSetOf<String>()
+            val servers = hostState?.sshServers.orEmpty().filter { it.deletedAt == null }
+            servers.forEach { srv ->
                 val id = srv.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
                 val address = formatSshServerAddress(srv)
                 if (address != null) {
                     sshEndpoints.putIfAbsent(id, address)
                 }
-                val name = srv.alias.trim().takeIf { it.isNotEmpty() }
-                    ?: address
-                    ?: return@forEach
-                ssh.putIfAbsent(id, name)
+                val displayName = srv.name?.takeIf { it.isNotBlank() }?.let(::visibleRequestSingleLine)
+                val name = displayName ?: srv.alias.trim().ifEmpty { address } ?: return@forEach
+                if (ssh.putIfAbsent(id, name) == null && displayName != null) namedSshIds += id
             }
 
             return BotGrantLookup(
@@ -232,6 +245,8 @@ internal data class BotGrantLookup(
                 projectNamesByHostAndPath = projects,
                 sshNamesById = ssh,
                 sshEndpointsById = sshEndpoints,
+                namedSshIds = namedSshIds,
+                sshServers = servers,
             )
         }
     }
@@ -266,8 +281,10 @@ internal data class BotChangePresentation(
     val createGrantRows: List<BotChangeGrantRow>,
     val roleChange: BotChangeRoleChange?,
     val showCreateGrantsList: Boolean,
-    val incompleteOnPhone: Boolean,
+    val unsupported: Boolean,
+    val sshTargets: List<BotSshTarget>? = emptyList(),
 ) {
+    val incompleteOnPhone: Boolean get() = unsupported || sshTargets == null
     val hasStructuredChanges: Boolean
         get() = diffRows.isNotEmpty() || toolRows.isNotEmpty() || grantDiffRows.isNotEmpty() || roleChange != null
 }
@@ -296,7 +313,10 @@ internal fun formatBotLimitsSummary(limits: BotLimits): String {
     return if (parts.isEmpty()) YuyuStrings.t("Unlimited") else parts.joinToString(" · ")
 }
 
-private fun formatSshServerAddress(server: ManagedSshServer): String? {
+internal fun namedSshServerLabel(name: String, endpoint: String): String =
+    visibleRequestSingleLine(if (YuyuStrings.isChinese()) "$name（$endpoint）" else "$name ($endpoint)")
+
+internal fun formatSshServerAddress(server: ManagedSshServer): String? {
     val host = server.host.trim()
     if (host.isEmpty()) return null
     val user = server.username.trim()
@@ -350,7 +370,9 @@ internal fun resolveBotGrantDisplay(
         val rawTitle = lookup.resolveSshName(grant.serverId) ?: grant.serverId
         BotGrantDisplay(
             title = visibleRequestSingleLine(rawTitle),
-            detail = null,
+            detail = lookup.sshEndpointsById[grant.serverId]
+                ?.takeIf { rawTitle == lookup.sshNamesById[grant.serverId] && it != rawTitle }
+                ?.let(::visibleRequestSingleLine),
         )
     }
     is BotGrant.McpTool -> BotGrantDisplay(
@@ -477,10 +499,11 @@ internal fun buildBotChangePresentation(
             createGrantRows = deleteGrants,
             roleChange = null,
             showCreateGrantsList = deleteGrants.isNotEmpty(),
-            incompleteOnPhone = false,
+            unsupported = false,
         )
     }
 
+    val sshTargets = entry.sshTargets(grantLookup.selfHostId, grantLookup.sshServers)
     val after = entry.bot
     val before = entry.before
     val diffRows = mutableListOf<BotChangeDiffRow>()
@@ -560,7 +583,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = createGrants,
             roleChange = roleChange,
             showCreateGrantsList = createGrants.isNotEmpty(),
-            incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            unsupported = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            sshTargets = sshTargets,
         )
     }
 
@@ -739,7 +763,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = incomplete,
+            unsupported = incomplete,
+            sshTargets = sshTargets,
         )
     }
 
@@ -756,7 +781,7 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = entry.hasUnknownFieldDiff,
+            unsupported = entry.hasUnknownFieldDiff,
         )
     }
 
@@ -801,7 +826,8 @@ internal fun buildBotChangePresentation(
         createGrantRows = snapshotGrants,
         roleChange = roleChange,
         showCreateGrantsList = snapshotGrants.isNotEmpty(),
-        incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        unsupported = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        sshTargets = sshTargets,
     )
 }
 internal enum class BotChangeTimelineStatusTone {

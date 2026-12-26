@@ -477,7 +477,7 @@ describe('who a Full access session works for (#9132)', () => {
     const h = await setup([
       record('routine', FULL, {
         origin: 'routine',
-        routine: { routineId: 'r-1', runId: 'run-1' } as never,
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
       }),
       record('child', FULL, { startedBy: 'own' }),
       record('remote', FULL, {
@@ -1586,11 +1586,24 @@ describe("Kettu's own setup below Full access (#8694)", () => {
     expect(await h.during('own', () => h.say('own'), look)).toEqual(mine)
   })
 
+  it('limits workflow assignments to a direct owner turn even in Full access', async () => {
+    const h = await setup([
+      record('bot', FULL, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
+      record('routine', FULL, { origin: 'routine' }),
+      record('peer', FULL),
+    ])
+    const owner = (id: string) => () => h.sessions.ownerConfigTurn(id)
+    expect(await h.during('bot', () => h.say('bot'), owner('bot'))).toBe(true)
+    expect(await h.during('bot', () => h.say('bot', { channel: GROUP }), owner('bot'))).toBe(false)
+    expect(await h.during('bot', () => h.tell('bot', from('peer')), owner('bot'))).toBe(false)
+    expect(await h.during('routine', () => h.say('routine'), owner('routine'))).toBe(false)
+  })
+
   it('asks in sessions the owner did not start, also once they write there', async () => {
     const records = [
       record('routine', AUTO, {
         origin: 'routine',
-        routine: { routineId: 'r-1', runId: 'run-1' } as never,
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
       }),
       record('work', AUTO, { origin: 'bot_work', bot: botRef('main') }),
       record('child', AUTO, { startedBy: 'own', parentId: 'own' }),
@@ -1622,7 +1635,7 @@ describe("the user's own turns in a Routine's session (#10232)", () => {
   const routine = () =>
     record('routine', FULL, {
       origin: 'routine',
-      routine: { routineId: 'r-1', runId: 'run-1' } as never,
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
     })
   const owns = (h: Awaited<ReturnType<typeof setup>>, id = 'routine') =>
     h.sessions.sessionInfo(id)?.routineOwnerTurn

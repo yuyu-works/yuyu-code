@@ -27,7 +27,9 @@ struct NewBotPage: View {
   @State private var full: NewBotFormPolicy.PendingFullGrantConfirmation?
   @State private var queuedFullGrants: [NewBotFormPolicy.PendingFullGrantConfirmation] = []
   @State private var verifiedFullGrantIds: Set<String> = []
+  @State private var isVisible = false
   @State private var creating = false
+  @State private var preparing: Task<Void, Never>?
   @State private var failure: String?
   @FocusState private var naming: Bool
 
@@ -77,12 +79,15 @@ struct NewBotPage: View {
         if example == nil { pictureRow }
         HStack(spacing: 16) {
           Text("Name").foregroundStyle(Palette.ink)
-          TextField("Name", text: $name, prompt: Text("Such as Dev").foregroundStyle(Palette.faint))
-            .multilineTextAlignment(.trailing)
-            .font(Typography.scaled(15, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink2)
-            .focused($naming)
-            .submitLabel(.done)
+          TextField(
+            "Name", text: Binding(get: { name }, set: { if !creating { name = $0 } }),
+            prompt: Text("Such as Dev").foregroundStyle(Palette.faint)
+          )
+          .multilineTextAlignment(.trailing)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .focused($naming)
+          .submitLabel(.done)
         }
         Button {
           writing = true
@@ -143,12 +148,16 @@ struct NewBotPage: View {
         }
       }
     }
+    .disabled(creating)
     .formPage(Text("New Bot"))
     .scrollDismissesKeyboard(.interactively)
     .navigationBarBackButtonHidden()
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
-        Button("Close", image: .close) { app.goBack() }.labelStyle(.iconOnly)
+        Button("Close", image: .close) {
+          preparing?.cancel()
+          app.goBack()
+        }.labelStyle(.iconOnly)
       }
       ToolbarItem(placement: .confirmationAction) {
         Button(creating ? "Creating…" : "Create", action: create)
@@ -157,24 +166,30 @@ struct NewBotPage: View {
     }
     .navigationDestination(isPresented: $writing) {
       BotRoleEditor(name: trimmedName, role: role) { text in
+        guard !creating else { return false }
         role = text
         return true
       }
     }
     .drawer(isPresented: $picking) {
-      BotAvatarPicker(initialAvatar: avatar, botName: name) { avatar = $0 }
+      BotAvatarPicker(initialAvatar: avatar, botName: name) { if !creating { avatar = $0 } }
     }
     .drawer(isPresented: $adding) {
       if let host {
         let drawerHostId = host.id
         BotAddPlacesDrawer(host: host, name: trimmedName, existing: grants) { added in
-          guard home == drawerHostId else { return }
+          guard !creating, home == drawerHostId else { return }
           verifiedFullGrantIds.formUnion(added.filter(\.isFullAccess).map(\.id))
           grants = BotGrant.merging(grants, with: added)
         }
       }
     }
+    .onDisappear {
+      isVisible = false
+      preparing?.cancel()
+    }
     .onAppear {
+      isVisible = true
       reconcileHome(initial: true)
       reconcileAgent()
     }
@@ -207,7 +222,7 @@ struct NewBotPage: View {
     ) { pending in
       Button("Give full access", role: .destructive) {
         Task {
-          guard await AppLock.mayChooseFullAccess() else { return }
+          guard !creating, await AppLock.mayChooseFullAccess(), !creating else { return }
           let result = NewBotFormPolicy.applyFullGrantConfirmation(
             pending: pending,
             currentHomeId: home,
@@ -290,7 +305,7 @@ struct NewBotPage: View {
 
   /// Another start brings its own name, picture and role, unless they were changed by hand.
   private func begin(from next: BotExampleSpec?) {
-    guard next != example else { return }
+    guard !creating, next != example else { return }
     let was = example
     if trimmedName.isEmpty || trimmedName == was.map({ BotV2Labels.exampleName($0.id) }) {
       name = next.map { BotV2Labels.exampleName($0.id) } ?? ""
@@ -327,6 +342,7 @@ struct NewBotPage: View {
   // MARK: Selection stability
 
   private func reconcileHome(initial: Bool) {
+    guard !creating else { return }
     let result = NewBotFormPolicy.reconcileHome(
       currentHomeId: home,
       lastKnownHomeName: lastHomeName,
@@ -347,6 +363,7 @@ struct NewBotPage: View {
     automatic: Bool,
     notice: NewBotHomeSwitchNotice?
   ) {
+    guard !creating else { return }
     home = nextId
     lastHomeName = nextName
     homeSwitchedNotice = automatic ? notice : nil
@@ -370,7 +387,7 @@ struct NewBotPage: View {
   }
 
   private func advanceFullAlertQueue() {
-    guard full == nil else { return }
+    guard !creating, full == nil else { return }
     let step = NewBotFormPolicy.nextPendingFullGrantConfirmation(
       queue: queuedFullGrants,
       currentHomeId: home
@@ -379,6 +396,10 @@ struct NewBotPage: View {
     guard let next = step.next else { return }
     Task { @MainActor in
       guard next.hostId == home else { return }
+      guard !creating else {
+        queuedFullGrants.insert(next, at: 0)
+        return
+      }
       if full == nil {
         full = next
       } else {
@@ -388,6 +409,7 @@ struct NewBotPage: View {
   }
 
   private func reconcileAgent() {
+    guard !creating else { return }
     let result = NewBotFormPolicy.reconcileAgent(
       currentAgentId: agentId,
       availableAgentIds: availableAgentIds
@@ -447,7 +469,7 @@ struct NewBotPage: View {
     ) {
       var items: [PopItem] = host.botAgentChoices.map { choice in
         .row(choice.name, art: AgentMark(choice.id, size: 18), on: choice.id == agent) {
-          guard choice.id != agent else { return }
+          guard !creating, choice.id != agent else { return }
           agentId = choice.id
           model = nil
           effort = nil
@@ -460,7 +482,7 @@ struct NewBotPage: View {
             String(localized: "Model"), icon: .cpu, value: modelName,
             choices.map { choice in
               .row(choice.name, on: choice.value == current) {
-                guard choice.value != model else { return }
+                guard !creating, choice.value != model else { return }
                 model = choice.value
                 let currentEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !currentEffort.isEmpty {
@@ -480,7 +502,7 @@ struct NewBotPage: View {
               .row(step.name, on: step.value == effortValue) {
                 // Default is no level of its own, so the Bot keeps none.
                 let picked = step.isDefault ? nil : step.value
-                guard picked != effort else { return }
+                guard !creating, picked != effort else { return }
                 effort = picked
               }
             }))
@@ -504,6 +526,7 @@ struct NewBotPage: View {
           PopButton {
             BotGrantLevel.allCases.map { next in
               .row(BotV2Labels.grantLevelTitle(next), on: next == level) {
+                guard !creating, home == host.id else { return }
                 if next == .full {
                   if level != .full {
                     full = NewBotFormPolicy.PendingFullGrantConfirmation(grant: grant, hostId: host.id)
@@ -534,6 +557,7 @@ struct NewBotPage: View {
       }
       .swipeActions(edge: .trailing) {
         Button("Remove", role: .destructive) {
+          guard !creating, home == host.id else { return }
           verifiedFullGrantIds.remove(grant.id)
           grants.removeAll { $0.id == grant.id }
         }
@@ -552,7 +576,8 @@ struct NewBotPage: View {
   }
 
   private func create() {
-    guard let host else { return }
+    guard !creating, let host, online, full == nil, !adding, !picking, !writing else { return }
+    naming = false
     creating = true
     // The example's handle while it keeps the example's name, with a number when another Bot has it.
     let named = example.flatMap { BotV2Labels.exampleName($0.id) == trimmedName ? $0.defaultHandle : nil }
@@ -567,50 +592,80 @@ struct NewBotPage: View {
       name: trimmedName, handle: handle.isEmpty ? nil : handle, description: summary, avatar: namedLook(avatar),
       agentId: agent, model: model, effort: effort, grants: grants,
       limits: prefill?.limits ?? example?.limits ?? .standard, roleMarkdown: role)
-    Task {
-      defer { creating = false }
+    preparing = Task {
+      defer {
+        creating = false
+        preparing = nil
+        if isVisible {
+          reconcileHome(initial: false)
+          reconcileAgent()
+          advanceFullAlertQueue()
+        }
+      }
       let originHostId = NewBotFormPolicy.originAnswerHostId(
         sourceHostId: prefill?.sourceHostId,
         initialHostId: self.hostId,
         sourceSessionId: prefill?.sourceSessionId,
         sourceEntryId: prefill?.sourceEntryId
       )
-      let originHost = originHostId.flatMap { app.host($0) }
+      let app = self.app
+      @MainActor func originAction(refresh: Bool = false) async -> NewBotFormPolicy.OriginAction {
+        let originHost = originHostId.flatMap { app.host($0) }
+        guard let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
+          let originHost
+        else { return .createAndAnswer }
+        return await NewBotFormPolicy.originAction(
+          entries: originHost.loadedThread(session)?.entries, entryId: entry,
+          isWatched: originHost.screens.isWatched(session),
+          hostNow: originHost.clock.hostTime(Date()).timeIntervalSince1970 * 1000,
+          fetch: {
+            guard refresh, originHost.state.isConnected,
+              let json = try? await originHost.client.entry(session, entryId: entry)
+            else { return nil }
+            return ThreadEntry(json: json)
+          })
+      }
       let fromProposal = prefill?.sourceSessionId != nil && prefill?.sourceEntryId != nil
       let hasUnverifiedFullGrant = grants.contains { $0.isFullAccess && !verifiedFullGrantIds.contains($0.id) }
       if fromProposal || hasUnverifiedFullGrant {
         guard await AppLock.mayAuthorize(allows: fromProposal, choosesFullAccess: hasUnverifiedFullGrant) else {
           return
         }
-        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let thread = originHost?.loadedThread(session)
-        {
-          guard NewBotFormPolicy.isOriginCardStillOpen(entries: thread.entries, entryId: entry) else {
-            failure = String(localized: "This card was already handled.", table: "Yuyu")
-            return
-          }
-        }
       }
+      guard !Task.isCancelled else { return }
+      let action = await originAction(refresh: true)
+      guard isVisible, !Task.isCancelled, host.state.isConnected,
+        app.stackPath.wrappedValue.last == .newBot(NewBotRoute(hostId: hostId, prefill: prefill))
+      else { return }
+      guard self.host === host, grants == draft.grants else { return }
+      // Once submitted, the result and the reply to the proposal outlive this page.
+      preparing = nil
       do {
-        let created = try await host.createBot(draft)
-        if let originAnswer = NewBotFormPolicy.originCardAnswer(
-          sourceHostId: prefill?.sourceHostId,
-          initialHostId: self.hostId,
-          sourceSessionId: prefill?.sourceSessionId,
-          sourceEntryId: prefill?.sourceEntryId,
-          createdOnHostId: host.id,
-          createdBotId: created.id
-        ), let answerHost = app.host(originAnswer.hostId) {
-          try? await answerHost.client.answerBotChange(
-            originAnswer.sessionId,
-            entryId: originAnswer.entryId,
-            decision: originAnswer.decision,
-            createdBotId: originAnswer.createdBotId,
-            shown: []
-          )
-        }
-        app.goBack()
-        app.open(BotRef(hostId: host.id, botId: created.id))
+        let created = try await NewBotFormPolicy.createAndOpen(
+          action: action,
+          create: { try await host.createBot(draft).id },
+          open: { id in
+            guard isVisible, app.stackPath.wrappedValue.last == .newBot(NewBotRoute(hostId: hostId, prefill: prefill))
+            else { return }
+            app.goBack()
+            app.open(BotRef(hostId: host.id, botId: id))
+          },
+          answerOrigin: { [prefill, hostId] id in
+            guard await originAction() == .createAndAnswer,
+              let answer = NewBotFormPolicy.originCardAnswer(
+                sourceHostId: prefill?.sourceHostId,
+                initialHostId: hostId,
+                sourceSessionId: prefill?.sourceSessionId,
+                sourceEntryId: prefill?.sourceEntryId,
+                createdOnHostId: host.id,
+                createdBotId: id
+              ), let answerHost = app.host(answer.hostId)
+            else { return }
+            try? await answerHost.client.answerBotChange(
+              answer.sessionId, entryId: answer.entryId, decision: answer.decision,
+              createdBotId: answer.createdBotId, shown: [])
+          })
+        if !created { failure = String(localized: "This card was already handled.", table: "Yuyu") }
       } catch {
         failure = host.words(for: error)
       }

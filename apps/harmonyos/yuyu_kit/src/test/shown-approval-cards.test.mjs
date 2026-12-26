@@ -5,10 +5,11 @@ import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
+  parseManagedSshServer,
   parseBotChangeEntry,
   parseBotChannelReplyEntry,
   parseBotSshAccessEntry,
@@ -54,7 +55,7 @@ const parts = {
   HostCallError: class extends Error {},
   submitDecisionAnswer: async () => {},
   copyPlainText: () => {},
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '', askedQuestion: '', youSkipped: '', youAnswered: '' }),
+  personalAgentCopy,
   TurnDots: () => {},
   MarkdownText: () => {},
   BotSourceBadge: () => {},
@@ -85,6 +86,7 @@ for (const path of [
   'theme/SessionStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/McpStrings.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',
@@ -301,7 +303,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
     Date.now = realNowTools;
   }
 
-  // 3. Unlisted diff blocks confirm and warns "手机上显示不全"
+  // 3. Unlisted diff blocks confirm and warns "这台手机看不懂的内容"
   const unlistedEntry = parseBotChangeEntry({
     id: 'bc-unk',
     action: 'update',
@@ -314,7 +316,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
   const unkCard = open(BotChangeCard, {
     store, fullSessionId: 'h1/s1', hostId: 'h1', entry: unlistedEntry, online: true, palette, lang: 'zh-CN',
   });
-  assert.match(textOn(unkCard), /手机上显示不全/);
+  assert.match(textOn(unkCard), /这台手机看不懂的内容/);
   assert.ok(!controls(unkCard).some((c) => c.label.includes('更新')), 'must not offer confirm on unlisted diff');
   assert.ok(controls(unkCard).some((c) => c.label.includes('拒绝')), 'decline stays available');
   const unkDock = open(RequestDock, {
@@ -322,7 +324,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
     requests: [{ id: 'bc-unk', entryId: 'bc-unk', kind: 'bot_change', calm: false, answeredInline: false, closesOnExpire: true, entry: { id: 'bc-unk', kind: 'bot_change', createdAt: 1, botChange: unlistedEntry } }],
     online: true, palette, lang: 'zh-CN', inSheet: true,
   });
-  assert.match(textOn(unkDock), /手机上显示不全/);
+  assert.match(textOn(unkDock), /这台手机看不懂的内容/);
   assert.ok(!controls(unkDock).some((c) => c.label === 'check 更新'));
   assert.ok(controls(unkDock).some((c) => c.label.includes('拒绝')));
 
@@ -612,7 +614,7 @@ test('bot-change-legacy 1: adding a project grant with derived legacy fields all
     store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN',
   });
   const text = textOn(card);
-  assert.doesNotMatch(text, /手机上显示不全/);
+  assert.doesNotMatch(text, /这台手机看不懂的内容/);
   assert.match(text, /yuyu-code/);
   assert.ok(controls(card).some((c) => c.label === '更新'), `confirm must be offered: ${controls(card).map((c) => c.label)}`);
   await press(card, '更新');
@@ -624,7 +626,7 @@ test('bot-change-legacy 1: adding a project grant with derived legacy fields all
     requests: [{ id: 'bc-add-proj', entryId: 'bc-add-proj', kind: 'bot_change', calm: false, answeredInline: false, closesOnExpire: true, entry: { id: 'bc-add-proj', kind: 'bot_change', createdAt: 1, botChange: entry } }],
     online: true, palette, lang: 'zh-CN', inSheet: true,
   });
-  assert.doesNotMatch(textOn(dock), /手机上显示不全/);
+  assert.doesNotMatch(textOn(dock), /这台手机看不懂的内容/);
   assert.match(textOn(dock), /\/Users\/me\/work\/yuyu-code/);
   await press(dock, 'check 更新');
   assert.deepEqual(answers, [{ entryId: 'bc-add-proj', decision: 'confirm', shown: ['tools'] }]);
@@ -654,7 +656,7 @@ test('bot-change-legacy 2: upgrading a folder grant from read to full with deriv
     store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN',
   });
   const text = textOn(card);
-  assert.doesNotMatch(text, /手机上显示不全/);
+  assert.doesNotMatch(text, /这台手机看不懂的内容/);
   assert.match(text, /只读 → 完全访问/);
   await press(card, '更新');
   assert.deepEqual(answers, [{ entryId: 'bc-up-level', decision: 'confirm', shown: ['tools'] }]);
@@ -680,7 +682,7 @@ test('bot-change-legacy 3: creating a new Bot with grants and derived legacy fie
     store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN',
   });
   const text = textOn(card);
-  assert.doesNotMatch(text, /手机上显示不全/);
+  assert.doesNotMatch(text, /这台手机看不懂的内容/);
   assert.match(text, /app/);
   assert.match(text, /Build Box/);
   await press(card, '创建');
@@ -717,7 +719,7 @@ test('bot-change-legacy 4: legacy-only change without grants is still blocked as
   const card = open(BotChangeCard, {
     store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN',
   });
-  assert.match(textOn(card), /手机上显示不全/);
+  assert.match(textOn(card), /这台手机看不懂的内容/);
   assert.ok(!controls(card).some((c) => c.label === '更新'), 'must block confirm when legacy fields change without grants');
   assert.ok(controls(card).some((c) => c.label === '拒绝'), 'decline stays available');
 
@@ -768,7 +770,7 @@ test('bot-change-legacy 5: unknown new fields, unknown grant kinds, inactivityLi
   const unkGrantCard = open(BotChangeCard, {
     store: makeBotChangeStore([]), fullSessionId: 'h1/s1', hostId: 'h1', entry: unkGrant, online: true, palette, lang: 'zh-CN',
   });
-  assert.match(textOn(unkGrantCard), /手机上显示不全/);
+  assert.match(textOn(unkGrantCard), /这台手机看不懂的内容/);
   assert.ok(!controls(unkGrantCard).some((c) => c.label === '更新'));
 
   // 5c. Changing only limits.inactivityLimitMinutes is rendered and can be confirmed
@@ -819,7 +821,7 @@ test('bot-change-legacy 5: unknown new fields, unknown grant kinds, inactivityLi
   const emptyCard = open(BotChangeCard, {
     store: makeBotChangeStore([]), fullSessionId: 'h1/s1', hostId: 'h1', entry: emptyDiffEntry, online: true, palette, lang: 'zh-CN',
   });
-  assert.match(textOn(emptyCard), /手机上显示不全/);
+  assert.match(textOn(emptyCard), /这台手机看不懂的内容/);
   assert.ok(!controls(emptyCard).some((c) => c.label === '更新'), 'update with no listed changes must not offer confirm');
 });
 
@@ -917,6 +919,21 @@ test('botGrantDisplayLabel resolves hosts strictly by ID across all 4 views, nev
 });
 
 
+test('SSH server names come from the computer and keep the real endpoint and hidden marks', async () => {
+  const { parseSshVaultServer } = await import('../../../entry/src/main/ets/state/SshVaultProtocol.ts');
+  const raw = { id: 'db', alias: 'alias', name: '生产库', host: '10.0.1.10', username: 'ops' };
+  const grant = { kind: 'ssh', serverId: 'db', name: 'test', level: 'read' };
+  const server = parseManagedSshServer(raw);
+  const store = { sshServersByHost: { h: [server] } };
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'zh-CN'), '生产库（ops@10.0.1.10）');
+  assert.equal(parseSshVaultServer(raw).name, '生产库');
+  server.name = 'Prod\u202E\nDB';
+  server.port = 2222;
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'Prod[U+202E]↵DB (ops@10.0.1.10:2222)');
+  server.name = ' ';
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'alias');
+});
+
 test('SSH grants look up real server name by serverId and fall back to serverId instead of agent-supplied name', () => {
   const gKnown = { kind: 'ssh', serverId: 'srv-prod', name: 'dev-readonly', level: 'exec' };
   const gHostOnly = { kind: 'ssh', serverId: 'srv-ip', name: 'harmless-box', level: 'read' };
@@ -965,6 +982,8 @@ test('SSH grants look up real server name by serverId and fall back to serverId 
   assert.match(dockText, /Prod DB/);
   assert.match(dockText, /srv-999/);
   assert.doesNotMatch(dockText, /dev-readonly|local-sandbox/);
+  store.sshServersByHost['h-mac'][0].name = '生产库';
+  for (const page of [card, dock]) assert.ok(textOn(page).includes('生产库（ops@10.0.0.5）'));
   const execPills = all(dock, 'Text').filter((s) =>
     s.borderRadius?.[0] === 999 && s.fontColor?.[0] === palette.att && s.backgroundColor?.[0] === palette.attTint);
   assert.ok(execPills.length >= 2, 'SSH exec grants must use warning tone (att / attTint)');
@@ -1068,7 +1087,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
     const card = open(BotChangeCard, {
       store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN',
     });
-    assert.match(textOn(card), /手机上显示不全/);
+    assert.match(textOn(card), /这台手机看不懂的内容/);
     assert.ok(!controls(card).some((c) => c.label === '创建'), `case ${i} must hide Confirm on BotChangeCard`);
 
     const dock = open(RequestDock, {
@@ -1076,7 +1095,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
       requests: [{ id: entry.id, entryId: entry.id, kind: 'bot_change', calm: false, answeredInline: false, closesOnExpire: true, entry: { id: entry.id, kind: 'bot_change', createdAt: 1, botChange: entry } }],
       online: true, palette, lang: 'zh-CN', inSheet: true,
     });
-    assert.match(textOn(dock), /手机上显示不全/);
+    assert.match(textOn(dock), /这台手机看不懂的内容/);
     assert.ok(!controls(dock).some((c) => c.label === 'check 创建' || c.label === '创建'), `case ${i} must hide Confirm on RequestDock: ${controls(dock).map((c) => c.label)}`);
     assert.ok(controls(dock).some((c) => c.label.includes('拒绝')), `case ${i} must keep Deny on RequestDock`);
   }
@@ -1107,7 +1126,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
   const taCard = open(BotTargetAccessCard, {
     store, fullSessionId: 'h1/s1', entry: badTarget, online: true, palette, lang: 'zh-CN',
   });
-  assert.match(textOn(taCard), /手机上显示不全/);
+  assert.match(textOn(taCard), /这台手机看不懂的内容/);
   assert.ok(!controls(taCard).some((c) => c.label.includes('允许') || c.label.includes('添加')), 'unknown target level must hide Allow on BotTargetAccessCard');
   assert.ok(controls(taCard).some((c) => c.label.includes('拒绝')), 'Deny stays available on BotTargetAccessCard');
 
@@ -1116,7 +1135,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
     requests: [{ id: 'ta-bad-lv', entryId: 'ta-bad-lv', kind: 'bot_target_access', calm: false, answeredInline: false, closesOnExpire: true, entry: { id: 'ta-bad-lv', kind: 'bot_target_access', createdAt: 1, botTargetAccess: badTarget } }],
     online: true, palette, lang: 'zh-CN', inSheet: true,
   });
-  assert.match(textOn(taDock), /手机上显示不全/);
+  assert.match(textOn(taDock), /这台手机看不懂的内容/);
   assert.ok(!controls(taDock).some((c) => c.label.includes('允许') || c.label.includes('仅此次') || c.label.includes('始终')), 'unknown target level must hide Allow on RequestDock');
   assert.ok(controls(taDock).some((c) => c.label.includes('拒绝')), 'Deny stays available on RequestDock for unknown target level');
 
@@ -1132,7 +1151,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
     const sshCard = open(BotSshAccessCard, {
       store, fullSessionId: 'h1/s1', entry: badSsh, online: true, palette, lang: 'zh-CN',
     });
-    assert.match(textOn(sshCard), /手机上显示不全/);
+    assert.match(textOn(sshCard), /这台手机看不懂的内容/);
     assert.ok(!controls(sshCard).some((c) => c.label.includes('仅此次') || c.label.includes('加入')), 'missing/unknown ssh level must hide Allow on BotSshAccessCard');
     assert.ok(controls(sshCard).some((c) => c.label.includes('拒绝')), 'Deny stays available on BotSshAccessCard');
 
@@ -1141,7 +1160,7 @@ test('unknown or missing grant levels and extra grant fields block allowing on B
       requests: [{ id: badSsh.id, entryId: badSsh.id, kind: 'bot_ssh_access', calm: false, answeredInline: false, closesOnExpire: true, entry: { id: badSsh.id, kind: 'bot_ssh_access', createdAt: 1, botSshAccess: badSsh } }],
       online: true, palette, lang: 'zh-CN', inSheet: true,
     });
-    assert.match(textOn(sshDock), /手机上显示不全/);
+    assert.match(textOn(sshDock), /这台手机看不懂的内容/);
     assert.ok(!controls(sshDock).some((c) => c.label.includes('仅此次') || c.label.includes('允许') || c.label.includes('始终')), 'missing/unknown ssh level must hide Allow on RequestDock');
     assert.ok(controls(sshDock).some((c) => c.label.includes('拒绝')), 'Deny stays available on RequestDock for missing/unknown ssh level');
   }
@@ -1157,6 +1176,133 @@ test('NewBotPage and BotSettingsPage grant rows wrap without maxLines or ellipsi
       assert.doesNotMatch(m[0], /\.maxLines\(/, `${rel} grantLabel row must not cap maxLines: ${m[0]}`);
       assert.doesNotMatch(m[0], /TextOverflow\.Ellipsis/, `${rel} grantLabel row must not truncate with Ellipsis: ${m[0]}`);
       assert.match(m[0], /WordBreak\.BREAK_ALL/, `${rel} grantLabel row must wrap long paths with BREAK_ALL`);
+    }
+  }
+});
+
+for (const [name, menu, binding] of [
+  ['BotChannelEntryPage', 'ProjectPickerMenu', 'binding'],
+  ['BotWebhookDetailPage', 'ProjectMenu', 'webhook'],
+]) {
+  test(name + ' project menu selects by computer and path and saves the chosen computer', () => {
+    const Page = load('pages/' + name + '.ets', parts)[name];
+    const page = new Page.struct();
+    const saved = [];
+    const project = { name: 'app', path: '/work/app' };
+    page.hostId = 'home';
+    page.strings = { language: 'en' };
+    page.store = {
+      botTargetsByHost: { home: [
+        { hostId: 'home', name: 'Home', isSelf: true, projects: [project] },
+        { hostId: 'peer', name: 'Peer', isSelf: false, projects: [project] },
+      ] },
+      updateBotWebhook: async (_host, _bot, _hook, patch) => saved.push(patch.project),
+    };
+    page.patchBinding = async (patch) => saved.push(patch.project);
+    page[binding] = () => ({ project: { ...project, hostId: 'peer' } });
+    page.build = page[menu];
+    const options = controls(page).filter((c) => c.label.includes('app ('));
+    assert.deepEqual(options.map((c) => c.label), ['app (Home)', '✓ app (Peer)']);
+    for (const option of options) option.press();
+    assert.deepEqual(saved.map((p) => [p.hostId, p.path]), [[null, project.path], ['peer', project.path]]);
+  });
+}
+
+test('single-line approval titles mark hidden characters in MCP, routine and marketplace names', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const { PublishCard } = load('components/PublishReportCards.ets', parts);
+  const dock = new RequestDock.struct();
+  dock.lang = 'en';
+  dock.hostName = 'Host';
+  const name = 'A\u202E\nB\u200B';
+  const expected = 'A[U+202E]↵B[U+200B]';
+  const cases = [
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'add', server: { title: name } } } },
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'switch', items: [{ title: name, enabled: true }] } } },
+    { kind: 'routine_change', entry: { routineChange: { action: 'create', routine: { name } } } },
+    ...['publish', 'unlist', 'delete'].map((action) => ({ kind: 'publish', entry: { marketPublish: { action, item: { name } } } })),
+  ];
+  for (const req of cases) {
+    const titles = [openRequestHeadline(req, '', 'Host', 'en'), dock.headlineFor(req)];
+    if (req.kind === 'mcp_change') {
+      const card = Object.assign(new parts.McpChangeCard.struct(), { entry: req.entry.mcpChange, lang: 'en' });
+      titles.push(card.titleText());
+    }
+    if (req.kind === 'publish') {
+      const card = Object.assign(new PublishCard.struct(), { entry: req.entry.marketPublish, lang: 'en' });
+      titles.push(card.headingText());
+    }
+    for (const title of titles) assert.ok(title.includes(expected), JSON.stringify(title));
+  }
+});
+
+test('Bot and SSH approval headlines mark line breaks and hidden names in both languages', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const dock = new RequestDock.struct();
+  const botName = 'Bot\u202E\nA';
+  const alias = 'DB\u200B\r\nB';
+  const bot = 'Bot[U+202E]↵A';
+  const server = 'DB[U+200B]↵B';
+  const target = { botName, requestedProjectName: alias, requestedProjectPath: '/project' };
+  const cases = [
+    ['bot_change', { botChange: { action: 'update', bot: { name: botName } } }, [bot]],
+    ['bot_target_access', { botTargetAccess: target }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { ...target, registerProjectOnly: true } }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { handoff: { name: botName, handle: 'worker' } } }, [bot]],
+    ['bot_ssh_access', { botSshAccess: { botName, alias } }, [bot, server]],
+    ['ssh_rollout', { sshExec: { canaryResult: { status: 'ok', alias } } }, [server]],
+  ];
+  for (const lang of ['en', 'zh-CN']) {
+    dock.lang = lang;
+    for (const [kind, entry, expected] of cases) {
+      const req = { kind, entry };
+      for (const title of [openRequestHeadline(req, '', 'Host', lang), dock.headlineFor(req)]) {
+        for (const label of expected) assert.ok(title.includes(label), JSON.stringify(title));
+      }
+    }
+  }
+});
+
+test('the Bot change card also marks the proposed name in its header', () => {
+  const entry = parseBotChangeEntry({
+    id: 'create', action: 'create', expiresAt: 0,
+    bot: { ...LEGACY_TEST_BASE, ...wireLegacyCardFields([]), name: 'Bot\u202E\nA' },
+  });
+  const card = open(BotChangeCard, {
+    store: makeBotChangeStore([]), fullSessionId: 'h1/s', hostId: 'h1', entry, online: true, palette, lang: 'en',
+  });
+  assert.ok(textOn(card).includes('Bot[U+202E]↵A · @release'));
+});
+
+test('the SSH rollout card marks its server alias just like the dock', () => {
+  const { SshExecCard } = load('components/SshSessionCards.ets', parts);
+  const card = new SshExecCard.struct();
+  card.entry = { canaryResult: { alias: 'DB\u200B\nB' } };
+  assert.equal(card.canaryAliasDisplay(), 'DB[U+200B]↵B');
+});
+
+test('extra grant fields stay visible as unlisted changes on both approval surfaces', () => {
+  const store = makeBotChangeStore([]);
+  const grant = { kind: 'computer', hostId: null, level: 'read' };
+  const before = { ...LEGACY_TEST_BASE, grants: [grant] };
+  for (const extra of [true, null]) {
+    const bot = { ...before, name: 'Edited', grants: [{ ...grant, extra }] };
+    const raw = { id: 'bc-fields', action: 'update', expiresAt: 0, bot, before };
+    const entry = parseBotChangeEntry(raw);
+    assert.equal(entry.hasUnlistedChanges, true);
+    assert.equal(kit.analyzeBotChange(raw, 'zh-CN', id => id, () => 'Mac').unlistedDiff, true);
+    for (const view of [
+      open(BotChangeCard, { store, fullSessionId: 'h1/s1', hostId: 'h1', entry, online: true, palette, lang: 'zh-CN' }),
+      open(RequestDock, {
+        store, sessionId: 'h1/s1', hostId: 'h1', hostName: 'Mac',
+        requests: [{ id: entry.id, entryId: entry.id, kind: 'bot_change', calm: false, answeredInline: false,
+          closesOnExpire: true, entry: { id: entry.id, kind: 'bot_change', createdAt: 1, botChange: entry } }],
+        online: true, palette, lang: 'zh-CN', inSheet: true,
+      }),
+    ]) {
+      assert.match(textOn(view), /还有这台手机看不懂的内容，请到电脑上看/);
+      assert.ok(controls(view).some(c => c.label.includes('拒绝')));
+      assert.ok(!controls(view).some(c => /允许|应用|确认修改/.test(c.label)));
     }
   }
 });

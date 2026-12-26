@@ -1177,7 +1177,11 @@ describe('isThreadEntry', () => {
 
   it('refuses unknown kinds and missing fields the renderer reads', () => {
     const botTargetAccess = valid.find((entry) => entry.kind === 'bot_target_access')!
+    expect(isThreadEntry({ ...botTargetAccess, grantsChecked: true })).toBe(true)
+    expect(isThreadEntry({ ...botTargetAccess, grantsChecked: 'true' })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, existingFolderGrantLevel: 'admin' })).toBe(false)
+    expect(isThreadEntry({ ...botTargetAccess, existingComputerGrantLevel: 'full' })).toBe(true)
+    expect(isThreadEntry({ ...botTargetAccess, existingComputerGrantLevel: 'admin' })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, registerProjectOnly: false })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: true })).toBe(true)
     expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: false })).toBe(false)
@@ -1282,6 +1286,14 @@ describe('isThreadEntry', () => {
       false,
     )
     expect(isThreadEntry({ ...settings, items: [{ ...row, from: { value: 1 } }] })).toBe(false)
+    const workflowStep = { workflowId: 'delivery', stepId: 'review', hash: 'a'.repeat(64) }
+    expect(isThreadEntry({ ...settings, items: [{ ...row, workflowStep }] })).toBe(true)
+    expect(
+      isThreadEntry({
+        ...settings,
+        items: [{ ...row, workflowStep: { ...workflowStep, stepId: 1 } }],
+      }),
+    ).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, warning: 1 }] })).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, item: undefined }] })).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, row: null }] })).toBe(false)

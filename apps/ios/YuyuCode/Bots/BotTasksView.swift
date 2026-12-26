@@ -227,6 +227,7 @@ struct BotTasksView: View {
   @ViewBuilder private func answers(
     _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true, review: @escaping () -> Void = {}
   ) -> some View {
+    let removal = if case .botTargetAccess(let entry) = ask { entry.unregisterProjectOnly } else { false }
     let all = ask.answers(answerer).filter { allows || $0.role == .decline }
     let order =
       all.filter { $0.role == .decline } + all.filter { $0.role == .main }
@@ -236,7 +237,7 @@ struct BotTasksView: View {
         Button(action: answer.action) { answer.title }
           .buttonStyle(BotAnswerStyle(role: answer.role))
       }
-      if !allows {
+      if !allows, !removal {
         Button("Review", action: review).buttonStyle(.secondary(.small))
       }
     }
@@ -258,10 +259,12 @@ struct BotTasksView: View {
     let tileIcon: ImageResource = {
       if let request, case .botTargetAccess(let entry) = request {
         if entry.handoff != nil { return .bot }
+        if entry.unregisterProjectOnly { return .trash }
         if entry.registerProjectOnly { return .folderAdd }
         return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
       }
       if ask.ssh != nil { return .server }
+      if ask.unregisterProjectOnly { return .trash }
       return ask.registerProjectOnly ? .folderAdd : .folder
     }()
     return BotWaitCard {
@@ -286,7 +289,7 @@ struct BotTasksView: View {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
       } else if let request, case .botSshAccess(let entry) = request {
-        Text(verbatim: VisibleText.marked(entry.alias.isEmpty ? entry.endpoint : entry.alias))
+        Text(verbatim: entry.serverLabel)
           .yuyuFont(.scaled(15.5, .semibold, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
@@ -303,6 +306,17 @@ struct BotTasksView: View {
         if let failure = asks.failure(host, ask.sessionId, entryId: entry.id) {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
+      } else if ask.unregisterProjectOnly {
+        waitTitle(BotTargetAccessCopy.removalTitle)
+        Text(
+          verbatim: [ask.hostName, ask.projectName].compactMap { $0 }.map { VisibleText.singleLine($0) }.joined(
+            separator: " · "))
+        Text(verbatim: BotTargetAccessCopy.removalNotice)
+        Button("Deny") {
+          asks.answerer(host, ask.sessionId, entryId: ask.entryId).botTargetAccess(ask.entryId, decision: .decline)
+        }
+        .buttonStyle(.secondary(.small))
+        .disabled(!online)
       } else {
         waitTitle(ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
         Group {
@@ -379,7 +393,7 @@ struct BotTasksView: View {
             .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
           )
           .lineLimit(1)
-        } else if let doing = summary?.activity?.title, !doing.isEmpty {
+        } else if let doing = summary?.activity?.shownText {
           Text(verbatim: doing).lineLimit(1)
         }
         HStack(spacing: 6) {
@@ -564,18 +578,19 @@ struct BotTasksView: View {
       Button {
         if let one { onNavigate(.task(one.id)) } else { showNotDone = true }
       } label: {
-        let worst = BotNotDoneStatusStyle.worst(items)
+        let others = items.filter { $0.interruptedRoutineId == nil }
+        let worst = BotNotDoneStatusStyle.worst(others)
+        let count = others.count == items.count ? Text("\(items.count) not done") : Text("\(items.count) items")
         let badgeText =
-          one.map { BotV2Labels.requestStatusLabel($0.status, of: $0).text }
-          ?? BotV2Labels.requestStatusLabel(worst, of: nil).text
+          others.isEmpty ? String(localized: "Interrupted") : BotV2Labels.requestStatusLabel(worst, of: one).text
         HStack(spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-              (one.map { Text(verbatim: $0.shownTitle) } ?? Text("\(items.count) not done"))
+              (one.map { Text(verbatim: $0.shownTitle) } ?? count)
                 .font(Typography.scaled(14.5, .semibold, relativeTo: .subheadline))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1)
-              Pill(Text(verbatim: badgeText), tone: BotNotDoneStatusStyle.tone(worst))
+              Pill(Text(verbatim: badgeText), tone: others.isEmpty ? .neutral : BotNotDoneStatusStyle.tone(worst))
             }
             Text(verbatim: one.map(BotV2Labels.notDoneSingleSubtitle) ?? BotV2Labels.notDoneDockSummary(items) ?? "")
               .font(Typography.scaled(12.5, relativeTo: .caption))
@@ -588,9 +603,11 @@ struct BotTasksView: View {
       }
       .buttonStyle(.plain)
       if let one, retries {
-        Button("Try again") { Task { await host.retryPendingBotRequest(one.id) } }
-          .buttonStyle(.primary(.small, pill: true))
-          .disabled(!online)
+        Button(one.interruptedRoutineId == nil ? String(localized: "Try again") : String(localized: "Run again")) {
+          Task { await host.retryPendingBotRequest(one.id) }
+        }
+        .buttonStyle(.primary(.small, pill: true))
+        .disabled(!online)
       } else if one == nil {
         Button("View") { showNotDone = true }.buttonStyle(.quiet(.small, pill: true))
       }
@@ -808,7 +825,8 @@ private struct BotNotDoneDrawer: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      DrawerBar(title: Text("Not done")) {
+      let interrupted = requests.allSatisfy { $0.interruptedRoutineId != nil }
+      DrawerBar(title: interrupted ? Text("Interrupted") : Text("Not done")) {
         if online, requests.contains(where: \.canArchive) {
           Button("Put all away") {
             archive(requests)
@@ -854,7 +872,7 @@ struct BotNotDoneListRow: View {
     let timeText = BotV2Labels.shortRowTime(request.releasedAt ?? request.endTimestampMs)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onSelect) {
-        let effectiveStatus: BotRequestStatus = away ? .cancelled : request.status
+        let effectiveStatus: BotRequestStatus = away && request.interruptedRoutineId == nil ? .cancelled : request.status
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(verbatim: request.shownTitle)
@@ -864,7 +882,7 @@ struct BotNotDoneListRow: View {
             Spacer(minLength: 4)
             Pill(
               Text(verbatim: BotV2Labels.requestStatusLabel(effectiveStatus, of: request).text),
-              tone: BotNotDoneStatusStyle.tone(effectiveStatus))
+              tone: request.interruptedRoutineId == nil ? BotNotDoneStatusStyle.tone(effectiveStatus) : .neutral)
             Text(verbatim: timeText)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
@@ -888,7 +906,10 @@ struct BotNotDoneListRow: View {
             .background(Palette.subtle, in: Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(request.status == .approvalTimeout ? "Restart" : "Retry")
+        .accessibilityLabel(
+          request.interruptedRoutineId != nil
+            ? Text("Run again")
+            : (request.status == .approvalTimeout ? Text("Restart") : Text("Retry")))
       }
     }
     .opacity(away ? 0.68 : 1)
@@ -1037,6 +1058,9 @@ struct BotTaskDetailView: View {
           } label: {
             if interrupted {
               Label("Resume", image: .play)
+                .frame(maxWidth: .infinity)
+            } else if req.interruptedRoutineId != nil {
+              Label("Run again", image: .refresh)
                 .frame(maxWidth: .infinity)
             } else {
               Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
@@ -1371,7 +1395,7 @@ private struct BotTaskErrorCard: View {
   }
 
   var body: some View {
-    if !bodyText.isEmpty {
+    if request.interruptedRoutineId == nil && !bodyText.isEmpty {
       VStack(alignment: .leading, spacing: 7) {
         HStack(spacing: 6) {
           Pill(Text(verbatim: headerLabel), tone: isTimeout ? .warn : .bad)

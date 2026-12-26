@@ -15,6 +15,12 @@ export interface YuyuUiCopy {
   keepsHistoricalSessions: string;
   deletesHistoricalSessions: string;
   // Git & session PR / token telemetry
+  prApproved: string;
+  prReviewRequired: string;
+  prChangesRequested: string;
+  githubIssue: string;
+  githubClosedBy: string;
+  githubNotPlanned: string;
   prChecksCompact: string;
   prChecksSummary: string;
   tokensLabel: string;
@@ -29,6 +35,10 @@ export interface YuyuUiCopy {
   updateFailed: string;
   reportBuildFailed: string;
   reportSendFailed: string;
+  screenshotUnavailable: string;
+  screenshotSaved: string;
+  screenshotDeclined: string;
+  screenshotFailed: string;
   deleteFailed: string;
   moveFailed: string;
   saveKeyFailed: string;
@@ -96,6 +106,12 @@ const EN: YuyuUiCopy = {
   keepsHistoricalSessions: 'Keeps {n} historical sessions',
   deletesHistoricalSessions: 'Deletes {n} historical sessions',
   prChecksCompact: '{passed} passed / {failed} failed',
+  prApproved: 'Approved',
+  prReviewRequired: 'Review required',
+  prChangesRequested: 'Changes requested',
+  githubIssue: 'Issue',
+  githubClosedBy: 'Closed by',
+  githubNotPlanned: 'Not planned',
   prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
   tokensLabel: 'Tokens',
   tokensInputShort: 'in {count}',
@@ -108,6 +124,10 @@ const EN: YuyuUiCopy = {
   updateFailed: 'Update failed',
   reportBuildFailed: 'Failed to prepare report',
   reportSendFailed: 'Failed to send report',
+  screenshotUnavailable: 'Could not capture the device screen',
+  screenshotSaved: 'Screenshot saved to Photos',
+  screenshotDeclined: 'Screenshot not saved',
+  screenshotFailed: 'Could not save screenshot',
   deleteFailed: 'Delete failed',
   moveFailed: 'Move failed',
   saveKeyFailed: 'Failed to save key',
@@ -172,6 +192,12 @@ const ZH: YuyuUiCopy = {
   keepsHistoricalSessions: '保留 {n} 个历史会话',
   deletesHistoricalSessions: '删除 {n} 个历史会话',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
+  prApproved: '已批准',
+  prReviewRequired: '等待审核',
+  prChangesRequested: '需要修改',
+  githubIssue: '议题',
+  githubClosedBy: '关闭此议题的 PR',
+  githubNotPlanned: '不计划处理',
   prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
   tokensLabel: 'Token 数',
   tokensInputShort: '输入 {count}',
@@ -184,6 +210,10 @@ const ZH: YuyuUiCopy = {
   updateFailed: '更新失败',
   reportBuildFailed: '准备问题报告失败',
   reportSendFailed: '发送问题报告失败',
+  screenshotUnavailable: '未能截取设备画面',
+  screenshotSaved: '已保存设备截屏',
+  screenshotDeclined: '未保存设备截屏',
+  screenshotFailed: '设备截屏保存失败',
   deleteFailed: '删除失败',
   moveFailed: '移动失败',
   saveKeyFailed: '保存密钥失败',

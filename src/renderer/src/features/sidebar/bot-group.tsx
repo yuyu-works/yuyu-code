@@ -87,7 +87,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useSwapped } from '@renderer/lib/use-swapped'
 import { cn } from '@renderer/lib/utils'
@@ -888,13 +888,9 @@ const BotRow = memo(function BotRow({
     >
       <span className="kettu-bot-row__avatar-wrap">{avatar}</span>
       <span className="kettu-bot-row__text">
-        <span className="kettu-bot-row__head">
+        <span className="kettu-bot-row__head" data-personal={isPersonal || undefined}>
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
-          {isPersonal && (
-            <span className="kpa-tag" data-personal-badge="">
-              {t('yuyu:personalAgent.badge')}
-            </span>
-          )}
+          {isPersonal && <span className="sr-only">{t('yuyu:personalAgent.badge')}</span>}
           <RowHostName hostId={home} />
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
@@ -1290,11 +1286,15 @@ function BotRowSub({
         </>
       )
       break
+    case 'interrupted':
     case 'failed':
       content = (
         <>
-          <span className="kettu-bot-row__tag" data-tone="danger">
-            {t('sidebar.line.failed')}
+          <span
+            className="kettu-bot-row__tag"
+            data-tone={line.kind === 'failed' ? 'danger' : undefined}
+          >
+            {line.kind === 'failed' ? t('sidebar.line.failed') : i18n.t('routines:run.interrupted')}
           </span>
           <span className="kettu-bot-row__summary">{line.title}</span>
         </>

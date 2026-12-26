@@ -46,6 +46,12 @@
       "emptyPrompt": "Write a task before delegating"
     },
     "cannotLoad": "{{agent}} can neither load nor resume sessions",
+    "reloadBusy": "Wait until the session is idle before reloading its history.",
+    "reloadQueued": "Send or remove the queued messages before reloading history.",
+    "reloadHeld": "Another program is using this session. Close it there and try again.",
+    "reloadUnsupported": "History cannot be reloaded for this session.",
+    "reloadFailed": "The agent’s history is missing, empty or unreadable. Your saved conversation is unchanged.",
+    "reloadSaveFailed": "The history was reloaded but could not be saved. Check your disk space and try again.",
     "cannotSteer": "{{agent}} cannot take messages during a turn",
     "cannotFork": "{{agent}} cannot fork sessions",
     "cannotForkAgyVersion": "{{agent}} {{version}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
@@ -76,6 +82,7 @@
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
+    "ownModeNotBack": "The agent did not go back to the mode you picked, so your message was not sent. Send it again, or pick the mode again.",
     "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
     "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
     "messageDropped": {
@@ -280,6 +287,10 @@
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
+    },
+    "levelAfterTurn": {
+      "title": "The stricter level starts after this turn",
+      "description": "{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before."
     },
     "signInNeeded": "{{agent}} needs you to sign in",
     "signedIn": {
@@ -651,6 +662,7 @@
     "closeSessionsFirst": "Close the sessions that use {{agent}} first",
     "stillRunning": "{{agent}} did not stop and is still running; try again once it has exited",
     "noLogout": "{{agent}} does not support signing out",
+    "noSubscription": "{{agent}} is not signed in to an account with a subscription",
     "agyLocalLogoutFailed": "Could not remove {{agent}}'s local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} signed out remotely, but Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedWithRemote": "{{agent}} failed to sign out ({{remoteError}}) and Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
@@ -1031,6 +1043,15 @@
     "baseNotFound": "Base {{base}} not found",
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
+    "hiddenCommits": "Unpushed commits in {{path}}",
+    "hiddenChanges": "Uncommitted changes in {{path}}",
+    "desktopReview": {
+      "changes": "Uncommitted changes in {{changes}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
+      "commits": "Unpushed commits in {{commits}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
+      "both": "Uncommitted changes in {{changes}} and unpushed commits in {{commits}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
+      "unknown": "Could not check {{path}} for unsaved work. Check the folder, then delete the worktree on a computer running the latest version of Kettu."
+    },
+    "gitTooOldToRemove": "Git on this computer is too old. Removing worktrees requires Git 2.31 or later.",
     "changedSinceInspected": "The worktree changed since it was inspected",
     "commitsOnNoBranch": "{{path}} has commits that are on no branch. Create a branch for them before removing the worktree",
     "stoppedMidway": "{{path}} is in the middle of a rebase or bisect. Finish or abort it there, then retry",
@@ -1065,6 +1086,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "Access has changed. Review the updated card before confirming again.",
     "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
@@ -2019,6 +2041,7 @@
     "heldUnapproved": "{{name}} is not as its source wrote it, so it waits for the user to approve it",
     "editedChoose": "You may have edited {{name}}, so the Marketplace version was not put in its place. Open the workflow to choose which one to use.",
     "invalid": "The workflow has problems to fix first",
+    "pinsWriteFailed": "Could not save step assignments. Check that the workflow library is readable and writable.",
     "noSuchStep": "The workflow has no such step for an agent",
     "notGithub": "Give the address of a file on GitHub",
     "notFromGithub": "Only a workflow added from GitHub can be updated",
@@ -3037,6 +3060,8 @@
       "startAsk": "Start “{{title}}”"
     },
     "webhook": {
+      "storageFull": "Webhook queue storage is full. Try again later.",
+      "conversationFull": "This conversation’s queue is full",
       "notTaken": "This address takes no calls right now.",
       "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",

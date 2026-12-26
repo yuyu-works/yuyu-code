@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The statistics under the range bar: the four figures, the trend, the breakdown, the activity
 /// and the hours of the day.
@@ -7,15 +7,16 @@ struct StatsView: View {
   let model: UsagePageModel
   let hosts: [HostModel]
   @Environment(AppModel.self) private var app
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
 
   var body: some View {
-    LazyVStack(alignment: .leading, spacing: 0) {
-      if let progress = model.importing {
-        UsageImporting(progress: progress, logs: model.status?.logs ?? [], names: UsageNames(hosts: hosts))
-      }
-      if let board = model.board, !(model.isImporting && board.empty) {
+    var board = model.board
+    board?.currencySymbols = currencySymbols
+    return LazyVStack(alignment: .leading, spacing: 0) {
+      if model.isImporting { UsageReadingRow(model: model) }
+      if let board, !(model.isImporting && model.neverCounted) {
         if board.empty {
-          empty(board)
+          empty
         } else {
           Group {
             UsageFigureGrid(board: board, metric: model.metric) { model.choose(metric: $0) }
@@ -48,10 +49,9 @@ struct StatsView: View {
 
   // MARK: Nothing to show
 
-  @ViewBuilder private func empty(_ board: UsageBoard) -> some View {
-    let never = board.first == nil && board.ask.plain && model.focus == nil
-    if never {
-      let off = hosts.first { $0.state.isConnected && model.status?.fromComputer == false }
+  @ViewBuilder private var empty: some View {
+    if model.neverCounted {
+      let off = hosts.first { $0.state.isConnected && model.fromComputer == false }
       UsageNothing(
         icon: .chartLine, title: Text("No usage yet"),
         note: off.map { host in
@@ -286,7 +286,7 @@ struct UsageTools: View {
   }
 
   @ViewBuilder private var scopePick: some View {
-    if model.status?.fromComputer == true || model.scope == .kettu {
+    if model.fromComputer == true || model.scope == .kettu {
       PopButton {
         [
           .row(String(localized: "Logs + Kettu"), icon: .databaseCylinder, on: model.scope == .computer) {
@@ -437,11 +437,13 @@ struct UsageFigureGrid: View {
     let kind = its.kind(board.ask.scope)
     let shownValue: String =
       if let bar {
-        UsageWords.value(bar.value, kind, currency: board.currency)
+        UsageWords.value(bar.value, kind, currency: board.currency, symbols: board.currencySymbols)
       } else if its == .cost {
-        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value) ?? "–"
+        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value, symbols: board.currencySymbols)
+          ?? "–"
       } else {
-        figure?.value.map { UsageWords.value($0, kind, currency: board.currency) } ?? "–"
+        figure?.value.map { UsageWords.value($0, kind, currency: board.currency, symbols: board.currencySymbols) }
+          ?? "–"
       }
     return Button {
       // Lifting the finger that read a bar is not a tap on the card.
@@ -509,11 +511,11 @@ struct UsageFigureGrid: View {
         let count = Double(board.ask.scope == .kettu ? single.parts.turns : single.parts.requests)
         let denom = count > 0 ? count : requests
         guard denom > 0 else { return Text("No prices known") }
-        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency))
+        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency, symbols: board.currencySymbols))
         return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
       }
       guard let cost = board.parts.cost, requests > 0 else { return Text("No prices known") }
-      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency))
+      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency, symbols: board.currencySymbols))
       return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
     }
   }
@@ -528,7 +530,9 @@ struct UsageFigureGrid: View {
       HStack(alignment: .lastTextBaseline, spacing: 6) {
         value(UsageFormat.percent(share))
         Spacer(minLength: 0)
-        if let saved = UsageWords.savedSummary(parts.pricedCurrencies, fallback: parts.cacheSaved) {
+        if let saved = UsageWords.savedSummary(
+          parts.pricedCurrencies, fallback: parts.cacheSaved, symbols: board.currencySymbols)
+        {
           // It stands on the number's line without pushing it down.
           Text("\(saved)\nsaved")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption)).tracking(-0.25)
@@ -642,46 +646,87 @@ struct UsageMixBar: View {
 
 // MARK: While it reads
 
-/// The first read of the agents' logs: how far it has come, and from when each agent's go back.
+private struct UsageReadingRow: View {
+  let model: UsagePageModel
+
+  var body: some View {
+    if let progress = model.importing {
+      UsageImporting(progress: progress, logs: model.status?.logs ?? [], first: model.neverCounted)
+    }
+  }
+}
+
+/// A long read of the agents' logs, in one line: how much is read of what was found so far. While
+/// there are no figures yet, also whose logs they are and from when. A short read shows nothing:
+/// the figures move on by themselves.
 struct UsageImporting: View {
   let progress: ScanProgress
   let logs: [UsageLogStatus]
-  let names: UsageNames
+  /// Nothing was ever counted, so the page below is still empty.
+  let first: Bool
+  @ScaledMetric(relativeTo: .subheadline) private var dotSize: CGFloat = 14
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Text("Reading the agents’ logs: \(progress.doneFiles) of \(progress.files)")
-        .font(Typography.scaled(15, .semibold, relativeTo: .subheadline)).tracking(-0.22).monospacedDigit()
-        .foregroundStyle(Palette.ink).frame(minHeight: 22)
-      let share = Double(min(max(0, progress.doneBytes), max(progress.bytes, 1))) / Double(max(progress.bytes, 1))
-      GeometryReader { proxy in
-        Capsule().fill(Palette.control.opacity(0.18))
-          .overlay(alignment: .leading) { Capsule().fill(Palette.control).frame(width: proxy.size.width * share) }
+    VStack(alignment: .leading, spacing: 10) {
+      // The total grows as each agent's logs are found, so no bar: it would run back.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 9) {
+          title
+          Spacer(minLength: 6)
+          amount
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          title
+          amount
+        }
       }
-      .frame(height: 6)
-      .padding(.vertical, 10)
-      .animation(.easeOut(duration: 0.3), value: share)
-      .accessibilityHidden(true)
-      Text(verbatim: since).font(Typography.scaled(13.5, relativeTo: .footnote)).lineSpacing(3)
-        .foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+      if first, let since {
+        HStack(spacing: 5) {
+          ForEach(marks, id: \.self) { AgentMark($0, size: 16).accessibilityHidden(true) }
+          Text(verbatim: since).font(Typography.scaled(12.5, relativeTo: .caption)).tracking(-0.1)
+            .foregroundStyle(Palette.ink3).padding(.leading, 3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
     }
-    .padding(.horizontal, 16).padding(.vertical, 14)
+    .padding(.horizontal, 14).padding(.vertical, 13)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .background(Palette.usageWell, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     .padding(.bottom, 8)
     .accessibilityElement(children: .combine)
   }
 
-  private var since: String {
-    var seen: Set<String> = []
-    let found = logs.compactMap { log in log.first.map { (names.agentName(log.agentId), $0) } }
-      .filter { seen.insert($0.0).inserted }
-    guard let earliest = found.map(\.1).min() else {
-      return String(localized: "The page fills in when the logs are read.")
+  private var title: some View {
+    HStack(spacing: 9) {
+      DotMatrix(phase: .read, size: dotSize)
+      Text("Reading the agents’ logs", tableName: "Yuyu")
+        .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
+        .foregroundStyle(Palette.ink)
     }
-    let agents = found.map(\.0).formatted(.list(type: .and))
-    return String(
-      localized: "\(agents), since \(UsageFormat.day(earliest)). The page fills in when the logs are read.")
+  }
+
+  private var amount: some View {
+    Text(verbatim: "\(bytes(progress.doneBytes)) / \(bytes(progress.bytes))")
+      .font(Typography.scaled(13.5, relativeTo: .footnote)).monospacedDigit().foregroundStyle(Palette.ink3)
+      .contentTransition(.numericText())
+  }
+
+  private func bytes(_ count: Int) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+  }
+
+  /// One mark an agent, however many accounts it has.
+  private var marks: [String] {
+    var seen: Set<String> = []
+    return Array(
+      logs.filter { $0.first != nil }.map { String($0.agentId.prefix { $0 != "~" }) }
+        .filter { seen.insert($0).inserted }.prefix(5))
+  }
+
+  private var since: String? {
+    logs.compactMap(\.first).min().map {
+      String(localized: "Since \(UsageFormat.day($0)). Usage appears when the logs are read.", table: "Yuyu")
+    }
   }
 }
 

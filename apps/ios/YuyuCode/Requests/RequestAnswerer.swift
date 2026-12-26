@@ -23,8 +23,8 @@ struct RequestAnswerer {
   var gone: @MainActor () -> Void = {}
   /// Re-checked after authentication succeeds for permission/form RPCs (by `requestId`).
   var isOpenRequest: (@MainActor (String) -> Bool)? = nil
-  /// Re-checked after authentication succeeds for entry-based RPCs (by `OpenRequest.id`).
-  var isOpenEntry: (@MainActor (String) -> Bool)? = nil
+  /// Resolve the live request by entry ID, including any in-place updates during authentication.
+  var currentRequest: (@MainActor (String) -> OpenRequest?)? = nil
 
   init(
     host: HostModel, sessionId: String, fallbackHost: HostModel? = nil, fallbackSessionId: String? = nil,
@@ -33,7 +33,7 @@ struct RequestAnswerer {
     gone: @escaping @MainActor () -> Void = {},
     onRestricted: (@MainActor () -> Void)? = nil,
     isOpenRequest: (@MainActor (String) -> Bool)? = nil,
-    isOpenEntry: (@MainActor (String) -> Bool)? = nil
+    currentRequest: (@MainActor (String) -> OpenRequest?)? = nil
   ) {
     self.host = host
     self.sessionId = sessionId
@@ -44,19 +44,31 @@ struct RequestAnswerer {
     self.sent = sent
     self.gone = gone
     self.isOpenRequest = isOpenRequest
-    self.isOpenEntry = isOpenEntry
+    self.currentRequest = currentRequest
+  }
+
+  func currentKey(for request: OpenRequest) -> String {
+    guard let currentRequest else { return request.scrollKey }
+    return currentRequest(request.id)?.scrollKey ?? ""
   }
 
   private enum OpenCheck {
     case request(String)
     case entry(String)
+    case permission(ToolEntry)
   }
 
   private func isStillOpen(_ check: OpenCheck?) -> Bool {
     switch check {
-    case .request(let requestId): isOpenRequest?(requestId) ?? true
-    case .entry(let openId): isOpenEntry?(openId) ?? true
-    case nil: true
+    case .request(let requestId): return isOpenRequest?(requestId) ?? true
+    case .entry(let openId):
+      if let currentRequest {
+        guard let entry = currentRequest(openId) else { return false }
+        if case .botTargetAccess(let target) = entry { return !target.unregisterProjectOnly }
+      }
+      return true
+    case .permission(let tool): return currentKey(for: .permission(tool)) == tool.permissionReviewKey
+    case nil: return true
     }
   }
 
@@ -66,6 +78,7 @@ struct RequestAnswerer {
   ) {
     Task { @MainActor in
       if allows || choosesFullAccess {
+        if case .permission = check, !isStillOpen(check) { return }
         guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess),
           isStillOpen(check)
         else { return }
@@ -78,6 +91,7 @@ struct RequestAnswerer {
         gone()
       } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
         if let fallbackHost, let fallbackSessionId {
+          if case .permission = check, !isStillOpen(check) { return }
           do {
             try await call(fallbackHost.client, fallbackSessionId)
             return
@@ -105,8 +119,11 @@ struct RequestAnswerer {
     }
   }
 
-  func permission(_ requestId: String, _ option: PendingPermission.Option, note: String? = nil) {
-    send(allows: option.kind.allows, check: .request(requestId)) {
+  func permission(
+    _ requestId: String, _ option: PendingPermission.Option, note: String? = nil, reviewed: ToolEntry? = nil
+  ) {
+    let check = reviewed.map(OpenCheck.permission) ?? .request(requestId)
+    send(allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess, check: check) {
       try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
     }
   }

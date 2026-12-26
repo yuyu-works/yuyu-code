@@ -1,7 +1,7 @@
 // The card a Bot sends before it hands on work from outside that may only read: the job another
 // Bot would be given, and yes or no.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight02Icon,
   Cancel01Icon,
@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { BotHandoffAsk } from '@shared/bot-handoff-ask'
+import { markHidden } from '@shared/hidden-text'
 import type { BotTargetAccessEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -22,7 +23,16 @@ import { host } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
 import { revealWaiting } from './helpers'
+import {
+  isVerticallyClipped,
+  RequestFoldsContext,
+  useCardRequestFolds,
+  useMeasuredOverflow,
+  useRegisterRequestFold,
+} from './request-folds'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 export function BotHandoffAskCard({
@@ -36,17 +46,35 @@ export function BotHandoffAskCard({
   handoff: BotHandoffAsk
   className?: string
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
   const bot = useBotsStore((s) => s.byId[entry.botId])
   const card = useRef<HTMLDivElement>(null)
-  const title = t('targetAccess.handoffTitle', { handle: handoff.handle })
+  const jobRef = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
+  const [expanded, setExpanded] = useState(false)
+  const overflows = useMeasuredOverflow(jobRef, expanded, handoff.text)
+  useRegisterRequestFold(!expanded, () => setExpanded(true), {
+    folds,
+    element: () => jobRef.current,
+    isFolded: () => overflows || isVerticallyClipped(jobRef.current),
+    contentKey: handoff.text,
+  })
+  const displayBotName = markHidden(entry.botName)
+  const displayName = markHidden(handoff.name)
+  const displayHandle = markHidden(handoff.handle)
+  const displayText = markHiddenLines(handoff.text)
+  const hiddenDetected =
+    hasMarkedHidden(entry.botName, handoff.name, handoff.handle) ||
+    hasMarkedHiddenLines(handoff.text)
+  const title = t('bots:targetAccess.handoffTitle', { handle: displayHandle })
 
   useEffect(() => {
     revealWaiting(card.current)
   }, [])
 
   const answer = async (allow: boolean) => {
+    if (allow && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const decision = allow ? 'allow_once' : 'decline'
     const sent = await send(decision, () =>
@@ -65,43 +93,70 @@ export function BotHandoffAskCard({
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <PermissionRequest
-          className="ks-permission ks-bot-access"
-          agent={{
-            name: entry.botName,
-            avatar: bot ? (
-              <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={20} />
-            ) : undefined,
-          }}
-          action={title}
-          target={handoff.name}
-          toolIcon={<Icon icon={ArrowRight02Icon} size={12} />}
-          risk="risky"
-          reason={<div className="ks-bot-access__job">{handoff.text}</div>}
-          scopes={['once']}
-          decision={null}
-          onDecisionChange={(next) => {
-            if (next) void answer(next.allow)
-          }}
-          revocable={false}
-          disabled={answering !== null || away}
-          labels={{
-            title: () => title,
-            risk: () => t('targetAccess.needsConfirm'),
-            allow: () => (
-              <>
-                <Icon icon={Tick02Icon} size={14} />
-                {t('targetAccess.handoffAllow')}
-              </>
-            ),
-            deny: (
-              <>
-                <Icon icon={Cancel01Icon} size={14} />
-                {t('targetAccess.handoffDecline')}
-              </>
-            ),
-          }}
-        />
+        <RequestFoldsContext value={folds}>
+          <PermissionRequest
+            className="ks-permission ks-bot-access"
+            agent={{
+              name: displayBotName,
+              avatar: bot ? (
+                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={20} />
+              ) : undefined,
+            }}
+            action={title}
+            target={displayName}
+            toolIcon={<Icon icon={ArrowRight02Icon} size={12} />}
+            risk="risky"
+            reason={
+              <div className="flex flex-col items-start gap-1">
+                <div
+                  ref={jobRef}
+                  className="ks-bot-access__job"
+                  style={expanded ? { maxHeight: 'none', overflowY: 'visible' } : undefined}
+                >
+                  {displayText}
+                </div>
+                {(overflows || expanded) && (
+                  <button
+                    type="button"
+                    className="ks-routine-rows__more"
+                    aria-expanded={expanded}
+                    onClick={() => setExpanded((prev) => !prev)}
+                  >
+                    {expanded
+                      ? t('session:routineChange.showLess')
+                      : t('session:routineChange.showAll')}
+                  </button>
+                )}
+              </div>
+            }
+            scopes={['once']}
+            decision={null}
+            onAllowIntercept={() => folds.interceptAllow(true)}
+            onDecisionChange={(next) => {
+              if (next) void answer(next.allow)
+            }}
+            revocable={false}
+            disabled={answering !== null || away}
+            labels={{
+              title: () => title,
+              risk: () => t('bots:targetAccess.needsConfirm'),
+              allow: () => (
+                <>
+                  <Icon icon={Tick02Icon} size={14} />
+                  {t('bots:targetAccess.handoffAllow')}
+                </>
+              ),
+              deny: (
+                <>
+                  <Icon icon={Cancel01Icon} size={14} />
+                  {t('bots:targetAccess.handoffDecline')}
+                </>
+              ),
+            }}
+          >
+            {hiddenDetected ? <HiddenTextNotice /> : undefined}
+          </PermissionRequest>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}

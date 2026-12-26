@@ -175,6 +175,7 @@ import {
   type MarketSkill,
 } from '@shared/marketplace'
 import { listingIdOf } from '@shared/market-community'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import {
   HANDLE,
   MARKET_WAIT_MS,
@@ -206,6 +207,7 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
+import { subscriptionNotice } from './session-tools/agent-list'
 import { toolAgentStatus } from './session-tools/status'
 import {
   FULL_ACCESS_RANK,
@@ -745,6 +747,7 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SubscriptionUses } from './host/subscription-use'
 import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
@@ -912,6 +915,15 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private readonly subscriptionUses = new SubscriptionUses({
+    routines: () => this.routines.list(),
+    bots: async () => (await this.bots.list()).bots,
+    resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
+    counted: (use) => {
+      this.agents.subscriptions.setUse(use)
+      this.agents.refreshProviderStates()
+    },
+  })
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -1845,6 +1857,23 @@ export class AgentHost {
         this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
+      workflowSteps: {
+        library: () => this.workflowLibrary,
+        agents: () => this.workflowStepAgents(),
+        selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
+        choiceNames: (pick, includeProvider) =>
+          formatModelAndEffortLabels({
+            ...pick,
+            options: this.agentOptions.get(pick.agentId),
+            providers: this.providers.list(),
+            includeProvider,
+          }),
+        translateEffort: async () =>
+          (await this.settingsCall({ kind: 'read' })).file.appearance.effortTranslated,
+        owner: (id) =>
+          this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
+        recheck: () => this.tasks.recheck(),
+      },
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -2085,6 +2114,10 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      canCheck: ({ sessionId, external }) =>
+        external
+          ? this.sessions.turnLevel(sessionId) !== 'read'
+          : this.sessions.canCheckMcpServer(sessionId),
       check: (server, project) =>
         this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
       failedCalls: (serverId, limit) => this.mcpCalls.list({ serverId, failed: true, limit }),
@@ -2301,10 +2334,11 @@ export class AgentHost {
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
       answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
       attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
-      createProposer: (sessionId, grants) =>
+      createProposer: (sessionId, grants, existingGrants) =>
         this.bots.enrichCreateProposal({
           sessionId,
           grants,
+          existingGrants,
           sessionTitle: this.sessions.sessionTitle(sessionId),
           requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
           sshServerName: (serverId) => {
@@ -2449,7 +2483,10 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        return typeof headers === 'string' ? {} : headers
+        if (typeof headers === 'string') {
+          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
+        }
+        return headers
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
@@ -4436,6 +4473,8 @@ export class AgentHost {
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
+      applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
+      botTargetCardChanged: (id) => void this.bots.viewChanged(id).catch(() => {}),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -5441,17 +5480,7 @@ export class AgentHost {
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      agents: () =>
-        workflowAgents({
-          statuses: this.agents.statuses(),
-          options: (agentId) => this.agentOptions.get(agentId),
-          catalog: this.catalog,
-          marketplace: this.settings.marketplace,
-          customModels: this.settings.workflow.customModels,
-          customModelTiers: this.settings.workflow.customModelTiers,
-          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
-          providers: this.providers.list(),
-        }),
+      agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
         if (
@@ -5711,6 +5740,7 @@ export class AgentHost {
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
+        this.subscriptionUses.saw(event)
       },
       log,
     })
@@ -6068,6 +6098,9 @@ export class AgentHost {
     await host.writeConnect()
     options.send({ type: 'host:ready' })
     host.reminders.start()
+    void host.subscriptionUses.start().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
+    })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -6252,6 +6285,19 @@ export class AgentHost {
     const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
     if (archive && view.archivedAt !== null) this.projects.refreshActivity()
     return view
+  }
+
+  private workflowStepAgents() {
+    return workflowAgents({
+      statuses: this.agents.statuses(),
+      options: (agentId) => this.agentOptions.get(agentId),
+      catalog: this.catalog,
+      marketplace: this.settings.marketplace,
+      customModels: this.settings.workflow.customModels,
+      customModelTiers: this.settings.workflow.customModelTiers,
+      agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+      providers: this.providers.list(),
+    })
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
@@ -11898,6 +11944,8 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
+      'agents.setSubscription': ({ agentId, ...change }) =>
+        agents.subscriptions.set(agentId, change),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
         const kept = this.agentOptions.list().map((entry) => entry.agentId)
@@ -12715,6 +12763,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
       },
+      'sessions.rereadHistory': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rereadHistory(sessionId)
+      },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
       'sessions.switchBranch': ({ sessionId, branchId }) => {
         sessions.assertUserWritable(sessionId)
@@ -12802,6 +12854,7 @@ export class AgentHost {
             harnessId: status.harnessId,
             harnessName: status.harnessName,
             status: state,
+            ...subscriptionNotice(status),
             offersFullAccess: this.agents.offersFullAccess(status.id),
             ...(status.harnessId === 'pi'
               ? { permissionModes: piPermissionModesEnabled(this.settings) }
@@ -13182,7 +13235,8 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveHome': ({ botId, hostId, skipUnread }) =>
+        this.bots.moveHome(botId, hostId, skipUnread),
       'bots.moveIn': (bundle, { device }) => {
         // Only another computer moving its Bot here sends this, never a window of this one.
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')

@@ -9,6 +9,7 @@ import type {
   BotToolItem,
   BotToolKind,
 } from './BotModels';
+import { managedSshServerEndpoint } from './BotModelsV2';
 import type { BotLimits } from './BotLimits';
 import type {
   BotGrant,
@@ -66,7 +67,7 @@ export interface ApprovalCardCopy {
 const EN_COPY: ApprovalCardCopy = {
   workEditContentMissing: 'The computer did not send the edit details. Open the session to review.',
   workEditContentMissingInSession: 'Edit details are not shown.',
-  botChangeUnlistedWarning: 'Some changes cannot be fully shown on this phone. Review on your computer.',
+  botChangeUnlistedWarning: 'This phone doesn\'t recognize some details. Review them on your computer.',
   botChangeBefore: 'Before',
   botChangeNow: 'Now',
   botChangeRoleLabel: 'Role instructions',
@@ -103,7 +104,7 @@ const EN_COPY: ApprovalCardCopy = {
 const ZH_COPY: ApprovalCardCopy = {
   workEditContentMissing: '电脑没有把改动内容发过来，打开会话看。',
   workEditContentMissingInSession: '看不到改动内容。',
-  botChangeUnlistedWarning: '部分改动在手机上显示不全，请在电脑上查看。',
+  botChangeUnlistedWarning: '还有这台手机看不懂的内容，请到电脑上看',
   botChangeBefore: '原来',
   botChangeNow: '现在',
   botChangeRoleLabel: '角色说明',
@@ -203,7 +204,7 @@ export function handoffTargetDisplay(handoff: BotHandoffAsk): string {
 }
 
 export function handoffTitleText(handoff: BotHandoffAsk, language: string): string {
-  const who = handoffTargetDisplay(handoff);
+  const who = visibleInlineText(handoffTargetDisplay(handoff));
   return isZhLang(language)
     ? `要把这项工作转交给 ${who} 吗？`
     : `Hand this work to ${who}?`;
@@ -345,10 +346,29 @@ export function isKnownBotGrantLevel(g: BotGrant): boolean {
   return g.level === 'read' || g.level === 'write' || g.level === 'commands' || g.level === 'full';
 }
 
-function hasInvalidGrantLevels(grants: BotGrant[] | undefined): boolean {
+const KNOWN_GRANT_KEYS_PATH: string[] = ['kind', 'hostId', 'hostName', 'path', 'name', 'level'];
+const KNOWN_GRANT_KEYS_COMPUTER: string[] = ['kind', 'hostId', 'hostName', 'level'];
+const KNOWN_GRANT_KEYS_SSH: string[] = ['kind', 'serverId', 'name', 'level'];
+const KNOWN_GRANT_KEYS_MCP: string[] = ['kind', 'server', 'tool', 'grantedAt'];
+
+export function hasUnknownBotGrantKeys(kind: string, keys: string[]): boolean {
+  let known: string[];
+  switch (kind) {
+    case 'folder':
+    case 'project': known = KNOWN_GRANT_KEYS_PATH; break;
+    case 'computer': known = KNOWN_GRANT_KEYS_COMPUTER; break;
+    case 'ssh': known = KNOWN_GRANT_KEYS_SSH; break;
+    case 'mcp_tool': known = KNOWN_GRANT_KEYS_MCP; break;
+    default: return true;
+  }
+  return keys.some((key: string): boolean => !known.includes(key));
+}
+
+function hasUnrecognizedGrants(grants: BotGrant[] | undefined): boolean {
   if (grants === undefined) return false;
   for (let i = 0; i < grants.length; i++) {
-    if (!isKnownBotGrantLevel(grants[i])) return true;
+    const grant = grants[i];
+    if (!isKnownBotGrantLevel(grant) || hasUnknownBotGrantKeys(grant.kind, Object.keys(grant))) return true;
   }
   return false;
 }
@@ -485,7 +505,7 @@ export function analyzeBotChange(
       roleChanged: roleAfter.length > 0,
       roleBefore: '',
       roleAfter,
-      unlistedDiff: entry.hasUnlistedChanges === true || legacyOnlyOnCreate || hasInvalidGrantLevels(bot.grants),
+      unlistedDiff: entry.hasUnlistedChanges === true || legacyOnlyOnCreate || hasUnrecognizedGrants(bot.grants),
     };
   }
 
@@ -642,7 +662,7 @@ export function analyzeBotChange(
 
   const noListedChanges = rows.length === 0 && toolLines.length === 0 && grantLines.length === 0 && !roleChanged;
   const unlistedDiff = entry.hasUnlistedChanges === true || extraFieldChanged || noListedChanges ||
-    hasInvalidGrantLevels(bot.grants) || hasInvalidGrantLevels(before.grants);
+    hasUnrecognizedGrants(bot.grants) || hasUnrecognizedGrants(before.grants);
 
   return {
     mode: 'update',
@@ -746,6 +766,7 @@ function resolveGrantSshName(
   store: BotGrantLabelStore,
   homeHostId: string,
   serverId: string,
+  language: string,
 ): string {
   const rawId = serverId.trim();
   if (rawId.length === 0) return '';
@@ -753,7 +774,13 @@ function resolveGrantSshName(
   if (servers !== undefined) {
     for (let i = 0; i < servers.length; i++) {
       if (servers[i].id === rawId) {
-        const alias = servers[i].alias.trim();
+        const server = servers[i];
+        const name = server.name ?? '';
+        if (name.trim().length > 0) {
+          const endpoint = server.host.trim().length > 0 ? managedSshServerEndpoint(server) : rawId;
+          return language === 'zh-CN' ? `${name}（${endpoint}）` : `${name} (${endpoint})`;
+        }
+        const alias = server.alias.trim();
         if (alias.length > 0) return alias;
         const host = servers[i].host.trim();
         if (host.length > 0) return host;
@@ -781,7 +808,7 @@ export function botGrantDisplayLabel(
     const tool = visibleInlineText(g.tool.trim());
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
-  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId));
+  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId, language));
   const host = visibleInlineText(resolveGrantHostName(store, homeHostId, g.hostId, language));
   if (g.kind === 'computer') {
     const suffix = visibleInlineText((wholeComputerLabel ?? '').trim());

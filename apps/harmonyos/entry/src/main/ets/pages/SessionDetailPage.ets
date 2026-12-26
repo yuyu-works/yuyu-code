@@ -54,6 +54,7 @@ import {
   filterSessionDockRequests,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
+  parseGitHubReference,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -127,6 +128,7 @@ import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
 import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
+import { WorktreeSetupCard } from '../components/WorktreeSetupCard';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -144,7 +146,8 @@ import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
-import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
+import { GitHubReferenceSheet } from '../components/GitSheets';
+import { SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
   ForkChoiceSheet,
   RateLimitCard,
@@ -356,6 +359,7 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
     this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
       if (this.threadRefs.find(target) === null) return;
@@ -368,8 +372,16 @@ export struct SessionDetailPage {
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
 
+  private openGitHub(url: string): void {
+    const ref = parseGitHubReference(url);
+    if (!ref) return;
+    this.activePrUrl = ref.href;
+    this.openSheet('pr');
+  }
+
   private syncThreadRefs(): void {
-    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language);
+    this.syncGitWatch();
+    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language, this.sessionId, this.resolvedFolder());
     // The message that switched it arrived though its answer did not.
     const pendingSwitch = this.store.activeDraft.switchAgentId;
     if (pendingSwitch.length > 0 &&
@@ -552,7 +564,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private syncPanelWatch(): void {
+  private syncGitWatch(): void {
     const nextHost = this.resolvedHostId();
     const nextFolder = this.resolvedFolder();
     if (this.watchedGitHost !== nextHost || this.watchedGitFolder !== nextFolder) {
@@ -570,6 +582,11 @@ export struct SessionDetailPage {
         }
       }
     }
+  }
+
+  private syncPanelWatch(): void {
+    this.syncGitWatch();
+    const nextHost = this.resolvedHostId();
     if (nextHost.length > 0) {
       if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
         void this.store.refreshHostAgents(nextHost);
@@ -766,17 +783,28 @@ export struct SessionDetailPage {
     }
   }
 
+  private followToEnd(): void {
+    this.cancelSearch();
+    clearTimeout(this.revealTimer);
+    this.followReplies = true;
+    this.hasNewBelow = false;
+    this.toBottom();
+  }
+
   private didScroll(y: number, state: ScrollState): void {
     const atEnd = this.scroller.isAtEnd();
-    const moved = this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
-    if (this.searching) return;
-    if (state !== ScrollState.Idle) {
-      this.cancelSearch();
-      clearTimeout(this.revealTimer);
-      this.followReplies = atEnd;
-      if (atEnd) this.hasNewBelow = false;
-    } else if (y < 0 && moved) {
+    this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
+    // The keyboard can move the list before ArkUI reports its new end.
+    if (this.searching || state === ScrollState.Idle) return;
+    this.cancelSearch();
+    clearTimeout(this.revealTimer);
+    if (atEnd) {
+      this.followReplies = true;
+      this.hasNewBelow = false;
+    } else if (y < 0) {
       this.followReplies = false;
+    } else if (this.followReplies) {
+      this.toBottom();
     }
   }
 
@@ -878,6 +906,7 @@ export struct SessionDetailPage {
         hidden: a.hidden,
         signIn: a.signIn,
         credentialExpired: a.credentialExpired,
+        subscriptionStopped: a.subscriptionStopped,
         cliTooOld: a.cliTooOld,
         accountEmail: a.accountEmail,
       });
@@ -1190,6 +1219,7 @@ export struct SessionDetailPage {
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
     const targetAgent = this.store.activeDraft.switchAgentId;
     if (targetAgent.length === 0) return false;
+    this.followToEnd();
     return await this.store.switchSessionAgent(
       this.sessionId,
       targetAgent,
@@ -2005,6 +2035,7 @@ export struct SessionDetailPage {
 
   private compactNow(): void {
     this.sheetOpen = false;
+    this.followToEnd();
     void this.store.sendMessage(this.sessionId, '/compact', 'send');
   }
 
@@ -2508,10 +2539,6 @@ export struct SessionDetailPage {
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
-                    onOpenPullRequestUrl: (url: string): void => {
-                      this.activePrUrl = url;
-                      this.openSheet('pr');
-                    },
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     searchTarget: this.searchRowId === row.id,
                   });
@@ -2536,13 +2563,22 @@ export struct SessionDetailPage {
                     .alignItems(row.entries[0].kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start);
                   }
                 }
-              }, (row: ConversationRow): string => `${row.id}:${row.revision}`);
+              }, (row: ConversationRow): string => `${this.sessionId}:${row.id}:${row.revision}`);
               if (this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission') {
                 RunStatusLine({
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
+                });
+              }
+              if (!this.hideComposer && !this.isBotWorkSession() && !this.isSubAgentSession() &&
+                this.store.activeSummary?.id === this.sessionId && this.store.activeSummary.archivedAt === undefined &&
+                (this.store.activeSummary.worktree?.state === 'creating' || this.store.activeSummary.worktree?.state === 'setup' ||
+                  this.store.activeSummary.worktree?.state === 'setup-failed')) {
+                WorktreeSetupCard({
+                  store: this.store, sessionId: this.sessionId, palette: this.palette,
+                  lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {
@@ -2633,10 +2669,7 @@ export struct SessionDetailPage {
                 .border({ width: 0.5, color: this.palette.line })
                 .accessibilityText(sessionStrings(this.strings.language).bottom)
                 .onClick((): void => {
-                  this.cancelSearch();
-                  this.followReplies = true;
-                  this.hasNewBelow = false;
-                  this.toBottom();
+                  this.followToEnd();
                 });
                 if (this.hasNewBelow || this.pendingDockRequests().length > 0) {
                   Circle()
@@ -2933,6 +2966,7 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
@@ -2981,8 +3015,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
             onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> => {
+              this.followToEnd();
+              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft);
+            },
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
@@ -3013,6 +3049,7 @@ export struct SessionDetailPage {
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
             onCompactBeforeSend: async (): Promise<void> => {
+              this.followToEnd();
               await this.store.sendMessage(this.sessionId, '/compact', 'send');
             },
             onGeometry: (geometry: ComposerGeometry): void => {
@@ -3083,10 +3120,7 @@ export struct SessionDetailPage {
             const nextMuted = !this.store.isSessionMuted(this.sessionId);
             void this.store.setSessionMuted(this.sessionId, nextMuted);
           },
-          onOpenPullRequest: (url: string): void => {
-            this.activePrUrl = url;
-            this.openSheet('pr');
-          },
+          onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
           onRetry: (): void => { void this.handleRetryNotice(); },
           onCopyResumeCommand: (cmd: string): void => {
@@ -3335,15 +3369,12 @@ export struct SessionDetailPage {
         },
       });
     } else if (this.activeSheetKind === 'pr') {
-      PullRequestPreviewSheet({
-        store: this.store,
-        hostId: this.resolvedHostId(),
-        prUrl: this.activePrUrl,
+      GitHubReferenceSheet({
+        references: this.threadRefs.github,
+        url: this.activePrUrl,
         palette: this.palette,
-        strings: this.strings,
-        isDark: this.isDark,
+        language: this.strings.language,
         onClose: (): void => { this.sheetOpen = false; },
-        onCopied: (): void => this.showToast(sessionStrings(this.strings.language).sideChatCopied),
       });
     } else if (this.activeSheetKind === 'media') {
       MediaViewerSheet({

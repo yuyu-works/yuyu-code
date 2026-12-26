@@ -25,6 +25,27 @@ import Testing
       hostName: hostName, requestedProjectPath: path, requestedProjectName: name, level: level)
   }
 
+  @Test func projectRemovalIsNeverAnAccessGrant() throws {
+    let raw =
+      #"{"id":"remove","hostName":"Desk","unregisterProjectOnly":true,"requestedProjectPath":"/work/a","requestedProjectName":"A","availableProjects":[{"name":"A","path":"/work/a"}]}"#
+    let entry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(raw.utf8))
+    #expect(!BotTargetAccessCopy.allowsInlineApproval(entry))
+    let details = BotTargetAccessCopy.placeLine(for: entry)
+    #expect(details.contains("Desk"))
+    #expect(details.contains("/work/a"))
+    let multiple =
+      #"{"id":"remove","hostName":"Desk","unregisterProjectOnly":true,"availableProjects":[{"name":"A","path":"/work/a"},{"name":"B","path":"/work/b"}]}"#
+    let batch = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(multiple.utf8))
+    let list = BotTargetAccessCopy.placeLine(for: batch)
+    #expect(list.contains("/work/a"))
+    #expect(list.contains("/work/b"))
+    #expect(!BotTargetAccessCopy.isEntireComputer(batch))
+    #expect(!BotTargetAccessCopy.allowsInlineApproval(batch))
+    let legacy = #"{"id":"allow","requestedProjectPath":"/work/a"}"#
+    let grant = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(legacy.utf8))
+    #expect(BotTargetAccessCopy.allowsInlineApproval(grant))
+  }
+
   @Test func fullAccessOnEntireComputerExplicitlyNamesFullAccessAndEntireComputer() async {
     let entire = entry(hostName: "MacBook", path: nil, name: nil, level: .full)
     #expect(BotTargetAccessCopy.isEntireComputer(entire))
@@ -92,6 +113,16 @@ import Testing
     let markedPlace = BotTargetAccessCopy.placeLine(for: sneaky)
     #expect(markedPlace.contains("⟨U+200B⟩"))
     #expect(markedPlace.contains("⟨U+202E⟩"))
+  }
+
+  @Test func approvalHeadlinesMarkUntrustedNames() throws {
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let headline = try #require(choices.range(of: "func headline("))
+    let source = choices[headline.lowerBound...]
+    for field in ["server.name", "$0.title", "server", "e.routine.name", "e.item.name"] {
+      #expect(source.contains("VisibleText.singleLine(\(field))"))
+    }
+    #expect(VisibleText.singleLine("Build\n\u{202E}safe") == "Build↵⟨U+202E⟩safe")
   }
 
   @Test func botNamesInAccessTitlesAndButtonsUseSingleLineDisplay() throws {

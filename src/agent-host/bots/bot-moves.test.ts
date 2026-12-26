@@ -181,6 +181,7 @@ async function start(name: string, other: string): Promise<Computer> {
         data: [
           {
             hostId: other,
+            version: '0.2.14',
             name: other,
             platform: 'darwin',
             online: true,

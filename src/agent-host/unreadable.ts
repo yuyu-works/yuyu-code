@@ -22,6 +22,7 @@ interface Copy {
   kind: UnreadableKind
   /** Null when nothing of the original read. */
   entries: number | null
+  sessionNames?: string[]
   told?: true
 }
 
@@ -54,9 +55,26 @@ const idOf = (value: unknown): string | null =>
 
 const keyOf = (entry: UnreadableEntry): string => `${entry.list}\n${JSON.stringify(entry.value)}`
 
+function sessionNamesOf(entries: readonly UnreadableEntry[]): string[] {
+  const names: string[] = []
+  for (const { value } of entries) {
+    if (!isRecord(value)) continue
+    const id = idOf(value)?.slice(0, 128)
+    const title = [value.customTitle, value.title].find(
+      (text): text is string => typeof text === 'string' && text.trim() !== '',
+    )
+    const name = title?.trim().replace(/\s+/g, ' ').slice(0, 80)
+    if (name) names.push(id && name !== id ? `${name} (${id})` : name)
+    else if (id) names.push(id)
+    if (names.length === 3) break
+  }
+  return names
+}
+
 export class UnreadableEntries implements UnreadableSource {
   private copies: Copy[] = []
   private entries: UnreadableEntry[] = []
+  private readonly dealtIds = new Set<string>()
   /** Unreadable rows observed from a live database whose file stays untouched. */
   private live: UnreadableEntry[] = []
   private rev = 0
@@ -110,6 +128,9 @@ export class UnreadableEntries implements UnreadableSource {
       await this.write(true)
       return
     }
+    if (Array.isArray(state.dealtIds)) {
+      for (const id of state.dealtIds) if (typeof id === 'string') this.dealtIds.add(id)
+    }
     this.entries = state.entries.filter(isEntry)
     const savedCopies = state.copies.filter(isCopy)
     // A copy the user removed is dealt with, and holds nothing back any more.
@@ -118,7 +139,7 @@ export class UnreadableEntries implements UnreadableSource {
     )
     this.copies = there.flat()
     if (savedCopies.length > 0 && this.copies.length === 0) {
-      this.entries = []
+      this.releaseEntries()
       await this.write()
     }
     if (this.entries.length > 0 || this.lost) this.rev++
@@ -206,8 +227,22 @@ export class UnreadableEntries implements UnreadableSource {
     if (gone.size === 0) return
     this.copies = this.copies.filter((copy) => !gone.has(copy))
     const stuck = this.fileStuck || this.lostStuck || this.stateStuck
-    if (this.copies.length === 0 && !stuck) this.entries = []
+    if (this.copies.length === 0 && !stuck) this.releaseEntries()
     if (!stuck) await this.write()
+  }
+
+  /** Releasing cleanup does not establish the origin of descendants of missing work. */
+  private releaseEntries(): void {
+    for (const entry of this.entries) {
+      if (entry.list !== 'requests') continue
+      const id = idOf(entry.value)
+      if (id) this.dealtIds.add(id)
+    }
+    this.entries = []
+  }
+
+  releasedId(id: string): boolean {
+    return this.dealtIds.has(id)
   }
 
   private get lost(): boolean {
@@ -245,12 +280,12 @@ export class UnreadableEntries implements UnreadableSource {
   }
 
   /** Whether an unreadable entry explicitly names `id` in `field`. */
-  namesField(field: string, id: string, list?: string): boolean {
+  namesField(field: string, id: string, list?: string, fileOnly = false): boolean {
     const matches = (entry: UnreadableEntry): boolean =>
       (list === undefined || entry.list === list) &&
       isRecord(entry.value) &&
       entry.value[field] === id
-    return this.entries.some(matches) || this.live.some(matches)
+    return this.entries.some(matches) || (!fileOnly && this.live.some(matches))
   }
 
   /** `data` with the entries kept from earlier runs back in their lists, to be read again. */
@@ -280,7 +315,7 @@ export class UnreadableEntries implements UnreadableSource {
     const readNow = this.entries.some((entry) => !still.has(keyOf(entry)))
     let copy: string | null = null
     if (fresh.length > 0) {
-      copy = await this.keep(fresh.length)
+      copy = await this.keep(fresh)
       append(this.entries, fresh)
       this.rev++
       this.fileStuck = true
@@ -346,10 +381,15 @@ export class UnreadableEntries implements UnreadableSource {
   notices(): UnreadableNotice[] {
     return this.copies
       .filter((copy) => !copy.told)
-      .map(({ name, kind, entries }) => ({
+      .map(({ name, kind, entries, sessionNames }) => ({
         id: name,
         kind,
         entries,
+        ...(kind === 'sessions' &&
+        Array.isArray(sessionNames) &&
+        sessionNames.every((s) => typeof s === 'string')
+          ? { sessionNames }
+          : {}),
         copy: path.join(this.dir, name),
       }))
   }
@@ -361,11 +401,17 @@ export class UnreadableEntries implements UnreadableSource {
     await this.write()
   }
 
-  private async keep(entries: number | null): Promise<string> {
+  private async keep(fresh: readonly UnreadableEntry[] | null): Promise<string> {
     const copy = await this.copyOf(this.file)
     const name = path.basename(copy)
     if (!this.copies.some((item) => item.name === name)) {
-      this.copies.push({ name, kind: this.kind, entries })
+      const sessionNames = this.kind === 'sessions' && fresh ? sessionNamesOf(fresh) : []
+      this.copies.push({
+        name,
+        kind: this.kind,
+        entries: fresh?.length ?? null,
+        ...(sessionNames.length ? { sessionNames } : {}),
+      })
     }
     return copy
   }
@@ -419,7 +465,12 @@ export class UnreadableEntries implements UnreadableSource {
       }
       return
     }
-    const state = { version: VERSION, copies: this.copies, entries: this.entries }
+    const state = {
+      version: VERSION,
+      copies: this.copies,
+      entries: this.entries,
+      ...(this.dealtIds.size ? { dealtIds: [...this.dealtIds] } : {}),
+    }
     const written = writeFileAtomic(this.stateFile, `${JSON.stringify(state)}\n`)
     if (strict) {
       await written

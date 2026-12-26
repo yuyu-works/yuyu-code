@@ -46,8 +46,8 @@ function requestRow(id: string, over: Partial<BotRequestRow> = {}): BotRequestRo
   return { ...row, json: JSON.stringify({ id, projectName: 'app' }) }
 }
 
-const idsOf = (rows: readonly string[]) =>
-  rows.map((json) => (JSON.parse(json) as { id: string }).id)
+const idsOf = (rows: readonly { json: string }[]) =>
+  rows.map(({ json }) => (JSON.parse(json) as { id: string }).id)
 
 describe('the Bots database', () => {
   it('keeps a list in the order its entries were added, changed ones in place', async () => {
@@ -83,7 +83,7 @@ describe('the Bots database', () => {
     const seen: string[] = []
     let before: BotPageCursor | null = null
     do {
-      const page: { rows: string[]; before: BotPageCursor | null } = db.run({
+      const page: { rows: { json: string }[]; before: BotPageCursor | null } = db.run({
         name: 'requestPage',
         params: { botId: 'bot-1', before, limit: 3 },
       })

@@ -17,6 +17,7 @@ import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
+import { readProviderEndpoint } from './read-endpoint'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
@@ -89,13 +90,14 @@ async function fetchBalanceJson(
   url: string,
   headers: Record<string, string>,
   fetchFn: Fetch,
-  timeoutMs = BALANCE_TIMEOUT_MS,
+  timeout: number | AbortSignal,
 ): Promise<JsonFetchResult> {
-  const response = await fetchFn(url, {
-    method: 'GET',
+  const response = await readProviderEndpoint(
+    fetchFn,
+    url,
     headers,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
+    typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout,
+  )
   if (!response.ok) {
     void response.body?.cancel()
     return {
@@ -394,7 +396,22 @@ function parseNewApiTokenUsage(
   if (!isRecord(body)) return null
   if (body.code === false || body.success === false) return null
   const d = isRecord(body.data) ? body.data : body
+  const divisor =
+    spec.scale !== undefined && Number.isFinite(spec.scale) && spec.scale > 0
+      ? spec.scale
+      : NEW_API_DEFAULT_QUOTA_PER_UNIT
   if (d.unlimited_quota === true) {
+    const quota = isRecord(d.user_quota) ? toNumber(d.user_quota.total_available) : null
+    const tokenUrl = !spec.url || /\/api\/usage\/token\/?$/.test(new URL(spec.url).pathname)
+    if (tokenUrl && quota !== null) {
+      return {
+        total: roundAmount(Math.max(0, quota) / divisor),
+        currency,
+        scope: 'account',
+        fetchedAt: now,
+        error: null,
+      }
+    }
     return {
       total: null,
       currency,
@@ -404,10 +421,6 @@ function parseNewApiTokenUsage(
       error: null,
     }
   }
-  const divisor =
-    spec.scale !== undefined && Number.isFinite(spec.scale) && spec.scale > 0
-      ? spec.scale
-      : NEW_API_DEFAULT_QUOTA_PER_UNIT
   // New-API grants a token what it has left plus what it used.
   const granted = toNumber(d.total_granted)
   const available = toNumber(d.total_available)
@@ -465,9 +478,10 @@ async function fetchOpenAiBillingBalance(
   headers: Record<string, string>,
   fetchFn: Fetch,
   now: number,
-  timeoutMs = BALANCE_TIMEOUT_MS,
+  timeoutMs: number,
+  subscriptionSignal: AbortSignal,
 ): Promise<{ ok: true; balance: ProviderBalance } | { ok: false; error: string }> {
-  const subRes = await fetchBalanceJson(subscriptionUrl, headers, fetchFn, timeoutMs)
+  const subRes = await fetchBalanceJson(subscriptionUrl, headers, fetchFn, subscriptionSignal)
   if (!subRes.ok) return { ok: false, error: subRes.error }
   const sub = parseOpenAiBillingSubscription(subRes.body)
   if (!sub) return { ok: false, error: 'Balance response format was not recognized.' }
@@ -556,6 +570,8 @@ async function readNewApiBalance(
     }
   }
 
+  // An optional account lookup must fit within the subscription request's deadline.
+  const signal = AbortSignal.timeout(timeoutMs)
   const billing = await fetchOpenAiBillingBalance(
     `${base}/v1/dashboard/billing/subscription`,
     currency,
@@ -563,19 +579,27 @@ async function readNewApiBalance(
     fetchFn,
     now,
     timeoutMs,
+    signal,
   )
-  if (billing.ok) return billing.balance
+  if (billing.ok && !billing.balance.unlimited) return billing.balance
 
-  const tokenRes = await fetchBalanceJson(
-    `${base}/api/usage/token`,
-    effectiveHeaders,
-    fetchFn,
-    timeoutMs,
-  )
+  let tokenRes: JsonFetchResult
+  try {
+    tokenRes = await fetchBalanceJson(
+      `${base}/api/usage/token`,
+      effectiveHeaders,
+      fetchFn,
+      billing.ok ? signal : timeoutMs,
+    )
+  } catch (error) {
+    if (billing.ok) return billing.balance
+    throw error
+  }
   if (tokenRes.ok) {
     const parsed = parseNewApiTokenUsage(tokenRes.body, spec, currency, now)
-    if (parsed) return parsed
+    if (parsed && (!billing.ok || parsed.scope === 'account')) return parsed
   }
+  if (billing.ok) return billing.balance
 
   // One endpoint being absent says nothing of the other: an endpoint that could not be asked wins.
   const tokenError = tokenRes.ok ? 'Balance response format was not recognized.' : tokenRes.error
@@ -789,7 +813,7 @@ async function readProviderBalanceWithTimeout(
   }
 
   const headers = buildBalanceHeaders(provider.headers, authKind, apiKey)
-  const redact = providerErrorRedactor(apiKey, provider)
+  const redact = providerErrorRedactor(apiKey, provider, true)
   const endpoints = provider.endpoints ?? {}
 
   if (spec.reader === 'new-api') {

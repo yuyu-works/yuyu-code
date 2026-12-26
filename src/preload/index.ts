@@ -473,10 +473,10 @@ const api: YuyuApi = {
           revokeInvite: (teamId, inviteId) => invoke('teams:invite-revoke', teamId, inviteId),
           previewInviteWithChain: (rawInput, explicitInstanceId) =>
             invoke('teams:invite-preview-chain', rawInput, explicitInstanceId),
-          joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
-            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId),
-          startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
-            invoke('teams:device-enroll-own', teamId, explicitInstanceId),
+          joinAndEnrollFromInvite: (rawInput, explicitInstanceId, alarmId) =>
+            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId, alarmId),
+          startOwnDeviceEnrollment: (teamId, explicitInstanceId, alarmId) =>
+            invoke('teams:device-enroll-own', teamId, explicitInstanceId, alarmId),
           startSasChallenge: (teamId, requestId) =>
             invoke('teams:device-sas-challenge', teamId, requestId),
           lockAndRevealSas: (teamId, approverDeviceId) =>

@@ -286,8 +286,109 @@ struct BotWorkEditChangesTests {
     #expect(!tool.isBatchSafePermission(folder: "/p"))
   }
 
+  @Test(arguments: ["destination", "to", "new_path", "move_path"])
+  func diffShowsUnlistedMoveDestination(key: String) throws {
+    let raw = #"{"moves":[{"from":"a.txt","\#(key)":"/outside/b.txt"}]}"#
+    let tool = try editTool(kind: "move", paths: ["/p/a.txt"], rawInput: raw, withDiff: true)
+    let subject = AskedSubject(tool, folder: "/p")
+    #expect(subject.detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == subject.text)
+    #expect(subject.text == "a.txt\n\(raw)")
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+  }
+
+  @Test func unlistedChangesAndPathWhitespaceRequireReview() throws {
+    for raw in [
+      #"{"changes":["a.ts","b.ts"]}"#,
+      #"{"path":"a.ts "}"#,
+      #"{"to":" a.ts"}"#,
+    ] {
+      for (kind, withDiff) in [("read", false), ("edit", true), ("edit", false)] {
+        let tool = try editTool(kind: kind, paths: ["/p/a.ts"], rawInput: raw, withDiff: withDiff)
+        let subject = AskedSubject(tool, folder: "/p")
+        #expect(subject.text == "a.ts\n\(raw)")
+        #expect(!subject.isWholeInLine)
+        #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+        #expect(!tool.isBatchSafePermission(folder: "/p"))
+        if withDiff {
+          #expect(subject.detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == subject.text)
+        }
+      }
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: "a.ts ", paths: ["a.ts"]))
+    #expect(AskedSubject.hasUnlistedFilePaths(rawInput: #"{"path":"a.ts"}"#, paths: ["a.ts "]))
+    for raw in [#"{"changes":["a.ts"]}"#, #"{"changes":{"a.ts":[{"text":"ok"}]}}"#] {
+      #expect(!AskedSubject.hasUnlistedFilePaths(rawInput: raw, paths: ["a.ts"]))
+    }
+    for (kind, raw) in [
+      ("read", #"{"path":"a.ts"}"#), ("edit", #"{"file_path":"a.ts"}"#), ("edit", #"{"path":"a.ts"}"#),
+    ] {
+      let tool = try editTool(kind: kind, paths: ["/p/a.ts"], rawInput: raw)
+      let subject = AskedSubject(tool, folder: "/p")
+      #expect(subject.text == "a.ts")
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: "/p"))
+    }
+  }
+
+  @Test func diffChecksPathAliasesWithoutRepeatingOrdinaryEdits() throws {
+    for key in ["from", "source", "dest", "old_path", "oldPath", "newpath", "movePath", "uri"] {
+      let raw = #"{"edits":[{"\#(key)":"/outside/b.txt"}]}"#
+      #expect(AskedSubject.hasUnlistedFilePaths(rawInput: raw, paths: ["/p/a.txt"]))
+    }
+    for raw in [
+      #"{"path":"a.txt","content":"some text"}"#,
+      #"{"file_path":"a.txt","old_string":"one","new_string":"two"}"#,
+      #"{"oldPath":"/p/a.txt","newPath":"a.txt"}"#,
+    ] {
+      let tool = try editTool(paths: ["/p/a.txt"], rawInput: raw, withDiff: true)
+      #expect(AskedSubject(tool, folder: "/p").detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == nil)
+      #expect(AskedSubject(tool, folder: "/p").text == "a.txt")
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: #"{"to":"a.txt"}"#, paths: ["a.txt"]))
+  }
+
+  @Test func listedProjectAndHomePathsAllowOneStep() throws {
+    for (folder, listed, path) in [
+      ("/p", "/p", "."),
+      ("/Users/dev/repo", "/Users/dev/.zshrc", "~/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~/.zshrc"),
+    ] {
+      let raw = #"{"path":"\#(path)"}"#
+      let tool = try editTool(paths: [listed], rawInput: raw)
+      let subject = AskedSubject(tool, folder: folder)
+      #expect(subject.text == listed)
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: folder))
+    }
+  }
+
+  @Test func uncertainProjectOrHomeKeepsRawInput() {
+    for (folder, listed, path) in [
+      ("/p", "/p/sub", "."),
+      ("/p", "/Users/dev/.zshrc", "~/.zshrc"),
+      ("/Users/dev/repo", "/Users/other/.zshrc", "~/.zshrc"),
+      ("/Users/dev/repo", "/Users/dev/repo/.zshrc", "~/.zshrc"),
+      ("/Users/Shared/repo", "/Users/Shared/.zshrc", "~/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~other/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~/../dev/.zshrc"),
+    ] {
+      let raw = #"{"path":"\#(path)"}"#
+      #expect(AskedSubject.hasUnshownInput(rawInput: raw, paths: [listed], folder: folder))
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: "~/.zshrc", paths: ["/Users/dev/.zshrc"]))
+  }
+
+  @Test func emptyFileArgumentsAllowOneStep() throws {
+    for raw in ["{}", #"{"paths":[]}"#] {
+      let tool = try editTool(paths: ["/p/a.txt"], rawInput: raw)
+      let subject = AskedSubject(tool, folder: "/p")
+      #expect(subject.text == "a.txt")
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: "/p"))
+    }
+  }
+
   @Test func extraRawInputArgsNestedUnlistedPathsAndMultiPathMovesBlockOneStepAllow() throws {
-    // All 14 exact cases from rev-ios-details-2 plus whitespace/number/boolean/empty-object/empty-paths.
     let singleLocationCases: [(label: String, kind: String, raw: String)] = [
       ("edit Overwrite true", "edit", #"{"TargetFile":"/p/a.txt","Overwrite":true}"#),
       ("edit content empty", "edit", #"{"file_path":"/p/a.txt","content":""}"#),
@@ -307,8 +408,11 @@ struct BotWorkEditChangesTests {
       ("edit single number", "edit", "42"),
       ("edit single boolean", "edit", "true"),
       ("edit nested empty object", "edit", #"{"file_path":"/p/a.txt","options":{}}"#),
-      ("edit empty object", "edit", #"{}"#),
-      ("edit empty paths array", "edit", #"{"paths":[]}"#),
+      ("edit empty files", "edit", #"{"files":[]}"#),
+      ("edit empty path alias", "edit", #"{"file_paths":[]}"#),
+      ("edit empty paths with other keys", "edit", #"{"paths":[],"path":"a.txt"}"#),
+      ("edit duplicate paths", "edit", #"{"paths":[],"paths":["/other"]}"#),
+      ("edit empty paths with flags", "edit", #"{"paths":[],"force":false}"#),
     ]
 
     for item in singleLocationCases {
@@ -441,6 +545,28 @@ struct BotWorkEditChangesTests {
       #expect(subject.text == "a.txt\n\(posixMismatchRaw)")
       #expect(!subject.isWholeInLine)
       #expect(!tool.isBatchSafePermission(folder: "/p"))
+    }
+  }
+
+  @Test func offlineWorkHostCanOpenButMissingPairingCannot() {
+    var entry = botWorkEdit()
+    let paired = ["saved": "offline"]
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == "home")
+    entry.workHostId = "other"
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == nil)
+    entry.workHostId = "saved"
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == "offline")
+    entry.workSessionId = ""
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == nil)
+  }
+
+  @Test func workLinksRequireTheNamedComputer() throws {
+    for path in [
+      "Bots/BotThreadCardsV2", "Bots/BotPersonalAgentCards", "Requests/RequestCard", "Requests/RequestDock",
+    ] {
+      let source = try Self.repoFile("YuyuCode/\(path).swift")
+      #expect(!source.contains("entry.workHostId.flatMap"))
+      #expect(source.contains("workSessionHost("))
     }
   }
 

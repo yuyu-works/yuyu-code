@@ -36,6 +36,8 @@ final class HostModel: Identifiable {
   /// Whether Kettu's cloud services are turned on for this host, read from `settings.get` and kept
   /// current by `settings.changed`; defaults to `true` until a host reports otherwise.
   private(set) var cloudEnabled = true
+  private(set) var agentOrder: [String] = []
+  @ObservationIgnored private var settingsRevision = 0
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
   @ObservationIgnored private var marketAccountRead: Task<Void, Never>?
@@ -2030,7 +2032,11 @@ final class HostModel: Identifiable {
     guard retryingBotRequests.insert(requestId).inserted else { return }
     defer { retryingBotRequests.remove(requestId) }
     do {
-      _ = try await retryBotRequest(requestId)
+      if let routineId = botRequest(requestId)?.interruptedRoutineId {
+        _ = try await client.runNow(routineId)
+      } else {
+        _ = try await retryBotRequest(requestId)
+      }
     } catch {
       actionError = botWords(for: error)
     }
@@ -2405,7 +2411,10 @@ final class HostModel: Identifiable {
         }
         if let event = HostAdminEvent(json: json) {
           switch event {
-          case .settingsChanged(let settings): setCloudEnabled(settings.cloudEnabled)
+          case .settingsChanged(let settings):
+            settingsRevision += 1
+            setCloudEnabled(settings.cloudEnabled)
+            agentOrder = settings.agentOrder ?? []
           case .remoteChanged(let status): applyRemoteStatus(status)
           default: break
           }
@@ -2843,15 +2852,16 @@ final class HostModel: Identifiable {
     let botsAskedAt = cache.botChatsTaken
     async let workRead = client.work()
     async let targetsList = try? client.botTargets()
-    async let hostCloud = try? client.cloudEnabled()
+    let settingsAskedAt = settingsRevision
+    async let hostSettings = try? client.cloudAndAgentOrder()
     async let noProjectRead = try? client.noProject()
     async let inboxList = try? client.agentInboxList(status: .all)
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (work, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
-      workRead, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
+    let (work, targets, settings, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+      workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
       rdStatusTask
     )
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
@@ -2868,7 +2878,10 @@ final class HostModel: Identifiable {
       app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
     }
     if let targets { botTargets = targets }
-    if let cloud { setCloudEnabled(cloud) }
+    if let settings, settingsAskedAt == settingsRevision {
+      setCloudEnabled(settings.cloudEnabled)
+      agentOrder = settings.agentOrder
+    }
     if let noProject { cache.load(noProject: noProject) }
     if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
     if let loadedProviders { providers = loadedProviders }

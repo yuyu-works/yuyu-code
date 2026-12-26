@@ -14,6 +14,7 @@ export async function pluginComputer(
   repos: PluginRepos,
   deviceId: string,
   first?: { keys: TestDevice['keys'] },
+  pluginSecrets?: Record<string, Record<string, string>>,
 ) {
   const base = await device()
   const removed: string[] = []
@@ -36,13 +37,30 @@ export async function pluginComputer(
   const adapter = new DesktopLocalSyncAdapter({
     userDataPath: base.dir,
     settings: base.settings,
+    marketKeys: pluginSecrets && {
+      isReadOnly: () => false,
+      contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets }),
+      pluginSecretsForSync: () => structuredClone(pluginSecrets),
+      applySyncSecrets: async (patch) => {
+        for (const [id, values] of Object.entries(patch.pluginSecrets ?? {})) {
+          if (values) pluginSecrets[id] = { ...values }
+          else delete pluginSecrets[id]
+        }
+      },
+    },
     agentHost: {
       readSnapshot: async () => reads.as(await bridge.readSnapshot()),
       applyChanges: (request) => bridge.applyChanges(request),
     },
   })
   if (first) await base.keys.saveKey('acc', (await first.keys.loadKey('acc'))!.masterKey)
-  const sync = manager({ ...base, adapter }, gateway, deviceId, { enabledDomains: ['plugins'] })
+  const clock = { offset: 0 }
+  const open = () =>
+    manager({ ...base, adapter }, gateway, deviceId, {
+      enabledDomains: pluginSecrets ? ['plugins', 'secrets'] : ['plugins'],
+      now: () => Date.now() + clock.offset,
+    })
+  const sync = open()
   if (!first) await sync.initializeNewKey()
   return {
     keys: base.keys,
@@ -51,6 +69,8 @@ export async function pluginComputer(
     removed,
     reads,
     sync,
+    clock,
+    open,
     host: () => host,
     /** Starts the app again on what is on the disk. */
     restart: async () => {

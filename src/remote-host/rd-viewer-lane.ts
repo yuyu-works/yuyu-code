@@ -3,8 +3,8 @@
 
 import type { PortError } from '@shared/port-rpc'
 import {
-  encodeRemoteDesktopControlMessage,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_MEDIA_FEATURE,
   REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
@@ -14,11 +14,19 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { CursorGate, InputCopies } from '@shared/remote-desktop-copies'
+import type { CursorState } from '@shared/remote-desktop-cursor'
+import { MoveWriter } from '@shared/remote-desktop-moves'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import { MEDIA_CHANNEL, systemClock, type MediaConnection, type BackReason } from './rd-media/line'
+import { MediaViewer } from './rd-media/viewer'
+import { mediaRoute } from './rd-media-route'
 import type { ClientDataLane } from './data-lane'
 
-export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStream' | 'answers'>
+export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStream' | 'answers'> & {
+  welcome?: { features: readonly string[] }
+}
 
 export interface HostViewerEvents {
   control(message: RemoteDesktopHostToViewerControl): void
@@ -33,9 +41,18 @@ const FIRST_BARRIER = -1
 const MAX_UNSENT = 128
 
 export class HostViewer {
+  private readonly moves = new MoveWriter()
   private control: MuxStream | null = null
   private video: MuxStream | null = null
   private over = false
+  private readonly ending = new AbortController()
+  private readonly media?: MediaViewer
+  private readonly inputs?: InputCopies
+  private readonly cursors?: CursorGate
+  private readingVideo = false
+  private switched?: (path: 'direct' | 'node') => void
+  private back?: (reason: BackReason) => void
+  private lastAck?: number
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
   private barrier = FIRST_BARRIER
@@ -45,7 +62,74 @@ export class HostViewer {
     readonly id: string,
     readonly lane: ViewerLane,
     private readonly events: HostViewerEvents,
-  ) {}
+    private readonly connection?: MediaConnection | null,
+  ) {
+    if (
+      connection &&
+      (mediaRoute(lane.routeKind) || lane.routeKind === 'rd-relay') &&
+      lane.welcome?.features.includes(REMOTE_DESKTOP_MEDIA_FEATURE)
+    ) {
+      this.inputs = new InputCopies(systemClock, (data) => this.media?.sendSide(data))
+      this.cursors = new CursorGate()
+      this.media = new MediaViewer({
+        open: () => this.inputs?.setOpen(true),
+        side: (data) => {
+          const cursor = this.cursors?.copy(data)
+          if (cursor && !this.over) this.showCursor(cursor)
+        },
+        show: (packet) => {
+          // MediaViewer.video delivers synchronously. Only the track can show a picture outside it.
+          if (!this.readingVideo && this.switched) {
+            this.lastAck = -Infinity
+            this.switched(this.media?.viaNode ? 'node' : 'direct')
+            this.switched = undefined
+          }
+          this.events.packet(packet)
+        },
+        back: (reason) => {
+          this.inputs?.setOpen(false)
+          this.back?.(reason)
+        },
+      })
+    }
+  }
+
+  get supportsMedia(): boolean {
+    return !!this.media
+  }
+
+  get signal(): AbortSignal {
+    return this.ending.signal
+  }
+
+  async openMedia(switched: (path: 'direct' | 'node') => void): Promise<BackReason> {
+    if (!this.media || !this.connection || this.closed) return 'closed'
+    const media = this.media
+    const connection = this.connection
+    try {
+      const stream = await this.lane.openStream(
+        { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: MEDIA_CHANNEL },
+        { viewerId: this.id },
+        { signal: this.signal, initWindow: 262_144 },
+      )
+      if (this.closed) {
+        void stream.cancel().catch(() => {})
+        return 'closed'
+      }
+      return new Promise<BackReason>((resolve) => {
+        this.switched = switched
+        this.back = (reason) => {
+          this.switched = undefined
+          this.back = undefined
+          this.lastAck = undefined
+          resolve(reason)
+        }
+        media.connect(stream, connection)
+      })
+    } catch {
+      return 'failed'
+    }
+  }
 
   get closed(): boolean {
     return this.over || this.lane.closed
@@ -62,7 +146,7 @@ export class HostViewer {
         pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       },
-      { viewerId: this.id, ...params },
+      { viewerId: this.id, ...params, ...(this.media ? { media: true } : {}) },
       { signal, initWindow: 262_144 },
     )
     if (this.over) return void stream.cancel().catch(() => {})
@@ -89,7 +173,7 @@ export class HostViewer {
         pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       },
-      { viewerId: this.id },
+      { viewerId: this.id, ...(this.media ? { media: true } : {}) },
       { signal, initWindow: 1_048_576 },
     )
     if (this.over) return void stream.cancel().catch(() => {})
@@ -99,22 +183,34 @@ export class HostViewer {
       stream.consume(chunk.byteLength)
       const decoded = decoder.push(chunk)
       if (!decoded.ok) return this.events.warn(`Invalid rd/video packet: ${decoded.message}`)
-      for (const packet of decoded.packets) if (!this.over) this.events.packet(packet)
+      for (const packet of decoded.packets) {
+        if (this.over) break
+        if (this.media) {
+          this.readingVideo = true
+          try {
+            this.media.video(packet)
+          } finally {
+            this.readingVideo = false
+          }
+        } else this.events.packet(packet)
+      }
     })
     stream.onClose((error) => this.end(error))
   }
 
   write(message: RemoteDesktopViewerToHostControl): void {
+    if (message.type === 'video.pause') this.media?.setHidden(message.paused)
+    if (message.type === 'video.ack' && this.lastAck !== undefined) {
+      const now = performance.now()
+      if (message.decodeMs === undefined || now - this.lastAck < 500) return
+      this.lastAck = now
+    }
     if (!this.control) {
       if (this.unsent.length < MAX_UNSENT) this.unsent.push(message)
       return
     }
     if (this.control.closed) return
-    try {
-      void this.control.write(encodeRemoteDesktopControlMessage(message)).catch(() => {})
-    } catch {
-      // Ignore malformed outbound control frames.
-    }
+    this.moves.control(this.control, this.inputs?.take(message) ?? message)
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
@@ -136,6 +232,11 @@ export class HostViewer {
   close(): void {
     if (this.over) return
     this.over = true
+    this.ending.abort()
+    this.inputs?.setOpen(false)
+    this.media?.close()
+    this.back?.('closed')
+    this.moves.clear()
     for (const stream of [this.video, this.control]) {
       if (stream && !stream.closed) void stream.cancel().catch(() => {})
     }
@@ -146,7 +247,23 @@ export class HostViewer {
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
       return this.barriers.get(message.id)?.()
     }
+    if (message.type === 'cursor.image') this.cursors?.image(message.id)
+    if (message.type === 'cursor.state' && this.cursors) {
+      if (this.cursors.reliable(message)) this.showCursor(message)
+      return
+    }
     this.events.control(message)
+  }
+
+  private showCursor({ x, y, visible, shape, image }: CursorState): void {
+    this.events.control({
+      type: 'cursor.state',
+      x,
+      y,
+      visible,
+      shape,
+      ...(image !== undefined ? { image } : {}),
+    })
   }
 
   private end(error?: PortError): void {

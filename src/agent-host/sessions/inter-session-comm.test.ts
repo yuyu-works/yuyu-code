@@ -2317,7 +2317,15 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
     })
     const { sessions, fake } = setup(true, undefined, {
       attachments: {
-        sent: { use: () => {}, sessionsRemoved: async () => {} },
+        sent: {
+          use: () => {},
+          sessionsRemoved: async () => {},
+          sessionsLeft: () => {},
+          keepSession: () => {},
+          keepHashes: () => {},
+          keepAllUntilSweep: () => {},
+          trackKeep: () => {},
+        },
         get: (id: string) => attachmentRecord(id),
         view: (id: string) => attachmentRecord(id),
         bytes: async () => attachGate.promise,

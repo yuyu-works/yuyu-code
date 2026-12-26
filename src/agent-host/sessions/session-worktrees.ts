@@ -99,6 +99,7 @@ export interface SessionWorktreesHost {
   clearPromptPrefix(record: SessionRecord, scheduleSweep?: boolean): boolean
   startFirst(live: Live, first: NonNullable<Live['first']>): void
   letGo(live: Live, restarting?: boolean): Promise<void>
+  keepReplacedUpstreamSent(live: Live): void
   drainQueue(live: Live, chosen?: boolean): void
   runLightTask<T>(options: {
     preferredAgentId: AgentId | null
@@ -187,6 +188,7 @@ export class SessionWorktrees {
     const oldPath = previous.path
     const oldKey = pathKey(oldPath, this.host.deps.platform)
 
+    if (record.acpSessionId !== '') this.host.keepReplacedUpstreamSent(live)
     record.worktree = fresh
     record.branch = fresh.branch
     record.acpSessionId = ''
@@ -783,11 +785,12 @@ export class SessionWorktrees {
         result = await manager.remove(record.projectPath, worktree, {
           branch,
           expected,
+          checkHiddenWork: true,
           ...(settled
             ? { onlySettled: true as const }
             : confirmed
-              ? { confirmed: true as const }
-              : { checkHiddenWork: true as const }),
+              ? { confirmed: true as const, fromClient: true as const }
+              : {}),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
           ...(deliveredInto !== undefined ? { deliveredInto } : {}),
           ...(settled

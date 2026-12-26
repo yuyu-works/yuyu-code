@@ -139,6 +139,8 @@ import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
+import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
@@ -157,6 +159,7 @@ import com.anzhiyu.yuyucode.kit.model.browserTabs
 import com.anzhiyu.yuyucode.kit.client.readBotAvatar
 import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
+import com.anzhiyu.yuyucode.kit.client.runNow
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
 import com.anzhiyu.yuyucode.kit.client.setBotOrder
@@ -213,6 +216,7 @@ import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -392,6 +396,7 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
     val disabledAgentIds: Set<String> = emptySet(),
+    val agentOrder: List<String> = emptyList(),
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
@@ -417,6 +422,7 @@ data class HostUiState(
      */
     val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
+    val sshServersRevision: Long = 0L,
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
@@ -1393,6 +1399,28 @@ class HostModel(
         return ComputerRename.Computer
     }
 
+    /**
+     * Installs an agent and registers its default agent on [scope] so leaving the screen only
+     * cancels waiting for the outcome, not the post-install check, registration, or host refresh.
+     */
+    suspend fun installAndRegisterAgent(status: AgentStatus, method: String? = null) {
+        scope.async {
+            client.rpcInstallAndRegisterAgent(status, method)
+            refreshAll()
+        }.await()
+    }
+
+    /**
+     * Retries a failed agent install, update, or start on [scope] so leaving the screen does not
+     * drop post-install registration or the host refresh once the retry finishes.
+     */
+    suspend fun retryFailedAgent(status: AgentStatus) {
+        scope.async {
+            client.rpcRetryFailed(status)
+            refreshAll()
+        }.await()
+    }
+
     /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
     fun adoptLocalDeviceNameIfUnset(name: String) {
         app?.adoptDeviceNameIfUnset(name)
@@ -1472,6 +1500,18 @@ class HostModel(
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        currentHost = { _state.value },
+        currentRequest = { sessionId, requestId ->
+            // Read the underlying requests even while an optimistic answer hides a card.
+            val model = sessionModels[sessionId]
+            val waiting = if (model?.isOnScreen == true) {
+                model.flushPendingPatches()
+                model.state.value.waitingRequests
+            } else {
+                app?.requests?.state?.value?.waitingRequestsFor(id, sessionId, botRequests = state.value.botRequests)
+            }
+            waiting?.firstOrNull { it.answerKey == requestId }
+        },
     )
 
     val isOnline: Boolean
@@ -2253,7 +2293,9 @@ class HostModel(
                     _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
                 if (parsed is HostEventMessage.SshVaultChanged) {
-                    _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                    _state.update {
+                        it.copy(sshServers = parsed.snapshot.activeServers, sshServersRevision = it.sshServersRevision + 1)
+                    }
                 }
                 if (parsed is HostEventMessage.SshLeases) {
                     _state.update { it.copy(sshLeases = parsed.leases) }
@@ -3521,11 +3563,11 @@ class HostModel(
             onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
         if (allow && allowOptionId != null) {
-            val accepted = answers.send(
+            val accepted = answers.answerPermissionOption(
                 sessionId = sessionId,
                 requestId = requestId,
+                optionId = allowOptionId,
                 allows = true,
-                call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
                 onAccepted = onAccepted,
                 onFailed = { didNotGet() },
             )
@@ -3654,6 +3696,8 @@ class HostModel(
             }
         }
     }
+
+    internal fun loadedThread(sessionId: String): ThreadState? = sessionModels[sessionId]?.state?.value?.thread
 
     fun readCachedThread(sessionId: String): CachedThread? = deviceCache?.thread(sessionId, id)
 
@@ -4329,7 +4373,7 @@ class HostModel(
         }
     }
 
-    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) in [HostUiState]. */
+    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) in [HostUiState]. */
     fun applyHostSettings(settings: HostSettings) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
@@ -4339,6 +4383,7 @@ class HostModel(
             if (cur.cloudEnabled == settings.cloudEnabled &&
                 cur.defaultAgentId == normalizedDefault &&
                 cur.disabledAgentIds == normalizedDisabled &&
+                cur.agentOrder == settings.agentOrder &&
                 cur.hostSettingsLoaded
             ) {
                 cur
@@ -4347,6 +4392,7 @@ class HostModel(
                     cloudEnabled = settings.cloudEnabled,
                     defaultAgentId = normalizedDefault,
                     disabledAgentIds = normalizedDisabled,
+                    agentOrder = settings.agentOrder,
                     hostSettingsLoaded = true,
                 )
             }
@@ -4358,7 +4404,7 @@ class HostModel(
         _state.update { cur -> cur.copy(diagnosticsStatus = status) }
     }
 
-    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) from `settings.get`. */
+    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) from `settings.get`. */
     suspend fun refreshHostSettings(): HostSettings? {
         if (!isOnline) return null
         val settings = runCatching { client.hostSettings() }.getOrNull() ?: return null
@@ -4965,6 +5011,11 @@ class HostModel(
         if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
+                val routineId = _state.value.botRequests.firstOrNull { it.id == requestId }?.interruptedRoutineId
+                if (routineId != null) {
+                    client.runNow(routineId)
+                    return@runCatching
+                }
                 val updated = client.retryPendingBotRequest(requestId)
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
@@ -5148,9 +5199,13 @@ class HostModel(
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
     suspend fun refreshSshServers(): Result<List<ManagedSshServer>> = runCatching {
+        val revision = _state.value.sshServersRevision
         val servers = client.sshVault().activeServers
-        _state.update { it.copy(sshServers = servers) }
-        servers
+        _state.update {
+            if (it.sshServersRevision != revision) it
+            else it.copy(sshServers = servers, sshServersRevision = revision + 1)
+        }
+        _state.value.sshServers
     }
 
     /** 拉取主机当前活跃的托管 SSH 访问租约（`ssh.listLeases`），按需合并到本地状态。 */

@@ -252,6 +252,7 @@
     "pick_step_agents": "Pick step agents",
     "find_settings": "Find settings",
     "open_settings": "Open settings",
+    "assign_workflow_steps": "Assign workflow steps",
     "change_settings": "Change settings",
     "list_routines": "List routines",
     "create_routine": "Create routine",
@@ -316,6 +317,7 @@
   },
   "permission": {
     "untrusted": {
+      "servers": "MCP access was denied for {{servers}}, so {{agent}} can’t offer “Always allow” until you choose “{{action}}” in the banner above the conversation.",
       "why": "There is no “Always allow” because {{agent}} does not trust this folder yet.",
       "show": "Show folder request",
       "trust": "Trust folder"
@@ -380,10 +382,14 @@
       "allowOnce": "Allow once",
       "allowAlways": "Always allow",
       "allowSession": "Always allow in this session",
+      "allowSessionMode": "Always allow (switch to {{mode}})",
       "allowBotMcp": "Always allow for this Bot",
       "deny": "Deny",
       "denyAlways": "Always deny",
       "unlisted": "The access it asks for isn’t listed here. Find out what it needs before you allow it.",
+      "truncated": "Input is too long; only the beginning is shown.",
+      "hiddenText": "Hidden or reordered characters are marked.",
+      "changesOmitted": "The changes aren’t shown here. <a>Open the work session</a> to review them.",
       "touches": "What it touches",
       "more": "{{count}} more",
       "showLess": "Show less",
@@ -1019,6 +1025,7 @@
       "out_of_credit": "Out of credit",
       "rate_limit": "Rate limited",
       "auth_required": "Sign-in required",
+      "subscription_stopped": "Subscription stopped",
       "context_overflow": "Context limit reached",
       "service_unavailable": "Service temporarily unavailable",
       "agent_stopped": "Agent stopped unexpectedly",
@@ -3276,6 +3283,8 @@
     "expired": "No longer waiting"
   },
   "settingsChange": {
+    "workflowSteps_one": "Change the assignment for {{count}} workflow step",
+    "workflowSteps_other": "Change assignments for {{count}} workflow steps",
     "title_one": "Change {{count}} setting",
     "title_other": "Change {{count}} settings",
     "whoMac": "{{agent}} wants to change Kettu’s settings on this Mac",
@@ -3785,6 +3794,7 @@
       "needsYouTag": "Needs you",
       "now": "now",
       "approve": "Approve",
+      "openSession": "Open session",
       "reject": "Reject",
       "showMessages": "Show messages",
       "state": {

@@ -542,6 +542,7 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
 
   public var id: String
   public var alias: String
+  public var name: String?
   public var host: String
   public var port: Int
   public var username: String
@@ -555,11 +556,12 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
   }
 
   public init(
-    id: String, alias: String, host: String, port: Int = 22, username: String = "",
+    id: String, alias: String, name: String? = nil, host: String, port: Int = 22, username: String = "",
     groups: [String] = [], tier: Tier = .standard, note: String = "", deletedAt: Double? = nil
   ) {
     self.id = id
     self.alias = alias
+    self.name = name
     self.host = host
     self.port = port
     self.username = username
@@ -573,6 +575,7 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name)
     host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
     port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
     username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
@@ -1041,6 +1044,8 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   public var expiresAt: Double
   /// True when this ask only requests registering an unregistered local folder as a sidebar project.
   public var registerProjectOnly: Bool
+  /// Sidebar removal can only be confirmed on a computer.
+  public var unregisterProjectOnly: Bool = false
   public var ssh: SshAsk?
 
   public var id: String { "\(sessionId):\(entryId)" }
@@ -1069,6 +1074,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
+    unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
   }
 }
@@ -1366,7 +1372,14 @@ public enum BotChannelOwnerIdentity: String, Codable, Hashable, Sendable {
 }
 
 /// 外部渠道（或 Webhook）绑定的目标代码项目。
-public struct BotChannelProject: Codable, Hashable, Sendable {
+public struct BotChannelProject: Codable, Hashable, Sendable, Identifiable {
+  public struct ID: Hashable, Sendable {
+    public let hostId: String?
+    public let path: String
+  }
+
+  public var id: ID { ID(hostId: hostId, path: path) }
+
   public var hostId: String?
   public var path: String
   public var name: String
@@ -1711,7 +1724,7 @@ public struct BotWebhookInput: Hashable, Sendable {
     callbackUrl: String,
     authMode: BotWebhookAuthMode,
     authHeader: String,
-    selectedProjectPath: String,
+    selectedProjectId: BotChannelProject.ID?,
     projectChanged: Bool,
     grantedProjects: [BotChannelProject]
   ) -> BotWebhookInput {
@@ -1727,10 +1740,10 @@ public struct BotWebhookInput: Hashable, Sendable {
     let nextProject: BotChannelProject?? =
       if !projectChanged {
         nil
-      } else if selectedProjectPath.isEmpty {
+      } else if selectedProjectId == nil {
         existing.project == nil ? nil : .some(nil)
-      } else if let matched = grantedProjects.first(where: { $0.path == selectedProjectPath }) {
-        existing.project?.path == matched.path && existing.project?.hostId == matched.hostId
+      } else if let matched = grantedProjects.first(where: { $0.id == selectedProjectId }) {
+        existing.project?.id == matched.id
           ? nil : .some(matched)
       } else {
         nil
@@ -2082,6 +2095,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedFolder: Bool?
   /// True when this card asks only to register an unregistered local folder as a sidebar project.
   public var registerProjectOnly: Bool
+  /// Sidebar removal can only be confirmed on a computer.
+  public var unregisterProjectOnly: Bool = false
   public var availableProjects: [ProjectItem]
   public var existingProjects: [String]
   public var reason: String
@@ -2097,12 +2112,13 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   /// True when this card represents an unregistered local folder eligible for "Add as project & allow".
   public var canPromoteLocalFolderToProject: Bool {
-    requestedFolder == true && hostId == nil && !registerProjectOnly && handoff == nil
+    requestedFolder == true && hostId == nil && !registerProjectOnly && !unregisterProjectOnly && handoff == nil
   }
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly,
+      unregisterProjectOnly
     case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
 
@@ -2155,6 +2171,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
+    unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
     availableProjects = try c.decodeIfPresent([ProjectItem].self, forKey: .availableProjects) ?? []
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
@@ -2214,6 +2231,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
   public var botName: String
   public var serverId: String
   public var alias: String
+  public var name: String?
   public var endpoint: String
   public var production: Bool
   public var current: CurrentAccess
@@ -2225,12 +2243,12 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
   public var after: String?
 
   private enum CodingKeys: String, CodingKey {
-    case id, botId, botName, serverId, alias, endpoint, production, current, level, reason, expiresAt
+    case id, botId, botName, serverId, alias, name, endpoint, production, current, level, reason, expiresAt
     case outcome, device, after
   }
 
   public init(
-    id: String, botId: String, botName: String, serverId: String, alias: String, endpoint: String,
+    id: String, botId: String, botName: String, serverId: String, alias: String, name: String? = nil, endpoint: String,
     production: Bool = false, current: CurrentAccess = .none, level: BotSshGrantLevel = .read,
     reason: String = "", expiresAt: Double = 0, outcome: BotSshAccessOutcome? = nil,
     device: FromDevice? = nil, after: String? = nil
@@ -2240,6 +2258,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     self.botName = botName
     self.serverId = serverId
     self.alias = alias
+    self.name = name
     self.endpoint = endpoint
     self.production = production
     self.current = current
@@ -2258,6 +2277,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     botName = try c.decodeIfPresent(String.self, forKey: .botName) ?? ""
     serverId = try c.decodeIfPresent(String.self, forKey: .serverId) ?? ""
     alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name)
     endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
     production = try c.decodeIfPresent(Bool.self, forKey: .production) ?? false
     current = try c.decodeIfPresent(CurrentAccess.self, forKey: .current) ?? .none
@@ -2269,6 +2289,10 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     }
     device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
     after = try c.decodeIfPresent(String.self, forKey: .after)
+  }
+
+  public var serverLabel: String {
+    BotTargetAccessCopy.sshServerLabel(name: name, alias: alias, endpoint: endpoint)
   }
 }
 
@@ -2307,6 +2331,13 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var after: String?
 
   public var waits: Bool { permission != nil && permissionResult == nil }
+
+  /// Only a missing host ID denotes work on the conversation's computer.
+  public func workSessionHost<Host>(local: Host, paired: (String) -> Host?) -> Host? {
+    guard !workSessionId.isEmpty else { return nil }
+    guard let workHostId else { return local }
+    return paired(workHostId)
+  }
 
   /// True when this escalated Bot work request is an `.edit` carrying neither `.diff` content nor
   /// any `rawInput` beyond the target file path, so the phone cannot tell what will change.

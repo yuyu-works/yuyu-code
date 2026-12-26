@@ -247,6 +247,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       effort: strMap(har.effort),
     },
     addedAgents,
+    agentOrder: Array.isArray(o.agentOrder) ? strArray(o.agentOrder) : undefined,
     disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
       mode: str(proxy.mode) || 'system',
@@ -336,6 +337,20 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.promptSuggestions !== undefined) g.promptSuggestions = patch.general.promptSuggestions;
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
+  }
+  if (patch.agents !== undefined) {
+    const agents: WireObject = {};
+    const keys = Object.keys(patch.agents);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const entry = patch.agents[key];
+      if (entry === undefined) continue;
+      const item: WireObject = {};
+      if (entry.enabled !== undefined) item.enabled = entry.enabled;
+      if (entry.uninstalled !== undefined) item.uninstalled = entry.uninstalled;
+      if (Object.keys(item).length > 0) agents[key] = item;
+    }
+    if (Object.keys(agents).length > 0) out.agents = agents;
   }
   if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
   if (patch.proxy !== undefined) {
@@ -954,6 +969,8 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
   const held: PluginHeldUpdate | undefined = heldObj !== undefined ? {
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
+    updateToken: optStr(heldObj.updateToken),
+    hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
     declared: Array.isArray(heldObj.declared) ? strArray(heldObj.declared) : undefined,

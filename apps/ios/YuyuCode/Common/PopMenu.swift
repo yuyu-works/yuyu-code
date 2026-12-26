@@ -162,15 +162,23 @@ extension View {
 
 private struct PopHost: ViewModifier {
   @State private var pop = PopState()
-  @State private var tall: CGFloat = 0
+  /// The wider of the two side insets, such as beside the camera of a phone on its side.
+  @State private var side: CGFloat = 0
 
   func body(content: Content) -> some View {
-    content.environment(\.popState, pop).overlay {
+    content.environment(\.popState, pop).onGeometryChange(for: CGFloat.self) {
+      max($0.safeAreaInsets.leading, $0.safeAreaInsets.trailing)
+    } action: {
+      side = $0
+    }
+    .overlay {
       if pop.open {
         GeometryReader { proxy in card(in: proxy.frame(in: .global)) }
           .ignoresSafeArea()
       }
     }
+    // Drawers and sheets presented by the window do not inherit its progress style.
+    .progressViewStyle(.dots)
   }
 
   private func card(in window: CGRect) -> some View {
@@ -179,15 +187,13 @@ private struct PopHost: ViewModifier {
     // A whole row's menu opens under its value, at the row's end.
     let trailing = button.midX > window.width / 2 || button.width > 280
     let room = (up ? button.minY : window.height - button.maxY) - 6 - 56
-    return ZStack(alignment: Alignment(horizontal: trailing ? .trailing : .leading, vertical: up ? .bottom : .top)) {
+    let margin = max(10, side)
+    return ZStack {
       Color.clear.contentShape(Rectangle()).onTapGesture { pop.close() }
         .accessibilityLabel("Close menu").accessibilityAddTraits(.isButton)
-      PopCard(pop: pop, room: max(160, room))
-        .padding(up ? .bottom : .top, up ? window.height - button.minY + 6 : button.maxY + 6)
-        .padding(
-          trailing ? .trailing : .leading,
-          trailing ? max(10, window.width - button.maxX - 4) : max(10, button.minX - 8)
-        )
+      PopPlace(button: button, up: up, trailing: trailing, margin: margin, room: max(160, room)) {
+        PopCard(pop: pop, room: max(160, room), widest: max(0, window.width - margin * 2))
+      }
     }
     .transition(
       .scale(
@@ -203,9 +209,87 @@ private struct PopHost: ViewModifier {
   }
 }
 
+/// Puts the card over or under its button, lined up with the button's near end and moved in from
+/// there as far as it takes to keep both of the card's sides on the screen.
+private struct PopPlace: Layout {
+  let button: CGRect
+  let up: Bool
+  let trailing: Bool
+  let margin: CGFloat
+  let room: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    proposal.replacingUnspecifiedDimensions()
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let card = subviews.first else { return }
+    let offer = ProposedViewSize(width: bounds.width, height: room)
+    let size = card.sizeThatFits(offer)
+    let x = FloatingMenuLayout.leadingOffset(
+      anchorMinX: trailing ? button.maxX + 4 - size.width : button.minX - 8, anchorLeadInset: 0,
+      menuWidth: size.width, containerWidth: bounds.width, horizontalMargin: margin)
+    let y = up ? button.minY - 6 - size.height : button.maxY + 6
+    card.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), anchor: .topLeading, proposal: offer)
+  }
+}
+
+/// The card's rows at the width of the longest one, or at `widest` when that is less.
+private struct PopWidth: Layout {
+  let widest: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let rows = subviews.first else { return .zero }
+    let natural = rows.sizeThatFits(.unspecified)
+    guard natural.width > widest else { return natural }
+    return CGSize(width: widest, height: rows.sizeThatFits(ProposedViewSize(width: widest, height: nil)).height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(
+      at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+  }
+}
+
+/// A row's name, and its value at the end. When they do not both fit, the name is cut short.
+private struct PopWords: Layout {
+  /// What stays free after the name, and between that and the value.
+  private static let after: CGFloat = 28
+  private static let before: CGFloat = 10
+
+  private func widths(_ room: CGFloat?, _ subviews: Subviews) -> (name: CGFloat, value: CGFloat, whole: CGFloat) {
+    let name = subviews.first?.sizeThatFits(.unspecified).width ?? 0
+    let value = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified).width : 0
+    let gap = Self.after + (subviews.count > 1 ? Self.before : 0)
+    let natural = name + gap + value
+    guard let room, room.isFinite else { return (name, value, natural) }
+    let fit = FloatingMenuLayout.rowWidths(title: name, value: value, room: room - gap)
+    return (fit.title, fit.value, max(room, 0))
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+    return CGSize(width: widths(proposal.width, subviews).whole, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let widths = widths(bounds.width, subviews)
+    subviews.first?.place(
+      at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+      proposal: ProposedViewSize(width: widths.name, height: bounds.height))
+    if subviews.count > 1 {
+      subviews[1].place(
+        at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+        proposal: ProposedViewSize(width: widths.value, height: bounds.height))
+    }
+  }
+}
+
 private struct PopCard: View {
   let pop: PopState
   let room: CGFloat
+  /// The most the card may take of the window's width.
+  let widest: CGFloat
   @State private var natural: CGFloat = 0
   @Environment(\.colorScheme) private var scheme
 
@@ -225,27 +309,30 @@ private struct PopCard: View {
     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
     let shown = shown
     ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        if let title = shown.title {
-          Button {
-            withAnimation(.snappy(duration: 0.2)) { _ = pop.level.popLast() }
-          } label: {
-            HStack(spacing: 10) {
-              Image(icon: .back).font(Typography.icon(15)).frame(width: 20)
-              Text(verbatim: title).font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-              Spacer(minLength: 18)
+      PopWidth(widest: widest) {
+        VStack(alignment: .leading, spacing: 0) {
+          if let title = shown.title {
+            Button {
+              withAnimation(.snappy(duration: 0.2)) { _ = pop.level.popLast() }
+            } label: {
+              HStack(spacing: 10) {
+                Image(icon: .back).font(Typography.icon(15)).frame(width: 20)
+                Text(verbatim: title).font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+                  .lineLimit(1)
+                Spacer(minLength: 18)
+              }
+              .foregroundStyle(Palette.ink3).padding(.horizontal, 10).frame(minWidth: min(224, max(0, widest - 12)))
+              .frame(height: 40)
+              .contentShape(Rectangle())
             }
-            .foregroundStyle(Palette.ink3).padding(.horizontal, 10).frame(minWidth: 224).frame(height: 40)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
           }
-          .buttonStyle(.plain)
+          ForEach(Array(shown.items.enumerated()), id: \.offset) { index, item in
+            line(item, at: index)
+          }
         }
-        ForEach(Array(shown.items.enumerated()), id: \.offset) { index, item in
-          line(item, at: index)
-        }
+        .padding(6)
       }
-      .padding(6)
-      .fixedSize(horizontal: true, vertical: true)
       .onGeometryChange(for: CGFloat.self) {
         $0.size.height
       } action: {
@@ -268,7 +355,7 @@ private struct PopCard: View {
     case .line:
       Palette.line.frame(height: 0.5).padding(.vertical, 5).padding(.horizontal, 10)
     case .head:
-      Text(verbatim: item.name).font(Typography.facts).foregroundStyle(Palette.ink3)
+      Text(verbatim: item.name).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
         .padding(.horizontal, 10).frame(height: 28)
     case .tiles(let tiles):
       HStack(spacing: 0) {
@@ -279,6 +366,7 @@ private struct PopCard: View {
             VStack(spacing: 5) {
               if let icon = tile.icon { Image(icon: icon).font(Typography.icon(20)) }
               Text(verbatim: tile.name).font(Typography.scaled(12, .medium, relativeTo: .caption))
+                .lineLimit(1).minimumScaleFactor(0.7)
             }
             .frame(maxWidth: .infinity).frame(minWidth: 72).frame(height: 56).contentShape(Rectangle())
           }
@@ -304,12 +392,13 @@ private struct PopCard: View {
           Image(icon: icon).font(Typography.icon(17)).frame(width: 20)
             .foregroundStyle(item.danger ? ink : Palette.ink2)
         }
-        Text(verbatim: item.name).font(Typography.scaled(16, item.on ? .medium : .regular, relativeTo: .callout))
-          .foregroundStyle(ink)
-        Spacer(minLength: 18)
-        if let value = item.value {
-          Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline))
-            .foregroundStyle(item.warm ? Palette.att : Palette.ink3)
+        PopWords {
+          Text(verbatim: item.name).font(Typography.scaled(16, item.on ? .medium : .regular, relativeTo: .callout))
+            .foregroundStyle(ink)
+          if let value = item.value {
+            Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline))
+              .foregroundStyle(item.warm ? Palette.att : Palette.ink3).minimumScaleFactor(0.7)
+          }
         }
         if let tail = item.tail { tail }
         if item.on { Image(icon: .check).font(Typography.icon(15, .semibold)).foregroundStyle(ink) }
@@ -319,7 +408,7 @@ private struct PopCard: View {
       }
       .lineLimit(1)
       .padding(.horizontal, 10)
-      .frame(minWidth: 224, minHeight: 44)
+      .frame(minWidth: min(224, max(0, widest - 12)), minHeight: 44)
       .opacity(item.disabled ? 0.4 : 1)
       .contentShape(Rectangle())
     }

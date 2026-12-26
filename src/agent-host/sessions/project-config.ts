@@ -2,7 +2,7 @@
 
 import type { DeclaredHook, DeclaredItem } from '@shared/thread'
 import type { ProjectConfigSkippedView } from '@shared/project-config-consent'
-import type { FolderServer, FolderSettings } from '../project-settings'
+import type { folderHandOff } from '../project-settings'
 import { HELPER_SETTINGS } from '../claude/project-hooks'
 
 export const MAX_SKIPPED_PREVIEW_FILES = 5
@@ -10,11 +10,13 @@ export const MAX_SKIPPED_PREVIEW_FILES = 5
 /** Builds the ephemeral skipped-config view for a session, or null when nothing is skipped. */
 export function buildProjectConfigSkipped(
   folder: string,
-  skippedServers: readonly FolderServer[],
-  skippedSettings: FolderSettings | null,
+  plan: ReturnType<typeof folderHandOff> | null,
   claudeHooksSkipped: boolean,
 ): ProjectConfigSkippedView | null {
-  const settings = skippedSettings !== null || claudeHooksSkipped
+  const skippedServers = plan?.skippedServers ?? []
+  const skippedSettings = plan?.skippedSettings
+  const kiroSkippedServers = plan?.kiroSkippedServers
+  const settings = !!skippedSettings || claudeHooksSkipped
   const mcpCount = skippedServers.length
   if (!settings && mcpCount === 0) return null
   const files = [
@@ -28,6 +30,7 @@ export function buildProjectConfigSkipped(
     folder,
     settings,
     mcpCount,
+    ...(kiroSkippedServers?.length ? { kiroSkippedServers } : {}),
     ...(skippedSettings?.instructionsOnly && !claudeHooksSkipped ? { instructions: true } : {}),
     ...(skippedSettings?.folderTrust ? { folderTrust: true } : {}),
     ...(files.length > 0 ? { files } : {}),

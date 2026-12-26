@@ -8,12 +8,12 @@
 
 import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
 import type { ReturnApproval, TwoWayPairing, TwoWayPeer } from './two-way'
-import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
+import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/process-log'
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -142,7 +142,12 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
-import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
+import type { MediaConnection } from './rd-media/line'
+import { mediaRoute } from './rd-media-route'
+import {
+  REMOTE_DESKTOP_MEDIA_FEATURE,
+  REMOTE_DESKTOP_REPLACES_FEATURE,
+} from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -182,8 +187,10 @@ import {
   type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import { PATH_TRIAL_FEATURE, TIMED_PINGS, TRIAL_PADS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import { Backlog, pongTo } from './backlog'
 import { closedWith, type ConnectionEnd } from './connection-end'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
@@ -214,6 +221,7 @@ import {
 } from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
+import { mediaRange, openMedia } from './media-read'
 import type { DeviceNotifications } from './notifications'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
@@ -233,8 +241,11 @@ import { UploadCounts, UploadError, Uploads } from './uploads'
 // Only the opted-in code pairing session can undo its own first grant.
 const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 
-/** How long a connection has from being accepted to its hello. */
+/** How long a connection has from being accepted, or from the last ping of a trial, to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** How many padded answers a connection gets before its hello, enough to try its path both ways. */
+const MAX_TRIAL_PINGS = TRIAL_PADS.length + TIMED_PINGS
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -285,6 +296,10 @@ export interface ServerRegions {
   sponsorPreferred?(deviceId: string, value: unknown): void
   /** A device connected, which keeps its preference. */
   seen(deviceId: string): void
+  /** A device was removed, and its preference with it. */
+  forget?(deviceId: string): void
+  /** What the relay at `origin` is called, never its address, and this computer's round trip to it. */
+  relayNode?(origin: string): { name: string; rtt: number | null }
 }
 
 export interface RemoteServerOptions {
@@ -340,6 +355,7 @@ export interface RemoteServerOptions {
   /** Resolve with null only after the local registration is ready. Abort releases this viewer. */
   prepareRdRelay?(binding: RdRelayBinding, signal: AbortSignal): Promise<RdRelayReason | null>
   openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
+  remoteDesktopMedia?: boolean
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
   openRemoteDesktopPort?(
     device: PortDevice,
@@ -522,11 +538,15 @@ export class RemoteServer {
   }
 
   /** Only the dedicated registration may supply this transport and its verified node. */
-  acceptRdRelay(transport: Transport, node: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+  acceptRdRelay(
+    transport: Transport,
+    node: Pick<RdRelayBinding, 'regionId' | 'generation'>,
+    media?: MediaConnection,
+  ): void {
     const offers = this.rdRelay.candidates(node)
     if (this.stopped || !offers.length) return transport.close()
     this.connections.add(
-      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers),
+      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers, media),
     )
   }
 
@@ -825,6 +845,7 @@ export class RemoteServer {
         await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
+      this.options.regions?.forget?.(id)
       if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
     }
@@ -1162,6 +1183,9 @@ class DeviceConnection {
   rtt: number | null = null
   /** When the host's ping went out, while it waits for the pong. */
   private probedAt: number | null = null
+  /** When the welcome went out, until the device's next message, which it sends at once. */
+  welcomedAt: number | null = null
+  private trialPings = 0
   /** What the session already counted of `bytes`. */
   private readonly counted: ByteCounts = { in: 0, out: 0 }
 
@@ -1173,6 +1197,7 @@ class DeviceConnection {
     readonly bytes: ByteCounts = { in: 0, out: 0 },
     private readonly explicitOrigin = true,
     private readonly rdOffers?: RdOffer[],
+    private readonly rdMedia?: MediaConnection,
   ) {
     this.acceptVia = via
     this.relay = isViaRelay(via) && info.relay ? relayOrigin(info.relay) : null
@@ -1438,12 +1463,17 @@ class DeviceConnection {
   private receive(message: ChannelMessage): void {
     if (this.state === 'closed') return
     if (this.dataLane) return this.dataLane.receive(message)
+    if (this.keepalive && this.welcomedAt !== null) {
+      this.session?.tookWelcome(this, Date.now() - this.welcomedAt)
+      this.welcomedAt = null
+    }
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
-      if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
+      if (keepalive === 'ping') this.pong(message.value)
       if (keepalive === 'pong') this.timed()
       if (keepalive) return
     }
+    if (message.kind === 'json' && this.isTrial(message.value)) return this.pong(message.value)
     this.uploading(message)
     if (this.session) return this.session.receive(this, message)
     // A device has nothing to upload before its welcome.
@@ -1555,6 +1585,14 @@ class DeviceConnection {
       }
     }
     let router = this.server.dataLaneRouter
+    const canUseMedia =
+      this.server.options.openRemoteDesktopLanePort &&
+      this.server.options.remoteDesktopMedia &&
+      this.device.kind === 'desktop'
+    const relayMedia =
+      canUseMedia && this.rdMedia?.register && hello.rd?.purpose === undefined
+        ? this.rdMedia
+        : undefined
     if (this.rdOffers) {
       if (!hello.rd) return this.close('invalid')
       const claimed = this.server.rdRelay.claim(
@@ -1563,6 +1601,7 @@ class DeviceConnection {
         hello.rd,
         () => this.drop(),
         () => void this.close('unavailable'),
+        relayMedia,
       )
       if (!claimed) return this.close('invalid')
       // Do not retain other viewers' pending handshakes for the life of this stream.
@@ -1579,6 +1618,9 @@ class DeviceConnection {
         features: [
           DATA_LANE_FEATURE,
           ...(this.rdOffers ? [RD_RELAY_FEATURE] : []),
+          ...(relayMedia || (canUseMedia && mediaRoute(this.acceptVia))
+            ? [REMOTE_DESKTOP_MEDIA_FEATURE]
+            : []),
           ...(this.supportsComputerLive &&
           this.explicitOrigin &&
           (!this.rdOffers || hello.rd?.purpose === COMPUTER_LIVE_FEATURE)
@@ -1599,6 +1641,7 @@ class DeviceConnection {
         computerLive: welcome.features.includes(COMPUTER_LIVE_FEATURE),
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        relay: this.relay,
         acceptVia: this.acceptVia,
         viaOfficialRelay: this.viaOfficialRelay,
         viaCommunityRelay: this.viaCommunityRelay,
@@ -1874,6 +1917,22 @@ class DeviceConnection {
     return this.relay ? { via: this.acceptVia, relay: this.relay } : { via: this.acceptVia }
   }
 
+  /**
+   * Whether a device the host knows tries what this path is like before it says hello here, or
+   * somewhere else. It has as long for the hello after that.
+   */
+  private isTrial(value: unknown): boolean {
+    if (this.state !== 'hello' || !this.device || this.rdOffers) return false
+    if (keepaliveMessage(value) !== 'ping' || padAsked(value) === 0) return false
+    if (++this.trialPings > MAX_TRIAL_PINGS) return false
+    this.timer.refresh()
+    return true
+  }
+
+  private pong(ping: unknown): void {
+    this.sendNow(pongTo(ping, this.session?.backlog))
+  }
+
   /** Sends on this connection, outside the session's numbered messages. */
   private sendNow(value: Ping | Pong): void {
     this.channel?.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
@@ -1925,6 +1984,7 @@ class DeviceSession {
   /** A second connection the device keeps open, carrying only pings, to take the session over. */
   private standby: DeviceConnection | null = null
   private readonly outbox: Outbox
+  readonly backlog = new Backlog(() => this.now())
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -2147,7 +2207,7 @@ class DeviceSession {
   /** Runs on the connection whose hello opened it. */
   start(connection: DeviceConnection): void {
     this.connection = connection
-    this.logPath(`connected over ${connection.acceptVia}: new session`)
+    this.logPath(`connected over ${connection.acceptVia}: new session`, this.pathForLog(connection))
     this.server.clearStaleFocusedSessions(this.device.id)
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
@@ -2218,9 +2278,14 @@ class DeviceSession {
     const via = connection.acceptVia
     const how = promoted ? 'standby took over' : previous ? 'new connection' : 'session resumed'
     const kept = keep && this.standbys ? ', old one kept as standby' : ''
-    if (previous === connection) this.logPath(`stayed on ${via}: move given up`)
-    else if (previous) this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`)
-    else this.logPath(`connected over ${via}: ${how}`)
+    const path = this.pathForLog(connection)
+    if (previous === connection) this.logPath(`stayed on ${via}: move given up`, path)
+    else if (previous) {
+      this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`, {
+        ...path,
+        from: { ...this.pathForLog(previous), ...this.backlog.forLog(previous.bytes.out) },
+      })
+    } else this.logPath(`connected over ${via}: ${how}`, path)
     // The desktop the device has open goes along, if this connection may have one too.
     this.server.rdRelay.move(this, connection)
     if (connection.viaBlockedRdRelay) {
@@ -2243,6 +2308,7 @@ class DeviceSession {
     // A resumed or promoted connection never inherits the code handshake's authority.
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
+    this.backlog.attached()
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -2362,7 +2428,7 @@ class DeviceSession {
   /** Keeps `connection` beside the session's own as its standby; false when it cannot. */
   join(connection: DeviceConnection): boolean {
     if (!this.live || !this.standbys || connection === this.connection) return false
-    this.logPath(`connected over ${connection.acceptVia}: standby`)
+    this.logPath(`connected over ${connection.acceptVia}: standby`, this.pathForLog(connection))
     this.standBy(connection)
     return true
   }
@@ -2385,20 +2451,41 @@ class DeviceSession {
     this.end()
   }
 
-  /** How the device's connections come and go, by the kind of path and never the address. */
-  private logPath(what: string): void {
-    this.server.options.log('info', `Device ${this.device.id} ${what}`)
+  /**
+   * How the device's connections come and go, by the kind of path and never the address. `local` is
+   * for this computer alone.
+   */
+  private logPath(what: string, local: Record<string, unknown> = {}): void {
+    const data = Object.keys(local).length > 0 ? { [LOCAL_ONLY]: local } : undefined
+    this.server.options.log('info', `Device ${this.device.id} ${what}`, data)
+  }
+
+  /** The relay a connection came over, by its name, and this computer's round trip to it. */
+  private pathForLog({ relay }: DeviceConnection): { node?: string; hostMs?: number | null } {
+    const node = relay === null ? undefined : this.server.options.regions?.relayNode?.(relay)
+    return node ? { node: node.name, hostMs: node.rtt } : {}
+  }
+
+  /** The device's first message after its welcome, which it sends at once, came `ms` later. */
+  tookWelcome(connection: DeviceConnection, ms: number): void {
+    this.logPath(`answered over ${connection.acceptVia}`, { ...this.pathForLog(connection), ms })
   }
 
   /** A connection of the session ended: the session waits for its device, or ends with it. */
   detached(connection: DeviceConnection, why: ConnectionEnd): void {
     if (connection === this.standby) {
       this.standby = null
-      this.logPath(`disconnected from ${connection.acceptVia}: standby closed ${why}`)
+      this.logPath(
+        `disconnected from ${connection.acceptVia}: standby closed ${why}`,
+        this.pathForLog(connection),
+      )
       return
     }
     if (connection !== this.connection) return
-    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, {
+      ...this.pathForLog(connection),
+      ...this.backlog.forLog(connection.bytes.out),
+    })
     const wasForeground = this.foreground
     this.server.options.twoWay?.disconnected(connection)
     this.server.computerLive.revoke(connection)
@@ -2496,7 +2583,10 @@ class DeviceSession {
     const standby = this.standby
     this.connection = null
     this.standby = null
-    if (connection) this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    if (connection) {
+      const path = this.pathForLog(connection)
+      this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, path)
+    }
     connection?.drop()
     standby?.drop()
     this.server.sessionEnded(this)
@@ -2658,7 +2748,7 @@ class DeviceSession {
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
-        ...(this.standbys ? [STANDBY_FEATURE] : []),
+        ...(this.standbys ? [STANDBY_FEATURE, PATH_TRIAL_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(connection.twoWay && canPairTwoWay(this.device) ? [TWO_WAY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
@@ -2676,6 +2766,7 @@ class DeviceSession {
       ...(daemon ? { daemon } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+    connection.welcomedAt = Date.now()
   }
 
   /** A message from the device once welcomed. */
@@ -3723,6 +3814,10 @@ class DeviceSession {
     const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
+    // Patches also wait for the pace the device asked for.
+    const paced = trace.kind === 'live' && trace.eventType === 'session.patches' ? this.paceMs : 0
+    const out = this.connection?.bytes.out ?? 0
+    this.backlog.went({ waitedMs: queueMs - paced, enqueuedAt, ahead: queuedBytes, out })
     if (trace.kind === 'control') {
       writeLog('info', 'request', `${trace.eventType} written`, {
         ms,
@@ -3832,42 +3927,5 @@ function onWire(error: PortError): PortError {
     code: error.code,
     message: error.message,
     ...(error.data === undefined ? {} : { data: error.data }),
-  }
-}
-
-/** The part of a file a `media.read` asks for, or why its numbers are not one. */
-function mediaRange(params: unknown): { offset: number; length: number | null } | string {
-  const { offset, length } = (typeof params === 'object' && params !== null ? params : {}) as {
-    offset?: unknown
-    length?: unknown
-  }
-  const count = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-  if (offset !== undefined && !count(offset)) return 'offset must be a whole number of bytes'
-  if (length !== undefined && !count(length)) return 'length must be a whole number of bytes'
-  return {
-    offset: (offset as number | undefined) ?? 0,
-    length: (length as number | undefined) ?? null,
-  }
-}
-
-/**
- * The file the agent host authorized, open, when it is still a regular file at the same real
- * path; null otherwise, as when it was swapped for a link since.
- */
-async function openMedia(
-  real: string,
-): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
-  try {
-    if ((await realpath(real)) !== real) return null
-    const handle = await open(real, 'r')
-    const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) {
-      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
-    }
-    await handle.close()
-    return null
-  } catch {
-    return null
   }
 }

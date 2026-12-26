@@ -158,6 +158,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   BOT_MAX_DELIVERABLES,
+  hasUnknownBotGrantKeys,
   BOT_REASSIGN_PROMPT_CHARS,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROUTING_EXAMPLE_CHARS,
@@ -513,6 +514,7 @@ export function parseManagedSshServer(value: unknown): ManagedSshServer | undefi
   return {
     id,
     alias: str(raw.alias),
+    name: optStr(raw.name),
     host: str(raw.host),
     port: Math.round(num(raw.port, 22)),
     username: str(raw.username),
@@ -2042,21 +2044,6 @@ function stableWireJson(value: unknown): string {
   return `{${parts.join(',')}}`;
 }
 
-const KNOWN_GRANT_KEYS_PATH: string[] = ['kind', 'hostId', 'hostName', 'path', 'name', 'level'];
-const KNOWN_GRANT_KEYS_COMPUTER: string[] = ['kind', 'hostId', 'hostName', 'level'];
-const KNOWN_GRANT_KEYS_SSH: string[] = ['kind', 'serverId', 'name', 'level'];
-const KNOWN_GRANT_KEYS_MCP: string[] = ['kind', 'server', 'tool', 'grantedAt'];
-
-function hasUnknownGrantKeys(obj: WireObj, allowed: string[]): boolean {
-  const keys = Object.keys(obj);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (obj[k] === undefined || obj[k] === null) continue;
-    if (!allowed.includes(k)) return true;
-  }
-  return false;
-}
-
 function hasUnknownBotGrants(value: unknown): boolean {
   if (value === undefined || value === null) return false;
   if (!Array.isArray(value)) return true;
@@ -2064,7 +2051,7 @@ function hasUnknownBotGrants(value: unknown): boolean {
     const obj = asObj(value[i]);
     if (obj === undefined) return true;
     const parsed = parseBotGrant(obj);
-    if (parsed === undefined) return true;
+    if (parsed === undefined || hasUnknownBotGrantKeys(parsed.kind, Object.keys(obj))) return true;
     const kind = str(obj.kind);
     if (kind === 'project' || kind === 'folder') {
       if (typeof obj.level !== 'string') return true;
@@ -2072,22 +2059,17 @@ function hasUnknownBotGrants(value: unknown): boolean {
       if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
       if (typeof obj.path !== 'string' || obj.path.trim().length === 0) return true;
       if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_PATH)) return true;
     } else if (kind === 'computer') {
       if (typeof obj.level !== 'string') return true;
       const lv = obj.level;
       if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
       if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_COMPUTER)) return true;
     } else if (kind === 'ssh') {
       if (typeof obj.level !== 'string') return true;
       const lv = obj.level;
       if (lv !== 'read' && lv !== 'exec') return true;
       if (typeof obj.serverId !== 'string' || obj.serverId.trim().length === 0) return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_SSH)) return true;
-    } else if (kind === 'mcp_tool') {
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_MCP)) return true;
-    } else {
+    } else if (kind !== 'mcp_tool') {
       return true;
     }
   }

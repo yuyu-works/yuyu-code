@@ -68,7 +68,6 @@ import {
 import type { PluginSlotDecl } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
-  isFolderProgram,
   NATIVE_PERMISSION,
   type InstalledProgramStatus,
   type ProgramFirstStart,
@@ -90,15 +89,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { modeOf } from '../marketplace/community'
-import {
-  branchHead,
-  downloadTarball,
-  folderFiles,
-  githubSource,
-  readTarball,
-  tarballUrl,
-  type TarLimits,
-} from '../marketplace/tarball'
+import { branchHead, githubSource } from '../marketplace/tarball'
 import { placeState } from '../replace-folder'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
@@ -149,6 +140,7 @@ import {
   type PluginPackage,
 } from './package'
 import type { UnpackedArchives } from './local-package'
+import { fetchGithubPackage, readPublishedPackage } from './published-package'
 import { pluginId } from './plugin-id'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
@@ -172,11 +164,6 @@ export const PLATFORM_CLIENT_REVIEW_ISSUE = 'Update this client to review platfo
 export const PLATFORM_CLIENT_CHANGE_ISSUE =
   'Update this client to review changes to a platform 2 plugin.'
 
-const TAR_LIMITS: TarLimits = {
-  downloadBytes: 64 * 1024 * 1024,
-  unpackedBytes: 256 * 1024 * 1024,
-  timeoutMs: 120_000,
-}
 /** How long an inspected package waits for Install, and how many wait at once. */
 const PLAN_MS = 15 * 60_000
 const MAX_PLANS = 4
@@ -463,19 +450,6 @@ function showsPages(record: PluginRecord): boolean {
   return !!platform?.pages.length && platform.permissions.includes('yuyu.pages')
 }
 
-/** A package from anywhere but a folder, whose programs are files of a release. */
-function readPublishedPackage(
-  files: readonly PackageFile[],
-  appVersion: PluginAppVersion,
-  preview = false,
-): PluginPackage {
-  const pkg = readPackage(files, appVersion, preview)
-  if (pkg.contents.programs?.programs.some(isFolderProgram)) {
-    throw refusal(t('plugins.nativePathPublished'))
-  }
-  return pkg
-}
-
 /** What a plugin was before a change, which goes back when the change fails. */
 interface PluginSnapshot extends Pick<
   PluginRecord,
@@ -563,8 +537,8 @@ export class PluginsService {
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
       accessDigests: (record) => this.baselineAccessDigests(record),
-      idOf: (source) => pluginId(source, this.platform),
-      fetch: (source) => this.fetch(source),
+      idOf: (source, file) => this.idOf(source, file.plugins),
+      fetch: (source, revision) => this.fetch(source, { revision }),
       verifySync: (source, fetched, item) => {
         if (
           requiresReview(source) &&
@@ -1453,6 +1427,15 @@ export class PluginsService {
     return requires.length > 0 ? { ...plan, requires } : plan
   }
 
+  /** Undo reserves the id and its data for a reinstall of the same source. */
+  private idOf(source: PluginSource, installed: PluginsFile['plugins']): string {
+    if (source.kind !== 'github' || !this.trash.size)
+      return pluginId(source, this.platform, installed)
+    const reserved = { ...installed }
+    for (const [id, { record }] of this.trash) reserved[id] = record
+    return pluginId(source, this.platform, reserved)
+  }
+
   /** Fetches a package and holds it for the user's answer, or for that of the plan it goes with. */
   private async plan(
     asked: PluginSource,
@@ -1461,14 +1444,15 @@ export class PluginsService {
     shown?: readonly ShownPart[],
   ): Promise<PluginPlan> {
     const file = await this.load()
-    const beforeAsked = file.plugins[pluginId(asked, this.platform)]
-    const inspect = () => this.fetch(asked, true, platformAware && !beforeAsked)
+    const beforeAsked = file.plugins[this.idOf(asked, file.plugins)]
+    const inspect = () =>
+      this.fetch(asked, { preview: true, chooseCompatible: platformAware && !beforeAsked })
     const [fetched] = await Promise.all([
       requiresReview(asked) ? this.queued(inspect) : inspect(),
       this.deps.recalls?.fresh(),
     ])
     const source = fetched.source ?? asked
-    const id = pluginId(source, this.platform)
+    const id = this.idOf(source, file.plugins)
     const before = file.plugins[id]
     const issues = this.platformIssues(fetched.pkg.contents)
     if (fetched.pkg.contents.platform && !platformAware) {
@@ -1547,7 +1531,8 @@ export class PluginsService {
   /** What an inspected package would add to the plugin in place, or change: see `changedItems`. */
   async changes(token: string): Promise<ChangedItem[]> {
     const plan = this.held(token, this.now())
-    const record = (await this.load()).plugins[pluginId(plan.source, this.platform)]
+    const { plugins } = await this.load()
+    const record = plugins[this.idOf(plan.source, plugins)]
     // One whose files cannot be read counts as holding none of it.
     const files = record && (await readPackageFolder(this.packageDir(record)).catch(() => null))
     return changedItems(record && files ? { contents: record.contents, files } : null, plan.pkg)
@@ -1600,8 +1585,8 @@ export class PluginsService {
     acceptRecall?: string,
   ): Promise<InstalledYuyuPlugin> {
     const plan = this.held(token, asked)
-    const id = pluginId(plan.source, this.platform)
     const file = await this.load()
+    const id = this.idOf(plan.source, file.plugins)
     const before = file.plugins[id]
     if (before?.dir !== plan.replacesDir || plan.digest !== packageDigest(plan.source, plan)) {
       this.plans.delete(token)
@@ -1631,8 +1616,9 @@ export class PluginsService {
   /** Throws `ProgramNeeded` while the program of a package that may be installed is not here. */
   private async expectProgram(plan: Plan, acceptRecall?: string): Promise<void> {
     const { source } = plan
-    const id = pluginId(source, this.platform)
-    const before = (await this.load()).plugins[id]
+    const { plugins } = await this.load()
+    const id = this.idOf(source, plugins)
+    const before = plugins[id]
     await this.refuseRecalled(source, plan, before, acceptRecall)
     await this.shelf.expect(...this.wantedProgram({ id, source, contents: plan.pkg.contents }), [
       before?.program,
@@ -2705,8 +2691,15 @@ export class PluginsService {
   /** A source's package, read and checked. */
   private async fetch(
     source: PluginSource,
-    preview = false,
-    chooseCompatible = false,
+    {
+      preview = false,
+      chooseCompatible = false,
+      revision,
+    }: {
+      preview?: boolean
+      chooseCompatible?: boolean
+      revision?: string | null
+    } = {},
   ): Promise<Fetched> {
     if (source.kind === 'local') {
       const copy = this.deps.unpacked?.find(source.path)
@@ -2771,6 +2764,22 @@ export class PluginsService {
       const download = await this.deps.kettu(source.id)
       const current = review(download)
       const { listing } = current ?? download
+      const published = async (version: string): Promise<Fetched> => {
+        const candidate = await this.deps.kettu(source.id, version)
+        if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
+          throw refusal('Marketplace version changed')
+        return read(candidate, review(candidate, current))
+      }
+      if (
+        !before &&
+        isRelease(revision) &&
+        isRelease(listing.version) &&
+        listing.versions.includes(revision) &&
+        compare(revision, listing.version) < 0
+      ) {
+        if (current) await rememberRelease(this.deps.userDataPath, current, before, false)
+        return published(revision)
+      }
       let latest: Fetched | undefined
       let refused: unknown
       try {
@@ -2787,12 +2796,9 @@ export class PluginsService {
           .filter((v) => VERSION.test(v) && order(v, listing.version) < 0)
           .sort((a, b) => order(b, a))
         for (const version of versions) {
-          const candidate = await this.deps.kettu(source.id, version)
-          if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
-            throw refusal('Marketplace version changed')
           let older: Fetched
           try {
-            older = await read(candidate, review(candidate, current))
+            older = await published(version)
           } catch (error) {
             // A version this host cannot run is skipped; a broken one stops the search.
             if (incompatible(error)) continue
@@ -2804,26 +2810,7 @@ export class PluginsService {
       if (!latest) throw refused
       return latest
     }
-    const github = githubSource(source.url)
-    if (!github) throw new HostError('invalid_params', t('marketSkills.needsGithub'))
-    try {
-      const gz = await downloadTarball(tarballUrl(github), TAR_LIMITS, this.deps.fetch)
-      const tarball = await readTarball(gz, TAR_LIMITS)
-      const prefix = github.path === '' ? '' : `${github.path}/`
-      if (!tarball.files.some((file) => file.path === `${prefix}${MANIFEST_FILE}`)) {
-        throw notFound(t('plugins.noPlugin', { url: source.url }))
-      }
-      // A link in the package's folder refuses it, so nothing is followed out of it.
-      const files = folderFiles(tarball, github.path, PACKAGE_LIMITS)
-      return {
-        pkg: readPublishedPackage(files, this.deps.appVersion, preview),
-        revision: tarball.commit ?? createHash('sha256').update(gz).digest('hex').slice(0, 40),
-        origin: null,
-      }
-    } catch (error) {
-      if (error instanceof HostError) throw error
-      throw new HostError('unavailable', (error as Error).message)
-    }
+    return fetchGithubPackage(source.url, this.deps.appVersion, preview, this.deps.fetch, revision)
   }
 
   /** Writes a package's files as `dir`, renamed into place only once every file is written. */

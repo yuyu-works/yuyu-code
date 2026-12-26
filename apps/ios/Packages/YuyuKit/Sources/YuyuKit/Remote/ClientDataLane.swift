@@ -638,39 +638,13 @@ public final class ClientDataLane: Sendable {
     onAnswer: (RelayDialResult) -> Void = { _ in }
   ) async throws -> (any Transport, DataLaneRouteKind) {
     let normalizedMain = Relay.origin(of: access.main) ?? access.main
-    let needsToken = relays.contains(where: \.sendsToken)
-    var token: String? = needsToken ? await access.token(nil) : nil
-    let activeRelays = token == nil ? relays.filter { !$0.sendsToken } : relays
-    guard !activeRelays.isEmpty else { throw TransportError.closed }
-
-    var result = try await Relay.dial(
-      relays: activeRelays,
-      id: hostRelayId,
-      token: token,
-      timeout: timeout,
-      stagger: access.stagger,
-      mode: mode,
-      open: access.open
-    )
-    if result.isOfficialAuthRefusal,
-      let currentToken = token, let fresh = await access.token(currentToken), fresh != currentToken
-    {
-      token = fresh
-      result = try await Relay.dial(
-        relays: activeRelays,
-        id: hostRelayId,
-        token: fresh,
-        timeout: timeout,
-        stagger: access.stagger,
-        mode: mode,
-        open: access.open
-      )
-    }
+    let (result, _, _) = try await access.dial(
+      id: hostRelayId, timeout: timeout, stagger: access.stagger, plan: { (relays, mode) })
     onAnswer(result)
     guard case .joined(let socket, let origin) = result else {
       throw TransportError.closed
     }
-    let matched = activeRelays.first { $0.origin == origin }
+    let matched = relays.first { $0.origin == origin }
     let routeKind: DataLaneRouteKind
     if let matched, !matched.sendsToken {
       routeKind = .ownRelay
@@ -844,7 +818,7 @@ public final class ClientDataLane: Sendable {
           let result = try? await Relay.dial(
             relays: safeOwns,
             id: hostRelayId,
-            token: nil,
+            token: { nil },
             timeout: timeout,
             open: relayOpen
           )

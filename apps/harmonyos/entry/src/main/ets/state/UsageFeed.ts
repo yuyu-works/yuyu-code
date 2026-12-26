@@ -1,6 +1,6 @@
 import { UsageCalendar } from './UsageCalendar';
 import { parseUsageStatus, parseUsageSummary, parseUsageTotal } from './UsageProtocol';
-import type { DayRange, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
+import type { DayRange, ScanProgress, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
   UsageStatus, UsageSummary, UsageTotal } from './UsageTypes';
 
 interface SavedUsage { page: UsagePage; choice: UsageRange; readAt: number; }
@@ -88,11 +88,40 @@ export function mergeUsageSummaries(list: UsageSummary[]): UsageSummary {
   return summary;
 }
 
+/** A pending answer or a filter with no matches cannot establish that there is no history. */
+export function usageNeverCounted(page: UsagePage | null, agentId: string): boolean {
+  return page?.summary.first === null && page.scope === 'computer' && agentId.length === 0;
+}
+
+export function showUsageReading(state: UsageState, agentId: string): boolean {
+  const bytes = state.status?.scanning?.bytes ?? 0;
+  return bytes >= 50_000_000 || (bytes > 0 && usageNeverCounted(state.page, agentId));
+}
+
+export function usageLogMarks(status: UsageStatus | null): string[] {
+  const marks = new Set<string>();
+  for (const log of status?.logs ?? []) {
+    if (log.first !== null) marks.add(log.agentId.split('~')[0]);
+    if (marks.size === 5) break;
+  }
+  return Array.from(marks);
+}
+
+export function usageLogStart(status: UsageStatus | null): number | null {
+  return minimum((status?.logs ?? []).map(log => log.first));
+}
+
 export function mergeUsageStatuses(list: UsageStatus[]): UsageStatus | null {
   if (list.length === 0) return null;
+  let scanning: ScanProgress | null = null;
+  for (const item of list) {
+    if (item.scanning !== null && (scanning === null || item.scanning.bytes > scanning.bytes)) {
+      scanning = item.scanning;
+    }
+  }
   return { fromComputer: list.some((item: UsageStatus): boolean => item.fromComputer),
     unavailable: list.every((item: UsageStatus): boolean => item.unavailable),
-    scanning: list.find((item: UsageStatus): boolean => item.scanning !== null)?.scanning ?? null,
+    scanning,
     recordSince: minimum(list.map((item: UsageStatus): number | null => item.recordSince)),
     logs: list.flatMap((item: UsageStatus) => item.logs) };
 }

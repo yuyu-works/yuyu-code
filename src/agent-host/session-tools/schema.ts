@@ -265,6 +265,18 @@ const ERROR = object(
   ['code', 'message'],
 )
 
+const PLAN_PROGRESS = object(
+  {
+    done: { type: 'integer', minimum: 0 },
+    total: { type: 'integer', minimum: 1 },
+    current: {
+      type: 'string',
+      description: 'First line of the step currently in progress, if any.',
+    },
+  },
+  ['done', 'total'],
+)
+
 const CONTEXT_USAGE: Schema = {
   type: ['object', 'null'],
   properties: {
@@ -461,6 +473,10 @@ export const SESSION_TOOLS: Tool[] = [
               harness: { type: 'string' },
               is_you: { type: 'boolean' },
               status: { type: 'string', enum: [...AGENT_STATUSES] },
+              subscription: object({
+                stopped_since: { type: 'string', format: 'date-time' },
+                ends_on: { type: 'string', format: 'date' },
+              }),
               modes: {
                 type: 'array',
                 items: object(
@@ -568,6 +584,12 @@ export const SESSION_TOOLS: Tool[] = [
       {
         ...INFO,
         pinned: PINNED,
+        plan: PLAN_PROGRESS,
+        last_activity_at: {
+          ...TIME,
+          description:
+            'When the running turn last received output, thought, or tool activity; absent when idle or unreported.',
+        },
         context_usage: {
           ...CONTEXT_USAGE,
           description:

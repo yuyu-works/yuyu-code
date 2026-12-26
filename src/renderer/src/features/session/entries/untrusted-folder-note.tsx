@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { emitAppEvent } from '@renderer/app/events'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { allowProjectConfig } from '../allow-project-config'
@@ -8,15 +9,28 @@ import { allowProjectConfig } from '../allow-project-config'
 export function UntrustedFolderNote({
   sessionId,
   asked,
+  servers,
   agentName,
 }: {
   sessionId: string
   asked: string | null
+  servers?: string[]
   agentName: string
 }) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
   const [busy, setBusy] = useState(false)
+  if (servers?.length) {
+    return (
+      <p className="ks-permission__note">
+        {t('permission.untrusted.servers', {
+          agent: agentName,
+          servers: servers.map(markHidden).join(', '),
+          action: t('projectMcp.skippedBanner.allowReload'),
+        })}
+      </p>
+    )
+  }
   const act = (): void => {
     if (asked) {
       emitAppEvent({ kind: 'reveal-entry', sessionId, entryId: asked })

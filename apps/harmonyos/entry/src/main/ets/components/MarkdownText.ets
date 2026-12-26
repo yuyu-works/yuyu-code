@@ -5,6 +5,9 @@ import { image } from '@kit.ImageKit';
 import {
   basenameOfPath,
   hasUnnamedArtifact,
+  gitHubReferencesIn,
+  linkGitHubMentions,
+  parseGitHubReference,
   placeThreadRefs,
   splitFileLineSuffix,
   splitMathErrorSource,
@@ -13,6 +16,7 @@ import {
   unnamedArtifactId,
 } from '@yuyu/kit';
 import type {
+  GitHubReference,
   MarkdownAlertKind,
   MarkdownBlock,
   MarkdownSpan,
@@ -42,6 +46,7 @@ import {
 } from '../theme/Typography';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { RichBlockWebView } from './RichBlockWebView';
@@ -246,6 +251,10 @@ export struct MarkdownText {
   /** Finds the sessions and Bot requests a reply names; absent where the text is in no thread. */
   threadRefs?: ThreadRefDirectory;
   @State private threadRefTick: number = 0;
+  @State private githubRefs: GitHubReference[] = [];
+  @State private githubVisible: boolean = false;
+  private stopRepository?: () => void;
+  private linkedSpans = new WeakMap<MarkdownSpan[], MarkdownSpan[]>();
   private namesThreadRefs: boolean = false;
   private threadRefToken: string = '';
   private threadRefPresses: Map<string, ThreadRefPress> = new Map();
@@ -302,7 +311,14 @@ export struct MarkdownText {
   }
 
   private placed(spans: MarkdownSpan[]): MarkdownSpan[] {
-    return placeThreadRefs(spans, this.threadRefs);
+    const github = this.threadRefs?.github;
+    if (!github) return placeThreadRefs(spans, this.threadRefs);
+    let linked = this.linkedSpans.get(spans);
+    if (linked === undefined) {
+      linked = linkGitHubMentions(spans, github.repository);
+      this.linkedSpans.set(spans, linked);
+    }
+    return placeThreadRefs(linked, this.user ? undefined : this.threadRefs);
   }
 
   private namesListedRef(spans: MarkdownSpan[]): boolean {
@@ -378,6 +394,7 @@ export struct MarkdownText {
   }
 
   aboutToDisappear(): void {
+    this.stopRepository?.();
     this.setNeedsArtifactTitles(false);
     if (this.namesThreadRefs) this.threadRefs?.unsubscribe(this.onThreadRefsChanged);
     if (this.retainedMathKeys.length > 0) {
@@ -389,7 +406,20 @@ export struct MarkdownText {
   private onBlocks(): void {
     this.syncInlineMath();
     this.setNeedsArtifactTitles(hasUnnamedArtifact(this.blocks));
+    this.stopRepository?.();
+    const github = this.threadRefs?.github;
+    if (!github) {
+      this.syncThreadRefs();
+      return;
+    }
+    const refresh = (): void => {
+      this.linkedSpans = new WeakMap<MarkdownSpan[], MarkdownSpan[]>();
+      this.githubRefs = gitHubReferencesIn(this.blocks, github.repository);
+      this.threadRefTick++;
+    };
+    refresh();
     this.syncThreadRefs();
+    this.stopRepository = github.onRepository(refresh);
   }
 
   private setNeedsArtifactTitles(needed: boolean): void {
@@ -570,6 +600,12 @@ export struct MarkdownText {
       }
       return;
     }
+    const github = this.threadRefs?.github;
+    const ref = parseGitHubReference(span.url ?? '');
+    if (github && ref && github.lookup(ref)) {
+      github.onOpen(ref.href);
+      return;
+    }
     this.openExternalUrl(span.url ?? '');
   }
 
@@ -654,7 +690,9 @@ export struct MarkdownText {
   private blockRenderKey(block: MarkdownBlock, index: number): string {
     const prevKind = index > 0 ? this.blocks[index - 1].kind : 'none';
     const base = block.renderKey ?? `${index}:${block.kind}`;
-    const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block);
+    const repo = this.threadRefs?.github?.repository;
+    const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block) +
+      (repo ? '|' + repo.owner + '/' + repo.repo : '');
     return `${prevKind}|${this.user ? 'u' : this.readingFont}|${base}${mathTok}`;
   }
 
@@ -1086,8 +1124,15 @@ export struct MarkdownText {
           }
         });
       }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index));
+      ForEach(this.githubRefs, (ref: GitHubReference) => {
+        GitHubReferenceChip({
+          reference: ref, references: this.threadRefs?.github, visible: this.githubVisible,
+          language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
+        });
+      }, (ref: GitHubReference): string => ref.href);
     }
     .alignItems(HorizontalAlign.Start)
-    .width(this.user ? 'auto' : '100%');
+    .width(this.user ? 'auto' : '100%')
+    .onVisibleAreaChange([0], (visible: boolean): void => { this.githubVisible = visible; });
   }
 }

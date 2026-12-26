@@ -12,6 +12,8 @@
 // - Streamlined composer with enabled `@` mentions (project files + plugins), `/` slash commands,
 //   and camera/photo/file attachments.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
@@ -30,6 +32,8 @@ import type {
 } from '@yuyu/kit';
 import {
   insertMentionSign,
+  orderPinnedProjects,
+  picksFullAccess,
   isBooleanOption,
   resolveSessionProviderModelLabel,
   resolveDraftSessionConfig,
@@ -321,10 +325,44 @@ export struct NewSessionPage {
     return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
   }
 
+  private syncAgentsFromStore(): void {
+    const byHost = this.store.hostAgentsByHost;
+    const latest = byHost !== undefined ? byHost[this.hostId] : undefined;
+    if (latest === undefined) return;
+    this.agents = latest;
+    if ((this.agentId.length === 0 || !latest.some((a: LiveAgent): boolean => a.id === this.agentId)) && latest.length > 0) {
+      const defaultAgentId = this.defaultAgentIdFor(this.hostId);
+      this.agentId = defaultAgentId.length > 0 && latest.some((a: LiveAgent): boolean => a.id === defaultAgentId)
+        ? defaultAgentId
+        : latest[0].id;
+      void this.prepare();
+    }
+  }
+
+  private pickerProjects(): LiveProject[] {
+    const pinned = this.projects.filter((p: LiveProject): boolean => p.pinnedAt !== undefined);
+    const recent = this.projects.filter((p: LiveProject): boolean => p.pinnedAt === undefined);
+    recent.sort((a: LiveProject, b: LiveProject): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+    return orderPinnedProjects(pinned, this.store.noProjectByHost[this.hostId]?.pinnedProjectOrder).concat(recent);
+  }
+
+  private pickerAgents<T>(agents: T[], id: (agent: T) => string): T[] {
+    const order = this.store.hostSettingsByHost[this.hostId]?.agentOrder;
+    if (order === undefined || order.length === 0) return agents;
+    const rank = new Map<string, number>();
+    for (let i = 0; i < order.length; i++) {
+      if (!rank.has(order[i])) rank.set(order[i], i);
+    }
+    return agents.slice().sort((a: T, b: T): number =>
+      (rank.get(id(a)) ?? order.length) - (rank.get(id(b)) ?? order.length));
+  }
+
   private agentDisplayRows(): AgentDisplayRow[] {
     const _rev = this.store.providersRevision;
+    const _adminRev = this.store.hostAdminRevision;
     void _rev;
-    return buildAgentDisplayRows(
+    void _adminRev;
+    const rows = buildAgentDisplayRows(
       this.agents,
       this.store.hostRichAgentsByHost[this.hostId] ?? [],
       this.store.allAgentsByHost[this.hostId] ?? [],
@@ -333,6 +371,7 @@ export struct NewSessionPage {
       this.store.providersForHost(this.hostId),
       this.store.agentProvidersByHost[this.hostId] ?? {},
     );
+    return this.pickerAgents(rows, (row: AgentDisplayRow): string => row.id);
   }
 
   private boundProviders(): BoundModelProvider[] {
@@ -402,7 +441,7 @@ export struct NewSessionPage {
       if (officialModelId !== undefined && officialModelId.length > 0) {
         const modelOpt = this.effectiveConfig().find((item: SessionConfig): boolean => item.category === 'model' && !isBooleanOption(item));
         if (modelOpt !== undefined) {
-          this.pick(modelOpt.id, officialModelId, switchingSource);
+          void this.pick(modelOpt.id, officialModelId, switchingSource);
         }
         void this.store.setAgentDefaultProvider(this.hostId, this.agentId, { kind: 'official', model: officialModelId });
       } else {
@@ -673,8 +712,14 @@ export struct NewSessionPage {
     }
   }
 
-  private pick(id: string, value: string | boolean, switchingSource: boolean = false): void {
+  private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
     const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    if (picksFullAccess(option, value)) {
+      const generation = this.generation;
+      const picks = this.picks;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
+        !this.visible || this.starting || this.generation !== generation || this.picks !== picks) return;
+    }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
@@ -1211,6 +1256,7 @@ export struct NewSessionPage {
                   hostId: this.hostId,
                   palette: this.palette,
                   lang: this.strings.language,
+                  onChanged: (): void => this.syncAgentsFromStore(),
                 });
               } else {
                 NewSessionAgentBlock({
@@ -1357,8 +1403,8 @@ export struct NewSessionPage {
         onlineHosts: this.onlineHosts(),
         project: this.project(),
         noProject: this.noProject,
-        projectsList: this.projects,
-        agents: this.agents,
+        projectsList: this.pickerProjects(),
+        agents: this.pickerAgents(this.agents, (agent: LiveAgent): string => agent.id),
         agentId: this.agentId,
         config: this.effectiveConfig(),
         boundProviders: this.boundProviders(),
@@ -1368,7 +1414,7 @@ export struct NewSessionPage {
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
         commands: this.availableSlashCommands(),
-        onPick: (id: string, value: string | boolean): void => this.pick(id, value),
+        onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
           this.handlePickProvider(provider, officialModelId);
         },
@@ -1405,7 +1451,7 @@ export struct NewSessionPage {
 
       if (this.showProjectSheet && this.host() !== undefined) {
         NewSessionProjectSheet({
-          projects: this.projects,
+          projects: this.pickerProjects(),
           selectedPath: this.project()?.path ?? this.projectPath,
           noProject: this.noProject,
           hostName: this.host()?.name ?? '',
@@ -1457,7 +1503,7 @@ export struct NewSessionPage {
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
           onInstallAgent: (id: string): void => toastFailure(
-            this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.store.installHostAgent(this.hostId, id).then((): void => this.syncAgentsFromStore()),
             this.lang()),
           onUpdateAgent: (id: string): void => toastFailure(
             this.store.updateHostAgentCli(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),

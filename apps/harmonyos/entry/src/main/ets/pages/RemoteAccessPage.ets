@@ -247,7 +247,7 @@ export struct RemoteAccessPage {
     const cfg = this.settings();
     if (cfg !== undefined) return cfg.officialRelay;
     const st = this.status()?.officialState ?? 'off';
-    return st !== 'off' && st !== 'disabled';
+    return st.length > 0 && st !== 'off' && st !== 'disabled';
   }
 
   private visibleRegions(): RemoteOfficialRegionItem[] {
@@ -656,6 +656,19 @@ export struct RemoteAccessPage {
     return base;
   }
 
+  private entryStateLabel(entry: RelayChainEntry): string {
+    const c = relayComboStrings(this.strings.language);
+    if (entry.connected) return c.ownConnected;
+    if (entry.connecting) return c.ownConnecting;
+    if (entry.kind === 'own' && !entry.ownReport?.state) return '—';
+    if (entry.failed) return c.ownDisconnected;
+    const status = this.status();
+    if (status === undefined) return '—';
+    if (entry.kind === 'community' && !status.communityRelays?.length && !entry.regions.length) return '—';
+    if (entry.kind === 'official' && !status.officialRelays?.length && !entry.regions.length) return '—';
+    return c.ownDisconnected;
+  }
+
   private entrySubtitle(entry: RelayChainEntry): string {
     const c = relayComboStrings(this.strings.language);
     if (PRO_RELAY && entry.kind === 'official') {
@@ -667,7 +680,7 @@ export struct RemoteAccessPage {
         return entry.bestRtt !== null ? `${onlineText} · ${entry.bestRtt} ms` : onlineText;
       }
       if (entry.enabled) {
-        const stateLabel = entry.connected ? c.ownConnected : (entry.connecting ? c.ownConnecting : c.ownDisconnected);
+        const stateLabel = this.entryStateLabel(entry);
         return `${c.officialDescPro} · ${stateLabel}`;
       }
       return c.officialDescPro;
@@ -680,7 +693,7 @@ export struct RemoteAccessPage {
         return entry.bestRtt !== null ? `${onlineText} · ${entry.bestRtt} ms` : onlineText;
       }
       if (entry.enabled) {
-        const stateLabel = entry.connected ? c.ownConnected : (entry.connecting ? c.ownConnecting : c.ownDisconnected);
+        const stateLabel = this.entryStateLabel(entry);
         return `${c.communityDesc} · ${stateLabel}`;
       }
       return c.communityDesc;
@@ -688,7 +701,7 @@ export struct RemoteAccessPage {
     const hostLabel = entry.url !== null ? ownRelayDisplayName(entry.url) : '';
     const stateLabel = !entry.enabled
       ? c.ownDisabled
-      : (entry.connected ? c.ownConnected : (entry.connecting ? c.ownConnecting : c.ownDisconnected));
+      : this.entryStateLabel(entry);
     const rttSuffix = entry.bestRtt !== null ? ` · ${entry.bestRtt} ms` : '';
     const keyTail = entry.ownReport?.keyTail ?? '';
     const tailSuffix = keyTail.length > 0 ? ` · ••••${keyTail}` : '';
@@ -1114,8 +1127,9 @@ export struct RemoteAccessPage {
     return this.strings.raNoRelayWarnBody.replace('{count}', String(warning.deviceCount));
   }
 
-  private relayStateLabel(enabled: boolean, state: string, hasError: boolean = false): string {
+  private relayStateLabel(enabled: boolean, state: string | undefined, hasError: boolean = false): string {
     const c = relayComboStrings(this.strings.language);
+    if (!state) return '—';
     if (!enabled) return c.ownDisconnected;
     if (state === 'connected' || state === 'ready' || state === 'running') {
       return this.strings.connStatusConnected;
@@ -1131,7 +1145,7 @@ export struct RemoteAccessPage {
   }
 
   private officialStatusLabel(): string {
-    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState ?? 'off');
+    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState);
   }
 
   private officialStatusInk(): string {
@@ -1159,7 +1173,7 @@ export struct RemoteAccessPage {
   private ownStatusLabel(): string {
     const own = this.status()?.ownRelay;
     const hasError = own?.error !== undefined && own.error.length > 0;
-    return this.relayStateLabel(this.isOwnConfigured() && this.isOwnEnabled(), own?.state ?? 'off', hasError);
+    return this.relayStateLabel(this.isOwnConfigured() && this.isOwnEnabled(), own?.state, hasError);
   }
 
   private ownStatusInk(): string {
@@ -2485,7 +2499,7 @@ export struct RemoteAccessPage {
       ForEach(this.relayChainEntries(), (entry: RelayChainEntry, index: number) => {
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
         this.MultiRelaySlotRow(entry, index, this.relayChainEntries().length);
-      }, (entry: RelayChainEntry) => `${entry.slot}/${entry.enabled}/${entry.rank ?? 'auto'}/${entry.connected}/${entry.bestRtt ?? ''}/${entry.name ?? ''}/${entry.lockedReason ?? ''}`);
+      }, (entry: RelayChainEntry) => `${entry.slot}/${entry.enabled}/${entry.rank ?? 'auto'}/${entry.connected}/${entry.connecting}/${entry.connectedRegionCount}/${this.entryStateLabel(entry)}/${entry.bestRtt ?? ''}/${entry.name ?? ''}/${entry.lockedReason ?? ''}`);
 
       Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 

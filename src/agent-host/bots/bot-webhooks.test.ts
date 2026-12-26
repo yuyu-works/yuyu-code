@@ -741,6 +741,8 @@ describe('Bot webhook entries', () => {
   })
 
   it('knows the deliveries it took after a restart', async () => {
+    let now = Date.now()
+    clock = () => now
     const { bot, webhookId, secret } = await botWithEntry()
     await manager.update(bot.id, { limits: { ...bot.limits, maxConcurrent: 1 } })
     const send = (delivery: string, key: string) =>
@@ -748,6 +750,8 @@ describe('Bot webhook entries', () => {
     const all = async () => {
       await send('d-1', 'pr-1')
       await send('d-2', 'pr-1')
+      // Give d-2 an earlier arrival time than the new key, even on a fast clock.
+      now++
       // These two wait in line: d-3 queued for a slot, d-4 waiting for pr-2.
       await send('d-3', 'pr-2')
       await send('d-4', 'pr-2')
@@ -768,11 +772,17 @@ describe('Bot webhook entries', () => {
     await vi.waitFor(async () => {
       expect((await outcomes(bot.id))?.slice(0, 4)).toEqual(Array(4).fill('repeat'))
     })
-    // Once each session ends its turn, the calls that waited for it run once each.
-    await finish(sessions.created[0]!.sessionId)
+    // The earlier follow-up runs before the next key can open its session.
+    const first = sessions.created[0]!.sessionId
+    await finish(first)
+    await vi.waitFor(() => expect(sessions.sent).toHaveLength(1))
+    expect(sessions.sent[0]!.sessionId).toBe(first)
+    expect(sessions.sent[0]!.text).toContain('"about":"d-2"')
+    expect(sessions.created).toHaveLength(1)
+    await finish(first)
     await vi.waitFor(() => expect(sessions.created).toHaveLength(2))
+    expect(sessions.created[1]!.prompt).toContain('"about":"d-3"')
     await finish(sessions.created[1]!.sessionId)
-    await finish(sessions.created[0]!.sessionId)
     await vi.waitFor(() => expect(sessions.sent).toHaveLength(2))
     expect(sessions.sent.map(({ text }) => /"about":"(d-\d)"/.exec(text)?.[1]).sort()).toEqual([
       'd-2',

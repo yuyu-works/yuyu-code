@@ -9,6 +9,7 @@ import {
   isBetaPromptEligible,
   isBetaVotingClosedError,
   isBetaVotingOpen,
+  isMissedUpdate,
   isSameReleaseVersion,
   isUpdateRestartError,
   resolveAppNoticeReleaseNotesTarget,
@@ -298,6 +299,18 @@ describe('web & desktop updates hero and about summary helpers (#6149)', () => {
       state,
     }
   }
+
+  it('marks only an offer or restart for the missed version', () => {
+    const version = '0.1.82'
+    const missed = (state: UpdateStatus['state']) =>
+      isMissedUpdate({ ...makeUpdateStatus(state), missedUpdate: version })
+    expect(missed({ kind: 'ready', version })).toBe(true)
+    expect(missed({ kind: 'available', mode: 'install', version })).toBe(true)
+    expect(missed({ kind: 'available', mode: 'link', version })).toBe(true)
+    expect(missed({ kind: 'ready', version: '0.1.83' })).toBe(false)
+    expect(missed({ kind: 'idle', checkedAt: null })).toBe(false)
+    expect(missed({ kind: 'downloading', version, manual: true, percent: 30 })).toBe(false)
+  })
 
   it('shows UpdatesHero actions on Web whenever the host supports updates and updater is not off', () => {
     expect(

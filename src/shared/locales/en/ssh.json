@@ -1,6 +1,7 @@
 {
   "signIn": {
     "title": "{{server}} asks you to sign in",
+    "wsl": "Connecting through WSL ({{host}}) on this computer.",
     "otherComputer": "{{host}} is connecting to it, not this computer.",
     "jumpHost": "It is the jump host on the way to {{target}}.",
     "forSession": "A command in “{{title}}” needs this connection.",
@@ -41,6 +42,7 @@
       "passphraseInvalid": "Could not decrypt the private key for {{alias}}. The passphrase may be incorrect.",
       "agentUnavailable": "Could not reach the SSH agent or find a matching key for {{alias}}. Check that your agent is running and unlocked.",
       "publickeyRejected": "{{alias}} rejected the public key configured for this server. Verify that the matching public key is in authorized_keys.",
+      "knownHostsUnreadable": "Could not verify {{alias}} because an SSH host key file could not be read ({{detail}}). Fix the file and try again.",
       "hostKeyUntrusted": "The host key for {{alias}} is not trusted yet. Check again to inspect and trust its fingerprint.",
       "hostKeyChanged": "The host key for {{alias}} changed since it was last trusted. Connection was stopped for safety.",
       "timeout": "Connection to {{alias}} ({{host}}:{{port}}) timed out. Check the address, port, firewall, or VPN.",
@@ -48,6 +50,8 @@
       "connectionRefused": "Connection was refused by {{host}}:{{port}}. Check that the SSH service is running and listening on this port.",
       "noRoute": "No network route to {{host}}. Check your network or VPN connection.",
       "networkUnreachable": "The network is unreachable when connecting to {{alias}}. Check your network connection.",
+      "jumpKeyChanged": "Could not connect to {{alias}}. The host key for jump host {{jump}} changed. Verify its new key first.",
+      "jumpKeyUnverified": "Could not connect to {{alias}}. Verify the host key for jump host {{jump}} first.",
       "jumpHostFailed": "Could not connect to {{alias}} through its jump host. Check that the jump host is reachable.",
       "connectionClosed": "{{alias}} closed the connection during SSH handshake. Check server access rules or SSH logs.",
       "sshConfigMissing": "Could not resolve {{alias}} from ~/.ssh/config. Check that this Host entry still exists.",
