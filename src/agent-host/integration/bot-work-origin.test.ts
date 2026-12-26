@@ -1642,6 +1642,23 @@ describe('the grant for app confirmations on another computer', () => {
     expect(h.answer).not.toHaveBeenCalled()
   })
 
+  it('uses the original deadline if the grant is revoked just after a yes', async () => {
+    const h = await remoteWork()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      expect(await h.write('First')).toMatchObject({ status: 'written' })
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+      clock.mockReturnValue(15_099)
+      expect(await h.write('Second')).toMatchObject({ status: 'written' })
+      expect(h.answer).toHaveBeenCalledOnce()
+      clock.mockReturnValue(15_100)
+      expect(await h.write('Third')).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   // These tools require a different role or a local Bot before they reach the app gate.
   it.each(['settings.change', 'extension.install', 'project.register'] as const)(
     'checks the current grant for %s without widening other gates',

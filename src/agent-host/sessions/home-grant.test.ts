@@ -175,6 +175,11 @@ describe('tools that need a home decision', () => {
     expect(needsHomeGrant(name, { layer: 'global' })).toBe(false)
   })
 
+  it('does not check settings that always require confirmation', () => {
+    const changes = [{ id: 'general.strict-permissions', value: false }]
+    expect(needsHomeGrant('change_settings', { changes })).toBe(false)
+  })
+
   it('skips project and Bot memory and listing tabs', () => {
     expect(needsHomeGrant('remember', { layer: 'bot' })).toBe(false)
     expect(needsHomeGrant('update_memory', { layer: 'project' })).toBe(false)

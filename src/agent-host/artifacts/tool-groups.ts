@@ -2,6 +2,7 @@
 // the user turns off with one switch, and what `@shared/plugin-tools` gives a plugin permission by.
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import { CATALOG, parseToolId } from '@shared/settings-catalog'
 import type { McpToolGroup } from '@shared/agent-host'
 import { BOT_TOOLS, REGISTER_PROJECT, UNREGISTER_PROJECT } from '../bots/tools'
 import { COMPUTER_TOOLS } from '../computer/tools'
@@ -74,10 +75,14 @@ export const READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
 /** Only calls that can reach an app gate covered by Full access need a grant check. */
 export function needsHomeGrant(name: string, input: unknown): boolean {
   if (READ_ONLY_BUILTIN_TOOLS.has(name)) return false
-  const args = input as { layer?: unknown; action?: unknown } | null
+  const args = input as { layer?: unknown; action?: unknown; changes?: unknown } | null
   switch (TOOL_GROUPS.get(name)) {
     case 'settings':
-      return name === CHANGE_SETTINGS
+      if (name !== CHANGE_SETTINGS) return false
+      return !Array.isArray(args?.changes) || !args.changes.some((change) => {
+        const row = typeof change?.id === 'string' ? parseToolId(change.id) : null
+        return row && CATALOG[row.id].access === 'ask'
+      })
     case 'marketplace':
       return EXTENSION_ASKING_TOOLS.includes(name)
     case 'mcp':
