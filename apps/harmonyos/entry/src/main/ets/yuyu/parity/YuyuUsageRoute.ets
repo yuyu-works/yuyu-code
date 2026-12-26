@@ -17,7 +17,7 @@ import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLim
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
-import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, recordHost, resetCard,
+import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
   spendConfirmedReset, UsageRecordsSheet } from './YuyuUsageActions';
 import type { UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
@@ -308,10 +308,17 @@ export struct YuyuUsageRoute {
       showAppToast(usageWords(this.language).changed);
       return;
     }
-    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name,
-      connection: this.store.hostConnectionGeneration(hostId), kind, account: card?.key ?? '',
+    let canWrite: () => boolean;
+    try {
+      canWrite = this.store.hostWriteGuard(hostId);
+    } catch {
+      showAppToast(usageWords(this.language).changed);
+      return;
+    }
+    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite,
+      logs: kind === 'logs' ? host.status?.logs.map(logIdentity) ?? [] : [], kind, account: card?.key ?? '',
       agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
-    if (!this.available(target)) {
+    if (!canWrite() || !this.available(target)) {
       showAppToast(usageWords(this.language).changed);
       return;
     }
@@ -321,7 +328,7 @@ export struct YuyuUsageRoute {
 
   private sameTarget(target: UsageTarget): boolean {
     return this.sheetOpen && this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
-      this.store.hostConnectionGeneration(target.hostId) === target.connection &&
+      target.canWrite() &&
       this.store.hosts.some(h => h.id === target.hostId && h.name === target.hostName) &&
       (!this.selected || this.selected === target.hostId);
   }

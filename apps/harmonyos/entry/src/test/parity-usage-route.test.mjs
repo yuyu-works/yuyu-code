@@ -25,7 +25,7 @@ function route(t, id = '', plans = new Map()) {
   const store = {
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
-    workflowOwner: () => 'first', planLimitDisplayMode: 'used',
+    workflowOwner: () => 'first', hostWriteGuard: () => () => true, planLimitDisplayMode: 'used',
     setPlanLimitDisplayMode(mode) { modes.push(mode); this.planLimitDisplayMode = mode; },
     spendUsageReset(host, agent, credit, request, feed) {
       return feed.spendReset(host, agent, credit, request);
@@ -589,4 +589,81 @@ test('each usage sheet handles only its own dismissal and cancel callbacks', asy
   current.onDisappear();
   assert.equal(f.page.target, null);
   assert.deepEqual(writes(f), []);
+});
+
+test('usage confirmations stay with the same unlocked session through the last send check', async t => {
+  for (const action of ['reset', 'logs', 'clear']) {
+    for (const change of ['locked', 'unlocked', 'client', 'owner', 'queue']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      const securityLock = { lockCount: 0, isLocked: false };
+      const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'one' } } } };
+      const { store } = openApp(new Map(), { securityLock, accountSession });
+      store.hostOnline = () => true;
+      store.clients.set('a', {});
+      f.store.hostWriteGuard = id => store.hostWriteGuard(id);
+      const gate = Promise.withResolvers();
+      const checking = action === 'reset' ? 'agents.list' : 'usage.status';
+      const current = await f.store.requestHost('a', checking);
+      intercept(f, checking, () => gate.promise);
+      let sent = false;
+      const method = { reset: 'agents.spendReset', logs: 'usage.reimport', clear: 'usage.clearRecord' }[action];
+      intercept(f, method, valid => {
+        if (change === 'queue') securityLock.lockCount++;
+        sent = valid();
+        return null;
+      });
+      if (action === 'reset') void f.openReset().confirm();
+      else confirmRecords(f, action);
+      if (change === 'locked') securityLock.isLocked = true;
+      if (change === 'unlocked') securityLock.lockCount++;
+      if (change === 'client') store.clients.set('a', {});
+      if (change === 'owner') accountSession.state.reading.account.id = 'two';
+      gate.resolve(current);
+      await settle();
+      assert.equal(sent, false, action + ' ' + change);
+      assert.equal(writes(f).length, change === 'queue' ? 1 : 0, action + ' ' + change);
+    }
+  }
+});
+
+test('a reset rechecks the plan account id even when its email and credit look the same', async t => {
+  for (const email of ['user@example.invalid', null]) {
+    const initial = plan(email);
+    initial[0].account.id = 'personal';
+    const plans = new Map([['a', initial]]);
+    const f = route(t, 'a', plans);
+    await settle();
+    const sheet = f.openReset();
+    const next = plan(email);
+    next[0].account.id = 'work';
+    plans.set('a', next);
+    await sheet.confirm();
+    assert.deepEqual(writes(f), []);
+    assert.match(sheet.failure, /no longer available/);
+  }
+});
+
+test('re-import follows the chosen log locations and history through a status refresh', async t => {
+  for (const change of ['location', 'history', 'scanning', 'queued']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    intercept(f, 'usage.status', () => {
+      if (change === 'location') status.logs[0].locations = ['/new'];
+      if (change === 'history') status.logs[0].first = 1234;
+      if (change === 'scanning') status.scanning = { files: 1, bytes: 8, doneFiles: 0, doneBytes: 0 };
+      return status;
+    });
+    let sent = false;
+    intercept(f, 'usage.reimport', valid => {
+      if (change === 'queued') f.page.input.usage.hosts[0].status.logs[0].locations = ['/new'];
+      sent = valid();
+      return null;
+    });
+    confirmRecords(f, 'logs');
+    await settle();
+    assert.equal(sent, false, change);
+    assert.equal(writes(f).length, change === 'queued' ? 1 : 0, change);
+  }
 });

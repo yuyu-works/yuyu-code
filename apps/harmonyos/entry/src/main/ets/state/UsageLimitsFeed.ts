@@ -119,7 +119,8 @@ function agentStatus(value: Object | null | undefined, subscriptions: boolean): 
     const account = object(row.account);
     agent.account = { kind: text(account.kind), label: text(account.label),
       email: optionalText(account.email), tier: optionalText(account.tier) };
-    if (subscriptions) agent.account.id = optionalText(account.id) ?? undefined;
+    // A reset needs the account identity even if subscription dates are hidden.
+    agent.account.id = optionalText(account.id) ?? undefined;
   }
   if (row.capabilities != null) agent.capabilities = { reports: optionalBoolean(object(row.capabilities).reports) };
   if (row.providers != null) {

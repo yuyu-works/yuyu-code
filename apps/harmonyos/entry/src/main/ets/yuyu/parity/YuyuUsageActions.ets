@@ -21,7 +21,8 @@ export interface UsageTarget {
   id: number;
   hostId: string;
   hostName: string;
-  connection: number;
+  canWrite: () => boolean;
+  logs: string[];
   kind: 'reset' | 'logs' | 'clear';
   account: string;
   agentId: string;
@@ -37,11 +38,17 @@ export function resetCard(target: UsageTarget, limits: UsageLimitsCards, credit?
   });
 }
 
+export function logIdentity(log: UsageLogStatus): string {
+  // A rescan can update syncedAt without changing the history selected for replacement.
+  return JSON.stringify([log.agentId, log.locations.slice().sort(), log.first, log.last, log.rows]);
+}
+
 export function recordAvailable(target: UsageTarget, status: UsageStatus | null, agent?: string): boolean {
   if (!status || status.unavailable) return false;
   if (target.kind === 'clear') return status.recordSince !== null && target.since === status.recordSince;
   if (agent === undefined) return status.logs.length > 0;
-  return !!agent && status.scanning === null && status.logs.some(log => log.agentId === agent && log.found === true);
+  return !!agent && status.scanning === null && status.logs.some(log =>
+    log.agentId === agent && log.found === true && target.logs.includes(logIdentity(log)));
 }
 
 export function recordHost(target: UsageTarget, input: UsageInput | null): UsageHostState | undefined {
