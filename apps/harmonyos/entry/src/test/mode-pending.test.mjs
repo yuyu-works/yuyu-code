@@ -767,7 +767,8 @@ function verifyingSession() {
   const entries = [{ id: 'out', kind: 'agent', markdown: 'a' }, request];
   const snapshot = (seq) => {
     const response = live.receive({
-      type: 'response', id: live.snapshotSession('s').id, result: structuredClone({ session, entries, seq }),
+      type: 'response', id: live.snapshotSession('s').id,
+      result: JSON.parse(JSON.stringify({ session, entries, seq })),
     });
     store.installThread(id, response.thread);
   };
