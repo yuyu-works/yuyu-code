@@ -4607,7 +4607,7 @@ struct Index {
             gradientMask: { maskColor: this.palette().app },
             systemMaterialEffect: GLASS_MATERIAL,
             miniBar: {
-              miniBarBuilder: () => this.ComposeButton(),
+              miniBarBuilder: (): void => this.ComposeButton(),
               miniBarWidth: { smallWidth: `${DOCK_HEIGHT}vp`, mediumWidth: `${DOCK_HEIGHT}vp`, largeWidth: `${DOCK_HEIGHT}vp` },
               onBarStyleChange: (_miniStyle: HdsBarStyle, tabStyle: HdsBarStyle) => {
                 this.dockExpanded = tabStyle === HdsBarStyle.EXPAND;
