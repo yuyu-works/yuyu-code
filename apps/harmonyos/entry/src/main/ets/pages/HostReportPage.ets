@@ -332,11 +332,7 @@ export struct HostReportPage {
         if (!allowed() || !host.ref || host.ref.length > 100) throw new Error('offline');
         this.builtReport = host;
       }
-      if (current()) {
-        this.description = phone.description;
-        this.draftError = '';
-        this.phone = phone;
-      }
+      if (current()) this.phone = phone;
     } catch (err) {
       if (current()) {
         this.errorText = err instanceof Error && err.message === 'report_too_large' ? this.words().tooLong :
@@ -389,6 +385,11 @@ export struct HostReportPage {
       if (!current()) return;
       if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
       this.submitted = { id: receipt };
+      this.draftRevision++;
+      this.drafting = false;
+      this.description = '';
+      this.draftError = '';
+      this.candidate = '';
       this.phone = null;
       this.builtReport = null;
       this.shots = [];
