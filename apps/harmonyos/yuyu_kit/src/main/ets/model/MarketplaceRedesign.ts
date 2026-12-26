@@ -1539,6 +1539,15 @@ export function parseKeptMarketSkillsFromSettings(rawSettings: Object | null | u
   return out;
 }
 
+export function checkedMarketSkills(settings: Object | null): KeptMarketSkill[] | null {
+  const market = recOf(recOf(settings)?.['marketplace']);
+  const rows = market?.['skills'];
+  if (!Array.isArray(rows)) return null;
+  const skills = parseKeptMarketSkillsFromSettings(settings);
+  if (skills.length !== rows.length || new Set(skills.map(skill => skill.id)).size !== rows.length) return null;
+  return skills;
+}
+
 /** Parses one `MarketSkill` object (such as the return value of `market.addSkill`). */
 export function parseKeptMarketSkill(raw: Object | null | undefined): KeptMarketSkill | null {
   const rec = recOf(raw);

@@ -1886,6 +1886,7 @@ export struct HostAddedSetupSheet {
         text: this.nameDraft,
         placeholder: providersThemesStrings(this.strings.language).hostAddedNamePlaceholder,
       })
+        .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(12)
         .backgroundColor(this.palette.card)

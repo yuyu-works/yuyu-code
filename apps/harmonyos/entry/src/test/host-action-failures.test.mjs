@@ -350,6 +350,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 });
 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
+Object.assign(parts, load('theme/GitFilesStrings.ets', parts));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
 async function computerSettings(light) {
@@ -442,6 +443,57 @@ test('general settings read shows loading, a failed first read and a working ret
   await settled();
   assert.equal(cold.worktreeDirDraft, '/new');
   assert.doesNotMatch(textOn(cold), /Could not load settings|Retry/);
+});
+
+test('a settings push during the first read enables editing and loads models without a retry', async () => {
+  const mac = await computerSettings();
+  const { store, settings } = mac;
+  mac.page.aboutToDisappear();
+  store.hostSettingsByHost = {};
+  let modelReads = 0;
+  store.fetchHostLightAgents = async () => { modelReads++; return []; };
+  const hold = mac.holdRead = Promise.withResolvers();
+  const page = await show(HostGeneralSettingsPage, mac);
+  settings.git.worktreeRoot = '/new';
+  settings.general.promptSuggestions = false;
+  pushSettings(mac);
+  hold.resolve();
+  await settled();
+  assert.equal(page.canChange(), true);
+  assert.doesNotMatch(textOn(page), /cached settings|Retry/i);
+  assert.equal(page.worktreeDirDraft, '/new');
+  assert.equal(store.promptSuggestionsByHost.h1, false);
+  assert.equal(modelReads, 1);
+});
+
+test('an older read continuation does not reapply settings after a newer push', async () => {
+  const mac = await computerSettings();
+  const read = mac.store.refreshHostSettings('h1');
+  mac.settings.general.promptSuggestions = false;
+  pushSettings(mac);
+  assert.equal(await read, true);
+  assert.equal(mac.store.promptSuggestionsByHost.h1, false);
+});
+
+test('only a successful read with fresh settings on the same connection can enable editing', async () => {
+  for (const reason of ['cache', 'offline', 'reconnected', 'replaced', 'failed']) {
+    const mac = await computerSettings();
+    const { store } = mac;
+    const hold = mac.holdRead = Promise.withResolvers();
+    const reading = store.refreshHostSettings('h1');
+    await settled();
+    if (reason === 'cache') {
+      store.clients.get('h1').receive({ type: 'settings.changed', settings: 'invalid' });
+    } else {
+      pushSettings(mac);
+    }
+    if (reason === 'offline') store.hosts[0].signal = 'offline';
+    if (reason === 'reconnected') store.connections.get('h1').connectionGeneration = 1;
+    if (reason === 'replaced') store.clients.delete('h1');
+    if (reason === 'failed') hold.reject(new Error('Timed out'));
+    else hold.resolve();
+    assert.equal(await reading, false, reason);
+  }
 });
 
 test('general settings read labels cached values, preserves drafts and separates offline from failure', async () => {
@@ -555,10 +607,103 @@ for (const [index, draft, edited, refreshed] of [
   });
 }
 
+function pushSettings(mac) {
+  mac.store.clients.get('h1').receive({ type: 'settings.changed', settings: structuredClone(mac.settings) });
+}
+
+test('reverting either path follows later computer edits and saves only the other field', async () => {
+  for (const index of [0, 1]) {
+    const mac = await computerSettings();
+    const { page, settings, sent } = mac;
+    const inputs = all(page, 'TextInput');
+    inputs[index].onChange[0]('/temporary');
+    inputs[index].onChange[0](index === 0 ? '/bin/zsh' : '/trees');
+    inputs[1 - index].onChange[0]('/mine');
+    if (index === 0) settings.terminal.shellPath = '/bin/sh';
+    else settings.git.worktreeRoot = '/remote';
+    pushSettings(mac);
+    assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft],
+      index === 0 ? ['/bin/sh', '/mine'] : ['/mine', '/remote']);
+    await press(page, copy.save);
+    assert.deepEqual(sent, [index === 0 ? { patch: { git: { worktreeRoot: '/mine' } } } : { path: '/mine' }]);
+  }
+});
+
+test('a path supplied with surrounding spaces is never normalized by saving its neighbor', async () => {
+  for (const index of [0, 1]) {
+    const mac = await computerSettings();
+    const { page, settings, sent } = mac;
+    settings.terminal.shellPath = '/bin/zsh ';
+    settings.git.worktreeRoot = '/trees ';
+    pushSettings(mac);
+    const inputs = all(page, 'TextInput');
+    inputs[1 - index].onChange[0]('/temporary');
+    inputs[1 - index].onChange[0](index === 0 ? '/trees ' : '/bin/zsh ');
+    assert.equal(page.canSavePaths(), false);
+    inputs[index].onChange[0]('/mine');
+    await page.saveTextFields();
+    assert.deepEqual(sent, [index === 0 ? { path: '/mine' } : { patch: { git: { worktreeRoot: '/mine' } } }]);
+  }
+});
+
+test('a path conflict requires a choice for the value currently shown on the computer', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0]('/local/sh');
+  folder.onChange[0]('/mine');
+  settings.terminal.shellPath = '/bin/bash';
+  settings.git.worktreeRoot = '/remote';
+  pushSettings(mac);
+  assert.equal(page.canSavePaths(), false);
+  await page.saveTextFields();
+  assert.deepEqual(sent, []);
+  assert.match(textOn(page), /\/bin\/bash/);
+  await press(page, 'Reload');
+  assert.equal(page.shellPathDraft, '/bin/bash');
+  const stale = controls(page).find(control => control.label === 'Keep mine');
+  settings.git.worktreeRoot = '/newer';
+  pushSettings(mac);
+  stale.press();
+  assert.equal(page.canSavePaths(), false);
+  assert.match(textOn(page), /\/newer/);
+  await press(page, 'Keep mine');
+  assert.equal(page.worktreeDirDraft, '/mine');
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ patch: { git: { worktreeRoot: '/mine' } } }]);
+  settings.git.worktreeRoot = '/later';
+  pushSettings(mac);
+  assert.equal(page.worktreeDirDraft, '/later');
+});
+
+test('saving paths checks for changes since the last push and between the two writes', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent, store } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0]('/local/sh');
+  folder.onChange[0]('/mine');
+  settings.terminal.shellPath = '/bin/bash';
+  await page.saveTextFields();
+  assert.deepEqual(sent, []);
+  await press(page, 'Keep mine');
+  const saveShell = store.setHostShellPath.bind(store);
+  store.setHostShellPath = async (...args) => {
+    settings.git.worktreeRoot = '/remote';
+    await saveShell(...args);
+  };
+  await page.saveTextFields();
+  assert.deepEqual(sent, [{ path: '/local/sh' }]);
+  assert.equal(page.canSavePaths(), false);
+  folder.onChange[0]('/trees');
+  assert.equal(page.worktreeDirDraft, '/remote');
+  assert.equal(page.canSavePaths(), false);
+});
+
 test('computer paths read the host fields, save only edits and clear with null', async () => {
   const { page, sent, settings } = await computerSettings();
+  page.palette = { ink2: '#aaaaaa' };
   assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft], ['/bin/zsh', '/trees']);
-  assert.equal(all(page, 'TextInput').length, 2);
+  assert.deepEqual(all(page, 'TextInput').map(input => input.placeholderColor?.[0]), [page.palette.ink2, page.palette.ink2]);
   await page.saveTextFields();
   assert.deepEqual(sent, []);
   all(page, 'TextInput')[0].onChange[0](' /bin/sh ');

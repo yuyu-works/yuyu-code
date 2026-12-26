@@ -11,7 +11,7 @@ import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
 import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
 import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
-import { controls, load, open, textOn } from './ets-page.mjs';
+import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
 
@@ -154,7 +154,7 @@ test('the settings page lists the sounds, plays a pick and shows it', () => {
   const choices = new Map();
   const heard = [];
   const { NotificationSoundRows } = load('components/NotificationSoundRows.ets', {
-    ...kit, ...words, scaledFont: (size) => size,
+    ...kit, ...words, scaledFont: (size) => size, LengthMetrics: { vp: size => size },
     themeSoundPlayer: { hasSound: (scenario) => scenario === 'bot' },
     notificationController: {
       soundChoice: (scenario) => choices.get(scenario) ?? 'auto',
@@ -251,4 +251,25 @@ test('the gate, local notification choices and system refusal all apply to live 
   await new Promise(setImmediate);
   assert.equal(phone.notices.length, 1);
   assert.deepEqual(phone.played, []);
+});
+
+test('sound names reserve scaled space while the picker and preview can wrap together', () => {
+  const { NotificationSoundRows } = load('components/NotificationSoundRows.ets', {
+    ...kit, ...words, ...load('theme/Typography.ets'), LengthMetrics: { vp: size => size },
+    themeSoundPlayer: { hasSound: () => false },
+    notificationController: { soundChoice: () => 'auto' },
+  });
+  const page = open(NotificationSoundRows, { palette: {}, language: 'en', textSizeIndex: 6 });
+  const count = kit.NOTIFICATION_SOUND_SCENARIOS.length;
+  assert.match(textOn(page), /Turn finished/);
+  assert.match(textOn(page), /System default/);
+  assert.equal(all(page, 'Flex').length, count);
+  const labels = () => all(page, 'Column').filter(col => col.flexGrow?.[0] === 1);
+  const large = labels();
+  assert.equal(large.length, count);
+  assert.ok(large.every(label => label.flexShrink[0] === 0 && parseFloat(label.width[0]) >= 145));
+  assert.equal(all(page, 'Row').filter(row => row.flexShrink?.[0] === 0).length, count);
+  page.textSizeIndex = 2;
+  assert.ok(labels().every(label => label.flexShrink[0] === 1));
+  assert.equal(all(page, 'Row').filter(row => row.bindMenu).length, count);
 });

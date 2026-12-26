@@ -1,3 +1,5 @@
+import { curves } from '@kit.ArkUI';
+import { SYSTEM_REDUCE_MOTION_KEY } from '../../entryability/EntryAbility';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import type { PopAnchor } from '../../theme/PopPlace';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
@@ -31,6 +33,8 @@ interface HomeRow {
   stack?: HomeStack;
   children?: HomeNested[];
   actions?: HomeAction[];
+  lead?: number;
+  arrive?: number;
 }
 
 interface HomeItemArg {
@@ -41,7 +45,18 @@ class HomeRows implements IDataSource {
   private rows: HomeRow[] = [];
   private listeners: Set<DataChangeListener> = new Set();
 
+  indexOf(key: string): number {
+    return this.rows.findIndex((row: HomeRow): boolean => row.key === key);
+  }
+
   replace(rows: HomeRow[]): void {
+    const leads = new Map<string, number>();
+    for (const old of this.rows) {
+      if (old.stack || old.shorten) leads.set(old.block.key, old.lead ?? 0);
+    }
+    for (const row of rows) {
+      if (row.stack) row.arrive = (leads.get(row.block.key) ?? 0) - (row.lead ?? 0);
+    }
     this.rows = rows;
     this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
   }
@@ -71,6 +86,8 @@ export struct YuyuHomePage {
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private systemReduceMotion: boolean = false;
+  @Prop initialOffset: number = 0;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('update') nowMs: number = Date.now();
@@ -102,6 +119,7 @@ export struct YuyuHomePage {
   onRepairPairing: () => void = () => {};
   onOpenUpdates: (hostId: string) => void = () => {};
   onDisplayOptions: () => void = () => {};
+  onScrollOffset: (offset: number) => void = () => {};
   onDockScroll: (delta: number, atTop: boolean) => void = () => {};
 
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
@@ -110,6 +128,7 @@ export struct YuyuHomePage {
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
   private list: ListScroller = new ListScroller();
+  private heights: Map<string, number> = new Map();
   private expanded: Set<string> = new Set<string>();
   private modes: Map<string, HomeMode> = new Map();
   private lastOrder: Map<string, string[]> = new Map();
@@ -123,10 +142,59 @@ export struct YuyuHomePage {
     return this.modes.get(key) ?? this.onReadMode(key);
   }
 
+  private reduced(): boolean {
+    return this.reduceMotion || this.systemReduceMotion;
+  }
+
+  private moveRows(change: () => void): void {
+    if (this.reduced()) {
+      change();
+      return;
+    }
+    this.getUIContext().animateTo({ duration: 380, curve: curves.springMotion(0.29, 0.96) }, change);
+  }
+
+  private revealHeading(key: string): void {
+    // A shortened group's button may be several screens below its (now recycled) heading.
+    const ui = this.getUIContext();
+    const utils = ui.getComponentUtils();
+    const list = utils.getRectangleById('home-list');
+    if (!list.size.height) return;
+    let groupIndex = (this.pendingShares ? 1 : 0) +
+      (this.view.pair || this.view.failedPairing || this.view.empty ? 1 : 0);
+    for (const lane of this.lanes) {
+      if (lane.section.key === key) return;
+      const index = lane.rows.indexOf(key);
+      if (index >= 0) {
+        const head = utils.getRectangleById('row-' + key);
+        const sticky = utils.getRectangleById('section-' + lane.section.key);
+        const top = list.windowOffset.y + sticky.size.height;
+        const bottom = list.windowOffset.y + list.size.height;
+        if (!head.size.height || head.windowOffset.y < top || head.windowOffset.y + head.size.height > bottom) {
+          this.list.scrollToItemInGroup(groupIndex, index + (this.notice(lane.section) ? 1 : 0),
+            false, ScrollAlign.START);
+        }
+        return;
+      }
+      groupIndex++;
+    }
+  }
+
+  private tailEffect(row: HomeRow): TransitionEffect {
+    if (this.reduced() || !row.stack) return TransitionEffect.IDENTITY;
+    // A newly exposed stack starts just below its own header. A stack that stays
+    // visible travels with the next section from its old position.
+    return TransitionEffect.asymmetric(TransitionEffect.translate({ y: row.arrive ?? 0 }),
+      TransitionEffect.translate({ y: -(row.lead ?? 0) }));
+  }
+
   private setMode(key: string, mode: HomeMode): void {
-    this.modes.set(key, mode);
+    this.revealHeading(key);
+    this.moveRows((): void => {
+      this.modes.set(key, mode);
+      this.update();
+    });
     this.onWriteMode(key, mode);
-    this.update();
   }
 
   aboutToAppear(): void {
@@ -251,9 +319,11 @@ export struct YuyuHomePage {
   }
 
   private showChildren(row: HomeRow): void {
-    if (this.expanded.has(row.key)) this.expanded.delete(row.key);
-    else this.expanded.add(row.key);
-    this.update();
+    this.moveRows((): void => {
+      if (this.expanded.has(row.key)) this.expanded.delete(row.key);
+      else this.expanded.add(row.key);
+      this.update();
+    });
   }
 
   private openChild(row: HomeRow, child: HomeNested): void {
@@ -310,19 +380,23 @@ export struct YuyuHomePage {
         rows.push({ key: block.key, block, heading, mode: choice.mode, actions: blockActions(block) });
       }
       if (open) {
+        let lead = 0;
         for (const line of choice.visible) {
           const key = JSON.stringify([block.key, line.key]);
           const card = this.card(block, line);
           const children = homeNested(line);
           this.decorate(card, line, key, children);
           rows.push({ key, block, line, card, children, actions: lineActions(block, line) });
+          lead += (this.heights.get(key) ?? (card.stacked ? 78 : 66)) + 8;
         }
         const stack = homeStack(block, choice);
         if (stack) {
-          rows.push(this.tail(block, choice, stack));
+          const tail = this.tail(block, choice, stack);
+          tail.lead = lead;
+          rows.push(tail);
         } else if (choice.canShorten) {
           const w = homeWords(this.language);
-          rows.push({ key: 'size:' + block.key, block, mode: choice.mode,
+          rows.push({ key: 'size:' + block.key, block, mode: choice.mode, lead,
             shorten: choice.mode === 'short' ? w.more : w.less });
         }
       }
@@ -578,7 +652,7 @@ export struct YuyuHomePage {
   private Header(lane: HomeLane) {
     if (lane.heading) {
       YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark, reduceMotion: this.reduceMotion,
+        isDark: this.isDark, reduceMotion: this.reduced(),
         onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
         onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
     }
@@ -615,7 +689,7 @@ export struct YuyuHomePage {
               .fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink3);
           }
           if (child.waiting || child.running) {
-            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', palette: this.palette, reduceMotion: this.reduceMotion });
+            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', palette: this.palette, reduceMotion: this.reduced() });
           } else if (child.done) {
             YuyuIcon({ icon: 'check', tint: this.palette.success, iconSize: 16 });
           } else {
@@ -635,7 +709,7 @@ export struct YuyuHomePage {
   private Item($$: HomeItemArg) {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark, reduceMotion: this.reduceMotion, onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
+        isDark: this.isDark, reduceMotion: this.reduced(), onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
         onLongPress: (): void => this.rowMenu($$.row),
         onAdd: (): void => this.add($$.row.block) });
     } else if ($$.row.shorten) {
@@ -643,11 +717,11 @@ export struct YuyuHomePage {
         palette: this.palette, textSizeIndex: this.textSizeIndex, onTap: (): void => this.toggle($$.row) });
     } else if ($$.row.card && $$.row.stack) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
+        language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
         onTap: (): void => this.openStack($$.row), onToggle: (): void => this.toggle($$.row) });
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
+        language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
         onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren($$.row),
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => { if ($$.row.line) this.openLine($$.row.block, $$.row.line); } });
@@ -733,6 +807,10 @@ export struct YuyuHomePage {
                 ListItem() {
                   this.Item({ row: row });
                 }.id('row-' + row.key)
+                  .transition(this.tailEffect(row))
+                  .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+                    if (row.line && Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
+                  })
                   .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) })
                   .margin({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 });
               }, (row: HomeRow): string => this.rowKey(row))
@@ -740,13 +818,20 @@ export struct YuyuHomePage {
                   (from: number, to: number): void => this.move(lane, from, to) : undefined)
             }
           }, (lane: HomeLane): string => lane.key)
-        }.sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
+        }.id('home-list').sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
           .padding({ left: 12, right: 12 }).contentEndOffset(this.bottomInset)
-          .onDidScroll((offset: number): void => this.onDockScroll(offset, this.list.currentOffset().yOffset <= 0));
+          .onAppear((): void => {
+            if (this.initialOffset > 0) this.list.scrollTo({ xOffset: 0, yOffset: this.initialOffset });
+          })
+          .onDidScroll((offset: number): void => {
+            const position = Math.max(0, this.list.currentOffset().yOffset);
+            this.onDockScroll(offset, position <= 0);
+            this.onScrollOffset(position);
+          });
       }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.palette.desk);
       PopMenu({ anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
-        reduceMotion: this.reduceMotion, open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
+        reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
     }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; });
   }
 }

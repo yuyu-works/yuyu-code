@@ -22,7 +22,17 @@ nonisolated final class SignedInAccountId: Sendable {
 /// sign-in in the system's web sign-in, read the account again, and sign out.
 @Observable
 final class AccountModel {
-  private(set) var status: AccountStatus
+  private(set) var status: AccountStatus {
+    didSet {
+      if reportNotes.owner !== pairingAccount {
+        reportNotes.end()
+        reportNotes = ReportNotes(owner: pairingAccount)
+      }
+    }
+  }
+
+  /// Optional additions live only for this sign-in. The device journal never sees user text.
+  private(set) var reportNotes: ReportNotes
   private(set) var accessExpiresAt: Date?
   /// What there is to say of a company sign-in that is renewed without the browser.
   private(set) var renewal = SignInRenewal()
@@ -69,10 +79,10 @@ final class AccountModel {
   /// The website's downloads of Kettu for computers.
   var downloadURL: URL { core.page("/download/") }
   /// Sends a problem report of this iPhone with the account; its id.
-  func submitReport(bundle: Data, description: String) async throws -> String {
+  func submitReport(bundle: Data, description: String, owner: PairingAccount) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: UIDevice.current.canonicalPlatform)
+      platform: UIDevice.current.canonicalPlatform, owner: owner)
   }
 
   /// The Kettu website home page.
@@ -174,6 +184,7 @@ final class AccountModel {
         return { await hold.end() }
       })
     self.core = core
+    reportNotes = ReportNotes(owner: core.pairingAccount)
     self.fetch = fetch
     discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
@@ -249,6 +260,7 @@ final class AccountModel {
 
   /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
   func stop() {
+    reportNotes.end()
     watching?.cancel()
     watching = nil
     watchingRenewal?.cancel()
