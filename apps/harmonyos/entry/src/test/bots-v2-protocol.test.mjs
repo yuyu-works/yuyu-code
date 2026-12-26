@@ -1533,9 +1533,12 @@ test('session snapshots and opens calibrate only this computer and connection', 
   const old = wire.snapshotSession('s');
   store.connections.get('h1').connectionGeneration = 2;
   check(0);
+  read(old, -120000);
+  check(0);
+  const delayed = wire.snapshotSession('s');
   read(wire.snapshotSession('s'), 120000);
   check(120000);
-  read(old, -120000);
+  read(delayed, -120000);
   check(120000);
   read(wire.snapshotSession('s'), 100);
   check(0);

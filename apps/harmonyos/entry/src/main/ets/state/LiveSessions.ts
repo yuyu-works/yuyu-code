@@ -2601,11 +2601,10 @@ export class LiveSessions {
     return Date.now() - (this.clockGeneration === this.connectionGeneration() ? this.clockOffset : 0);
   }
 
-  private takeHostClock(pending: PendingRequest, result: unknown): void {
-    if (pending.clockGeneration === undefined || pending.clockGeneration !== this.connectionGeneration() ||
-      pending.request.id <= this.clockThrough || pending.readAhead) return;
-    const hostNow = optionalNumber(object(result).hostNow);
-    if (hostNow === undefined || hostNow <= 0) return;
+  private takeHostClock(pending: PendingRequest, hostNow: number | undefined): void {
+    if (hostNow === undefined || hostNow <= 0 || pending.clockGeneration === undefined ||
+      pending.clockGeneration !== this.connectionGeneration() || pending.request.id <= this.clockThrough ||
+      pending.readAhead) return;
     this.clockGeneration = pending.clockGeneration;
     this.clockThrough = pending.request.id;
     // Small differences include normal snapshot and transmission time.
@@ -4741,7 +4740,9 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
-        this.takeHostClock(pending, raw.result);
+        if (pending.clockGeneration !== undefined) {
+          this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
+        }
         // A summary can arrive before the promise continuation runs. Capture the boundary here.
         if (pending.onRetryAck !== undefined && sessionId !== undefined) {
           pending.onRetryAck(this.setupFailureRevision(sessionId));

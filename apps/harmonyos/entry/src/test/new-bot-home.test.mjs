@@ -1267,11 +1267,11 @@ test('only a readable list on the online project computer can rule out a grant',
 const sshExec = { kind: 'ssh', serverId: 'ops', name: 'untrusted', level: 'exec' };
 const server = { id: 'ops', name: 'Build Mac', alias: 'build', host: 'build.test', port: 2222, username: 'ops' };
 
-function accessForm(language = 'en') {
+function accessForm(language = 'en', parts = {}) {
   const dialogs = [];
   const creates = [];
   let sheet;
-  const page = newBotForm({ BotAddResourceSheet: (props) => { sheet = props; } }, {
+  const page = newBotForm({ ...parts, BotAddResourceSheet: (props) => { sheet = props; } }, {
     strings: { language }, getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
   });
   page.store.sshServersByHost = { a: [{ ...server }], b: [{ ...server, name: '', host: 'other.test' }] };
@@ -1486,8 +1486,9 @@ test('the original lock, pairing and connection also own personal setup and card
 });
 
 test('SSH and Full chat approvals belong to one Bot identity and home connection', async () => {
-  for (const change of ['name', 'handle', 'pairing', 'connection', 'role']) {
-    const { page, dialogs, creates, add } = accessForm();
+  for (const change of ['name', 'handle', 'pairing', 'connection', 'role', 'relocked']) {
+    const lock = { lockCount: 0, isLocked: false, async confirmRoutineFullAccess() { return true; } };
+    const { page, dialogs, creates, add } = accessForm('en', { securityLock: lock });
     add([sshExec]);
     dialogs.shift().secondaryButton.action();
     await setImmediate();
@@ -1499,6 +1500,7 @@ test('SSH and Full chat approvals belong to one Bot identity and home connection
     if (change === 'pairing') page.store.hostPairingKey = () => 'new-key';
     if (change === 'connection') page.store.hostConnectionGeneration = () => 2;
     if (change === 'role') page.roleMarkdown = 'A different job';
+    if (change === 'relocked') lock.lockCount++;
     await page.submitCreate();
     assert.equal(creates.length, 0, change);
     assert.ok(dialogs[0].message.includes(page.name));
