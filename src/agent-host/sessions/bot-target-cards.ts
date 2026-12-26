@@ -458,6 +458,7 @@ export class BotTargetCards {
           ) {
             // Replace the same entry so a revoked grant disappears on JSON transports too.
             const refreshed = { ...entry, grantRevision: (entry.grantRevision ?? 0) + 1 }
+            if (entry.registerProjectOnly) refreshed.level = plan.effectiveLevel
             delete refreshed.existingFolderGrantLevel
             delete refreshed.existingComputerGrantLevel
             wait.reviewingProject = true

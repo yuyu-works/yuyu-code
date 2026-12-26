@@ -1013,6 +1013,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     ['migration', 'read', 'full', 'read'],
     ['migration', 'full', 'read', 'read'],
     ['folder', 'full', 'full', 'read'],
+    ['folder', 'full', 'full', undefined],
     ['folder', 'full', undefined, 'full'],
     ['computer', 'read', undefined, 'full'],
   ] as const)(
@@ -1092,6 +1093,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       await vi.waitFor(() => expect(sessions.pendingBotTargetAsks(bot.id)).toHaveLength(1))
       const card = sessions.pendingBotTargetAsks(bot.id)[0]!
       expect(card.grantsChecked).toBe(true)
+      if (card.registerProjectOnly) {
+        expect(card.level).toBe(before === 'full' || requested === 'full' ? 'full' : 'read')
+      }
       const answer = async (revision?: number) =>
         sessions.answerBotTargetAccess(
           sessionId,
@@ -1100,7 +1104,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           'selected_projects',
           [dir],
           undefined,
-          card.level,
+          sessions.pendingBotTargetAsks(bot.id)[0]?.level,
           !migration,
           undefined,
           undefined,
@@ -1108,6 +1112,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         )
       const entry = async () =>
         (await sessions.snapshot(sessionId)).entries.find((e) => e.id === card.entryId)
+      const level = card.level === 'full' || after === 'full' ? 'full' : 'read'
       if (before !== after) {
         let current = bot.grants
         const edit = async () => {
@@ -1138,6 +1143,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         expect(refreshed).toHaveLength(1)
         expect(refreshed[0]?.entryId).toBe(card.entryId)
         expect(refreshed[0]?.grantRevision).toBe(1)
+        expect(refreshed[0]?.level).toBe(card.registerProjectOnly ? level : card.level)
         expect(await entry()).toMatchObject({ grantRevision: 1, outcome: null })
         expect(
           kind === 'computer' || ordinary
@@ -1146,7 +1152,6 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         ).toBe(after)
       }
       await answer(sessions.pendingBotTargetAsks(bot.id)[0]?.grantRevision)
-      const level = card.level === 'full' || after === 'full' ? 'full' : 'read'
       expect((await result).structuredContent).toMatchObject({ level, outcome: 'allow_permanent' })
       expect(addProject).toHaveBeenCalledTimes(migration ? 0 : 1)
       expect(await entry()).toMatchObject({ outcome: { decision: 'allow_permanent', level } })
@@ -1417,7 +1422,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     expect(inspFolder.kind).toBe('ask')
     if (inspFolder.kind !== 'ask') throw new Error('expected ask')
-    expect(inspFolder.card.level).toBe('read')
+    expect(inspFolder.card.level).toBe('full')
     expect(inspFolder.card.existingFolderGrantLevel).toBe('full')
     expect(inspFolder.card.existingComputerGrantLevel).toBeUndefined()
     const sidFolder = await makeBotSession(folderBot)
@@ -1425,7 +1430,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(sessions.pendingBotTargetAsks(folderBot.id)).toEqual([
       expect.objectContaining({
         registerProjectOnly: true,
-        level: 'read',
+        level: 'full',
         existingFolderGrantLevel: 'full',
       }),
     ])
@@ -1472,6 +1477,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     expect(inspStale.kind).toBe('ask')
     if (inspStale.kind !== 'ask') throw new Error('expected ask')
+    expect(inspStale.card.level).toBe('commands')
     expect(inspStale.card.existingFolderGrantLevel).toBe('commands')
     const appliedStale = await manager.applyTargetAccessGrant({
       botId: staleBot.id,
@@ -1509,14 +1515,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(inspCompFull.kind).toBe('ask')
     if (inspCompFull.kind !== 'ask') throw new Error('expected ask')
     expect(inspCompFull.grants).toBe(false)
-    expect(inspCompFull.card.level).toBe('read')
+    expect(inspCompFull.card.level).toBe('full')
     expect(inspCompFull.card.existingComputerGrantLevel).toBe('full')
     const sidComp = await makeBotSession(compFullBot)
     sessions.botTargetAccessAsked(sidComp, inspCompFull.card, 60_000)
     expect(sessions.pendingBotTargetAsks(compFullBot.id)).toEqual([
       expect.objectContaining({
         registerProjectOnly: true,
-        level: 'read',
+        level: 'full',
         existingComputerGrantLevel: 'full',
       }),
     ])

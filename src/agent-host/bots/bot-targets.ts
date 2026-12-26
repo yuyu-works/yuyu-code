@@ -1192,7 +1192,7 @@ export class BotTargets {
         availableProjects: [],
         existingProjects: [],
         reason: params.reason.trim().slice(0, 500),
-        level: wanted,
+        level: plan.effectiveLevel,
       },
     }
   }
