@@ -591,13 +591,13 @@ export struct UsageTabView {
         Row({ space: 5 }) {
           ForEach(usageLogMarks(this.store.usage?.status ?? null), (id: string) => {
             AgentBubble({ agentId: id, agentName: id, isDark: this.palette.app === DARK_PALETTE.app,
-              bubbleColor: this.palette.card, bubbleSize: 20 }).accessibilityLevel('no');
+              bubbleColor: '#00000000', bubbleSize: 20 }).accessibilityLevel('no');
           }, (id: string): string => id)
           Text(this.readSince()).fontSize(this.font(12.5)).fontColor(this.palette.ink3).flexShrink(1);
         }
       }
     }.alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 13, bottom: 13 })
-      .width('100%').backgroundColor(this.palette.card).borderRadius(20).margin({ top: 12 }).accessibilityGroup(true)
+      .width('100%').backgroundColor(this.palette.subtle).borderRadius(20).margin({ top: 12 }).accessibilityGroup(true)
   }
 
   @Builder
@@ -629,7 +629,7 @@ export struct UsageTabView {
                   Row().width(58).height(12).borderRadius(6).backgroundColor(this.palette.subtle);
                   Row().width('70%').height(24).borderRadius(6).backgroundColor(this.palette.subtle);
                   Row().width('100%').height(32).borderRadius(6).backgroundColor(this.palette.subtle);
-                }.alignItems(HorizontalAlign.Start).padding(14).layoutWeight(1).backgroundColor(this.palette.card).borderRadius(16)
+                }.alignItems(HorizontalAlign.Start).padding(14).layoutWeight(1).backgroundColor(this.palette.card).borderRadius(18).border({ width: 1, color: this.palette.lineSubtle })
               })
             }.width('100%').margin({ top: 12 }).accessibilityLevel('no')
           } else if (this.store.usage!.page!.summary.days.length === 0 && this.store.usage!.page!.summary.first === null) {
