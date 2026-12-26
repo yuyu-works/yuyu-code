@@ -826,3 +826,40 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
     'stale confirmation for host-c must not grant full access after switching to host-a',
   );
 });
+
+function newBotForm(parts = {}, props = {}) {
+  const { NewBotPage } = loadNewBotPage(parts);
+  const agents = [{ id: 'codex', name: 'Codex' }];
+  const store = makeStore([
+    { id: 'a', name: 'First', online: true },
+    { id: 'b', name: 'Second', online: true },
+  ], { a: agents, b: agents });
+  const page = open(NewBotPage, {
+    store, palette, initialHostId: 'a', strings: { language: 'en' },
+    getUIContext: () => ({ showAlertDialog() {} }), ...props,
+  });
+  page.step = 'form';
+  page.name = 'Assistant';
+  return page;
+}
+
+test('a late resource grant from the previous computer cannot enter the new draft', () => {
+  let sheet;
+  const page = newBotForm({ BotAddResourceSheet: (props) => { sheet = props; } });
+  const add = () => {
+    controls(page).find((c) => c.label.includes('Add')).press();
+    textOn(page);
+    return sheet;
+  };
+  const first = add();
+  assert.equal(first.hostId, 'a');
+  page.selectHomeHost(page.store.hostById('b'));
+  const second = add();
+  assert.equal(second.hostId, 'b');
+  first.onAddGrants([{ kind: 'computer', hostId: null, level: 'full' }]);
+  first.onDismiss();
+  assert.deepEqual(page.grants, []);
+  assert.equal(page.addResourceOpen, true);
+  second.onAddGrants([{ kind: 'computer', hostId: null, level: 'read' }]);
+  assert.equal(page.grants[0].level, 'read');
+});

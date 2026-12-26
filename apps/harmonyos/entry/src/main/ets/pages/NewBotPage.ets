@@ -545,6 +545,24 @@ export struct NewBotPage {
     return botGrantDisplayLabel(g, this.store, this.hostId, this.lang(), botV2Strings(this.lang()).wholeComputer);
   }
 
+  @Builder
+  private ResourceSheet(expectedHostId: string) {
+    BotAddResourceSheet({
+      store: this.store,
+      hostId: expectedHostId,
+      existingGrants: this.grants,
+      palette: this.palette,
+      lang: this.lang(),
+      onDismiss: (): void => {
+        if (this.hostId === expectedHostId) this.addResourceOpen = false;
+      },
+      onAddGrants: (added: BotGrant[]): void => {
+        if (!this.addResourceOpen || this.hostId !== expectedHostId) return;
+        this.grants = mergeBotGrants(this.grants, added);
+      },
+    });
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 0 }) {
@@ -1119,17 +1137,7 @@ export struct NewBotPage {
       }
 
       if (this.addResourceOpen && this.hostId.length > 0) {
-        BotAddResourceSheet({
-          store: this.store,
-          hostId: this.hostId,
-          existingGrants: this.grants,
-          palette: this.palette,
-          lang: this.lang(),
-          onDismiss: (): void => { this.addResourceOpen = false; },
-          onAddGrants: (added: BotGrant[]): void => {
-            this.grants = mergeBotGrants(this.grants, added);
-          },
-        });
+        this.ResourceSheet(this.hostId);
       }
     }
     .width('100%')
