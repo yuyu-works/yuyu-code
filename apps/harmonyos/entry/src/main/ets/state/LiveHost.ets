@@ -447,9 +447,10 @@ export class LiveHost {
     rawJson: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
+    canSend?: () => boolean,
   ): Promise<void> {
     if (this.link === null) throw new Error('offline');
-    await this.link.send(rawJson, upload, onRawResponse);
+    await this.link.send(rawJson, upload, onRawResponse, canSend);
   }
 
   cancelRequest(id: number): void {
