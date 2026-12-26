@@ -605,6 +605,40 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(first(60) == "s-1")
   }
 
+  @Test(arguments: [80, 60])
+  func ranksASponsorWhileWaitingForANewRelayToken(rtt: Int) async throws {
+    let cloud = FakeCloud()
+    let sponsor = "https://192.0.2.1:24443"
+    let sponsors = try cloud.sponsors(pro: true, otherPool: "sponsor")
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = sponsors
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [sponsor: rtt, cloud.main: 100]
+    }
+    let service = try await cloud.running()
+    await service.hostRegions(host, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(host, message: message("relay.sponsors", sponsors, ["s-1a2b3c4d"]))
+    try await waitFor {
+      let times = await service.snapshot.roundTrips
+      return times[cloud.main] == 100 && times[sponsor] == rtt
+    }
+    await service.setForeground(false)
+    cloud.clock.withLock { $0 += 7200 }
+
+    let plan = await service.rankedPlan(
+      for: host, hostRelay: hostRelay(cloud.main), includeOfficial: true, awaitingToken: true)
+    let expected = rtt == 80 ? [cloud.main, sponsor] : [sponsor, cloud.main]
+    #expect(plan.endpoints.map(\.origin) == expected)
+    let node = try #require(plan.endpoints.first { $0.origin == sponsor })
+    #expect(node.isSponsor)
+    #expect(node.proPool == .sponsor)
+    #expect(node.token == nil)
+    #expect(await service.authorizedForDial(node) == nil)
+    _ = await service.token(refused: nil)
+    #expect(await service.authorizedForDial(node)?.token == nodeToken("s-1a2b3c4d"))
+  }
+
   @Test func anOfficialNodeOfTheSameTierIsAskedBeforeASponsor() async throws {
     let relays = FakeRelays()
     let opened = Mutex<[String]>([])

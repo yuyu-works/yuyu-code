@@ -801,6 +801,14 @@ public actor RelayRegionService {
     return relay.expiresAt > now()
   }
 
+  /// Ranking and the stagger within a tier use this device's verified view, even before renewal.
+  private func withRouting(_ endpoint: RelayEndpoint, from region: ListedRegion) -> RelayEndpoint {
+    var endpoint = endpoint
+    endpoint.isSponsor = region.isSponsor
+    endpoint.proPool = region.proPool
+    return endpoint
+  }
+
   /// `endpoints` with what each gets: the main relay the caller's token, a listed node the one made
   /// for it alone. A node without one is left out, and new tokens are asked for. While the main
   /// relay takes no relay tokens, there are none for nodes either, and the caller's token is never
@@ -819,10 +827,8 @@ public actor RelayRegionService {
         missing = true
         return nil
       }
-      var endpoint = endpoint
+      var endpoint = withRouting(endpoint, from: region)
       endpoint.token = own.token
-      endpoint.isSponsor = region.isSponsor
-      endpoint.proPool = region.proPool
       return endpoint
     }
     if missing { askNodeTokens() }
@@ -1591,7 +1597,14 @@ public actor RelayRegionService {
     }
 
     cloudCandidates = cloudCandidates.filter { !isBarred($0.origin) }
-    if !pending { cloudCandidates = authorized(cloudCandidates) }
+    if pending {
+      cloudCandidates = cloudCandidates.map { endpoint in
+        guard let region = verifiedRegion(origin: endpoint.origin) else { return endpoint }
+        return withRouting(endpoint, from: region)
+      }
+    } else {
+      cloudCandidates = authorized(cloudCandidates)
+    }
 
     let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
