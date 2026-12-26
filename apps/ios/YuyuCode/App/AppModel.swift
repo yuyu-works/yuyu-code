@@ -214,8 +214,12 @@ final class AppModel {
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
-  /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
-  @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
+  /// Still in the inbox until the corresponding Bot composer opens.
+  var pendingBotDrafts: [PendingShare] = []
+  /// Check the inbox again when the current composer releases the New session slot.
+  @ObservationIgnored var waitingForNewSession = false
+  /// A second scan may finish before the composer has written its draft.
+  @ObservationIgnored var placedDraftIds: Set<UUID> = []
   /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
   /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).
@@ -1247,7 +1251,7 @@ final class AppModel {
       return step
     } catch {
       pairingSaveFailed = true
-      return .failed(.storage)
+      return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
     }
   }
 

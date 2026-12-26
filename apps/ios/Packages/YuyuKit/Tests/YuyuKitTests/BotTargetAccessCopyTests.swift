@@ -25,6 +25,17 @@ import Testing
       hostName: hostName, requestedProjectPath: path, requestedProjectName: name, level: level)
   }
 
+  @Test func readsBatchRemovalCountWithoutChangingLegacyGrants() throws {
+    let summary = #"{"sessionId":"s","entryId":"e","unregisterProjectOnly":true,"unregisterProjectCount":3}"#
+    let ask = try JSONDecoder().decode(BotGrantAsk.self, from: Data(summary.utf8))
+    #expect(ask.unregisterProjectOnly)
+    #expect(ask.unregisterProjectCount == 3)
+    let legacy = #"{"sessionId":"s","entryId":"e"}"#
+    let grant = try JSONDecoder().decode(BotGrantAsk.self, from: Data(legacy.utf8))
+    #expect(!grant.unregisterProjectOnly)
+    #expect(grant.unregisterProjectCount == nil)
+  }
+
   @Test func projectRemovalIsNeverAnAccessGrant() throws {
     let raw =
       #"{"id":"remove","hostName":"Desk","unregisterProjectOnly":true,"requestedProjectPath":"/work/a","requestedProjectName":"A","availableProjects":[{"name":"A","path":"/work/a"}]}"#

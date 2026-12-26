@@ -458,7 +458,7 @@ struct BotTargetAccessLine: View {
     switch entry.outcome {
     case .allowed(_, _, let paths, _, _) where entry.unregisterProjectOnly:
       AnsweredRequestLine(
-        .ok, String(localized: "Removed from the sidebar", table: "Yuyu"),
+        .ok, String(localized: "Project removal approved", table: "Yuyu"),
         subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
     case .declined where entry.unregisterProjectOnly:
       AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
@@ -1088,10 +1088,10 @@ struct BotWorkRequestCard: View {
           spotId: entry.waits ? entry.permission?.requestId : nil,
           foldId: entry.waits ? "bot-work-code:\(entry.id)" : nil
         )
-          .padding(.horizontal, 9)
-          .padding(.top, 2)
-          .padding(.bottom, 9)
-          .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 9)
+        .padding(.top, 2)
+        .padding(.bottom, 9)
+        .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         if subject.isCut {
           AskFact(icon: .alertCircle, text: Text(verbatim: subject.cutWarning))
         }
@@ -1124,7 +1124,8 @@ struct BotWorkRequestCard: View {
                 Button {
                   answer(perm, deny, subject)
                 } label: {
-                  Text(verbatim: PermissionOptionCopy.title(for: deny, isEdit: true, fallback: String(localized: "Deny")))
+                  Text(
+                    verbatim: PermissionOptionCopy.title(for: deny, isEdit: true, fallback: String(localized: "Deny")))
                 }
                 .buttonStyle(.secondary(.regular, fill: true))
                 .disabled(!model.host.state.isConnected)
@@ -1345,7 +1346,8 @@ struct BotWorkReadOnlyPermissionCard: View {
       BotWorkApprovalRouting.findWorkRequest(
         in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
     }
-    let escalated = forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
+    let escalated =
+      forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 8) {
         if escalated {
@@ -1508,7 +1510,8 @@ struct BotWorkReadOnlyBar: View {
         if let homeHost, let botId = botRef?.botId {
           Button {
             let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let quote = title.isEmpty
+            let quote =
+              title.isEmpty
               ? String(localized: "About this session: ", table: "Yuyu")
               : String(localized: "About “\(title)”: ", table: "Yuyu")
             let chatId = resolveSourceChatId(botId: botId, on: homeHost)

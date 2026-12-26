@@ -1046,6 +1046,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   public var registerProjectOnly: Bool
   /// Sidebar removal can only be confirmed on a computer.
   public var unregisterProjectOnly: Bool = false
+  public var unregisterProjectCount: Int?
   public var ssh: SshAsk?
 
   public var id: String { "\(sessionId):\(entryId)" }
@@ -1075,6 +1076,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
+    unregisterProjectCount = try? c.decode(Int.self, forKey: .unregisterProjectCount)
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
   }
 }

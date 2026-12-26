@@ -5,6 +5,225 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test @MainActor func sharedUploadsBoundConcurrency() async {
+    let queue = SharedUploadQueue()
+    var active = 0
+    var maximum = 0
+    var finished = 0
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      for _ in 0..<20 {
+        queue.enqueue {
+          active += 1
+          maximum = max(maximum, active)
+          await Task.yield()
+          active -= 1
+          finished += 1
+          if finished == 20 { done.resume() }
+        }
+      }
+    }
+    #expect(maximum <= 4)
+  }
+
+  @Test @MainActor func busyUploadRetriesTheOriginalUntilTheMessageGoes() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "photo")
+    let bytes = Data([0, 7, 1])
+    try bytes.write(to: source)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    let store = DraftStore(folder: folder, inbox: inbox)
+    let share = PendingShare(
+      destination: .session(hostId: "desk", sessionId: "s"), text: "", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    store.save(SessionDraft(text: "", sharedFiles: share.draftFiles), for: "s", on: "desk")
+    store.flushNow()
+    try FileManager.default.removeItem(at: source)
+    let ref = try #require(store.draft("s", on: "desk")?.sharedFiles.first)
+    let original = store.sharedURL(ref, on: "desk")
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+    let tile = UUID()
+    var failed = false
+    var result: YuyuKit.Attachment?
+    for busy in [true, false] {
+      await DraftAttachmentImagePipeline.run(
+        id: tile, memory: memory, load: { try Data(contentsOf: original) },
+        prepare: { PreparedImage(thumb: "", width: 1, height: 1, bytes: $0, mimeType: "image/jpeg", scaled: false) },
+        canContinue: { true }, onPrepared: { _ in },
+        upload: { prepared in
+          #expect(prepared.bytes == bytes)
+          if busy { throw HostRequestError(code: "busy", message: "busy") }
+          return YuyuKit.Attachment(id: "remote", type: "image", name: "photo.jpg")
+        }, onUploaded: { result = $0 },
+        onFailed: { failed = ($0 as? HostRequestError)?.code == "busy" })
+      if busy {
+        #expect(failed && result == nil)
+        #expect(try Data(contentsOf: original) == bytes)
+      }
+    }
+    let record = try #require(result)
+    let item = SessionDraft.Item(attachment: record, sharedFile: ref)
+    let ready = SessionDraft(text: "", items: [item])
+    let held = SessionDraft.Held(text: "", comments: [], items: [item], surfaces: [])
+    for draft in [ready, SessionDraft(text: "", held: [held]), ready] {
+      store.save(draft, for: "s", on: "desk")
+      store.flushNow()
+      #expect(DraftStore(folder: folder, inbox: inbox).draft("s", on: "desk") == draft)
+      #expect(try Data(contentsOf: original) == bytes)
+    }
+    store.remove("s", on: "desk")
+    store.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: original.path))
+  }
+
+  @Test(arguments: ["desk", "laptop"])
+  func newSessionSharesWaitForTheUnsentDraft(secondHost: String) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    func reopen() -> DraftStore { DraftStore(folder: folder, inbox: inbox) }
+    func share(_ text: String, on host: String) throws -> PendingShare {
+      let source = root.appending(path: "same.jpg")
+      try Data(text.utf8).write(to: source)
+      let share = PendingShare(
+        destination: .newSession(hostId: host, projectPath: "/project", agentId: nil),
+        text: text, files: [.init(name: "same.jpg", kind: .image)])
+      try inbox.add(share, copying: [source])
+      try FileManager.default.removeItem(at: source)
+      return share
+    }
+
+    let first = try share("A", on: "desk")
+    let second = try share("B", on: secondHost)
+    let store = reopen()
+    #expect(store.acceptNewSessionShare(first))
+    #expect(!store.acceptNewSessionShare(second))
+    store.flushNow()
+    let cold = reopen()
+    #expect(!cold.acceptNewSessionShare(second))
+    #expect(inbox.pending() == [second])
+    let saved = try #require(cold.newSessionDraft())
+    #expect(saved.hostId == "desk")
+    #expect(saved.draft.text == "A")
+    let file = try #require(saved.draft.sharedFiles.first)
+    let url = cold.sharedURL(file, on: "desk")
+    #expect(try Data(contentsOf: url) == Data("A".utf8))
+    #expect(try Data(contentsOf: inbox.fileURLs(for: second)[0]) == Data("B".utf8))
+    if secondHost != "desk" {
+      #expect(!FileManager.default.fileExists(atPath: cold.sharedURL(file, on: secondHost).path))
+    }
+
+    // A busy upload keeps the original. A successful retry keeps it beside the host record until sent.
+    cold.saveNewSession(saved.draft, on: "desk")
+    cold.flushNow()
+    let retry = reopen()
+    let original = try #require(retry.newSessionDraft()?.draft.sharedFiles.first)
+    #expect(try Data(contentsOf: retry.sharedURL(original, on: "desk")) == Data("A".utf8))
+    let uploaded = SessionDraft.Item(
+      attachment: YuyuKit.Attachment(id: "a", type: "image", name: "same.jpg"), sharedFile: original)
+    retry.saveNewSession(SessionDraft(text: "A", items: [uploaded]), on: "desk")
+    retry.flushNow()
+    let ready = reopen()
+    #expect(ready.newSessionDraft()?.draft.items.first?.sharedFile == original)
+    #expect(try Data(contentsOf: url) == Data("A".utf8))
+    #expect(!ready.acceptNewSessionShare(second))
+    ready.saveNewSession(SessionDraft(text: ""), on: nil)
+    ready.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+
+    #expect(ready.acceptNewSessionShare(second))
+    ready.flushNow()
+    let last = reopen()
+    let restored = try #require(last.newSessionDraft())
+    #expect(restored.hostId == secondHost)
+    #expect(restored.draft.text == "B")
+    #expect(inbox.pending().isEmpty)
+    let copy = last.sharedURL(try #require(restored.draft.sharedFiles.first), on: secondHost)
+    #expect(try Data(contentsOf: copy) == Data("B".utf8))
+    last.saveNewSession(SessionDraft(text: "B"), on: nil)
+    last.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+    #expect(reopen().newSessionDraft()?.draft.text == "B")
+  }
+
+  @Test func sharedPhotoSurvivesRelaunchBeforeUpload() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let source = root.appending(path: "photo")
+    let bytes = Data([1, 2, 3])
+    try bytes.write(to: source)
+    let share = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    let folder = root.appending(path: "drafts")
+    let drafts = DraftStore(folder: folder, inbox: inbox)
+    let draft = SessionDraft(text: "", sharedFiles: share.draftFiles)
+    #expect(!draft.isEmpty)
+    try Data().write(to: folder)
+    drafts.save(draft, for: "chat", on: "desk")
+    drafts.flushNow()
+    #expect(inbox.pending() == [share])
+    try FileManager.default.removeItem(at: folder)
+    drafts.flushNow()
+    try FileManager.default.removeItem(at: source)
+    #expect(inbox.pending().isEmpty)
+    let reopened = DraftStore(folder: folder, inbox: inbox)
+    let restored = try #require(reopened.draft("chat", on: "desk"))
+    let file = try #require(restored.sharedFiles.first)
+    let url = reopened.sharedURL(file, on: "desk")
+    #expect(try Data(contentsOf: url) == bytes)
+    reopened.remove("chat", on: "desk")
+    reopened.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let legacy = Data(#"{"text":"note","items":[],"surfaces":[]}"#.utf8)
+    #expect(try JSONDecoder().decode(SessionDraft.self, from: legacy) == SessionDraft(text: "note"))
+  }
+
+  @Test func botDraftsWaitForTheirOwnComposer() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = PendingShareStore(folder: folder)
+    let first = PendingShare(destination: .bot(hostId: "desk", botId: "a"), text: "one", files: [])
+    let second = PendingShare(destination: .bot(hostId: "desk", botId: "b"), text: "two", files: [], action: .draft)
+    try store.add(first, copying: [])
+    try store.add(second, copying: [])
+    let drafts = store.pending()
+    #expect(drafts.filter { $0.isDraft(forHost: "other", botId: "b") }.isEmpty)
+    for share in drafts where share.isDraft(forHost: "desk", botId: "b") {
+      store.remove(share)
+    }
+    #expect(PendingShareStore(folder: folder).pending() == [first])
+    #expect(first.isDraft(forHost: "desk", botId: "a"))
+  }
+
+  @Test func retriesOnlyTheReviewedShare() {
+    let selected = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "first", files: [], action: .sendNow,
+      deliveryStatus: .failed, uncertainDelivery: true)
+    var another = selected
+    another.id = UUID()
+    var otherBot = another
+    otherBot.destination = .bot(hostId: "desk", botId: "b")
+    var queued = selected
+    queued.id = UUID()
+    queued.deliveryStatus = .queued
+    let shares = [selected, another, otherBot, queued]
+    #expect(shares.filter { $0.shouldSend(retrying: selected) } == [selected])
+    #expect(shares.filter { $0.shouldSend(retrying: nil) } == [queued])
+    var sending = selected
+    sending.deliveryStatus = .sending
+    #expect(!sending.shouldSend(retrying: selected))
+    var changed = selected
+    changed.uncertainDelivery = false
+    #expect(!selected.shouldSend(retrying: changed))
+  }
+
   @Test("App Lock covers sharing")
   func appLockCoversSharing() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

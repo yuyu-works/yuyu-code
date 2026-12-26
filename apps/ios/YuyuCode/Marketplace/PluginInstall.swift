@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Installing a Kettu plugin: the one consent that lists what the package adds, where it connects
 // and what its script may do; the card of an update that asks for more; and the sheet that adds a
@@ -401,13 +401,15 @@ struct PluginUpdateSheet: View {
   private var plugin: InstalledYuyuPlugin? { model.kettuPlugins.plugin(pluginId) }
 
   var body: some View {
+    // The form and its actions must use the same snapshot, including before the task starts.
+    let shown = plugin
     NavigationStack {
       Form {
-        if let plugin, let held = plugin.held {
+        if let shown, let held = shown.held {
           if held.requiresDesktopUpdate {
             Section { MarketNote(text: Text(verbatim: yuyuText("Update on your computer."))) }
           } else {
-            content(plugin, held)
+            content(shown, held)
           }
         } else {
           Section {
@@ -419,7 +421,8 @@ struct PluginUpdateSheet: View {
       .toolbar {
         ToolbarItem(placement: .principal) {
           VStack(spacing: 1) {
-            heading.font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(1)
+            heading(shown).font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(
+              1)
             HStack(spacing: 4) {
               HostIcon(host.info, size: 11, relativeTo: .caption)
               Text(verbatim: host.displayName).lineLimit(1)
@@ -430,19 +433,20 @@ struct PluginUpdateSheet: View {
           .accessibilityElement(children: .combine)
         }
         ToolbarItem(placement: .cancellationAction) {
-          Button("Stay on current version") { Task { await stay() } }
-            .disabled(busy || plugin?.held == nil)
+          Button("Stay on current version") {
+            if let shown { Task { await stay(shown) } }
+          }
+          .disabled(busy || shown?.held == nil)
         }
         ToolbarItem(placement: .confirmationAction) {
           if busy {
             DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
-          } else if plugin?.held?.requiresDesktopUpdate != true {
+          } else if let shown, shown.held?.requiresDesktopUpdate == false {
             Button {
-              Task { await apply() }
+              Task { await apply(shown) }
             } label: {
-              Text("Update").foregroundStyle(plugin?.held == nil ? Palette.faint : Palette.primaryInk)
+              Text("Update").foregroundStyle(Palette.primaryInk)
             }
-            .disabled(plugin?.held == nil)
           }
         }
       }
@@ -451,7 +455,7 @@ struct PluginUpdateSheet: View {
     .interactiveDismissDisabled(busy)
   }
 
-  @MainActor private var heading: Text {
+  @MainActor private func heading(_ plugin: InstalledYuyuPlugin?) -> Text {
     guard let plugin else { return Text("Update") }
     let name = model.pluginName(plugin)
     if let version = plugin.held?.version { return Text("Update \(name) to \(version)") }
@@ -506,25 +510,37 @@ struct PluginUpdateSheet: View {
     }
   }
 
-  private func apply() async {
-    guard let plugin, let held = plugin.held, !held.requiresDesktopUpdate else { return }
+  private var changed: String { yuyuText("The list has changed. Check it again before continuing.") }
+
+  private func apply(_ shown: InstalledYuyuPlugin) async {
+    guard !busy, shown.held?.requiresDesktopUpdate == false else { return }
+    guard shown.matchesReviewedUpdate(plugin) else {
+      failure = changed
+      return
+    }
     busy = true
     failure = nil
     defer { busy = false }
     guard await AppLock.mayAllow() else { return }
-    guard let current = self.plugin, current.held == held else { return }
+    guard shown.matchesReviewedUpdate(plugin) else {
+      failure = changed
+      return
+    }
     do {
-      try await model.applyHeldUpdate(current, verified: true)
-      dismiss()
+      if try await model.applyHeldUpdate(shown, verified: true) {
+        dismiss()
+      } else {
+        failure = changed
+      }
     } catch {
       failure = error.localizedDescription
     }
   }
 
-  private func stay() async {
-    guard let plugin else { return }
+  private func stay(_ shown: InstalledYuyuPlugin) async {
+    guard !busy, shown.matchesReviewedUpdate(plugin) else { return }
     busy = true
-    await model.declineHeldUpdate(plugin)
+    await model.declineHeldUpdate(shown)
     busy = false
     dismiss()
   }

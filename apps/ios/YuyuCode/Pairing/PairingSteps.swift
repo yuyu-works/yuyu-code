@@ -113,8 +113,13 @@ struct PairingFailureView: View {
   private var detail: Text {
     switch error {
     case .storage:
-      Text(
-        "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
+      if model.app.knownHosts.needsSpace {
+        Text("Free up space on this device, then try again with a new pairing code.", tableName: "Yuyu")
+      } else {
+        Text(
+          "The list of paired computers couldn't be read or updated. Check Computers, then try again.",
+          tableName: "Yuyu")
+      }
     case .conflict:
       Text(
         "Get a new pairing code from your computer to retry the same sign-in request.", tableName: "Yuyu")

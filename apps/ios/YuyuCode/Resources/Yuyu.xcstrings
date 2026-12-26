@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Free up space on this device and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在本机释放空间后再试。"
+          }
+        }
+      }
+    },
+    "Free up space on this device, then try again with a new pairing code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在本机释放空间后，重新获取配对码再试。"
+          }
+        }
+      }
+    },
+    "The list has changed. Check it again before continuing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对列表已更改，请重新核对后再确认。"
+          }
+        }
+      }
+    },
+    "This workflow couldn’t be read.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一条读不出来。"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {
@@ -34,13 +78,13 @@
         }
       }
     },
-    "Removed from the sidebar": {
+    "Project removal approved": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已从侧边栏移除"
+            "value": "已同意移除项目"
           }
         }
       }

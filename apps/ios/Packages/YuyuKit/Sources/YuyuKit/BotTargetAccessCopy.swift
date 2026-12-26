@@ -22,6 +22,11 @@ public enum BotTargetAccessCopy {
 
   public static var removalTitle: String { ty("Remove projects from the sidebar?") }
 
+  public static func removalTitle(count: Int?) -> String {
+    guard let count, count > 1 else { return removalTitle }
+    return ty("Remove \(count) projects from the sidebar?")
+  }
+
   public static var removalNotice: String {
     ty("Files on disk and session history will be kept. Review on the computer.")
   }
@@ -94,7 +99,7 @@ public enum BotTargetAccessCopy {
 
   /// Inline card title (`BotTargetAccessCard`) distinguishing all four grant levels.
   public static func cardTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
-    if entry.unregisterProjectOnly { return removalTitle }
+    if entry.unregisterProjectOnly { return removalTitle(count: entry.availableProjects.count) }
     if let handoff = entry.handoff {
       return ty("Hand this job to \(handoffBotLabel(handoff))?")
     }
@@ -117,7 +122,7 @@ public enum BotTargetAccessCopy {
 
   /// Request card title (`RequestAsk`) distinguishing all four grant levels.
   public static func askTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
-    if entry.unregisterProjectOnly { return removalTitle }
+    if entry.unregisterProjectOnly { return removalTitle(count: entry.availableProjects.count) }
     if let handoff = entry.handoff {
       return ty("Hand off to \(handoffBotLabel(handoff))")
     }
