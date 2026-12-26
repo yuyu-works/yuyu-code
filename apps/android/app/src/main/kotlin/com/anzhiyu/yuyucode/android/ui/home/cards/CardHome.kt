@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -79,6 +78,7 @@ internal class CardHomeState(
     val lists: Map<String, CardList>,
     val opened: MutableState<String?>,
     val motion: CardHomeMotion,
+    val batch: MutableState<String?>,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -124,7 +124,10 @@ internal fun CardHome(
     LaunchedEffect(listState, opened) {
         snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
     }
-    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened, rememberCardMotion(listState))
+    val state = CardHomeState(
+        app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections),
+        opened, rememberCardMotion(listState), rememberSaveable { mutableStateOf<String?>(null) },
+    )
     val groups = snapshot.groups.distinctBy { it.id }
     val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
@@ -134,9 +137,8 @@ internal fun CardHome(
             onFilter = { activeOnly = !activeOnly }, dismiss = dismiss,
         )
     }
-    LazyColumn(
-        state = listState,
-        userScrollEnabled = reorder.draggingItemKey == null,
+    CardHomeViewport(
+        listState, state, rows.projects,
         modifier = Modifier.fillMaxSize().then(
             if (transparentBackground) Modifier else Modifier.background(Palette.colors.desk),
         ).padding(top = top),
