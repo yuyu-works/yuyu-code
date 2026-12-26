@@ -15,7 +15,7 @@ export interface SessionSnapshot {
 
 export const CARD_ROWS = 3;
 
-function validTime(time: number): boolean {
+export function validTime(time: number): boolean {
   return Number.isSafeInteger(time) && time >= 0 && time <= 8640000000000000;
 }
 
