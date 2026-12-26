@@ -37,7 +37,45 @@ internal class CardWorkIndex(
     val questions: Questions,
     val hostStates: Map<String, HostUiState>,
     val projects: Map<String, HomeProject>,
+    activeProjectId: String? = null,
 ) {
+    // Search uses the Home total, before this page adds private work to the visible rows.
+    private val homeWorkCounts = source.byProject.mapValues { it.value.size }
+
+    fun homeSessionCount(project: HomeProject): Int = project.nodes.size + (homeWorkCounts[project.id] ?: 0)
+
+    init {
+        // Only the project page also shows work that is active here but absent from Home.
+        // Extend this page's private index before grouping, leaving Home and Bot counts untouched.
+        val project = activeProjectId?.let { projects[it] }
+        if (project != null) {
+            val state = project.hostState
+            val rows = source.byProject.getOrPut(project.id) { mutableListOf() }
+            val listed = rows.mapTo(mutableSetOf()) { it.node.parentId }
+            val privateWork = source.byBot.values.asSequence().flatten()
+                .filter { it.node.host.id == project.host.id }.associateBy { it.node.parentId }
+            for (session in state.sessions) {
+                if (!session.isBotWork || session.scratch || session.projectPath != project.project?.path ||
+                    session.prepared != null || state.isSessionArchived(session.id) ||
+                    !(session.isWorking || session.isWaitingUser) || !listed.add(session.id)
+                ) continue
+                val known = privateWork[session.id]
+                if (known != null) {
+                    rows.add(known.copy(project = project))
+                } else {
+                    // The owning Bot can be unavailable while its execution computer still has the session.
+                    val node = HomeNode(project.host, state, session)
+                    val asks = questions.forNode(node)
+                    rows.add(CardHomeRow(
+                        key = node.stableListKey, title = node.title, agent = session.agentId,
+                        route = AppRoute.Session(SessionRef(project.host.id, session.id)),
+                        node = node, project = project, waiting = asks.size, request = asks.firstHeadline(),
+                    ))
+                }
+            }
+        }
+    }
+
     private val children = mutableMapOf<String, BotSessionChildren>()
     private fun enrich(row: CardHomeRow): CardHomeRow {
         val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
@@ -75,36 +113,7 @@ internal fun rememberDispatchedRows(app: AppModel, activeProjectId: String? = nu
         }
         val projects = snapshot.allFlatEditableItems.filter { it.project != null }.associateBy { it.id }
         val source = CardHomeDispatch(snapshot, bots, questions)
-        // Only the project page also shows work that is active here but absent from Home.
-        // Extend this page's private index before grouping, leaving Home and Bot counts untouched.
-        val project = activeProjectId?.let { projects[it] }
-        if (project != null) {
-            val state = project.hostState
-            val rows = source.byProject.getOrPut(project.id) { mutableListOf() }
-            val listed = rows.mapTo(mutableSetOf()) { it.node.parentId }
-            val privateWork = source.byBot.values.asSequence().flatten()
-                .filter { it.node.host.id == project.host.id }.associateBy { it.node.parentId }
-            for (session in state.sessions) {
-                if (!session.isBotWork || session.scratch || session.projectPath != project.project?.path ||
-                    session.prepared != null || state.isSessionArchived(session.id) ||
-                    !(session.isWorking || session.isWaitingUser) || !listed.add(session.id)
-                ) continue
-                val known = privateWork[session.id]
-                if (known != null) {
-                    rows.add(known.copy(project = project))
-                } else {
-                    // The owning Bot can be unavailable while its execution computer still has the session.
-                    val node = HomeNode(project.host, state, session)
-                    val asks = questions.forNode(node)
-                    rows.add(CardHomeRow(
-                        key = node.stableListKey, title = node.title, agent = session.agentId,
-                        route = AppRoute.Session(SessionRef(project.host.id, session.id)),
-                        node = node, project = project, waiting = asks.size, request = asks.firstHeadline(),
-                    ))
-                }
-            }
-        }
-        CardWorkIndex(source, questions, states, projects)
+        CardWorkIndex(source, questions, states, projects, activeProjectId)
     }
 }
 

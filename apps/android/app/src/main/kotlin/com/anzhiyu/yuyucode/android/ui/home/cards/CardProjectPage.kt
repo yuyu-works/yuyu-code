@@ -316,7 +316,7 @@ private fun CardProjectPage(
                 }
             }
             item(key = "search") {
-                CardSearch(query, YuyuStrings.tf("Search ^[%lld session](inflect: true)", item.nodes.size + work.size)) { query = it }
+                CardSearch(query, YuyuStrings.tf("Search ^[%lld session](inflect: true)", dispatch.homeSessionCount(item))) { query = it }
             }
             if (filter != RowFilter.All) item(key = "filter") {
                 CardListButton(YuyuStrings.t(filter.label) + " ×") { filter = RowFilter.All }

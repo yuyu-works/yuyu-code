@@ -68,4 +68,22 @@ class CardWorkIndexTest {
         assertEquals(1, batch.running)
         assertEquals(home.subtitle(0L), batch.subtitle(0L))
     }
+
+    @Test fun searchKeepsTheHomeTotalWhenPrivateWorkIsActiveInTheProject() {
+        val regular = work("regular").copy(origin = SessionOrigin.USER, bot = null)
+        val extra = work("private").copy(bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.BOT_PRIVATE))
+        val snapshot = snapshot(listOf(regular, work("first"), work("second"), extra))
+        val project = snapshot.allFlatEditableItems.single()
+        val state = project.hostState
+        val bots = listOf(HomeBotItem(host, state, bot))
+        val home = cardHomeRows(snapshot, bots, emptyList()).projects.single()
+        val questions = Questions(emptyList())
+        val index = CardWorkIndex(
+            CardHomeDispatch(snapshot, bots, questions), questions, mapOf(host.id to state), mapOf(project.id to project),
+            activeProjectId = project.id,
+        )
+        assertTrue(index.byProject.getValue(project.id).any { it.node.parentId == extra.id })
+        assertEquals(3, home.count)
+        assertEquals(home.count, index.homeSessionCount(project))
+    }
 }
