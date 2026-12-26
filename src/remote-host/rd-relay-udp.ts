@@ -14,7 +14,11 @@ export type RegisterUdp = (
 ) => Promise<Endpoint | null>
 
 /** Only the pinned accept socket owns this pair. Its text replies are ordered but have no ids. */
-export function udpRegistration(socket: WebSocket, url: string): RegisterUdp | undefined {
+export function udpRegistration(
+  socket: WebSocket,
+  url: string,
+  enabled: () => boolean,
+): RegisterUdp | undefined {
   const address = new URL(url).hostname.replace(/^\[|\]$/g, '')
   if (!isIP(address)) return
   let sent = 0
@@ -22,7 +26,7 @@ export function udpRegistration(socket: WebSocket, url: string): RegisterUdp | u
   let current: { finish(endpoint: Endpoint | null): void; forget(): void } | undefined
 
   const send = (message: unknown): boolean => {
-    if (socket.readyState !== socket.OPEN) return false
+    if (!enabled() || socket.readyState !== socket.OPEN) return false
     try {
       socket.send(JSON.stringify(message))
       sent++

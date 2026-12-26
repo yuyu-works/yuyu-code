@@ -107,6 +107,8 @@ interface Registration {
   abort: AbortController
   grant: RdRelayGrant
   ready: Promise<void>
+  latest: Promise<boolean>
+  udp: boolean
 }
 
 interface Connection {
@@ -197,9 +199,9 @@ export class RdRelay {
             host.lost(reason, code)
           },
         }).then(() => {})
-        registration = { grant, abort, users: new Set(), ready }
+        registration = { grant, abort, users: new Set(), ready, latest: cleared, udp: false }
         this.registrations.set(grant.id, registration)
-      }
+      } else registration.latest = cleared
       const release = (): void => {
         registration.users.delete(signal)
         if (!registration.users.size) {
@@ -210,7 +212,9 @@ export class RdRelay {
       registration.users.add(signal)
       signal.addEventListener('abort', release, { once: true })
       try {
-        await Promise.all([registration.ready, cleared])
+        const [, udp] = await Promise.all([registration.ready, cleared])
+        // A second viewer can learn that the node stopped offering UDP while the first is active.
+        if (registration.latest === cleared) registration.udp = udp
         return signal.aborted || registration.abort.signal.aborted ? 'failed' : null
       } catch (error) {
         release()
@@ -305,7 +309,6 @@ export class RdRelay {
       true,
     )
     return new Promise((resolve, reject) => {
-      let udp = false
       let signed = false
       let ready = false
       let settled = false
@@ -360,6 +363,10 @@ export class RdRelay {
         settled = true
         resolve(socket)
       }
+      const supportsUdp = (): boolean => {
+        const registration = this.registrations.get(grant.id)
+        return registration?.abort.signal === signal && registration.udp
+      }
       const accept = (token: string): void => {
         if (!host || !ready || !matches(grant, this.catalog.rdCurrent(grant.id))) return stop()
         // Count sockets from creation through close, including handshakes and teardown.
@@ -374,7 +381,12 @@ export class RdRelay {
         void webSocketTransport(device, true).then(
           (transport) => {
             if (stopped || !matches(grant, this.catalog.rdCurrent(grant.id))) transport.close()
-            else host.accept(transport, grant, udp ? udpRegistration(device, grant.url) : undefined)
+            else
+              host.accept(
+                transport,
+                grant,
+                supportsUdp() ? udpRegistration(device, grant.url, supportsUdp) : undefined,
+              )
           },
           () => device.close(),
         )
@@ -402,10 +414,7 @@ export class RdRelay {
         if (msg?.type === 'challenge' && !challenged) {
           challenged = true
           void cleared
-            .then((supported) => {
-              udp = supported
-              return signInMessage(host.key, grant.url, id, msg.nonce, grant.token)
-            })
+            .then(() => signInMessage(host.key, grant.url, id, msg.nonce, grant.token))
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
               if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))

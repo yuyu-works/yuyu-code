@@ -533,6 +533,28 @@ describe('the paired desktop relay path', () => {
     9500,
   )
 
+  it('respects a node dropping UDP while its host registration is shared', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    env.udp.supported = true
+    const { lane } = await env.reach()
+    const { register } = env.udp
+    expect(register).toBeTypeOf('function')
+    env.udp.supported = false
+    const other = new AbortController()
+    onTestFinished(() => other.abort())
+    expect(
+      await env.hostRelay.prepare(
+        { id: env.id, key: env.key, accept: () => {}, lost: () => {} },
+        { generation, regionId: vector.regionId, viewerId: 'another' },
+        other.signal,
+      ),
+    ).toBeNull()
+    await expect(register!(hostIce, deviceIce, new AbortController().signal)).resolves.toBeNull()
+    expect(env.udp.messages).toEqual([])
+    expect(lane.closed).toBe(false)
+  })
+
   it('shares a ready registration until the last pending viewer leaves', async () => {
     const env = await setup()
     onTestFinished(env.close)
