@@ -324,6 +324,10 @@ function pathsOf(permission: PermissionRequest, input: Record<string, unknown> |
 const FILE_ARGUMENTS = new Set<string>([
   'path', 'file_path', 'filepath', 'notebook_path', 'notebookpath', 'absolute_path', 'absolutepath',
   'target_file', 'targetfile', 'target_path', 'targetpath', 'filename', 'file_name', 'paths', 'files', 'targets',
+  'from', 'to', 'source', 'destination', 'dest', 'file', 'uri', 'file_paths', 'filepaths',
+  'old_path', 'oldpath', 'new_path', 'newpath', 'move_path', 'movepath', 'source_path', 'sourcepath',
+  'dest_path', 'destpath', 'destination_path', 'destinationpath', 'directory', 'dir',
+  'searchdirectory', 'searchpath', 'directorypath',
 ]);
 
 type FileArgumentValue = string | number | boolean | object | null;
@@ -762,6 +766,20 @@ export function permissionDiffHasHidden(
   const first = diffs[0];
   const lineCount = first.lines !== undefined ? first.lines.length : 0;
   return lineCount > maxPreviewLines || (first.added + first.removed) > maxPreviewLines;
+}
+
+// Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
+export function permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
+  if (permission === undefined || permission.resolvedOptionId !== undefined ||
+    !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
+  return JSON.stringify([
+    permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
+    permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
+    permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
+    permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
+    permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
+    permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
+  ]);
 }
 
 /** Names what was opened, so that another request, or other content of the same one, starts closed again. */

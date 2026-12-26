@@ -66,6 +66,7 @@ import {
   resolveEffectiveSessionProvider,
   ConfigChoice,
   picksFullAccess,
+  permissionToVerify,
   PermissionRequest,
   SessionProviderView,
   appendLiveLoad,
@@ -7160,20 +7161,6 @@ export class AppStore implements BotGrantLabelStore {
     return undefined;
   }
 
-  // Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
-  private permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
-    if (permission === undefined || permission.resolvedOptionId !== undefined ||
-      !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
-    return JSON.stringify([
-      permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
-      permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
-      permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
-      permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
-      permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
-      permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
-    ]);
-  }
-
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
@@ -7184,11 +7171,11 @@ export class AppStore implements BotGrantLabelStore {
       if (kind !== 'reject_once' && kind !== 'reject_always' && kind !== 'deny' && kind !== 'reject' && kind !== 'cancelled') {
         const copy = yuyuSecurityText(this.effectiveAppLanguage());
         const client = this.target(sessionId)?.client;
-        const before = this.permissionToVerify(permission, optionId);
+        const before = permissionToVerify(permission, optionId);
         if (client === undefined || before === undefined ||
           await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' ||
           this.target(sessionId)?.client !== client ||
-          this.permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
+          permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }

@@ -956,3 +956,40 @@ test('pictographs keep emoji selectors while unrelated hidden characters stay vi
   assert.equal(visibleText('ℹ️\ufe0f'), 'ℹ️[U+FE0F]');
   assert.equal(visibleText('↔\ufe01'), '↔[U+FE01]');
 });
+
+function fileChange(input, toolKind = 'move') {
+  return entryOf({
+    toolKind, title: 'Change', rawInput: JSON.stringify(input),
+    content: [{ type: 'diff', path: 'a.ts', oldText: 'a', newText: 'b' }],
+  }, { risk: 'safe' });
+}
+
+for (const [name, input] of Object.entries({
+  'source and destination': { source: 'a.ts', destination: 'b.ts' },
+  'old and new paths': { old_path: 'a.ts', new_path: 'b.ts' },
+  'from and to': { from: 'a.ts', to: 'b.ts' },
+  'a nested move': { changes: { 'a.ts': { kind: { move_path: 'b.ts' } } } },
+  'file objects': { files: [{ file: 'b.ts' }] },
+})) {
+  test('a diff missing the destination in ' + name + ' prevents quick and batch approval', () => {
+    const entry = fileChange(input);
+    const target = permissionTarget(entry.permission);
+    assert.deepEqual([target.detail, permissionNotice(entry.permission, '', false).allowOnce,
+      isBatchSafePermission(openRequestFromEntry(entry))], [JSON.stringify(input), false, false]);
+  });
+}
+
+test('host path fields reveal unlisted paths and keep matching write and edit diffs concise', () => {
+  for (const key of ['oldPath', 'newPath', 'movePath', 'dest', 'file', 'uri', 'file_paths', 'filePaths',
+    'source_path', 'sourcePath', 'dest_path', 'destPath', 'destination_path', 'destinationPath',
+    'directory', 'dir', 'SearchDirectory', 'SearchPath', 'DirectoryPath']) {
+    const entry = fileChange({ [key]: key.toLowerCase().endsWith('paths') ? ['a.ts', 'b.ts'] : 'b.ts' });
+    assert.equal(permissionTarget(entry.permission).detail, entry.permission.rawInput, key);
+  }
+  for (const input of [{ file_path: 'a.ts', content: 'new' }, { file: 'a.ts', old_string: 'a', new_string: 'b' }]) {
+    const entry = fileChange(input, 'edit');
+    assert.equal(permissionTarget(entry.permission).detail, '');
+    assert.equal(permissionNotice(entry.permission, '', false).allowOnce, true);
+    assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), true);
+  }
+});
