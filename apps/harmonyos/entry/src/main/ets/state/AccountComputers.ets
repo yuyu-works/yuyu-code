@@ -217,6 +217,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       if (!current()) return null;
       if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
+        if (result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {

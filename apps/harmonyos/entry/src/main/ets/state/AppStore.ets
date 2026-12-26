@@ -12490,8 +12490,8 @@ export class AppStore implements BotGrantLabelStore {
         relayRegions.token(refused ?? ''),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
         relayRegions.resolveTargets(relay, opts),
-      onRelayAttempted: (origin: string, attempt: RelayAttempt): void =>
-        relayRegions.dialed(origin, attempt),
+      onRelayAttempted: (origin: string, attempt: RelayAttempt, sent?: SponsorNode): void =>
+        relayRegions.dialed(origin, attempt, sent),
       onRelayFailed: (origin: string): void => {
         relayRegions.failed(origin);
       },
