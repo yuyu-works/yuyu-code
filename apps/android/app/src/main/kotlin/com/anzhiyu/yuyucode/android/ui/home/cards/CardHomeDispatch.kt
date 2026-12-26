@@ -38,4 +38,21 @@ internal class CardHomeDispatch(
             }
         }
     }
+
+    fun projectRows(project: HomeProject): List<CardHomeRow> {
+        val work = byProject[project.id].orEmpty().sortedByDescending { it.node.updatedAt }
+        return work.groupBy { it.bot?.key }.flatMap { (_, batch) ->
+            val first = batch.first()
+            val owner = first.bot
+            if (batch.size == 1 || owner == null) batch
+            else listOf(
+                first.copy(
+                    key = "batch:${project.id}/${owner.key}", title = owner.bot.name, agent = owner.bot.agentId,
+                    route = AppRoute.BotWorkRecord(owner.host.id, owner.bot.id), batch = batch,
+                    waiting = batch.sumOf { it.waiting }, running = batch.sumOf { it.running },
+                    fresh = batch.any { it.fresh },
+                ),
+            )
+        }
+    }
 }

@@ -1145,6 +1145,23 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Active only (Home)', 'Active only', '只看有动静的'],
+    ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
+    ['Failed (Home)', 'Failed', '出错了'],
+    ['Can’t connect to this computer', 'Can’t connect to this computer', '连不上这台电脑'],
+    ['^[%lld member](inflect: true) (Home)', '^[%lld member](inflect: true)', '%lld 个成员'],
+    ['^[%lld sub-session](inflect: true)', '^[%lld sub-session](inflect: true)', '%lld 个子会话'],
+    [
+      '^[%lld sub-session](inflect: true) running',
+      '^[%lld sub-session](inflect: true) running',
+      '%lld 个子会话在跑',
+    ],
+    ['1 sub-session needs you', '1 sub-session needs you', '1 个子会话等你'],
+    [
+      '^[%lld sub-session](inflect: true) need you',
+      '^[%lld sub-session](inflect: true) need you',
+      '%lld 个子会话等你',
+    ],
     ['Show fewer (Home)', 'Show fewer', '收短'],
     ['Show more (Home)', 'Show more', '展开'],
     ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],

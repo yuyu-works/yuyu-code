@@ -144,7 +144,7 @@ private fun SectionHeading(
     } else if (project != null) {
         val folder = project.project
         HomeFolderHeader(
-            name = project.displayName, count = project.nodes.size, running = section.running, waiting = section.waiting,
+            name = project.displayName, count = section.count, running = section.running, waiting = section.waiting,
             expanded = expanded, onClick = toggle, gesture = gesture, joinTop = joinTop, joinBottom = joinBottom,
             pinned = project.isPinned, hostName = hostName,
             onAdd = if (!online || folder?.missing == true) null else ({ actions.newSession(project) }),
@@ -159,16 +159,6 @@ private fun SectionHeading(
 
 internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false) {
     item(row.key, contentType = "session") {
-        val detail = listOfNotNull(
-            row.subtitle(state.nowMs), row.project?.displayName?.takeIf { pinned },
-            row.node.hostState.name.takeUnless { state.grouped },
-        ).joinToString(" · ")
-        HomeSessionCard(
-            row.title, detail, row.agent, onClick = { state.actions.navigate(row.route) },
-            modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
-            running = row.running > 0, waiting = row.waiting, unread = row.fresh,
-            failed = row.node.stoppedReason != null && row.running == 0,
-            mark = { HomeMarkTile(row.agent, channel = row.channel) },
-        )
+        CardHomeSession(row, state, pinned, Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp))
     }
 }

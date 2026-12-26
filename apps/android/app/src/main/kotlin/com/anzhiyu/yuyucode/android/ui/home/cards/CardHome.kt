@@ -150,7 +150,7 @@ internal fun CardHome(
                         ) {
                             YuyuIconView(YuyuIcon.WifiOff, tint = Palette.colors.ink3)
                             Text(
-                                listOfNotNull(host.name.takeUnless { grouped }, YuyuStrings.t("Can’t connect")).joinToString(" · "),
+                                listOfNotNull(host.name.takeUnless { grouped }, YuyuStrings.t("Can’t connect to this computer")).joinToString(" · "),
                                 Modifier.weight(1f), color = Palette.colors.ink2,
                             )
                             TextButton(onClick = { group.host.remote?.retry() }) {
@@ -261,7 +261,7 @@ private fun CardHomeMenu(
             }
             option(YuyuStrings.t(label), state.sort == sort) { app.setHomeProjectSort(sort) }
         }
-        option(YuyuStrings.t("Active sessions"), activeOnly, onFilter)
+        option(YuyuStrings.t("Active only (Home)"), activeOnly, onFilter)
         option(YuyuStrings.t("Show empty projects"), showEmpty) { app.setHomeShowEmptyProjects(!showEmpty) }
         option(YuyuStrings.t("Show Bots"), showBots) { app.setHomeShowBots(!showBots) }
         val closed = keys.all { state.folds[it] == false }
