@@ -1,7 +1,7 @@
 // Plugins that come from another computer of the user's: their packages are downloaded anew here,
 // so what they may do is held against what the user agreed to there.
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -99,7 +99,7 @@ describe('what a synced plugin lets agents do', () => {
     expect(await second.list()).toEqual([])
   })
 
-  it('keeps a legacy branch id and checks a new source independently', async () => {
+  async function legacyBranch() {
     const { item, repos } = await between({})
     const dir = path.join(root, 'legacy')
     const old = pluginsOf(dir, repos)
@@ -113,6 +113,51 @@ describe('what a synced plugin lets agents do', () => {
     saved.plugins[id].source.url = url
     await writeFile(file, JSON.stringify(saved))
 
+    return { item, repos, id, url, dir }
+  }
+
+  it('reserves a branch folder for undo while another branch is installed', async () => {
+    const { repos, id, url, dir } = await legacyBranch()
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    await mkdir(plugins.dataDir(id), { recursive: true })
+    const notes = path.join(plugins.dataDir(id), 'notes.txt')
+    await writeFile(notes, 'saved')
+    await plugins.uninstall(id, { undoable: true })
+    const other = await current.install(REVIEW_KIT)
+    expect(other.id).not.toBe(id)
+    await expect(readFile(path.join(plugins.dataDir(other.id), 'notes.txt'))).rejects.toMatchObject(
+      {
+        code: 'ENOENT',
+      },
+    )
+    expect(await plugins.restore(id)).toMatchObject({
+      id,
+      source: { url },
+      values: { team: 'main' },
+    })
+    expect(await readFile(notes, 'utf8')).toBe('saved')
+  })
+
+  it('reuses the reserved id when the same branch is installed during undo', async () => {
+    const { repos, id, url, dir } = await legacyBranch()
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    const other = await current.install(REVIEW_KIT)
+    await mkdir(plugins.dataDir(other.id), { recursive: true })
+    const file = path.join(plugins.dataDir(other.id), 'notes.txt')
+    await writeFile(file, 'saved')
+    await plugins.uninstall(other.id, { undoable: true })
+    await plugins.uninstall(id)
+    const again = await current.install(REVIEW_KIT)
+    expect(again.id).toBe(other.id)
+    expect(plugins.restorable(other.id)).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('saved')
+    expect((await current.install(url)).id).toBe(id)
+  })
+
+  it('keeps a legacy branch id and checks a new source independently', async () => {
+    const { item, repos, id, url, dir } = await legacyBranch()
     const current = pluginsOf(dir, repos)
     const { plugins } = current
     expect((await current.install(url)).id).toBe(id)
