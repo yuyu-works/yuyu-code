@@ -43574,7 +43574,7 @@ export class SessionManager {
       !record ||
       this.isChannelTurn(sessionId) ||
       !fullAccessHolds(this.workOrigin(sessionId)) ||
-      !canUseFullAccessTier(record, live, this.deps.botWorkHasFullAccess)
+      !canUseFullAccessTier(record, live, this.deps)
     ) {
       return 'ask'
     }
