@@ -274,6 +274,11 @@ export interface DesktopControlsStrings {
   disconnect: string;
   rotate: string;
   viewOnly: string;
+  voice: string;
+  voicePreview: string;
+  voiceRetry: string;
+  voiceSend: string;
+  voiceCheck: string;
   display: string;
   fit: string;
   touch: string;
@@ -323,6 +328,11 @@ const EN_CONTROLS: DesktopControlsStrings = {
   disconnect: 'Disconnect',
   rotate: 'Rotate screen',
   viewOnly: 'View only',
+  voice: 'Voice input',
+  voicePreview: 'Preview before sending to computer',
+  voiceRetry: 'Retry',
+  voiceSend: 'Send',
+  voiceCheck: 'Check the computer before sending again. Some text may have arrived.',
   display: 'Switch display',
   fit: 'Fit screen',
   touch: 'Touch',
@@ -373,6 +383,11 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   disconnect: '断开',
   rotate: '旋转屏幕',
   viewOnly: '仅观看',
+  voice: '说话',
+  voicePreview: '发送到电脑前预览',
+  voiceRetry: '重录',
+  voiceSend: '发送',
+  voiceCheck: '文字可能已部分输入，请先查看电脑再决定是否重发。',
   display: '换显示器',
   fit: '适合屏幕',
   touch: '屏幕触控',

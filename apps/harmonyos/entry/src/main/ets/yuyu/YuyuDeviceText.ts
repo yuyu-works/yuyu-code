@@ -1,4 +1,7 @@
 export interface DevicePreviewText {
+  listFailed: string;
+  textNotSent: string;
+  textUnconfirmed: string;
   previewRestricted: string;
   movieEmpty: string;
   movieFailed: string;
@@ -21,6 +24,9 @@ export interface DevicePreviewText {
 }
 
 const EN: DevicePreviewText = {
+  listFailed: 'Could not load devices.',
+  textNotSent: 'Text not sent. Check the device preview and try again.',
+  textUnconfirmed: 'Could not confirm text input. Check the device before typing it again.',
   previewRestricted: 'Device preview is unavailable on the primary relay.',
   movieEmpty: 'No video frames were recorded.',
   movieFailed: 'Could not save the recording.',
@@ -43,6 +49,9 @@ const EN: DevicePreviewText = {
 };
 
 const ZH: DevicePreviewText = {
+  listFailed: '读取设备列表失败。',
+  textNotSent: '文字未发送，请检查设备预览后重试。',
+  textUnconfirmed: '无法确认文字是否已输入，请先查看设备再决定是否重输。',
   previewRestricted: '主中继不支持设备预览。',
   movieEmpty: '没有录到可用画面。',
   movieFailed: '无法保存录屏。',

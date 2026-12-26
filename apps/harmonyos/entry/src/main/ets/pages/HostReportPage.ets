@@ -38,6 +38,50 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { PhoneReportWords } from '../yuyu/YuyuReportText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
+interface ReportSubmission {
+  computerReceipt: string;
+  receipt: string;
+  checkFeedback: boolean;
+  errorText: string;
+  finish?: () => void;
+}
+
+interface ReportDraft {
+  owner: ReportOwner;
+  hostId: string;
+  selectedHostId: string;
+  description: string;
+  rangeKind: ReportRangeKind;
+  extras: ReportExtra;
+  includeLog: boolean;
+  includeComputer: boolean;
+  shots: ReportShot[];
+  approved: ReportShot[];
+  checking: number;
+  candidate: string;
+  draftError: string;
+  phone: PhoneReport | null;
+  builtReport: DeviceReport | null;
+  computerReceipt: string;
+  checkFeedback: boolean;
+  saved: boolean;
+  errorText: string;
+  pending?: ReportSubmission;
+}
+
+interface ReportReceipt {
+  owner: ReportOwner;
+  hostId: string;
+  id: string;
+  computerReceipt: string;
+}
+
+// A covered route holds either an unfinished draft or just its confirmation.
+export interface ReportRoute {
+  reportDraft?: ReportDraft;
+  reportReceipt?: ReportReceipt;
+}
+
 @Component
 export struct HostReportPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -49,6 +93,7 @@ export struct HostReportPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  reportRoute: () => ReportRoute | undefined = () => undefined;
 
   @State description: string = '';
   @State rangeKind: ReportRangeKind = 'hour';
@@ -82,10 +127,61 @@ export struct HostReportPage {
   private revision: number = 0;
   private draftRevision: number = 0;
   private approved: ReportShot[] = [];
+  private pending: ReportSubmission | undefined = undefined;
   private imageHeight: number = 0;
 
   aboutToAppear(): void {
     this.owner = this.currentOwner();
+    const route = this.reportRoute();
+    const draft = route?.reportDraft;
+    const receipt = route?.reportReceipt;
+    if (route) {
+      route.reportDraft = undefined;
+      route.reportReceipt = undefined;
+    }
+    if (receipt && receipt.hostId === this.hostId && sameReportOwner(receipt.owner, this.owner)) {
+      this.computerReceipt = receipt.computerReceipt;
+      this.finishSubmission(receipt.id);
+      return;
+    }
+    if (draft && draft.hostId === this.hostId && sameReportOwner(draft.owner, this.owner)) {
+      this.selectedHostId = draft.selectedHostId;
+      this.description = draft.description;
+      this.rangeKind = draft.rangeKind;
+      this.extraTitles = draft.extras.titles;
+      this.extraMessages = draft.extras.messages;
+      this.extraVerbose = draft.extras.verbose;
+      this.extraDumps = draft.extras.dumps;
+      this.includeLog = draft.includeLog;
+      this.includeComputer = draft.includeComputer;
+      this.shots = draft.shots;
+      this.approved = draft.approved;
+      this.checking = draft.checking;
+      this.candidate = draft.candidate;
+      this.draftError = draft.draftError;
+      this.phone = draft.phone;
+      this.builtReport = draft.builtReport;
+      this.computerReceipt = draft.computerReceipt;
+      this.checkFeedback = draft.checkFeedback;
+      this.saved = draft.saved;
+      this.errorText = draft.errorText;
+      const pending = draft.pending;
+      if (pending) {
+        const revision = this.revision;
+        this.pending = pending;
+        this.sending = true;
+        pending.finish = (): void => {
+          this.pending = undefined;
+          this.sending = false;
+          if (!this.current() || revision !== this.revision) return;
+          this.computerReceipt = pending.computerReceipt;
+          this.checkFeedback = pending.checkFeedback;
+          this.errorText = pending.errorText;
+          if (pending.receipt) this.finishSubmission(pending.receipt);
+        };
+      }
+      return;
+    }
     if (this.hasRecordedSpan()) this.rangeKind = 'span';
     if (this.hostId.length > 0) {
       if (this.store.isHostConnected(this.hostId)) {
@@ -98,6 +194,38 @@ export struct HostReportPage {
   }
 
   aboutToDisappear(): void {
+    const route = this.reportRoute();
+    const pending = this.pending;
+    if (pending) pending.finish = undefined;
+    if (route && !this.closed && this.submitted === null && sameReportOwner(this.owner, this.currentOwner())) {
+      route.reportDraft = {
+        owner: this.owner, hostId: this.hostId, selectedHostId: this.selectedHostId,
+        description: this.description, rangeKind: this.rangeKind, extras: this.selectedExtras(),
+        includeLog: this.includeLog, includeComputer: this.includeComputer,
+        shots: this.shots.slice(), approved: this.approved.slice(), checking: this.checking,
+        candidate: this.candidate, draftError: this.draftError,
+        phone: this.phone, builtReport: this.builtReport, computerReceipt: this.computerReceipt,
+        checkFeedback: this.checkFeedback, saved: this.saved, errorText: this.errorText, pending,
+      };
+      // Hand off the receipt only. A covered page cannot start the next upload.
+      if (pending) {
+        pending.finish = (): void => {
+          const draft = route.reportDraft;
+          if (!draft || draft.pending !== pending) return;
+          if (pending.receipt) {
+            route.reportReceipt = {
+              owner: draft.owner, hostId: draft.hostId, id: pending.receipt, computerReceipt: pending.computerReceipt,
+            };
+            route.reportDraft = undefined;
+            return;
+          }
+          draft.pending = undefined;
+          draft.computerReceipt = pending.computerReceipt;
+          draft.checkFeedback = pending.checkFeedback;
+          draft.errorText = pending.errorText;
+        };
+      }
+    }
     this.discard();
   }
 
@@ -239,8 +367,11 @@ export struct HostReportPage {
       this.invalidatePhone();
       this.checking = this.shots.length;
       this.shots = this.shots.concat(shots);
-    } catch {
-      if (this.current()) this.errorText = this.words().photoFailed;
+    } catch (err) {
+      if (this.current()) {
+        this.errorText = err instanceof Error && err.message === 'image_too_large' ?
+          this.words().photoTooLarge : this.words().photoFailed;
+      }
     } finally {
       this.processing = false;
     }
@@ -369,6 +500,11 @@ export struct HostReportPage {
     const revision = this.revision;
     const current = (): boolean => this.current() && revision === this.revision && id === this.selectedHostId;
     const allowed = (): boolean => current() && this.cloudEnabled();
+    const language = this.strings.language;
+    const pending: ReportSubmission = {
+      computerReceipt: this.computerReceipt, receipt: '', checkFeedback: false, errorText: '',
+    };
+    this.pending = pending;
     this.sending = true;
     this.errorText = '';
     try {
@@ -376,36 +512,45 @@ export struct HostReportPage {
         const ref = this.builtReport?.ref;
         if (!ref || !allowed()) return;
         const sent = await this.store.submitHostProblemReport(id, ref, allowed);
-        if (!current()) return;
         if (!validReportId(sent.id)) throw new Error('invalid_request');
+        pending.computerReceipt = sent.id;
+        if (!current()) return;
         this.computerReceipt = sent.id;
       }
       if (!allowed()) return;
       const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed);
-      if (!current()) return;
       if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
-      this.submitted = { id: receipt };
-      this.draftRevision++;
-      this.drafting = false;
-      this.description = '';
-      this.draftError = '';
-      this.candidate = '';
-      this.phone = null;
-      this.builtReport = null;
-      this.shots = [];
-      this.approved = [];
-      this.checking = -1;
+      pending.receipt = receipt;
+      if (current()) this.finishSubmission(receipt);
     } catch (err) {
+      pending.checkFeedback = err instanceof AccountError && err.code === 'report_unconfirmed';
+      if (!pending.checkFeedback) {
+        pending.errorText = formatReportSubmitError(err, language, yuyuUiCopy(language).reportSendFailed);
+      }
       if (current()) {
-        if (err instanceof AccountError && err.code === 'report_unconfirmed') {
-          this.checkFeedback = true;
-        } else {
-          this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
-        }
+        this.checkFeedback = pending.checkFeedback;
+        this.errorText = pending.errorText;
       }
     } finally {
+      this.pending = undefined;
       this.sending = false;
+      pending.finish?.();
+      pending.finish = undefined;
     }
+  }
+
+  private finishSubmission(receipt: string): void {
+    this.submitted = { id: receipt };
+    this.draftRevision++;
+    this.drafting = false;
+    this.description = '';
+    this.draftError = '';
+    this.candidate = '';
+    this.phone = null;
+    this.builtReport = null;
+    this.shots = [];
+    this.approved = [];
+    this.checking = -1;
   }
 
   private copyText(val: string): void {

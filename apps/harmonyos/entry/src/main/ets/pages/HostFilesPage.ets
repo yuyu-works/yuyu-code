@@ -283,6 +283,14 @@ export struct HostFilesPage {
     });
   }
 
+  private submitName(): void {
+    if (!this.naming || !this.draft.trim()) return;
+    this.naming = false;
+    void this.model().name(this.selected, this.draft,
+      (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
+        this.confirm(action, path, reason, items));
+  }
+
   @Builder
   private NameSheet() {
     Column({ space: 16 }) {
@@ -290,6 +298,8 @@ export struct HostFilesPage {
         .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
       TextInput({ text: this.draft })
         .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+        .enterKeyType(EnterKeyType.Done)
+        .onSubmit((): void => this.submitName())
         .onChange((text: string): void => { this.draft = text; });
       Row({ space: 12 }) {
         Button(this.copy().cancel).layoutWeight(1).fontColor(this.palette.ink)
@@ -297,12 +307,7 @@ export struct HostFilesPage {
         Button(this.selected === null ? this.copy().create : this.copy().rename)
           .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.draft.trim().length > 0)
-          .onClick((): void => {
-            this.naming = false;
-            void this.model().name(this.selected, this.draft,
-              (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
-                this.confirm(action, path, reason, items));
-          });
+          .onClick((): void => this.submitName());
       }.width('100%');
     }.padding(20).width('100%').backgroundColor(this.palette.card);
   }

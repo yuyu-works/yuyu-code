@@ -5,7 +5,7 @@
 // uncommitted-changes guidance.
 
 import {
-  branchNameProblem,
+  isValidBranchName,
   shortGitOid,
 } from '@yuyu/kit';
 import type {
@@ -36,7 +36,7 @@ export function resolveNewWorktree(choice: WorktreeDraftChoice): NewWorktree | u
   if (base.length === 0) return undefined;
   const branch = choice.branch.trim();
   if (branch.length > 0) {
-    if (branchNameProblem(branch) !== null) return undefined;
+    if (!isValidBranchName(branch)) return undefined;
     return { base, branch };
   }
   return { base };
@@ -95,8 +95,7 @@ export struct WorktreeSheet {
   private branchError(): string {
     const trimmed = this.branchName.trim();
     if (trimmed.length === 0) return '';
-    const prob = branchNameProblem(trimmed);
-    if (prob === null) return '';
+    if (isValidBranchName(trimmed)) return '';
     return this.lang === 'zh-CN' ? '分支名不符合 Git 规范（不能包含空格、.. 或非法字符）。' : 'Not a valid Git branch name.';
   }
 

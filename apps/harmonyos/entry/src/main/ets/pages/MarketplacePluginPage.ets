@@ -81,9 +81,10 @@ export struct MarketplacePluginPage {
   private unsupportedNotices: Set<string> = new Set();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  private checkGeneration: number = 0;
+  @Prop @Watch('invalidateCheck') hostId: string = '';
   @Prop hostName: string = '';
-  @Prop pluginId: string = '';
+  @Prop @Watch('invalidateCheck') pluginId: string = '';
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -99,6 +100,14 @@ export struct MarketplacePluginPage {
 
   aboutToAppear(): void {
     void this.loadPlugin();
+  }
+
+  aboutToDisappear(): void {
+    this.invalidateCheck();
+  }
+
+  private invalidateCheck(): void {
+    this.checkGeneration++;
   }
 
   private ms(): MarketplaceStrings {
@@ -179,11 +188,16 @@ export struct MarketplacePluginPage {
         write.confirmed = updated.channelKinds[channel];
         if (key !== this.noticeKey(channel)) break;
         if (before === null || before !== this.currentPlugin()) {
-          // A list update arrived during the write. Resolve the ordering on the computer.
-          await this.readNoticeChoice(host, pluginId, channel, key);
-          break;
+          const actual = await this.readNoticeChoice(host, pluginId, channel, key);
+          if (actual === null || key !== this.noticeKey(channel) || kinds === write.desired) break;
+          // Replay only edits made since the request, keeping other changes from the refreshed list.
+          const pending = write.desired;
+          write.confirmed = actual;
+          write.desired = PLUGIN_NOTICE_KINDS.filter((k: string): boolean =>
+            kinds.includes(k) === pending.includes(k) ? actual.includes(k) : pending.includes(k));
+        } else {
+          before.channelKinds[channel] = write.confirmed;
         }
-        before.channelKinds[channel] = write.confirmed;
       } catch (err) {
         if (err instanceof HostCallError && err.code === 'unknown_method') {
           this.unsupportedNotices.add(host);
@@ -261,7 +275,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return ms.installedStatusError;
     }
-    if (p.held !== undefined) return ms.installedStatusUpdateAvailable;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return ms.installedStatusUpdateAvailable;
     if (p.scriptState === 'active') return ms.installedStatusRunning;
     return ms.installedStatusReady;
   }
@@ -271,7 +285,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return this.palette.danger;
     }
-    if (p.held !== undefined) return this.palette.control;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return this.palette.control;
     return this.palette.success;
   }
 
@@ -280,7 +294,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return this.palette.dangerTint;
     }
-    if (p.held !== undefined) return this.palette.controlTint;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return this.palette.controlTint;
     return this.palette.successTint;
   }
 
@@ -347,27 +361,34 @@ export struct MarketplacePluginPage {
   private async runCheckUpdates(): Promise<void> {
     if (this.busyAction) return;
     this.busyAction = true;
-    const beforeVer = this.currentPlugin()?.contents.version ?? '';
+    const host = this.hostId;
+    const id = this.pluginId;
+    const generation = ++this.checkGeneration;
+    const current = (): boolean => generation === this.checkGeneration && host === this.hostId && id === this.pluginId;
+    const before = this.currentPlugin();
     try {
-      await this.store.checkHostPluginUpdates(this.hostId);
+      const plugins = await this.store.checkHostPluginUpdates(host);
+      if (!current()) return;
       this.onChanged();
-      const after = this.currentPlugin();
-      const heldVer = after?.held?.version ?? '';
-      const afterVer = after?.contents.version ?? '';
-      if (heldVer.length > 0) {
-        this.store.showToast(
-          this.ms().installedUpdateFoundToast.replace('{version}', heldVer),
-          '',
-          undefined,
-          'sparkles',
-        );
-      } else if (afterVer.length > 0 && beforeVer.length > 0 && afterVer !== beforeVer) {
-        this.store.showToast(this.ms().installedUpdatedToast, '', undefined, 'check');
+      const after = plugins.find((p: InstalledYuyuPlugin): boolean => p.id === id);
+      const ms = this.ms();
+      if (!after || after.updateError) {
+        this.store.showToast(after?.updateError || ms.installedUpdateCheckFailedToast, '', undefined, 'alert');
+      } else if (after.held) {
+        const text = pluginUpdateNeedsComputer(after) ? yuyuPluginUpdateOnComputer(this.strings.language) : ms.pluginHeldUpdateTitle;
+        this.store.showToast(text, '', undefined, 'alert');
+      } else if (after.availableUpdate) {
+        const version = after.availableUpdate.version;
+        this.store.showToast(version ? ms.installedUpdateFoundToast.replace('{version}', version) :
+          ms.installedStatusUpdateAvailable, '', undefined, 'sparkles');
+      } else if ((before?.revision && after.revision && before.revision !== after.revision) ||
+        (before?.contents.version && after.contents.version && before.contents.version !== after.contents.version)) {
+        this.store.showToast(ms.installedUpdatedToast, '', undefined, 'check');
       } else {
-        this.store.showToast(this.ms().installedUpToDateToast, '', undefined, 'check');
+        this.store.showToast(ms.installedUpToDateToast, '', undefined, 'check');
       }
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } catch {
+      if (current()) this.store.showToast(this.ms().installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
       this.busyAction = false;
     }
@@ -690,7 +711,7 @@ export struct MarketplacePluginPage {
               this.PluginDetailBody(plugin);
             }, (plugin: InstalledYuyuPlugin): string => JSON.stringify([
               this.hostId, plugin.id, plugin.updatedAt, plugin.enabled, plugin.held, plugin.contents.permissions,
-              pluginUpdateNeedsComputer(plugin),
+              plugin.revision, plugin.contents.version, plugin.availableUpdate, plugin.updateError, pluginUpdateNeedsComputer(plugin),
             ]));
           }
           .width('100%')

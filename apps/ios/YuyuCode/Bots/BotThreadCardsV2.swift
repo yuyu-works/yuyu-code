@@ -1034,7 +1034,7 @@ struct BotWorkRequestCard: View {
     switch entry.toolKind {
     case .execute: Text("Run a command")
     case .read, .edit, .delete, .move, .fetch: PermissionWords.of(entry.syntheticToolEntry, folder: nil).title
-    default: Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle)
+    default: Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.syntheticToolEntry.approvalTitle)
     }
   }
 

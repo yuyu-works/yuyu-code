@@ -291,9 +291,10 @@ function recordingBar(t, options = {}) {
   const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
+    VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
     supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
-    AppStorage: { get: key => ({ foreground: true, inactive: false, security })[key] },
+    AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
     requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
   });
   const draft = () => ({ target: 'mac/session', text: 'ab', caret: 1 });
@@ -315,6 +316,26 @@ function recordingBar(t, options = {}) {
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('the desktop receives a preview before dismissal and can stop capture before redraw', async t => {
+  const actions = [];
+  let stop;
+  const props = {
+    onReady: cancel => { stop = cancel; },
+    insert: () => actions.push('preview'),
+    onClose: () => actions.push('close'),
+  };
+  const first = recordingBar(t, { props });
+  await settled();
+  first.complete();
+  assert.deepEqual(actions, ['preview', 'close']);
+  const next = recordingBar(t, { props });
+  await settled();
+  stop();
+  next.complete();
+  assert.deepEqual(actions, ['preview', 'close', 'close']);
+  assert.deepEqual(next.calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
 
 for (const stage of ['permission', 'engine']) {
   test(`screen lock while waiting for ${stage} prevents startListening`, async t => {
@@ -430,7 +451,7 @@ function shell() {
   return {
     layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
     store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, pairingReviews: [], frontPairingRequest: null },
-    shareView: {}, teamStep: null, teamUnsupportedTarget: null,
+    shareView: {}, editCard: null, teamStep: null, teamUnsupportedTarget: null,
   };
 }
 
@@ -559,6 +580,30 @@ test('a native confirmation releases capture before the dialog appears', async t
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
 });
 
+test('switching engines during microphone permission cancels the pending recording', async t => {
+  const pending = Promise.withResolvers();
+  const started = [];
+  const options = {
+    permission: pending.promise, cloud: true,
+    vault: { load: () => ({ selected: true }), revision: 1 },
+    cloudEngine: class {
+      start(listener) { started.push('cloud'); listener.started(); }
+      cancel() {}
+      shutdown() {}
+    },
+  };
+  const first = recordingBar(t, options);
+  options.cloud = false;
+  pending.resolve(true);
+  await settled();
+  assert.deepEqual(started, []);
+  assert.equal(first.calls.includes('startListening'), false);
+  first.bar.cancel();
+  const second = recordingBar(t, options);
+  await settled();
+  assert.equal(second.calls.includes('startListening'), true);
+});
+
 test('a pairing review that appears on its own stops the recording immediately', async t => {
   const backSteps = new BackSteps();
   const app = shell();
@@ -566,6 +611,61 @@ test('a pairing review that appears on its own stops the recording immediately',
   const { calls, changes, complete } = recordingBar(t, { backSteps });
   await settled();
   app.store.pairingReviews = ['pending'];
+  draw();
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+  complete();
+  assert.deepEqual(changes, []);
+});
+
+test('docked Bot details allow starting and continuing dictation', async t => {
+  const backSteps = new BackSteps();
+  const { BackStep } = load('components/BackStep.ets', { backSteps });
+  const parts = { BackStep, scaledFont: size => size, relativeTimeText: () => '' };
+  const { BotMemoryView } = load('components/BotMemoryView.ets', {
+    ...parts, botV2Strings: () => ({}), resolveMemoryLayerStatus: () => ({}), isMemoryLayerExternal: () => false,
+  });
+  const memory = new BotMemoryView.struct();
+  Object.assign(memory, {
+    build: memory.MemoryReaderOverlay, store: { isHostConnected: () => false }, palette: {}, bot: {},
+    readingEntry: { description: '', body: '' }, validReadingExternalUrl: () => '',
+  });
+  all(memory, 'BackStep');
+  const first = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(first.bar.phase, 'recording');
+  assert.equal(backSteps.back(), true);
+  assert.equal(first.bar.phase, 'idle');
+  assert.equal(first.calls.includes('cancel'), true);
+  assert.notEqual(memory.readingEntry, null);
+  assert.equal(backSteps.back(), true);
+  assert.equal(memory.readingEntry, null);
+  all(memory, 'BackStep');
+
+  const second = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(second.bar.phase, 'recording');
+  const { BotSpaceView } = load('components/BotSpaceView.ets', {
+    ...parts, emptyBotSpaceList: () => ({}), byteSizeText: () => '',
+  });
+  const files = new BotSpaceView.struct();
+  Object.assign(files, { build: files.PreviewOverlay, store: {}, palette: {}, previewEntry: { name: 'notes.md' } });
+  all(files, 'BackStep');
+  assert.equal(second.bar.phase, 'recording');
+  assert.equal(second.calls.includes('cancel'), false);
+  assert.equal(backSteps.back(), true);
+  assert.equal(files.previewEntry, null);
+  assert.equal(second.bar.phase, 'recording');
+  assert.equal(second.calls.includes('cancel'), false);
+});
+
+test('opening the widget picker stops dictation and rejects its late transcript', async t => {
+  const backSteps = new BackSteps();
+  const app = shell();
+  const draw = panels(t, backSteps, 'Index', app);
+  const { bar, calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(bar.phase, 'recording');
+  app.editCard = { name: 'Project', formId: '12' };
   draw();
   assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
   complete();

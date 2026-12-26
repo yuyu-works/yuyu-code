@@ -23,6 +23,8 @@ import type { OpenRequest, TaskViewSummary, WorkflowSuggestionItem } from '@yuyu
 import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { sessionStrings } from '../theme/SessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -30,6 +32,16 @@ import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
 import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
+
+export function sessionReasonText(reason: string, lang: AppLanguage): string {
+  switch (reason) {
+    case 'awaiting_permission': return sessionStrings(lang).remoteStatusNeedsApproval;
+    case 'awaiting_question': return sessionStrings(lang).ask;
+    case 'plan_approval': return requestStrings(lang).planReady;
+    case 'auth_required': return homeNewSessionStrings(lang).signInNeeded;
+    default: return projectStrings(lang).needsYouTitle;
+  }
+}
 
 /** Concise one-line headline describing an OpenRequest (for RequestBar & project waiting rows). */
 export function openRequestHeadline(
