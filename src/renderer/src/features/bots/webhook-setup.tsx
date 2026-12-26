@@ -28,7 +28,13 @@ import {
   SetInput,
   SettingSelect,
 } from '@renderer/features/settings/controls'
-import { FlashMark, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
+import {
+  FlashMark,
+  GroupLabel,
+  GroupNote,
+  Notice,
+  RowGroup,
+} from '@renderer/features/settings/rows'
 import { monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -125,7 +131,7 @@ export function WebhookSetup({
         names={names}
         hook={hook}
         url={hookUrl(bot, hook)}
-        asks={botWebhookCeiling(bot, hook) === 'read'}
+        level={botWebhookCeiling(bot, hook)}
         led={at === 'address'}
         save={save}
         onRotate={onRotate}
@@ -251,7 +257,7 @@ function Address({
   names,
   hook,
   url,
-  asks,
+  level,
   led,
   save,
   onRotate,
@@ -259,8 +265,8 @@ function Address({
   names: WebhookNames
   hook: BotWebhook
   url: string | null
-  /** Whether changes wait for the owner. */
-  asks: boolean
+  /** Effective permission ceiling for this webhook. */
+  level: BotGrantLevel
   led: boolean
   save: SaveWebhook
   onRotate: () => void
@@ -268,6 +274,8 @@ function Address({
   const { t } = useTranslation('bots')
   const ref = useLedTo<HTMLDivElement>(led)
   const { authMode } = hook
+  const asks = level === 'read'
+  const openFullAccess = authMode === 'none' && level === 'full'
   return (
     <div ref={ref}>
       <Section label={t('manage.webhookAddressTitle')}>
@@ -280,7 +288,7 @@ function Address({
         <PlainRow
           name={t('manage.webhookAuthMode')}
           line={
-            authMode === 'none' && !asks ? (
+            openFullAccess ? undefined : authMode === 'none' && !asks ? (
               <span className="kbh-warn">{t('manage.webhookOpenToAll')}</span>
             ) : (
               t(`manage.webhookAuthModeDesc.${authMode}`)
@@ -298,6 +306,13 @@ function Address({
             onChange={(next) => void save({ authMode: next })}
           />
         </PlainRow>
+        {openFullAccess && (
+          <div className="k-row px-3.5 py-3">
+            <Notice variant="error" title={t('manage.webhookOpenFullTitle')}>
+              {t('manage.webhookOpenFullDesc')}
+            </Notice>
+          </div>
+        )}
         {authMode === 'token' && (
           <TextRow
             name={t('manage.webhookAuthHeader')}

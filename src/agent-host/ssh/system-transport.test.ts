@@ -126,7 +126,8 @@ if (strict === 'accept-new' && prefAuth === 'none') {
   const khRaw = optValue('UserKnownHostsFile=')
   const firstFile = khRaw.startsWith('"') ? khRaw.slice(1, khRaw.indexOf('"', 1)) : khRaw.split(' ')[0]
   if (firstFile && pubkeyB64) {
-    fs.writeFileSync(firstFile, '10.0.1.11 ssh-ed25519 ' + pubkeyB64 + '\n')
+    const captured = process.env.FAKE_SSH_CAPTURE || '10.0.1.11 ssh-ed25519 ' + pubkeyB64 + '\n'
+    fs.writeFileSync(firstFile, captured)
   }
   process.stderr.write('Permission denied (publickey).\n')
   process.exit(255)
@@ -540,6 +541,42 @@ describe('SystemSshTransport and SSH problem classification', () => {
     ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
     changedTransport.disconnectAll()
     await changedTransport.flushTeardowns()
+  })
+
+  it('reports the unreadable host file before starting a connection', async () => {
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('ok'),
+      resolve: makeResolver(dir),
+      home: dir,
+      platform: 'linux',
+    })
+    const result = await transport.probe(makeServer())
+    expect(result.status).toBe('new_fingerprint')
+    expect(result.errorCode).toBe('known_hosts_unreadable')
+    expect(result.error).toContain(dir)
+    expect(result.error).toContain('EISDIR')
+    expect(result.fingerprint).toBeUndefined()
+    await expect(transport.isHostKeyTrusted(makeServer())).resolves.toBe(false)
+    expect(await readLoggedCalls()).toEqual([])
+  })
+
+  it('selects only the requested host key from the captured entries', async () => {
+    const other = `bastion ssh-ed25519 ${FAKE_PUBKEY2_B64}\n`
+    const probe = (capture: string) =>
+      new SystemSshTransport({
+        dataPath: dir,
+        program: fakeProgram('host_unknown', FAKE_PUBKEY_B64, { FAKE_SSH_CAPTURE: capture }),
+        resolve: makeResolver(path.join(dir, 'user_kh')),
+        home: dir,
+        platform: 'linux',
+      }).probe(makeServer())
+    const result = await probe(other)
+    expect(result.status).toBe('new_fingerprint')
+    expect(result.fingerprint).toBeUndefined()
+    expect(result.publicKeyBase64).toBeUndefined()
+    const target = await probe(`10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n${other}`)
+    expect(target.fingerprint).toBe(FAKE_PUBKEY_FP)
   })
 
   it('probes ready, new host key, host key changed, sign-in failed, unreachable, and git-only states', async () => {

@@ -13,7 +13,7 @@ import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -142,7 +142,12 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
-import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
+import type { MediaConnection } from './rd-media/line'
+import { mediaRoute } from './rd-media-route'
+import {
+  REMOTE_DESKTOP_MEDIA_FEATURE,
+  REMOTE_DESKTOP_REPLACES_FEATURE,
+} from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -216,6 +221,7 @@ import {
 } from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
+import { mediaRange, openMedia } from './media-read'
 import type { DeviceNotifications } from './notifications'
 import { PERSONAL_AGENT_V1, YUYU_WEBHOOK_NAMES_FEATURE } from '@shared/yuyu/features'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
@@ -349,6 +355,7 @@ export interface RemoteServerOptions {
   /** Resolve with null only after the local registration is ready. Abort releases this viewer. */
   prepareRdRelay?(binding: RdRelayBinding, signal: AbortSignal): Promise<RdRelayReason | null>
   openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
+  remoteDesktopMedia?: boolean
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
   openRemoteDesktopPort?(
     device: PortDevice,
@@ -531,11 +538,15 @@ export class RemoteServer {
   }
 
   /** Only the dedicated registration may supply this transport and its verified node. */
-  acceptRdRelay(transport: Transport, node: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+  acceptRdRelay(
+    transport: Transport,
+    node: Pick<RdRelayBinding, 'regionId' | 'generation'>,
+    media?: MediaConnection,
+  ): void {
     const offers = this.rdRelay.candidates(node)
     if (this.stopped || !offers.length) return transport.close()
     this.connections.add(
-      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers),
+      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers, media),
     )
   }
 
@@ -1186,6 +1197,7 @@ class DeviceConnection {
     readonly bytes: ByteCounts = { in: 0, out: 0 },
     private readonly explicitOrigin = true,
     private readonly rdOffers?: RdOffer[],
+    private readonly rdMedia?: MediaConnection,
   ) {
     this.acceptVia = via
     this.relay = isViaRelay(via) && info.relay ? relayOrigin(info.relay) : null
@@ -1573,6 +1585,14 @@ class DeviceConnection {
       }
     }
     let router = this.server.dataLaneRouter
+    const canUseMedia =
+      this.server.options.openRemoteDesktopLanePort &&
+      this.server.options.remoteDesktopMedia &&
+      this.device.kind === 'desktop'
+    const relayMedia =
+      canUseMedia && this.rdMedia?.register && hello.rd?.purpose === undefined
+        ? this.rdMedia
+        : undefined
     if (this.rdOffers) {
       if (!hello.rd) return this.close('invalid')
       const claimed = this.server.rdRelay.claim(
@@ -1581,6 +1601,7 @@ class DeviceConnection {
         hello.rd,
         () => this.drop(),
         () => void this.close('unavailable'),
+        relayMedia,
       )
       if (!claimed) return this.close('invalid')
       // Do not retain other viewers' pending handshakes for the life of this stream.
@@ -1597,6 +1618,9 @@ class DeviceConnection {
         features: [
           DATA_LANE_FEATURE,
           ...(this.rdOffers ? [RD_RELAY_FEATURE] : []),
+          ...(relayMedia || (canUseMedia && mediaRoute(this.acceptVia))
+            ? [REMOTE_DESKTOP_MEDIA_FEATURE]
+            : []),
           ...(this.supportsComputerLive &&
           this.explicitOrigin &&
           (!this.rdOffers || hello.rd?.purpose === COMPUTER_LIVE_FEATURE)
@@ -1617,6 +1641,7 @@ class DeviceConnection {
         computerLive: welcome.features.includes(COMPUTER_LIVE_FEATURE),
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        relay: this.relay,
         acceptVia: this.acceptVia,
         viaOfficialRelay: this.viaOfficialRelay,
         viaCommunityRelay: this.viaCommunityRelay,
@@ -3903,42 +3928,5 @@ function onWire(error: PortError): PortError {
     code: error.code,
     message: error.message,
     ...(error.data === undefined ? {} : { data: error.data }),
-  }
-}
-
-/** The part of a file a `media.read` asks for, or why its numbers are not one. */
-function mediaRange(params: unknown): { offset: number; length: number | null } | string {
-  const { offset, length } = (typeof params === 'object' && params !== null ? params : {}) as {
-    offset?: unknown
-    length?: unknown
-  }
-  const count = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-  if (offset !== undefined && !count(offset)) return 'offset must be a whole number of bytes'
-  if (length !== undefined && !count(length)) return 'length must be a whole number of bytes'
-  return {
-    offset: (offset as number | undefined) ?? 0,
-    length: (length as number | undefined) ?? null,
-  }
-}
-
-/**
- * The file the agent host authorized, open, when it is still a regular file at the same real
- * path; null otherwise, as when it was swapped for a link since.
- */
-async function openMedia(
-  real: string,
-): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
-  try {
-    if ((await realpath(real)) !== real) return null
-    const handle = await open(real, 'r')
-    const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) {
-      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
-    }
-    await handle.close()
-    return null
-  } catch {
-    return null
   }
 }
