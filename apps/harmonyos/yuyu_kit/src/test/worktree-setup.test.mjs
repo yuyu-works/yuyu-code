@@ -53,8 +53,8 @@ function phone(t, state = 'setup-failed') {
   // src/agent-host/worktrees/manager.ts:287-293. The host reports offsets even for a full read.
   f.log = (log, req) => f.reply({ log, start: 0, end: log.length }, req);
   // src/agent-host/rpc.ts:678-682, 726-730 and 742.
-  f.refuse = async code => {
-    client.receive({ type: 'error', id: sent.at(-1).id, error: { code, message: 'refused' } });
+  f.refuse = async (code, req = sent.at(-1)) => {
+    client.receive({ type: 'error', id: req.id, error: { code, message: 'refused' } });
     await settle();
   };
   f.show = (parts = {}) => {
@@ -607,6 +607,39 @@ for (const next of ['setup', 'setup-failed']) {
     assert.deepEqual(scrolled, [1]);
   });
 }
+
+for (const late of ['output', 'error']) {
+  test('reopening output ignores an older read returning ' + late, async t => {
+    const f = phone(t);
+    const card = f.show({ Scroller: class { scrollToIndex() {} } });
+    await f.log('initial');
+    f.press('Show output');
+    const first = f.sent.at(-1);
+    f.press('Done');
+    f.press('Show output');
+    assert.notEqual(f.sent.at(-1).id, first.id);
+    await f.log('NEW START');
+    assert.match(textOn(card), /NEW START/);
+    if (late === 'error') await f.refuse('busy', first);
+    else await f.log('OLD ERROR', first);
+    assert.match(textOn(card), /NEW START/);
+    assert.doesNotMatch(textOn(card), /OLD ERROR|Couldn't load/);
+    assert.ok(f.button('Retry'));
+    assert.ok(f.button('Skip'));
+  });
+}
+
+test('only the newest setup read schedules the next poll', async t => {
+  const f = phone(t, 'setup');
+  const card = f.show();
+  const first = f.sent[0];
+  void card.read();
+  await f.log('current');
+  await f.log('old', first);
+  t.mock.timers.tick(2000);
+  assert.equal(f.sent.length, 3);
+  assert.match(textOn(card), /current/);
+});
 
 test('scrolling up within a wrapped last row pauses following until the actual end', async t => {
   const f = phone(t, 'setup');

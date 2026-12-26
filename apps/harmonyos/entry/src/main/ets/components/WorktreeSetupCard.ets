@@ -53,6 +53,7 @@ export struct WorktreeSetupCard {
   private connection: number = -1;
   private fallback: string = '';
   private generation: number = 0;
+  private readId: number = 0;
   private poll: number = -1;
   private wait: number = -1;
 
@@ -66,6 +67,7 @@ export struct WorktreeSetupCard {
 
   private reset(keepOutput: boolean = false): void {
     this.generation++;
+    this.readId++;
     clearTimeout(this.poll);
     clearTimeout(this.wait);
     this.asking = false;
@@ -117,11 +119,13 @@ export struct WorktreeSetupCard {
   }
 
   private async read(newRun: boolean = false): Promise<void> {
-    const generation = this.generation;
+    // Reopening the sheet can start another read within the same setup generation.
+    const id = ++this.readId;
+    clearTimeout(this.poll);
     this.showEmpty = false;
     try {
       const read = await this.store.worktreeSetupLog(this.sessionId);
-      if (generation !== this.generation) return;
+      if (id !== this.readId) return;
       if (read === null) {
         this.load = 'unsupported';
         return;
@@ -136,7 +140,7 @@ export struct WorktreeSetupCard {
       }
       if (this.phase === 'setup') this.poll = setTimeout((): void => { void this.read(); }, 2000);
     } catch {
-      if (generation === this.generation) this.load = 'error';
+      if (id === this.readId) this.load = 'error';
     }
   }
 
