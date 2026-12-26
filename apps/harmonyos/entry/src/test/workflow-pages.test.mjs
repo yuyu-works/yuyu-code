@@ -67,3 +67,20 @@ test('workflow rows keep computer order and count only that computer’s uses', 
   page.searchText = 'missing';
   assert.match(textOn(page), /No matching workflows/);
 });
+
+test('workflow file errors replace the spinner with a retry for that file', async () => {
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const reads = [];
+  const store = { workflowFor: () => undefined, isHostConnected: () => true,
+    readWorkflowFile: async (...args) => { reads.push(args); throw new Error('Unreadable'); } };
+  const page = Object.assign(new WorkflowDetailPage.struct(), { hostId: 'A', workflowId: 'daily', store, palette: {} });
+  await page.loadFile();
+  assert.match(textOn(page), /Unreadable/);
+  controls(page).find(c => c.label === 'Retry').press();
+  assert.deepEqual(reads, [['A', 'daily'], ['A', 'daily']]);
+  assert.ok(!controls(page).some(c => c.label === 'Retry'));
+  await settle();
+  store.isHostConnected = () => false;
+  assert.match(textOn(page), /Offline/);
+  assert.ok(!controls(page).some(c => c.label === 'Retry'));
+});
