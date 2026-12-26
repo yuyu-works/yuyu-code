@@ -65,6 +65,15 @@ public struct TerminalOwner: Codable, Hashable, Sendable {
   public var fromReply: Bool?
 }
 
+public enum HostAppIssue: String, Sendable {
+  case suspended, unresponsive
+
+  public init?(event: JSONValue) {
+    guard event["type"]?.stringValue == "host.app", let code = event["issue"]?.stringValue else { return nil }
+    self.init(rawValue: code)
+  }
+}
+
 /// Another client that has the session in front: the host's own window, or a paired device.
 public struct SessionViewer: Codable, Hashable, Sendable {
   /// `host` or `device`.

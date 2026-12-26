@@ -171,6 +171,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:init':
         init(message)
         break
+      case 'host:main-pong':
+        withCreatedHost((h) => h.mainAnswered())
+        break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))
         break

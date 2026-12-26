@@ -843,6 +843,22 @@ struct SessionScreen: View {
   @ViewBuilder
   private func threadBottomInset(_ session: SessionView) -> some View {
     KeyboardSafeBottomBar(observer: keyboard) {
+      if model.host.state.isConnected, let issue = model.host.appIssue {
+        Group {
+          switch issue {
+          case .suspended:
+            Text(
+              "That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.",
+              tableName: "Yuyu")
+          case .unresponsive:
+            Text("The Yuyu Code window is not responding. Your session is still running.", tableName: "Yuyu")
+          }
+        }
+        .font(.footnote)
+        .foregroundStyle(Palette.dangerStrong)
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+      }
       if model.retryingSnapshot, model.host.state.isConnected {
         HStack {
           Text("This session may be out of date. Retrying…", tableName: "Yuyu")

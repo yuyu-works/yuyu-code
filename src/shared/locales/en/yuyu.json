@@ -340,6 +340,12 @@
     }
   },
   "shortage": {
+    "suspended": "That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.",
+    "unresponsive": "The Yuyu Code window is not responding. Your session is still running.",
+    "browser": {
+      "suspended": "The browser timed out. macOS likely paused Yuyu Code because memory ran out. Click “Resume” on that Mac, then try again. Your session is still running.",
+      "unresponsive": "The browser timed out because the Yuyu Code window is not responding. Wait for the window to respond, then try again. Your session is still running."
+    },
     "title": {
       "memory": "Memory is low",
       "disk": "The disk is almost full",

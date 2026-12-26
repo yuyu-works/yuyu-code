@@ -32,13 +32,18 @@ export const ShortageBar = memo(function ShortageBar({
   onOpenChange,
 }: ShortageBarProps) {
   const { t } = useTranslation('yuyu')
-  const shortage = useShortage(hostId)
+  const { shortage, app } = useShortage(hostId)
   const host = useOtherHost(hostId)?.name ?? null
   const ended = open && !shortage
   useEffect(() => {
     if (ended) onOpenChange(false)
   }, [ended, onOpenChange])
-  if (!shortage) return null
+  const notice = app && (
+    <div className="ks-row" data-tone="amber" role="status" style={{ height: 'auto' }}>
+      <span className="py-1">{t(`shortage.${app}`)}</span>
+    </div>
+  )
+  if (!shortage) return notice ? <div className="ks-tray__section">{notice}</div> : null
 
   const { memory, disk, processes } = shortage
   const kind = memory && disk ? 'both' : memory ? 'memory' : 'disk'
@@ -80,6 +85,7 @@ export const ShortageBar = memo(function ShortageBar({
       role={open ? 'group' : 'status'}
       aria-label={title}
     >
+      {notice}
       <div className={open ? 'ks-row ks-row--head' : 'ks-row'} data-tone="amber">
         <span className="ks-row__mark" aria-hidden>
           <Glyph icon={Alert02Icon} size={15} />

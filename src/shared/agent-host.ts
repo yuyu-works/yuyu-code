@@ -324,7 +324,11 @@ import type {
   ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
-import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type {
+  HostShortageAnswer,
+  HostShortageState,
+  ShortageStopResult,
+} from './yuyu/host-shortage' // yuyu: ours
 import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
@@ -4093,14 +4097,11 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
-  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
-  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
-  // renews it. With `list` the news names what uses the most.
-  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  // yuyu: renews SHORTAGE_LEASE_MS for memory and disk updates. Set `list` for top consumers.
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageAnswer }
   'host.shortage.unwatch': { params: void; result: void }
-  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
   'host.shortage.stop': {
-    params: { id: string; confirmed: boolean }
+    params: { id: string; confirmed: boolean } // yuyu: confirm rows the app did not start.
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
@@ -6472,6 +6473,7 @@ export interface SessionListDelta {
 /** One that has a session in front: the host's own windows as one, or a paired device. */
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
+export type HostAppIssue = 'suspended' | 'unresponsive'
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
@@ -6564,8 +6566,8 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // yuyu: to a port watching for a shortage; null once there is room again
-  | ({ type: 'host.shortage' } & HostShortageState)
+  | { type: 'host.app'; issue: HostAppIssue | null } // Paired devices, even without a watch.
+  | ({ type: 'host.shortage' } & HostShortageState) // yuyu: watchers get null on recovery.
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.

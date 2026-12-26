@@ -10304,6 +10304,17 @@
         }
       }
     },
+    "That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。"
+          }
+        }
+      }
+    },
     "That isn’t the QR code from your IT.": {
       "extractionState": "manual",
       "localizations": {
@@ -10377,6 +10388,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这是官方服务的地址，不用作为公司服务器添加。"
+          }
+        }
+      }
+    },
+    "The Yuyu Code window is not responding. Your session is still running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鱼鱼 Code 的窗口没有响应，会话还在跑"
           }
         }
       }

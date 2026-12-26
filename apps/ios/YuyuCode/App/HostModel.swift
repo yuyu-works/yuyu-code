@@ -165,6 +165,7 @@ final class HostModel: Identifiable {
   /// The other clients that have a session this device watches in front, by session, as the host
   /// last said; the host's own window and other devices, never this one.
   private(set) var viewers: [String: [SessionViewer]] = [:]
+  private(set) var appIssue: HostAppIssue?
   /// Open desktop browser tabs reported to the host for watched sessions.
   @ObservationIgnored let browserTabs = SessionBrowserTabs()
   @ObservationIgnored let screens: SessionScreens
@@ -2254,6 +2255,7 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          appIssue = nil
           readAhead?.connected()
           cache.reconnected()
           browserTabs.clear()
@@ -2421,6 +2423,7 @@ final class HostModel: Identifiable {
           }
           app?.pairingRequests.receive(event, from: self)
         }
+        if type == "host.app" { appIssue = HostAppIssue(event: json) }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
         browserTabs.handleEvent(json)
         if type == "sshVault.changed",

@@ -1230,6 +1230,7 @@ export class AppStore implements BotGrantLabelStore {
   private libraryVisible: boolean = false;
   publishedArtifacts: Map<string, PublishedArtifactMark[]> = new Map();
   sessionViewers: Record<string, SessionViewer[]> = {};
+  appIssues: Record<string, string> = {};
   mutedSessionsByHost: Record<string, string[]> = {};
   gitStatusByKey: Record<string, GitPanelStatus> = {};
   artifactsRevision: number = 0;
@@ -9795,6 +9796,7 @@ export class AppStore implements BotGrantLabelStore {
     this.artifactFailures = [];
     this.publishedArtifacts = new Map();
     this.sessionViewers = {};
+    this.appIssues = {};
     this.mutedSessionsByHost = {};
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
@@ -10388,6 +10390,11 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.updateStatus !== undefined) {
       this.applyHostUpdateStatus(hostId, update.updateStatus);
+    }
+    if (update.appIssue !== undefined) {
+      this.appIssues = update.appIssue.length > 0
+        ? recordSet(this.appIssues, hostId, update.appIssue)
+        : recordDropKey(this.appIssues, hostId);
     }
     if (update.hostLoad !== undefined) {
       const nextLoad = appendLiveLoad(this.hostLoadByHost[hostId], update.hostLoad, Date.now());
@@ -12869,6 +12876,7 @@ export class AppStore implements BotGrantLabelStore {
         this.clearLegacyBotAvatarHost(id);
         this.closeClient(id);
         this.sessionViewers = recordDropPrefix(this.sessionViewers, id + '/');
+        this.appIssues = recordDropKey(this.appIssues, id);
         this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, id);
         this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, id + '\n');
         this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, id);
@@ -12990,6 +12998,7 @@ export class AppStore implements BotGrantLabelStore {
       this.disconnectGitWatches(host.id);
       if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextConnGen });
     }
+    if (!resumed) this.appIssues = recordDropKey(this.appIssues, host.id);
     const wasOnline = this.hostOnline(host.id);
     const cachedLegacyVersion = this.legacyBotAvatarHosts.get(host.id);
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
@@ -13572,6 +13581,7 @@ export class AppStore implements BotGrantLabelStore {
     this.artifactHostsRead.delete(hostId);
     this.shareArtifactTitles();
     this.sessionViewers = recordDropPrefix(this.sessionViewers, hostId + '/');
+    this.appIssues = recordDropKey(this.appIssues, hostId);
     this.sessionBlobsByKey = recordDropPrefix(this.sessionBlobsByKey, hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');

@@ -8,6 +8,15 @@ function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
+export function hostAppIssueText(language: string, issue: string): string {
+  if (issue === 'suspended') {
+    return isZh(language)
+      ? '这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。'
+      : 'That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.';
+  }
+  return isZh(language) ? '鱼鱼 Code 的窗口没有响应，会话还在跑' : 'The Yuyu Code window is not responding. Your session is still running.';
+}
+
 export function closeTerminalHint(language: string): string {
   return isZh(language)
     ? '关闭终端会停止其中正在运行的命令。'

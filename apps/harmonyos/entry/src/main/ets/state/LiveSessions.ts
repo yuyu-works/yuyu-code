@@ -683,6 +683,7 @@ export interface LiveSessionUpdate {
   computerUseStatus?: ComputerUseStatus;
   updateStatus?: HostUpdateStatus;
   hostLoad?: HostLoad;
+  appIssue?: string;
   sharingStatus?: SharingStatus;
   cloudflareConnection?: CloudflareConnectionResult;
   moveQueuedResult?: MoveQueuedResult;
@@ -4687,6 +4688,10 @@ export class LiveSessions {
       if (event.type === 'host.load') {
         const snapshot = parseHostLoad(event.load ?? event);
         return snapshot !== undefined ? { hostLoad: snapshot } : {};
+      }
+      if (event.type === 'host.app') {
+        const issue = text(event.issue);
+        return { appIssue: issue === 'suspended' || issue === 'unresponsive' ? issue : '' };
       }
       if (event.type === 'plugins.changed') {
         const list = event.plugins !== undefined ? parseInstalledPlugins(event.plugins) : undefined;
