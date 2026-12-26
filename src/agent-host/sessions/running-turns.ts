@@ -2,9 +2,11 @@
 // the message of each its agent had not got. A message is on disk before it goes to the agent, and
 // noted again right before it goes, so after a restart it is sent as it is or never twice.
 
-import type { FromSession, QueuedPrompt, UserContent } from '@shared/thread'
+import type { FromSession, QueuedPrompt, ThreadEntry, UserContent } from '@shared/thread'
+import { isPluginRewritten } from '@shared/thread-plugins'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
+import { queuedSource } from '../turn-origin'
 import type { Live, Turn } from './live'
 import type { HeldMessage, RunningSessionSnapshot, RunningSessionsFile } from './running-file'
 import { promptAttachmentIds } from './prompt-queue'
@@ -48,6 +50,18 @@ function isResume(from: FromSession | undefined): boolean {
 function openingOf(live: Live, turn: Turn) {
   const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
   return entry?.kind === 'user' ? entry : undefined
+}
+
+/** A rewrite stays with the text even if the plugin is gone when the message goes out. */
+export function requeuedSource(
+  turn: Turn,
+  entry: ThreadEntry | undefined,
+): Pick<QueuedPrompt, 'source'> {
+  const source =
+    entry?.kind === 'user' && isPluginRewritten(entry.rewritten)
+      ? 'plugin'
+      : queuedSource(turn.source)
+  return source ? { source } : {}
 }
 
 export class RunningTurns {
@@ -173,6 +187,7 @@ export class RunningTurns {
                 ...(entry.kettu ? { kettu: entry.kettu } : {}),
                 ...(entry.channel ? { channel: entry.channel } : {}),
                 ...(turn.interSession ? { interSessionKind: turn.interSession } : {}),
+                ...requeuedSource(turn, entry),
               },
               entryId: entry.id,
               ...(turn.handover === 'giving' ? { giving: true as const } : {}),
@@ -186,7 +201,7 @@ export class RunningTurns {
   }
 
   private firstOf(live: Live, first: NonNullable<Live['first']>): HeldMessage {
-    const { content, entryId, from, device, kettu } = first
+    const { content, entryId, from, device, kettu, source } = first
     const at = live.record.createdAt
     return {
       item: {
@@ -196,6 +211,7 @@ export class RunningTurns {
         ...(from ? { from } : {}),
         ...(device ? { device } : {}),
         ...(kettu ? { kettu } : {}),
+        ...(source ? { source } : {}),
       },
       entryId,
     }
@@ -336,7 +352,13 @@ export class RunningTurns {
     // A report that went alone is no message of the user's either.
     if (botTurn || batch || (isReport(item) && !item.from?.channelMessage)) {
       record.pendingInterSession = [...back, ...(record.pendingInterSession ?? [])]
-    } else record.queue = [...back, ...(record.queue ?? [])]
+      return
+    }
+    record.queue = [...back, ...(record.queue ?? [])]
+    if (item.from) return
+    // The user has written nothing there after all, unless it goes again.
+    if (record.workOrigin !== 'outside') record.workOrigin = 'unattended'
+    delete record.stillOwn
   }
 
   /** Whether reports that wait again may still have entries in the stored thread. */

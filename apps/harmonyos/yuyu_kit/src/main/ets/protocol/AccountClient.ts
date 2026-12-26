@@ -1204,6 +1204,9 @@ export class AccountSession {
   private saved: SavedAccount = emptyAccount();
   private access: AccountTokens | null = null;
   private relay: AccountRelayToken | null = null;
+  private refusedCredentials: Map<string, number> = new Map();
+  relayTokenAllowed?: () => boolean;
+  onRelayTokenChanged?: () => void;
   private initialized: boolean = false;
   private dirty: boolean = false;
   private generation: number = 0;
@@ -1874,9 +1877,41 @@ export class AccountSession {
     return this.relay !== null && this.relay.expiresAt > this.now();
   }
 
+  discardRelayToken(): void {
+    this.relay = null;
+  }
+
+  get usableRelayToken(): AccountRelayToken | null {
+    return this.relay !== null && this.relayTokenUsable(this.relay) ? this.relay : null;
+  }
+
+  relayTokenUsable(held: AccountRelayToken): boolean {
+    return held.expiresAt - 30000 > this.now() && !this.refusedCredentials.has(held.token) &&
+      this.relayTokenAllowed?.() !== false;
+  }
+
+  isCurrentAccess(token: string): boolean {
+    return this.access !== null && this.access.accessToken === token &&
+      this.access.expiresAt > this.now() && !this.refusedCredentials.has(token);
+  }
+
+  /** A refusal applies to every dial, including those sharing an exchange already in flight. */
+  refuseRelayCredential(token: string, expiresAt?: number): void {
+    if (!token) return;
+    if (expiresAt !== undefined) this.refusedCredentials.set(token, expiresAt);
+    if (this.relay !== null && this.relay.token === token) {
+      this.refusedCredentials.set(token, this.relay.expiresAt);
+      this.relay = null;
+      this.onRelayTokenChanged?.();
+    } else if (this.access?.accessToken === token) {
+      this.refusedCredentials.set(token, this.access.expiresAt);
+      this.access = null;
+    }
+  }
+
   /** The token made for the node `id` alone, or null; no other token may stand in for it. */
   nodeToken(id: string): string | null {
-    if (this.saved.reading === null) {
+    if (this.saved.reading === null || this.relayTokenAllowed?.() === false) {
       return null;
     }
     const held = this.relay?.nodeTokens?.get(id);
@@ -1921,28 +1956,21 @@ export class AccountSession {
       return null;
     }
     const generation = this.generation;
-    const refusedRelay = this.relay !== null && this.relay.token === refused;
-    if (refusedRelay) {
-      this.relay = null;
-    }
+    this.refuseRelayCredential(refused);
     try {
-      const access = await this.accessToken(refusedRelay ? '' : refused);
-      if (generation !== this.generation) {
+      if (useRelayToken) {
+        const relay = await this.relayToken(refused);
+        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
+        if (relay !== null && relay === this.usableRelayToken) return relay.token;
+      }
+      // Only the fixed main relay can fall back to the current access credential.
+      const current = await this.accessToken(refused);
+      if (generation !== this.generation) return null;
+      if (this.refusedCredentials.has(current)) {
+        this.refuseRelayCredential(current);
         return null;
       }
-      if (!useRelayToken) {
-        return access;
-      }
-      const relay = await this.relayToken(refused);
-      if (generation !== this.generation) {
-        return null;
-      }
-      if (relay !== null) {
-        return relay.token;
-      }
-      // The exchange may have refreshed a refused access token before failing.
-      const current = await this.accessToken();
-      return generation === this.generation ? current : null;
+      return current !== refused ? current : null;
     } catch (error) {
       this.handleError(error as Error, generation);
       return null;
@@ -1959,31 +1987,38 @@ export class AccountSession {
       return null;
     }
     const generation = this.generation;
-    if (this.relay !== null && this.relay.token === refused) {
-      this.relay = null;
-    }
+    this.refuseRelayCredential(refused);
+    if (this.relayTokenAllowed?.() === false) return null;
     try {
-      if (!renew && this.relay !== null && this.relay.token !== refused &&
-        this.relay.expiresAt - RELAY_TOKEN_RENEW_MS > this.now()) {
-        return this.relay;
+      const held = this.usableRelayToken;
+      if (!renew && held !== null) {
+        if (held.expiresAt - RELAY_TOKEN_RENEW_MS <= this.now() && this.exchanging === null) {
+          void this.renewRelayToken();
+        }
+        return held;
       }
       if (this.exchanging !== null) {
-        const shared = await this.exchanging;
-        return generation === this.generation ? shared : null;
+        await this.exchanging;
+        return generation === this.generation ? this.usableRelayToken : null;
       }
       const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> =>
         this.service.relayToken(token));
       this.exchanging = exchanging;
       try {
         const result = await exchanging;
-        if (generation === this.generation) {
-          if (result !== null) {
-            this.relay = result;
-          } else if (this.relay !== null && this.relay.expiresAt - 30000 <= this.now()) {
-            this.relay = null;
-          }
+        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
+        const now = this.now();
+        for (const [token, expiry] of this.refusedCredentials) {
+          if (expiry <= now) this.refusedCredentials.delete(token);
         }
-        return generation === this.generation ? this.relay : null;
+        const previous = this.relay;
+        if (result !== null && this.relayTokenUsable(result)) {
+          this.relay = result;
+        } else if (this.usableRelayToken === null) {
+          this.relay = null;
+        }
+        if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
+        return generation === this.generation ? this.usableRelayToken : null;
       } finally {
         if (this.exchanging === exchanging) {
           this.exchanging = null;
@@ -2353,6 +2388,8 @@ export class AccountSession {
   }
 
   private advanceGeneration(): number {
+    this.relay = null;
+    this.refusedCredentials.clear();
     this.refreshing = null;
     this.exchanging = null;
     this.checking = null;

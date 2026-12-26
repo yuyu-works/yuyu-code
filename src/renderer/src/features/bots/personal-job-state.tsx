@@ -36,9 +36,15 @@ export function JobState({
       data-tone={look?.tone ?? 'muted'}
     >
       {tone === 'running' && <TurnDots phase="working" className="text-(--thread-fox)" />}
-      {tone === 'needs_you' && <span className="kpa-state__dot" aria-hidden />}
+
       {icon && <Glyph icon={icon} size={13} />}
-      <span className="kpa-state__word">
+      <span
+        className={
+          tone === 'needs_you'
+            ? 'kpa-state__word rounded-md bg-warning-tint px-1.5'
+            : 'kpa-state__word'
+        }
+      >
         {words ?? jobStateWord(tone, reassignedTo, movedTo, t)}
       </span>
       {note && <span className="kpa-state__note">· {note}</span>}

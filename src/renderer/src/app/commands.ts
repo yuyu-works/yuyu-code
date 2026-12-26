@@ -303,6 +303,9 @@ export function useAppCommands(): void {
           coordinator.cancel()
           openMarketplace()
           break
+        case 'marketplace-link-invalid':
+          toast(i18n.t('marketplace:share.invalidLink'), undefined, { tone: 'warning' })
+          break
         case 'open-marketplace-listing':
           coordinator.cancel()
           openMarketplaceLink(command.address)

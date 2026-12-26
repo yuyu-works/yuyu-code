@@ -2,7 +2,7 @@
 // `kettu://`) name it with the same two forms, `@<handle>/<slug>` and, for a listing only people
 // with the link can see, `s/<code>`.
 // Security invariant: an app link comes from a web page, so it opens a listing's page and nothing
-// else. It carries no version, source or wish to install, and any other form of it is ignored.
+// else. It carries no version, source or wish to install, and no other form is valid.
 
 import { ACCOUNT_URL, URL_SCHEME } from './yuyu/brand'
 
@@ -23,7 +23,22 @@ export function marketplaceAddress(value: unknown): MarketplaceAddress | null {
 /** The listing an app link opens; null for a link of any other form. */
 export function parseMarketplaceLink(raw: string): MarketplaceAddress | null {
   for (const prefix of APP_PREFIXES) {
-    if (raw.startsWith(prefix)) return marketplaceAddress(raw.slice(prefix.length))
+    if (!raw.startsWith(prefix)) continue
+    const path = raw.slice(prefix.length)
+    const exact = marketplaceAddress(path)
+    if (exact || prefix !== APP_PREFIX || path.length > 3 * (1 + 32 + 1 + 32)) return exact
+    // Split before decoding. A percent-encoded slash must never supply the separator.
+    const parts = path.split('/')
+    if (parts.length !== 2) return null
+    try {
+      const author = decodeURIComponent(parts[0]!)
+      const slug = decodeURIComponent(parts[1]!)
+      // The public lookup folds ASCII case only. Never fold a lookalike into a valid name.
+      if (!/^@[A-Za-z0-9-]+$/.test(author) || !/^[A-Za-z0-9-]+$/.test(slug)) return null
+      return marketplaceAddress(`${author}/${slug}`.toLowerCase())
+    } catch {
+      return null
+    }
   }
   return null
 }

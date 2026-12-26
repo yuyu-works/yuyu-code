@@ -46,12 +46,6 @@
       "emptyPrompt": "Write a task before delegating"
     },
     "cannotLoad": "{{agent}} can neither load nor resume sessions",
-    "reloadBusy": "Wait until the session is idle before reloading its history.",
-    "reloadQueued": "Send or remove the queued messages before reloading history.",
-    "reloadHeld": "Another program is using this session. Close it there and try again.",
-    "reloadUnsupported": "History cannot be reloaded for this session.",
-    "reloadFailed": "The agent’s history is missing, empty or unreadable. Your saved conversation is unchanged.",
-    "reloadSaveFailed": "The history was reloaded but could not be saved. Check your disk space and try again.",
     "cannotSteer": "{{agent}} cannot take messages during a turn",
     "cannotFork": "{{agent}} cannot fork sessions",
     "cannotForkAgyVersion": "{{agent}} {{version}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
@@ -449,6 +443,10 @@
     "fullAccessNotCarried": {
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Kettu. Kettu does not attach a session in it, so it is in {{mode}} here."
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
     },
     "updateResumed": {
       "title": "Resumed after update restart",

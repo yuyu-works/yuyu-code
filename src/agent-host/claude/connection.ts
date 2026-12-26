@@ -50,6 +50,7 @@ import {
   type SteerReceipt,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { recheckLaunchCwd } from '../mapped-paths'
 import { formFields, isWebUrl } from '../elicitation'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t, titled } from '../i18n'
@@ -123,7 +124,7 @@ import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { followSteer, loseSteers, steersRead, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
-import { paced, ReplayGate } from '../replay-pace'
+import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
@@ -506,6 +507,7 @@ interface Turn {
 interface Session {
   id: string
   cwd: string
+  launchCwd: string
   options: SessionOptions
   query: Query | null
   input: Input | null
@@ -1348,22 +1350,6 @@ export class ClaudeConnection implements AgentConnection {
     return setupOf(session)
   }
 
-  async replayHistory(
-    sessionId: string,
-    cwd: string,
-    target: Pick<SessionTarget, 'context' | 'apply'>,
-    options: Pick<SessionOptions, 'searchAllProjects'> = {},
-  ): Promise<void> {
-    const sdk = this.requireSdk()
-    const lookup = options.searchAllProjects ? {} : { dir: cwd }
-    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, lookup))
-    const mapper = new ClaudeMapper(sessionId, cwd, undefined, this.plansFolder())
-    // Resolve tool results before mapping the calls, just as a regular load does.
-    const deliveries: Delivery[] = []
-    await paced(mapper.replayBatches(history), (batch) => void deliveries.push(...batch))
-    await paced(deliveries, (delivery) => target.apply(delivery.map(target.context())))
-  }
-
   async resumeSession(
     sessionId: string,
     cwd: string,
@@ -1695,7 +1681,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private async open(
     sessionId: string,
-    cwd: string,
+    launchCwd: string,
     options: SessionOptions,
     how: { resume: boolean; from?: string; at?: string; quiet?: boolean },
   ): Promise<Session> {
@@ -1705,6 +1691,7 @@ export class ClaudeConnection implements AgentConnection {
     const hidden = options.hidden
     const bare = hidden === 'sample' || hidden === 'titles'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
+    const cwd = options.canonicalCwd ?? launchCwd
     const settings = await this.settings(cwd, sources)
     const cliPlatform: Platform =
       this.context.platform ??
@@ -1721,6 +1708,7 @@ export class ClaudeConnection implements AgentConnection {
     const session: Session = {
       id: sessionId,
       cwd,
+      launchCwd,
       options,
       query: null,
       input,
@@ -2183,6 +2171,11 @@ export class ClaudeConnection implements AgentConnection {
     }
     let query: Query
     try {
+      if (options.canonicalCwd) {
+        session.cwd = await recheckLaunchCwd(launchCwd, options.canonicalCwd)
+        options.signal?.throwIfAborted()
+        queryOptions.cwd = session.cwd
+      }
       query = sdk.query({ prompt: input, options: queryOptions })
     } catch (error) {
       if (!spawned) for (const file of launchFiles) this.removeFlags(file)
@@ -3394,7 +3387,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     let reopened: Session
     try {
-      reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
+      reopened = await this.open(sessionId, session.launchCwd, session.options, { resume: true })
     } catch (error) {
       if (!startsAsNew(error, session.options)) throw error
       if (this.done) throw this.closedError()
@@ -3405,7 +3398,7 @@ export class ClaudeConnection implements AgentConnection {
           RESOURCE_NOT_FOUND,
         )
       }
-      reopened = await this.open(sessionId, session.cwd, session.options, { resume: false })
+      reopened = await this.open(sessionId, session.launchCwd, session.options, { resume: false })
     }
     if (this.done || !isCurrent()) {
       if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
@@ -3465,7 +3458,8 @@ export class ClaudeConnection implements AgentConnection {
   private async released(session: Session): Promise<boolean> {
     const hooks = session.options.projectHooks
     if (session.hooksHeld && session.hooks && hooks) {
-      if (!(await hooks.held(session.cwd, session.hooks))) return true
+      if (!(await hooks.held(session.options.canonicalCwd ?? session.cwd, session.hooks)))
+        return true
     }
     return false
   }
@@ -4239,7 +4233,7 @@ export class ClaudeConnection implements AgentConnection {
       (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     return isOutsideStepAllowedPaths({
       allowedPaths,
-      projectPath: session.cwd,
+      projectPath: session.options.canonicalCwd ?? session.cwd,
       toolKind: view.toolKind,
       locations: view.locations,
       platform,
