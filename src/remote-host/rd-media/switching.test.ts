@@ -246,6 +246,34 @@ function setup(initial = 0) {
   }
 }
 
+it('keeps four deltas on reliable video after feedback and switches only at the next key', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.send()
+  s.advance(1000)
+  s.connect()
+  s.advance(115)
+  expect(s.events.map((e) => e.kind)).toEqual(['target', 'key'])
+  const deltas = [3, 4, 5, 6]
+  for (const seq of deltas) {
+    s.host.video(encode(packet('delta', seq)))
+    s.advance(34)
+  }
+  expect(s.link.pictures).toBe(0)
+  s.advance(1000)
+  expect(s.video).toEqual([1, 2, ...deltas])
+  expect(s.shown.map((p) => p.seq)).toEqual([2, ...deltas])
+  s.host.video(encode(packet('config', 7)))
+  s.host.video(encode(packet('key', 8)))
+  s.advance(200)
+  expect(s.link.pictures).toBeGreaterThan(0)
+  expect(s.shown.at(-1)).toMatchObject({ key: true, seq: 8 })
+  s.advance(1000)
+  expect(s.video).toEqual([1, 2, ...deltas])
+  expect(s.reasons).toEqual([])
+  s.close()
+})
+
 it('switches at a fresh key over a lossy 230 ms path, ignoring delayed video across wrap', () => {
   const s = setup(0xffffffc0)
   s.run(45)
