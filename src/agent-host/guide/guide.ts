@@ -398,11 +398,6 @@ export interface InstructionsFor {
   tiered?: boolean
   /** Role-specific explanation when session dispatch tools are intentionally omitted. */
   sessionScopeNote?: string | null
-  /**
-   * Include the general tool-preference rule in MCP server instructions (defaults to true).
-   * Set false when the session already receives `guidePrompt`, which states the same rule.
-   */
-  toolPreference?: boolean
 }
 
 /**
@@ -414,12 +409,7 @@ export interface InstructionsFor {
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  {
-    skills = false,
-    tiered = false,
-    sessionScopeNote = null,
-    toolPreference = true,
-  }: InstructionsFor = {},
+  { skills = false, tiered = false, sessionScopeNote = null }: InstructionsFor = {},
 ): string {
   const browserOn = isGuideGroupEnabled('browser', flags)
   const devicesOn = isGuideGroupEnabled('devices', flags)
@@ -560,7 +550,6 @@ export function serviceInstructions(
     hasGuideTopics
       ? `${rules} ${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
       : rules,
-    ...(toolPreference ? [TOOL_PREFERENCE] : []),
     ...fileAccess,
     'Even in Full access Kettu asks before: publishing or removing a listing, deleting a Bot or ' +
       'Routine, sensitive settings, approving a workflow, repo MCP/hooks, production or risky SSH.',

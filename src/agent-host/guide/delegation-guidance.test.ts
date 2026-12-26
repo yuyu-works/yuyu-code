@@ -22,6 +22,8 @@ const ALL_ON: GuideFlags = {
   passwords: false,
 }
 
+const TOOL_RULE_PHRASE = 'over shell commands or scripts when they fit'
+
 const services: ArtifactService[] = []
 afterEach(async () => {
   for (const service of services.splice(0)) await service.stop()
@@ -34,13 +36,19 @@ interface SessionStub {
   routineAllowSubsessions?: boolean
 }
 
+function occurrences(text: string | undefined, needle: string): number {
+  if (!text) return 0
+  return text.split(needle).length - 1
+}
+
 async function makeService(options: {
   disabledGroups?: readonly YuyuBuiltinGroup[]
   disabledTools?: readonly string[]
   sessions?: Record<string, SessionStub | null>
-  isSubagent?: (sessionId: string) => boolean
-  browserSession?: (sessionId: string) => string | null
+  computer?: boolean
+  extensions?: boolean
 }): Promise<ArtifactService> {
+  const computerOn = options.computer !== false
   const service = new ArtifactService({
     log: () => {},
     plan: {},
@@ -51,11 +59,12 @@ async function makeService(options: {
           ? options.sessions[id]
           : { origin: 'user', startedBy: null },
     },
-    ...(options.isSubagent ? { isSubagent: options.isSubagent } : {}),
-    ...(options.browserSession ? { browserSession: options.browserSession } : {}),
     memory: { service: { enabled: true } },
     market: { on: true },
-    computer: { call: () => Promise.reject(new Error('not in this test')) },
+    ...(options.extensions ? { extensions: {} } : {}),
+    ...(computerOn
+      ? { computer: { call: () => Promise.reject(new Error('not in this test')) } }
+      : {}),
     workflow: { library: { suggest: true }, isStep: () => false },
     genui: {},
     inbox: {},
@@ -182,31 +191,27 @@ describe('named-agent delegation and tool-priority guidance (#1444)', () => {
     }
   })
 
-  it('includes the general tool-priority rule whenever built-in tools are on (even with sessions off), avoids duplicating it in MCP instructions when guidePrompt already sends it, and omits it when all built-in tools are off', async () => {
-    const checkRule = (text: string | undefined) => {
-      expect(text).toContain('over shell commands or scripts when they fit')
+  it('states the general tool-priority rule once in guidePrompt (even with sessions off), never in serviceInstructions, and omits it when all built-in tools are off', async () => {
+    const checkRuleOnce = (text: string | undefined) => {
+      expect(occurrences(text, TOOL_RULE_PHRASE)).toBe(1)
       expect(text).toContain('keeps failing')
       expect(text).toContain('AGENTS.md')
     }
 
-    // Both skill and non-skill guides carry the general rule; direct serviceInstructions defaults to true.
-    checkRule(guidePrompt(ALL_ON, true))
-    checkRule(guidePrompt(ALL_ON, false))
-    checkRule(serviceInstructions(ALL_ON, true, { skills: false }))
-    expect(
-      serviceInstructions(ALL_ON, true, { skills: false, toolPreference: false }),
-    ).not.toContain('over shell commands or scripts')
-
-    // Skill sessions already get it in guidePrompt; MCP instructions do not repeat it.
+    // Both skill and non-skill guides carry the rule once; serviceInstructions never carries it.
+    checkRuleOnce(guidePrompt(ALL_ON, true))
+    checkRuleOnce(guidePrompt(ALL_ON, false))
+    expect(serviceInstructions(ALL_ON, true, { skills: false })).not.toContain(
+      'over shell commands or scripts',
+    )
     expect(serviceInstructions(ALL_ON, true, { skills: true })).not.toContain(
       'over shell commands or scripts',
     )
 
-    // Still present in guidePrompt when sessions group is disabled, as long as other built-in tools remain on,
-    // without repeating it in MCP instructions for an ordinary session that gets guidePrompt.
+    // Still present in guidePrompt when sessions group is disabled, as long as other built-in tools remain on.
     const noSessions = await makeService({ disabledGroups: ['sessions'] })
-    checkRule(noSessions.guidePrompt(true, 'all', false, true, 's1'))
-    checkRule(noSessions.guidePrompt(false, 'all', false, true, 's1'))
+    checkRuleOnce(noSessions.guidePrompt(true, 'all', false, true, 's1'))
+    checkRuleOnce(noSessions.guidePrompt(false, 'all', false, true, 's1'))
     expect(await initInstructions(noSessions, 's1', false)).not.toContain(
       'over shell commands or scripts',
     )
@@ -224,63 +229,78 @@ describe('named-agent delegation and tool-priority guidance (#1444)', () => {
     expect(await initInstructions(allOff, 's1', true)).toBeUndefined()
   })
 
-  it('avoids repeating the tool-preference rule in MCP instructions for skills:false ordinary sessions while keeping it for sessions without guidePrompt', async () => {
-    const checkRule = (text: string | undefined) => {
-      expect(text).toContain('over shell commands or scripts when they fit')
-      expect(text).toContain('keeps failing')
-      expect(text).toContain('AGENTS.md')
+  it('omits the tool-preference rule from MCP instructions across ordinary, delegated, subagent, and shared-folder sessions while keeping it once in guidePrompt', async () => {
+    const sessions: Record<string, SessionStub | null> = {
+      'user-1': { origin: 'user', startedBy: null },
+      'child-user': { origin: 'user', startedBy: 'user-1', parentId: 'user-1' },
+      'child-task': { origin: 'task', startedBy: 'user-1', parentId: 'user-1' },
+      'bot-work': { origin: 'bot_work', startedBy: 'bot-1' },
+      'routine-closed': { origin: 'routine', startedBy: null, routineAllowSubsessions: false },
+      'subagent-1': { origin: 'subagent', startedBy: null, parentId: 'user-1' },
     }
-    const service = await makeService({
-      sessions: {
-        'user-1': { origin: 'user', startedBy: null },
-        // Prepared sessions return null from sessions.info() in production, yet still get guidePrompt.
-        'prepared-1': null,
-        // Direct subagent stub via sessions.info()
-        'subagent-info': { origin: 'subagent', startedBy: null, parentId: 'user-1' },
-        // Production subagent: sessions.info() returns null while isSubagent() reports true.
-        'subagent-hidden': null,
-      },
-      isSubagent: (id) => id === 'subagent-hidden',
-    })
-
-    // Ordinary skills:false session (and prepared session): rule is in guidePrompt, NOT in MCP instructions.
-    for (const id of ['user-1', 'prepared-1']) {
-      checkRule(service.guidePrompt(false, 'all', false, true, id))
-      expect(await initInstructions(service, id, false)).not.toContain(
-        'over shell commands or scripts',
-      )
-    }
-
-    // Sessions that do not receive guidePrompt keep the rule in MCP instructions (skills:false):
-    // 1) subagent sessions (whether exposed via sessions.info or hidden behind isSubagent)
-    for (const subId of ['subagent-info', 'subagent-hidden']) {
-      checkRule(await initInstructions(service, subId, false))
-    }
-    // 2) shared folder grant with no session id on the grant
+    const service = await makeService({ sessions, computer: true, extensions: false })
     const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
-    const [folderNoSkills] = service.folderServers(
-      proc,
-      '/repo',
-      'user-1',
-      'all',
-      false,
-      true,
-      false,
-    )
-    checkRule(await initServerInstructions(folderNoSkills))
 
-    // skills:true stays unchanged: rule is in guidePrompt, not in MCP instructions.
-    checkRule(service.guidePrompt(true, 'all', false, true, 'user-1'))
-    expect(await initInstructions(service, 'user-1', true)).not.toContain(
-      'over shell commands or scripts',
-    )
-    expect(await initInstructions(service, 'subagent-hidden', true)).not.toContain(
-      'over shell commands or scripts',
-    )
-    const [folderSkills] = service.folderServers(proc, '/repo', 'user-1', 'all', false, true, true)
-    expect(await initServerInstructions(folderSkills)).not.toContain(
-      'over shell commands or scripts',
-    )
+    for (const skills of [false, true]) {
+      for (const id of ['user-1', 'child-user', 'child-task', 'bot-work', 'routine-closed']) {
+        const prompt = service.guidePrompt(skills, 'all', false, true, id)
+        expect(occurrences(prompt, TOOL_RULE_PHRASE), `${id}:skills=${skills}`).toBe(1)
+      }
+      for (const id of [
+        'user-1',
+        'child-user',
+        'child-task',
+        'bot-work',
+        'routine-closed',
+        'subagent-1',
+      ]) {
+        const instr = await initInstructions(service, id, skills)
+        expect(instr, `${id}:skills=${skills}`).not.toContain('over shell commands or scripts')
+      }
+      const [folderSrv] = service.folderServers(proc, '/repo', 'user-1', 'all', false, true, skills)
+      const folderInstr = await initServerInstructions(folderSrv)
+      expect(folderInstr, `folder:skills=${skills}`).not.toContain('over shell commands or scripts')
+    }
+  })
+
+  it('keeps MCP instructions within 4096 chars across ordinary, delegated, subagent, and shared-folder sessions under everythingOn and typical desktop switches', async () => {
+    const sessions: Record<string, SessionStub | null> = {
+      'user-1': { origin: 'user', startedBy: null },
+      'child-task': { origin: 'task', startedBy: 'user-1', parentId: 'user-1' },
+      'bot-work': { origin: 'bot_work', startedBy: 'bot-1' },
+      'routine-closed': { origin: 'routine', startedBy: null, routineAllowSubsessions: false },
+      'subagent-1': { origin: 'subagent', startedBy: null, parentId: 'user-1' },
+    }
+    // 1. everythingOn switches (computer on, market on, extensions off — matches service.test.ts)
+    const everythingOn = await makeService({ sessions, computer: true, extensions: false })
+    // 2. Typical desktop switches (computer off, market on, extensions on)
+    const desktop = await makeService({ sessions, computer: false, extensions: true })
+
+    for (const [label, service, delegatedIds] of [
+      ['everythingOn', everythingOn, ['bot-work', 'routine-closed'] as const],
+      ['desktop', desktop, ['child-task', 'bot-work', 'routine-closed'] as const],
+    ] as const) {
+      const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+      for (const id of ['user-1', ...delegatedIds, 'subagent-1']) {
+        const instr = await initInstructions(service, id, false)
+        if (typeof instr !== 'string') throw new Error(`expected instructions for ${label}:${id}`)
+        expect(instr.length, `${label}:${id}`).toBeLessThanOrEqual(4096)
+      }
+      const [folderNoSkills] = service.folderServers(
+        proc,
+        '/repo',
+        'user-1',
+        'all',
+        false,
+        true,
+        false,
+      )
+      const folderInstr = await initServerInstructions(folderNoSkills)
+      if (typeof folderInstr !== 'string') {
+        throw new Error(`expected instructions for ${label}:folder`)
+      }
+      expect(folderInstr.length, `${label}:folder`).toBeLessThanOrEqual(4096)
+    }
   })
 
   it('scopes folderServers server.prompt per session without changing the shared folder URL, token, or tool list', async () => {
