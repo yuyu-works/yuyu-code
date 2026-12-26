@@ -44,7 +44,7 @@ test('skill and theme installs from both discovery and details open the computer
   }
 });
 
-async function sheet(kind = 'skill', options = {}) {
+function marketStore(options) {
   const { store } = openApp(new Map(), parts);
   const state = { keys: [], writes: [], done: [], reads: [], owner: 1, denied: new Set(['D']), revisions: {},
     rows: { A: [], B: [], C: [], D: [], E: [] }, ...options };
@@ -91,10 +91,19 @@ async function sheet(kind = 'skill', options = {}) {
       rows.push({ id: 'local-' + host, marketplace: { listingId: params.listingId, version: '1' } });
       return { status: 'installed', id: 'local-' + host };
     }
+    if (method === 'themes.remove' || method === 'plugins.uninstall') {
+      state.rows[host] = rows.filter(item => item.id !== (params.id ?? params.pluginId));
+      return null;
+    }
     if (method === 'marketplace.setKeys') { state.keys.push(host); return null; }
     if (method === 'market.connect') return { kind: 'device', loginId: 'login-' + host };
     throw new Error('Unexpected write ' + method);
   };
+  return { store, state };
+}
+
+async function sheet(kind = 'skill', options = {}) {
+  const { store, state } = marketStore(options);
   const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', parts);
   const item = { ...listing(kind), ...options.item };
   const page = open(MarketplaceInstallSheet, {
@@ -271,14 +280,17 @@ test('a lost connection on a queued computer stops later installs even after it 
 });
 
 test('an offline reply stops the queue before the connection observer catches up', async () => {
-  const { page, state, pick } = await sheet('theme');
-  pick('B');
-  pick('C');
-  state.action = async id => { if (id === 'B') throw new Error('offline'); };
-  await page.submitInstall();
-  assert.deepEqual(state.done, ['A']);
-  assert.deepEqual(state.writes.map(row => row[0]), ['A', 'B']);
-  assert.match(textOn(page), /Desk C.*Not started/);
+  for (const error of [new Error('offline'), new sessions.HostRequestNotStarted('offline'),
+    new sessions.HostCallError('offline', 'Connection lost')]) {
+    const { page, state, pick } = await sheet('theme');
+    pick('B');
+    pick('C');
+    state.action = async id => { if (id === 'B') throw error; };
+    await page.submitInstall();
+    assert.deepEqual(state.done, ['A']);
+    assert.deepEqual(state.writes.map(row => row[0]), ['A', 'B']);
+    assert.match(textOn(page), /Desk C.*Not started/);
+  }
 });
 
 test('a target guard follows the real lock, scope, account, foreground and pairing checks', () => {
@@ -338,6 +350,184 @@ test('closing a sheet retires a queued send and never starts the following compu
   assert.equal(allowed(), false);
   wait.resolve();
   await running;
+  assert.deepEqual(state.writes, []);
+  assert.deepEqual(state.done, []);
+});
+
+function installedCopy(kind, host) {
+  if (kind === 'theme') return { id: 'theme-' + host, marketplace: { listingId: 'calendar', version: '1' } };
+  if (kind === 'plugin') return { id: 'plugin-' + host, source: { kind: 'kettu', id: 'calendar' },
+    revision: 'v1', activeMemoryLayers: ['project'] };
+  return { id: 'kettu:calendar', name: 'Calendar', source: 'kettu' };
+}
+
+async function itemPage(kind, options = {}) {
+  const { store, state } = marketStore(options);
+  if (!options.rows) for (const id of 'ABDE') state.rows[id] = [installedCopy(kind, id)];
+  store.fetchCommunityListing = async () => null;
+  store.showToast = message => { state.notice = message; };
+  store.refreshHostPlugins = async (host, fresh) => {
+    assert.ok(fresh);
+    state.reads.push(host);
+    return structuredClone(state.rows[host]);
+  };
+  const { MarketplaceItemPage } = load('pages/MarketplaceItemPage.ets', {
+    ...parts, MarketplaceInstallSheet: props => { state.sheet = props; },
+  });
+  const page = open(MarketplaceItemPage, {
+    store, hostId: 'A', item: { ...listing(kind), ...options.item }, installed: true, palette: {},
+    lang: options.lang ?? 'en', getUIContext: () => ({ showAlertDialog: alert => { state.dialog = alert; } }),
+    onInstalledChanged: id => state.done.push(id),
+  });
+  await settle();
+  page.build = page.InstalledComputers;
+  function press(text) {
+    const button = controls(page).find(button => button.label.includes(text));
+    assert.ok(button, 'Missing ' + text + ' in ' + textOn(page));
+    button.press();
+  }
+  return { page, state, store, press };
+}
+
+test('item details remove only the confirmed copy and can install on the remaining computers', async () => {
+  for (const [kind, method, params] of [
+    ['skill', 'settings.update', { patch: { marketplace: { skillsEdit: { remove: ['kettu:calendar'] } } } }],
+    ['mcp', 'settings.update', { patch: { marketplace: { mcpEdit: { remove: ['kettu:calendar'] } } } }],
+    ['theme', 'themes.remove', { id: 'theme-B' }],
+    ['plugin', 'plugins.uninstall', { pluginId: 'plugin-B' }],
+  ]) {
+    const { page, state, press } = await itemPage(kind);
+    assert.deepEqual(state.reads.sort(), ['A', 'B', 'C']);
+    assert.match(textOn(page), /Remove from Desk A…/);
+    assert.doesNotMatch(textOn(page), /Desk [CDE]/);
+    press('Remove from Desk B');
+    assert.match(state.dialog.title, /Remove Calendar from Desk B/);
+    if (kind === 'plugin') assert.match(state.dialog.message, /memory/i);
+    state.dialog.primaryButton.action();
+    assert.deepEqual(state.writes, []);
+    press('Remove from Desk B');
+    state.dialog.secondaryButton.action();
+    state.dialog.secondaryButton.action();
+    await settle();
+    assert.deepEqual(state.writes, [['B', method, params, true, 'noReplay']]);
+    assert.deepEqual(state.done, ['B']);
+    assert.match(textOn(page), /Desk A/);
+    assert.doesNotMatch(textOn(page), /Desk B/);
+    assert.equal(page.isInstalledNow(), true);
+    press('Install on more');
+    assert.equal(page.installSheetOpen, true);
+    assert.equal(page.installHostId(), 'B');
+  }
+});
+
+test('removing the current copy clears a stale installed flag and a fresh install brings it back', async () => {
+  const { page, state, press } = await itemPage('skill', { lang: 'zh-CN' });
+  press('从 Desk A 移除');
+  assert.match(state.dialog.title, /Desk A.*Calendar/);
+  state.dialog.secondaryButton.action();
+  await settle();
+  assert.equal(page.isInstalledNow(), false);
+  assert.doesNotMatch(textOn(page), /Desk A/);
+  assert.match(textOn(page), /Desk B/);
+  state.rows.A = [installedCopy('skill', 'A')];
+  page.installCallback(page.item)('A');
+  await settle();
+  assert.match(textOn(page), /Desk A/);
+  assert.equal(page.isInstalledNow(), true);
+});
+
+test('removal confirmations expire on a changed listing, pairing, account, connection or page', async () => {
+  for (const change of ['account', 'pairing', 'offline', 'page', 'listing', 'replacement', 'read']) {
+    const { page, state, press } = await itemPage('theme');
+    press('Remove from Desk B');
+    if (change === 'account') state.owner++;
+    if (change === 'pairing') state.revisions.B = 2;
+    if (change === 'offline') state.denied.add('B');
+    if (change === 'page') page.aboutToDisappear();
+    if (change === 'listing') page.item = { ...page.item, id: 'other' };
+    if (change === 'replacement') state.rows.B[0].id = 'new';
+    if (change === 'read') state.unreadable = 'B';
+    state.dialog.secondaryButton.action();
+    await settle();
+    assert.deepEqual(state.writes, [], change);
+    assert.deepEqual(state.done, [], change);
+  }
+});
+
+test('a lost removal reply can only be checked before a new confirmation', async () => {
+  const { page, state, press } = await itemPage('mcp', { action: () => { throw new Error('Request timed out'); } });
+  press('Remove from Desk B');
+  state.dialog.secondaryButton.action();
+  await settle();
+  assert.equal(state.writes.length, 1);
+  assert.doesNotMatch(textOn(page), /Remove from Desk B/);
+  assert.match(textOn(page), /Remove from Desk A/);
+  state.rows.B = [];
+  press('Check Desk B');
+  await settle();
+  assert.equal(state.writes.length, 1);
+  assert.doesNotMatch(textOn(page), /Desk B/);
+  assert.deepEqual(state.done, ['B']);
+});
+
+test('an item from another source or bundled in a plugin cannot be removed as a standalone copy', async () => {
+  for (const kind of ['skill', 'mcp', 'theme', 'plugin']) {
+    const row = installedCopy(kind, 'A');
+    if (kind === 'theme') row.builtin = true;
+    else if (kind === 'plugin') row.source.kind = 'github';
+    else row.source = 'plugin';
+    const { page, state } = await itemPage(kind, { rows: { A: [row], B: [], C: [] } });
+    assert.doesNotMatch(textOn(page), /Remove from/);
+    assert.deepEqual(state.writes, []);
+  }
+});
+
+test('refreshing the first success does not change the open sheet’s initial computer mid-batch', async () => {
+  const { page, state, press } = await itemPage('skill', {
+    rows: { A: [installedCopy('skill', 'A')], B: [], C: [] },
+  });
+  press('Install on more');
+  page.InstallSheetBuilder();
+  assert.equal(state.sheet.initialHostId, 'B');
+  state.rows.B = [installedCopy('skill', 'B')];
+  state.sheet.onInstalled('B');
+  await settle();
+  page.InstallSheetBuilder();
+  assert.equal(state.sheet.initialHostId, 'B');
+  state.sheet.onClose();
+  press('Install on more');
+  page.InstallSheetBuilder();
+  assert.equal(state.sheet.initialHostId, 'C');
+});
+
+test('catalog skills and registry servers match their own id and source before removal', async () => {
+  for (const kind of ['skill', 'mcp']) {
+    const entry = { id: 'calendar', name: 'Calendar', source: kind === 'skill' ? 'catalog' : 'registry' };
+    const { page, state, press } = await itemPage(kind, {
+      item: { source: kind === 'skill' ? 'skills-catalog' : 'mcp-registry' },
+      rows: { A: [entry], B: [{ ...entry, source: 'manual' }], C: [installedCopy(kind, 'C')] },
+    });
+    assert.doesNotMatch(textOn(page), /Remove from Desk [BC]/);
+    press('Remove from Desk A');
+    state.rows.A[0].source = 'manual';
+    state.dialog.secondaryButton.action();
+    await settle();
+    assert.deepEqual(state.writes, []);
+    assert.match(state.notice, /changed/);
+  }
+});
+
+test('an account change during the final read blocks the write even with the same local id', async () => {
+  const { press, state, store } = await itemPage('mcp');
+  const request = store.requestHost;
+  store.requestHost = async (...args) => {
+    const result = await request(...args);
+    if (args[1] === 'settings.get') state.owner++;
+    return result;
+  };
+  press('Remove from Desk B');
+  state.dialog.secondaryButton.action();
+  await settle();
   assert.deepEqual(state.writes, []);
   assert.deepEqual(state.done, []);
 });

@@ -11,6 +11,7 @@ import {
   formatCompactInstalls,
   formatDiscoverPublisherName,
   formatItemKindFull,
+  formatMemoryLayerList,
   marketplaceListingUrl,
   formatShortMarketDate,
   isVerifiedDiscoverItem,
@@ -59,10 +60,22 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { formatThemeInstallError } from '../state/ThemesProtocol';
-import { yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
+import { showAppAlert } from '../state/AppAlert';
+import {
+  MarketInstallation, marketHostGuard, marketInstallFailure, readMarketInstallation, removeMarketInstallation,
+} from '../state/MarketTargets';
+import { marketControls, yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
+
+interface ItemComputer {
+  id: string;
+  name: string;
+  installation: MarketInstallation | null;
+  status: 'loading' | 'ready' | 'unreadable' | 'unconfirmed';
+  revision: number;
+}
 
 interface ItemFactCell {
   label: string;
@@ -104,6 +117,7 @@ export struct MarketplaceItemPage {
   @State private installingOneTap: boolean = false;
   @State private justInstalled: string[] = [];
   @State private installSheetOpen: boolean = false;
+  private installLead: string = '';
   private installDismiss: (() => void) | null = null;
   @State private hostSheetOpen: boolean = false;
   @State private reportSheetOpen: boolean = false;
@@ -114,14 +128,19 @@ export struct MarketplaceItemPage {
   @State private themeConflictName: string = '';
   @State private themeConflictBusy: boolean = false;
   private loadGen: number = 0;
+  @State private computers: ItemComputer[] = [];
+  @State private removing: string = '';
+  private computerGuards: Map<string, () => boolean> = new Map();
 
   aboutToAppear(): void {
     this.detail = this.initialDetail;
+    this.loadComputers();
     void this.loadRemoteDetails();
   }
 
   aboutToDisappear(): void {
     this.loadGen++;
+    this.computerGuards.clear();
   }
 
   private ms(): MarketplaceStrings {
@@ -132,7 +151,147 @@ export struct MarketplaceItemPage {
     return this.palette.app === DARK_PALETTE.app;
   }
 
+  private loadComputers(): void {
+    if (this.item.kind === 'workflow' || !this.store?.hosts?.length) return;
+    const list: ItemComputer[] = [];
+    for (const host of this.store.hosts) {
+      const current = marketHostGuard(this.store, host.id);
+      if (!current()) continue;
+      this.computerGuards.set(host.id, current);
+      list.push({ id: host.id, name: host.name, installation: null, status: 'loading', revision: 0 });
+    }
+    this.computers = list;
+    for (const row of list) void this.checkComputer(row);
+  }
+
+  private currentComputer(row: ItemComputer): boolean {
+    return this.computerGuards.get(row.id)?.() === true;
+  }
+
+  private async checkComputer(row: ItemComputer): Promise<void> {
+    const guard = this.computerGuards.get(row.id);
+    if (!guard?.()) return;
+    const key = this.installKey(row.id, this.item);
+    const revision = ++row.revision;
+    const checkingRemoval = row.status === 'unconfirmed';
+    row.status = 'loading';
+    this.computers = this.computers.slice();
+    const current = (): boolean => revision === row.revision && guard === this.computerGuards.get(row.id) &&
+      guard() && key === this.installKey(row.id, this.item);
+    try {
+      const installation = await readMarketInstallation(this.store, row.id, this.item);
+      if (!current()) return;
+      row.installation = installation;
+      row.status = 'ready';
+      if (checkingRemoval && !installation) this.markRemoved(row.id);
+    } catch {
+      if (!current()) return;
+      row.status = checkingRemoval ? 'unconfirmed' : 'unreadable';
+    }
+    this.computers = this.computers.slice();
+  }
+
+  private hasInstallations(): boolean {
+    return this.computers.some((row: ItemComputer): boolean => row.installation !== null && this.currentComputer(row));
+  }
+
+  private computerRows(): ItemComputer[] {
+    return this.computers.filter((row: ItemComputer): boolean => this.currentComputer(row) &&
+      (row.installation !== null || row.status === 'unreadable'));
+  }
+
+  private openInstallSheet(): void {
+    // The sheet closes on an initialHostId change. Keep its lead stable as each success refreshes the list.
+    this.installLead = this.installHostId();
+    this.installSheetOpen = true;
+  }
+
+  private installHostId(): string {
+    const available = this.computers.filter((row: ItemComputer): boolean =>
+      row.status === 'ready' && !row.installation && this.currentComputer(row));
+    return available.find((row: ItemComputer): boolean => row.id === this.hostId)?.id ??
+      available[0]?.id ?? this.hostId;
+  }
+
+  private canInstallMore(): boolean {
+    return this.hasInstallations() &&
+      this.computers.some((row: ItemComputer): boolean => row.status === 'ready' &&
+        row.installation === null && this.currentComputer(row));
+  }
+
+  private markRemoved(host: string): void {
+    const key = this.installKey(host, this.item);
+    this.justInstalled = this.justInstalled.filter((value: string): boolean => value !== key);
+    this.store.marketInstalledByHost?.delete(host);
+    this.onInstalledChanged(host);
+  }
+
+  private removalMessage(installation: MarketInstallation): string {
+    if (!installation.plugin) return '';
+    const message = marketControls(this.lang).removePluginContents;
+    const layers = installation.plugin.activeMemoryLayers;
+    if (!layers?.length) return message;
+    const ms = this.ms();
+    const names = formatMemoryLayerList(layers, ms.memoryLayerGlobal, ms.memoryLayerProject, ms.memoryLayerBot, this.lang);
+    return message + '\n\n' + ms.pluginUninstallMemoryGuard.replace('{layers}', names);
+  }
+
+  private askRemoval(row: ItemComputer): void {
+    const installation = row.installation;
+    const guard = this.computerGuards.get(row.id);
+    if (!installation || row.status !== 'ready' || this.removing || !guard?.()) return;
+    const key = this.installKey(row.id, this.item);
+    const revision = row.revision;
+    const current = (): boolean => guard === this.computerGuards.get(row.id) && guard() &&
+      key === this.installKey(row.id, this.item) && revision === row.revision;
+    showAppAlert(this.getUIContext(), {
+      title: marketControls(this.lang).confirmRemoval.replace('{name}', this.localizedTitle()).replace('{host}', row.name),
+      message: this.removalMessage(installation),
+      primaryButton: { value: this.ms().actionCancel, action: (): void => {} },
+      secondaryButton: { value: this.ms().themeActionRemove, action: (): void => {
+        void this.removeFromComputer(row, installation, current);
+      } },
+    }, current, (): void => this.askRemoval(row));
+  }
+
+  private async removeFromComputer(row: ItemComputer, installed: MarketInstallation,
+    current: () => boolean): Promise<void> {
+    if (!current() || this.removing || row.status !== 'ready') return;
+    this.removing = row.id;
+    const copy = marketControls(this.lang);
+    let sent = false;
+    try {
+      const fresh = await readMarketInstallation(this.store, row.id, this.item);
+      if (!current()) return;
+      if (!fresh || fresh.id !== installed.id || fresh.plugin?.revision !== installed.plugin?.revision ||
+        this.removalMessage(fresh) !== this.removalMessage(installed)) {
+        row.installation = fresh;
+        this.store.showToast(copy.removeChanged.replace('{host}', row.name), '', undefined, 'alert');
+        return;
+      }
+      sent = true;
+      await removeMarketInstallation(this.store, row.id, this.item, fresh, current);
+      if (!current()) return;
+      row.installation = null;
+      this.markRemoved(row.id);
+    } catch (err) {
+      if (!current()) return;
+      if (!sent) row.status = 'unreadable';
+      else if (marketInstallFailure(err as Error) === 'unconfirmed') row.status = 'unconfirmed';
+      else this.store.showToast(copy.removeFailed.replace('{host}', row.name)
+        .replace('{name}', this.localizedTitle()), '', undefined, 'alert');
+    } finally {
+      if (current()) {
+        row.revision++;
+        this.computers = this.computers.slice();
+      }
+      this.removing = '';
+    }
+  }
+
   private isInstalledNow(): boolean {
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === this.hostId);
+    if (row?.status === 'ready' && this.currentComputer(row)) return row.installation !== null;
     if (this.item.kind === 'theme' && this.matchingInstalledTheme() !== null) {
       return true;
     }
@@ -146,6 +305,8 @@ export struct MarketplaceItemPage {
   private markInstalled(host: string, item: MarketplaceDiscoverItem): void {
     const key = this.installKey(host, item);
     if (!this.justInstalled.includes(key)) this.justInstalled = this.justInstalled.concat(key);
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === host);
+    if (row && this.installKey(host, this.item) === key) void this.checkComputer(row);
     this.onInstalledChanged(host);
   }
 
@@ -155,6 +316,8 @@ export struct MarketplaceItemPage {
 
   private matchingInstalledTheme(): InstalledTheme | null {
     if (this.item.kind !== 'theme') return null;
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === this.hostId);
+    if (row?.status === 'ready' && this.currentComputer(row)) return row.installation?.theme ?? null;
     if (this.themeRev < 0) return null;
     for (let i = 0; i < themeStore.installed.length; i++) {
       const t = themeStore.installed[i];
@@ -301,7 +464,7 @@ export struct MarketplaceItemPage {
     const mode = this.installMode();
     if ((mode === 'one_tap_skill' || mode === 'one_tap_theme') && this.store.hosts.length > 1 &&
       !this.isInstalledNow()) {
-      this.installSheetOpen = true;
+      this.openInstallSheet();
       return;
     }
     if (mode === 'one_tap_theme') {
@@ -393,7 +556,7 @@ export struct MarketplaceItemPage {
       }
       return;
     }
-    this.installSheetOpen = true;
+    this.openInstallSheet();
   }
 
   private async handleAddWorkflowWithoutApproving(): Promise<void> {
@@ -418,6 +581,7 @@ export struct MarketplaceItemPage {
 
   private primaryInstallButtonLabel(): string {
     if (this.installingOneTap) return this.ms().actionInstalling;
+    if (!this.isInstalledNow() && this.canInstallMore()) return marketControls(this.lang).installMore;
     if (this.item.kind === 'theme') {
       if (this.themeUpdateAvailable()) return this.ms().themeActionUpdate;
       if (this.isThemeActive()) return `\u2713 ${this.ms().themeActionActive}`;
@@ -619,13 +783,66 @@ export struct MarketplaceItemPage {
   }
 
   @Builder
+  private InstalledComputers() {
+    if (this.computerRows().length > 0) {
+      Column({ space: 8 }) {
+        if (this.hasInstallations()) {
+          Text(marketControls(this.lang).installedComputers)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+        }
+        ForEach(this.computerRows(), (row: ItemComputer) => {
+          if (row.status === 'ready') {
+            Button(marketControls(this.lang).removeFrom.replace('{host}', row.name))
+              .width('100%')
+              .height(44)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontColor(this.palette.danger)
+              .backgroundColor(this.palette.subtle)
+              .enabled(!this.removing && !this.installingOneTap)
+              .onClick((): void => this.askRemoval(row));
+          } else if (row.status !== 'loading') {
+            Text(row.status === 'unconfirmed' ? marketControls(this.lang).removeUnconfirmed :
+              marketControls(this.lang).installReadFailed)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.ink2);
+            Button(marketControls(this.lang).checkComputer.replace('{host}', row.name))
+              .width('100%')
+              .height(44)
+              .fontColor(this.palette.control)
+              .backgroundColor(this.palette.subtle)
+              .enabled(!this.removing)
+              .onClick((): void => { void this.checkComputer(row); });
+          }
+        }, (row: ItemComputer): string => JSON.stringify([row.id, row.name, row.revision, row.status, this.removing, this.installingOneTap, this.lang]));
+
+        if (this.isInstalledNow() && this.canInstallMore()) {
+          Button(marketControls(this.lang).installMore)
+            .width('100%')
+            .height(44)
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.subtle)
+            .enabled(!this.removing && !this.installingOneTap)
+            .onClick((): void => this.openInstallSheet());
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+    }
+  }
+
+  @Builder
   private InstallSheetBuilder() {
     MarketplaceInstallSheet({
       store: this.store,
       item: this.item,
       detail: this.detail,
       mode: this.installMode(),
-      initialHostId: this.hostId,
+      initialHostId: this.installLead || this.hostId,
       palette: this.palette,
       lang: this.lang,
       textSizeIndex: this.textSizeIndex,
@@ -895,7 +1112,7 @@ export struct MarketplaceItemPage {
                     ? this.palette.ink : this.palette.onFill)
                   .backgroundColor((this.item.kind === 'theme' ? this.isThemeActive() : this.isInstalledNow())
                     ? this.palette.subtle : this.palette.control)
-                  .enabled(!this.installingOneTap)
+                  .enabled(!this.installingOneTap && !this.removing)
                   .onClick((): void => {
                     void this.handlePrimaryInstallTap();
                   });
@@ -926,6 +1143,8 @@ export struct MarketplaceItemPage {
             .padding(16)
             .borderRadius(20)
             .backgroundColor(this.palette.card);
+
+            this.InstalledComputers();
 
             // 2. Facts strip
             Row({ space: 0 }) {
