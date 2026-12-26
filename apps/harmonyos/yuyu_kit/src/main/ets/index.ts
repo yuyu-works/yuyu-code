@@ -69,6 +69,7 @@ export * from './protocol/SessionRenewal';
 export * from './protocol/AccountDevices';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';
+export * from './protocol/RelayRest';
 export * from './protocol/RelayMeasureScheduler';
 export * from './protocol/RdCatalog';
 export * from './protocol/RdGrantStore';

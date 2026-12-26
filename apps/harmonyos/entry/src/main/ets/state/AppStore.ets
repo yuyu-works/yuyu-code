@@ -1721,6 +1721,7 @@ export class AppStore implements BotGrantLabelStore {
   private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean | null = null;
+  private networkSeen: boolean = false;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => this.issue(id, problem));
@@ -9891,9 +9892,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   networkChanged(cellularOnly: boolean | null): void {
+    // Index sends the initial bearer on startup. Keep any saved rest deadlines on that first sync.
+    const changed = this.networkSeen;
+    if (cellularOnly !== null) this.networkSeen = true;
     this.cellularOnly = cellularOnly;
     if (typeof relayRegions.networkChanged === 'function') {
-      relayRegions.networkChanged(cellularOnly);
+      relayRegions.networkChanged(cellularOnly, changed);
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
     this.readAheads.forEach((ahead: ThreadReadAhead): void => {
@@ -13153,9 +13157,8 @@ export class AppStore implements BotGrantLabelStore {
         relayRegions.resolveTargets(relay, opts),
       onRelayAttempted: (origin: string, attempt: RelayAttempt, sent?: SponsorNode): void =>
         relayRegions.dialed(origin, attempt, sent),
-      onRelayFailed: (origin: string): void => {
-        relayRegions.failed(origin);
-      },
+      onRelayFailed: (origin: string, unexpected: boolean): void => relayRegions.failed(origin, unexpected),
+      onRelayStable: (origin: string, since: number): void => relayRegions.stable(origin, since),
       getRelayPenalty: (origin: string): number => relayRegions.regionPenalty(origin),
       resolveRelayEndpoints: (relay) => {
         const own = ownRelayEndpoint(relay, RELAY_URL);
