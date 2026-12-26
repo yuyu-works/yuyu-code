@@ -263,6 +263,7 @@ struct RequestAsk: View {
     switch request {
     case .permission(let tool): PermissionWords.of(tool, folder: folder).icon
     case .botWorkUnshownEdit: .fileEdit
+    case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e):
       e.handoff != nil ? .bot : e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
     default: request.icon
@@ -535,7 +536,10 @@ struct RequestAsk: View {
   }
 
   @ViewBuilder private func botTarget(_ e: BotTargetAccessEntry) -> some View {
-    if let handoff = e.handoff {
+    if e.unregisterProjectOnly {
+      AskFact(icon: .folder, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
+      reason(e.reason)
+    } else if let handoff = e.handoff {
       AskFact(icon: .bot, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
       if !handoff.text.isEmpty {
         AskCode(text: handoff.text, lines: 4, indent: 26, foldId: "bot-handoff-text:\(e.id)")

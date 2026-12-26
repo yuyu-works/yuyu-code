@@ -256,6 +256,11 @@ struct RequestDock: View {
     case .botChange(let entry):
       DockScroll(scrollKey: request.scrollKey) { BotChangeDock(entry: entry, host: answerer.host) }
         .id(request.scrollKey)
+    case .botTargetAccess(let entry) where entry.unregisterProjectOnly:
+      DockScroll(scrollKey: request.scrollKey) {
+        RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
+      }
+      .id(request.scrollKey)
     case .botTargetAccess(let entry):
       RequestAsk(
         request: .botTargetAccess(entry), host: answerer.host, computer: computer, folder: folder, drafts: drafts)

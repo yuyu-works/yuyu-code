@@ -320,12 +320,16 @@ struct BotTargetAccessCard: View {
 
   var body: some View {
     BotAskCard(
-      icon: entry.handoff != nil
-        ? .bot
-        : entry.registerProjectOnly ? .folderAdd : BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder,
+      icon: entry.unregisterProjectOnly
+        ? .trash
+        : entry.handoff != nil
+          ? .bot
+          : entry.registerProjectOnly ? .folderAdd : BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder,
       title: title, place: place, reason: entry.reason, danger: entry.handoff == nil && chosenLevel == .full
     ) {
-      if let handoff = entry.handoff {
+      if entry.unregisterProjectOnly {
+        Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
+      } else if let handoff = entry.handoff {
         if !handoff.text.isEmpty {
           AskCode(text: handoff.text, lines: 4, indent: 0, foldId: "bot-handoff-text:\(entry.id)")
         }
@@ -411,6 +415,7 @@ struct BotTargetAccessCard: View {
   }
 
   private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
+    guard !entry.unregisterProjectOnly || decision == .decline else { return }
     if decision != .decline, foldGate.revealIfFolded() { return }
     busy = true
     let mode: BotHostProjectMode? = entry.requestedProjectPath == nil ? .allProjects : .selectedProjects
@@ -420,7 +425,11 @@ struct BotTargetAccessCard: View {
       if decision != .decline {
         let choosesFullAccess = chosenLevel == .full
         guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
-          model.isOpenEntry(entry.id)
+          model.isOpenEntry(entry.id),
+          model.requests.contains(where: {
+            guard case .botTargetAccess(let current) = $0 else { return false }
+            return current.id == entry.id && !current.unregisterProjectOnly
+          })
         else { return }
       }
       do {
@@ -447,6 +456,12 @@ struct BotTargetAccessLine: View {
       ?? entry.hostName
     let name = entry.botName.isEmpty ? String(localized: "the Bot") : entry.botName
     switch entry.outcome {
+    case .allowed(_, _, let paths, _, _) where entry.unregisterProjectOnly:
+      AnsweredRequestLine(
+        .ok, String(localized: "Removed from the sidebar", table: "Yuyu"),
+        subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
+    case .declined where entry.unregisterProjectOnly:
+      AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
     case .allowed(let permanent, _, _, let level, _):
       let reads = (level ?? entry.requestedLevel) == .read
       AnsweredRequestLine(

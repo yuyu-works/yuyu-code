@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Removed from the sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从侧边栏移除"
+          }
+        }
+      }
+    },
+    "Project removal declined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝移除项目"
+          }
+        }
+      }
+    },
     "%@ (Home)": {
       "extractionState": "manual",
       "localizations": {
