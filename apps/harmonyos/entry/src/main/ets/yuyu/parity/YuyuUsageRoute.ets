@@ -411,7 +411,12 @@ export struct YuyuUsageRoute {
       if (clear) await feed.clearRecord(target.hostId);
       else await feed.reimportAgent(target.hostId, agent);
       if (this.sameTarget(target)) {
-        showAppToast(clear ? words.cleared : words.importing, '', undefined, clear ? 'check' : 'refresh');
+        const status = this.input?.usage?.hosts.find(host => host.id === target.hostId)?.status;
+        if (!clear && status?.logs.some(log => log.agentId === agent && log.error !== null)) {
+          showAppToast(words.importIncomplete);
+        } else {
+          showAppToast(clear ? words.cleared : words.importing, '', undefined, clear ? 'check' : 'refresh');
+        }
       }
     } catch (error) {
       if (this.sameTarget(target)) showAppToast(recordFailure(words, clear, submitted, error as Error));

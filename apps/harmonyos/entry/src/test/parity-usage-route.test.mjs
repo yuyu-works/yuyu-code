@@ -855,3 +855,20 @@ test('a failed credit reading cannot authorize a reset with the previous list', 
     assert.match(sheet.failure, /not sent/i);
   }
 });
+
+test('re-import reports a scan error even when the computer accepted the request', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  intercept(f, 'usage.reimport', () => {
+    status.logs[0].found = null;
+    status.logs[0].error = 'unreadable log';
+    intercept(f, 'usage.status', () => status);
+    return null;
+  });
+  confirmRecords(f, 'logs');
+  await settle();
+  assert.equal(writes(f).length, 1);
+  assert.match(f.toast.at(-1), /not all logs could be read.*records may have changed/i);
+  assert.doesNotMatch(f.toast.at(-1), /unreadable log/);
+});

@@ -46,6 +46,7 @@ export class UsageWords {
   reimport: string = 'Re-import';
   importing: string = 'Re-importing agent logs…';
   importFailed: string = "Couldn't re-import logs.";
+  importIncomplete: string = 'Not all logs could be read. Some records may have changed.';
   importUnknown: string = "Couldn't confirm whether the logs were re-imported. Some records may have changed.";
   cleared: string = "Cleared Yuyu Code's usage record.";
   clearFailed: string = "Couldn't clear usage record.";
@@ -131,6 +132,7 @@ zh.notRead = '尚未读取';
 zh.reimport = '重新导入';
 zh.importing = '正在重新导入智能体日志…';
 zh.importFailed = '无法重新导入日志。';
+zh.importIncomplete = '部分日志未能读取，已有记录可能已更改。';
 zh.importUnknown = '无法确认日志是否已重新导入，部分记录可能已更改。';
 zh.cleared = '已清除鱼鱼 Code 的用量记录。';
 zh.clearFailed = '无法清除用量记录。';
