@@ -449,6 +449,44 @@ describe('the risks of an SSH command', () => {
     runs(['cd ../app && read -r V < VERSION && rm -rf releases/$V'], '/data/web')
   })
 
+  it.each([
+    'set -- do cp ../..; rm -rf build/$3',
+    'read a b V <<< "x; cp ../.."; rm -rf build/$V',
+    '{ cp -v ../.. b; } | while read V r; do rm -rf build/$V; done',
+  ])('checks a parent path passed through arguments or output: %s', (command) => {
+    asks('destructive_rm', [command])
+  })
+
+  it('distinguishes a comment on shell options from arguments to set', () => {
+    runs([
+      'set -e # stop on failure\nD=build; rm -rf $D',
+      'set -euo pipefail # strict\nV=1.2\ncp ../shared/.env releases/$V/\nrm -rf releases/$V/tmp',
+    ])
+    asks('destructive_rm', [
+      'set -e # stop on failure\nV=../..; rm -rf build/$V',
+      'set -e -- ../.. # arguments\nrm -rf build/$1',
+      'set -e # options\ncp -v ../.. b | while read V r; do rm -rf build/$V; done',
+    ])
+  })
+
+  it('ignores a literal copy example in a note but still checks what is read', () => {
+    runs([
+      'echo "cp ../.."; read V < VERSION; rm -rf build/$V',
+      "echo 'cp ../..'; read V < VERSION; rm -rf build/$V",
+      'echo cp ../..\nread V < VERSION; rm -rf build/$V',
+      '# cp ../..\nread V < VERSION; rm -rf build/$V',
+      'echo "cp ../.."; V=1.2; rm -rf build/$V',
+      "echo 'cp ../..'; V=1.2; rm -rf build/$V",
+      'echo cp ../..\nV=1.2; rm -rf build/$V',
+      '# cp ../..\nV=1.2; rm -rf build/$V',
+    ])
+    asks('destructive_rm', [
+      'echo cp ../.. | while read a V; do rm -rf build/$V; done',
+      'echo "cp ../.." > list; read a V < list; rm -rf build/$V',
+      '# cp ../..\nset -- ../..; rm -rf build/$1',
+    ])
+  })
+
   it('runs scripts that set shell options, or copy and link files from a folder above', () => {
     const options = ['-e', '-Eeuo pipefail', '-eu -o pipefail', '-o errexit -o nounset']
     const copied = 'V=1.2\ncp ../shared/.env releases/$V/\nrm -rf releases/$V/tmp'
@@ -472,6 +510,9 @@ describe('the risks of an SSH command', () => {
       'cp ../a b; read V <<< ../..; rm -rf build/$V',
       'cp a b < /dev/null; set -- ../..; rm -rf build/$1',
       'cp a ${V:=../..}; rm -rf build/$V',
+      'cp a "${V:=../..}"; rm -rf build/$V',
+      'cp a "${V=../..}"; rm -rf build/$V',
+      'cp "v" "${V:=../..}"; rm -rf build/$V',
       'cat\nset -- ../..\nrm -rf build/$1',
       'cp a \\\r\nset -- ../..\nrm -rf build/$1',
       // The name is another's.
