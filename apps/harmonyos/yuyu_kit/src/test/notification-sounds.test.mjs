@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { subscriptionNotice } from '../../../entry/src/main/ets/state/SubscriptionNotices.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
 import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
 import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
@@ -14,8 +16,9 @@ import { controls, load, open, textOn } from './ets-page.mjs';
 const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
 
 /** The app's own controller, with the system's notifications and preferences given by the test. */
-function controller({ themed = [], refuse = () => false } = {}) {
+function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   const published = [];
+  const notices = [];
   const played = [];
   const stored = new Map();
   const timers = [];
@@ -25,7 +28,7 @@ function controller({ themed = [], refuse = () => false } = {}) {
     flush: async () => {},
   }) };
   const parts = {
-    ...kit, preferences, canIUse: () => true, hilog: { warn() {} },
+    ...kit, subscriptionNotice, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption,
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
@@ -34,6 +37,7 @@ function controller({ themed = [], refuse = () => false } = {}) {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
       publish: async (request) => {
         if (refuse(request)) throw new Error('refused');
+        notices.push(request);
         published.push(request.sound);
       },
     },
@@ -50,7 +54,7 @@ function controller({ themed = [], refuse = () => false } = {}) {
     made.initialize({});
     return made;
   };
-  return { start, published, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+  return { start, published, notices, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
 }
 
 test('the choices are kept, and unknown ones are left on the default', () => {
@@ -166,4 +170,85 @@ test('the settings page lists the sounds, plays a pick and shows it', () => {
   assert.equal(choices.get('approval'), 'basso');
   assert.deepEqual(heard, ['approval']);
   assert.match(String(textOn(page)), /低音/);
+});
+
+test('live subscription alerts use the host switch, the existing tones and a private tap destination', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const host = { hostId: 'one', hostName: 'Studio Mac', language: 'zh-CN',
+    choices: { subscriptionExpiry: true, onlyAway: true, details: true },
+    agents: [{ id: 'claude-code~a', name: 'Studio', account: { email: 'mail@example.invalid', id: 'private-owner' } }] };
+  const wire = new LiveSessions('one', 'Studio Mac');
+  const event = { type: 'host:attention', kind: 'subscription-expiry', key: 'opaque-event', level: 'stopped',
+    agentId: 'claude-code~a', title: 'mail@example.invalid', body: 'private-owner' };
+  const deliver = async (input, source = host) => {
+    const ev = wire.receive({ type: 'event', event: input }).hostEvent;
+    app.handleHostSoundEvent(ev.type, ev.raw, source);
+    await new Promise(setImmediate);
+    phone.runTimers();
+  };
+  for (const choices of [{}, { subscriptionExpiry: false }]) await deliver(event, { ...host, choices });
+  await deliver({ ...event, front: { local: true } });
+  await deliver({ ...event, level: 'bad' });
+  await deliver({ ...event, key: '' });
+  assert.deepEqual(phone.published, []);
+  await deliver(event);
+  await deliver(event, { ...host, hostId: 'two', hostName: 'Other Mac' });
+  assert.deepEqual(phone.published, ['yuyu_sound_basso.wav']);
+  const notice = phone.notices[0];
+  assert.match(notice.content.normal.title, /Studio.*停/);
+  assert.equal(notice.content.normal.additionalText, '订阅到期 · Studio Mac');
+  assert.doesNotMatch(JSON.stringify(notice), /@|private-owner|opaque-event/);
+  const link = kit.parseExternalDeepLink(notice.wantAgent.wants[0].uri);
+  assert.equal(link.hostId, 'one');
+  assert.equal(link.agentId, event.agentId);
+  const group = { ...event, key: 'group', keys: ['next', 'more'], level: 'soon', agentId: undefined };
+  await deliver(group, { ...host, choices: { ...host.choices, details: false } });
+  assert.deepEqual(phone.published, ['yuyu_sound_basso.wav', 'yuyu_sound_glass.wav']);
+  assert.deepEqual(phone.notices[1].content.normal, {
+    title: '订阅到期', additionalText: 'Studio Mac', text: '有个订阅要你处理',
+  });
+  const usage = kit.parseExternalDeepLink(phone.notices[1].wantAgent.wants[0].uri);
+  assert.equal(usage.kind, 'usage');
+  assert.equal(usage.agentId, undefined);
+  await deliver({ ...event, level: 'soon', key: 'next' });
+  assert.equal(phone.notices.length, 2);
+  assert.deepEqual(phone.played, []);
+});
+
+test('subscription alerts do not copy unsafe labels or reveal details hidden on the device', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const source = { hostId: 'mac', hostName: 'mail@example.invalid', language: 'en',
+    choices: { subscriptionExpiry: true, details: true }, agents: [{ id: 'codex', name: 'mail@example.invalid' }] };
+  const event = { kind: 'subscription-expiry', key: 'one', level: 'soon', agentId: 'codex' };
+  app.handleHostSoundEvent('host:attention', event, source);
+  await new Promise(setImmediate);
+  assert.doesNotMatch(JSON.stringify(phone.notices[0].content), /mail|@/);
+  app.prefs.showDetails = false;
+  source.agents[0].name = 'Office';
+  app.handleHostSoundEvent('host:attention', { ...event, key: 'two' }, source);
+  await new Promise(setImmediate);
+  assert.doesNotMatch(JSON.stringify(phone.notices[1].content), /Office|mail|@/);
+});
+
+test('the gate, local notification choices and system refusal all apply to live expiry alerts', async () => {
+  const event = { kind: 'subscription-expiry', key: 'a', level: 'stopped', agentId: 'codex', soundScenario: 'error' };
+  const host = { hostId: 'one', hostName: 'Mac', language: 'en', agents: [], choices: { subscriptionExpiry: true } };
+  assert.equal(controller().start().handleHostSoundEvent('host:attention', event, host), false);
+  let fail = true;
+  const phone = controller({ dates: true, refuse: () => fail, themed: ['error'] });
+  const app = phone.start();
+  app.prefs.errors = false;
+  assert.equal(app.handleHostSoundEvent('host:attention', event, host), false);
+  app.prefs.errors = true;
+  assert.equal(app.handleHostSoundEvent('host:attention', event, host), true);
+  await new Promise(setImmediate);
+  fail = false;
+  assert.equal(app.handleHostSoundEvent('host:attention', event, host), true);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 1);
+  assert.deepEqual(phone.played, []);
 });

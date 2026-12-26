@@ -1398,6 +1398,10 @@ export struct SessionDetailPage {
       ? this.recalled.text : '';
   }
 
+  private composerText(): string {
+    return this.recalledText() || this.store.activeDraft.text;
+  }
+
   private pickHistory(row: SentText): void {
     if (!this.historyRows().some((item: SentText): boolean => item.id === row.id && item.text === row.text)) return;
     this.recalledSession = this.sessionId;
@@ -2365,7 +2369,7 @@ export struct SessionDetailPage {
     return out;
   }
   private coversVoiceInput(): boolean {
-    return this.sheetOpen || this.jobSheetOpen;
+    return this.sheetOpen || this.jobSheetOpen || this.compareDecision !== null;
   }
 
   build() {
@@ -3085,6 +3089,7 @@ export struct SessionDetailPage {
           }
           ComposerBar({
             currentSession: (): string => this.store.activeSessionId ?? '',
+            currentPrompt: (): string => this.composerText(),
             threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
@@ -3318,7 +3323,7 @@ export struct SessionDetailPage {
           void this.store.setSessionProvider(this.sessionId, provider, officialModelId);
         },
         onPickCommand: (command: SessionCommand): void => {
-          this.editComposer(`/${command.name} ${this.recalledText() || this.store.activeDraft.text}`, false);
+          this.editComposer(`/${command.name} ${this.composerText()}`, false);
         },
         onClose: (): void => this.closeCard(),
       });

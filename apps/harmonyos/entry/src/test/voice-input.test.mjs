@@ -351,6 +351,36 @@ test('a failed screen subscription is removed without requesting the microphone'
   assert.deepEqual(calls, ['subscribe', 'unsubscribe']);
 });
 
+test('a command replacing recalled text survives dictation completing before redraw', async t => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets');
+  const { ComposerBar } = load('components/ComposerBar.ets');
+  const store = {
+    activeSessionId: 'mac/session', activeThread: { sessionId: 'mac/session' }, activeDraft: { text: 'original' },
+    setDraft(_id, text) { this.activeDraft = { text }; },
+    typeDraft(_id, text) { this.activeDraft = { text }; },
+  };
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 'mac/session', recalledSession: 'mac/session', recalled: { id: 'm', text: '/re' },
+  });
+  const composer = Object.assign(Object.create(ComposerBar.struct.prototype), {
+    currentSession: () => store.activeSessionId, currentPrompt: () => page.composerText(),
+    recalledText: page.recalledText(), draft: store.activeDraft, caret: 3,
+    onDraft: text => page.editComposer(text, false),
+  });
+  const draft = () => composer.voiceDraft();
+  assert.equal(draft().text, '/re');
+  const { bar, calls, complete } = recordingBar(t, {
+    props: { original: draft(), draft, insert: text => page.editComposer(text, true) },
+  });
+  await settled();
+  bar.controller.finish();
+  composer.onDraft('/review ');
+  assert.equal(composer.recalledText, '/re');
+  complete();
+  assert.equal(store.activeDraft.text, '/review ');
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
+
 test('a slash command selected before the composer redraws survives a late completion', async t => {
   let prompt = '/';
   const { NewSessionComposer } = load('components/NewSessionComposer.ets');
@@ -372,10 +402,34 @@ test('a slash command selected before the composer redraws survives a late compl
   assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
 });
 
+test('back cancels recording before the page and releases the step even on normal completion', async t => {
+  const backSteps = new BackSteps();
+  const page = backSteps.tick();
+  let exits = 0;
+  backSteps.open(() => { exits++; });
+  const first = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(first.bar.phase, 'recording');
+  assert.equal(backSteps.back(page), true);
+  assert.equal(exits, 0, 'first back must keep the page open');
+  assert.deepEqual(first.calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+  first.complete();
+  assert.deepEqual(first.changes, []);
+  backSteps.back(page);
+  assert.equal(exits, 1);
+  const next = recordingBar(t, { backSteps });
+  await settled();
+  next.bar.controller.finish();
+  next.complete();
+  assert.deepEqual(next.changes, ['alateb']);
+  backSteps.back(page);
+  assert.equal(exits, 2);
+});
+
 function shell() {
   return {
     layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
-    store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, frontPairingRequest: null },
+    store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, pairingReviews: [], frontPairingRequest: null },
     shareView: {}, teamStep: null, teamUnsupportedTarget: null,
   };
 }
@@ -474,19 +528,19 @@ test('docked columns and back arrows do not cover capture, floating columns do',
 });
 
 for (const [name, key] of [
-  ['SessionDetailPage', 'sheetOpen'], ['SessionDetailPage', 'jobSheetOpen'],
+  ['SessionDetailPage', 'sheetOpen'], ['SessionDetailPage', 'jobSheetOpen'], ['SessionDetailPage', 'compareDecision'],
   ['NewSessionPage', 'browsingFolders'], ['BotChatPage', 'quickDispatchOpen'],
 ]) {
   test(name + ' stops on ' + key + ' and ignores completion after dismissal', async t => {
     const backSteps = new BackSteps();
-    const page = { previewArtifact: null };
+    const page = { previewArtifact: null, compareDecision: null };
     const draw = panels(t, backSteps, name, page);
     const { calls, changes, complete } = recordingBar(t, { backSteps });
     await settled();
-    page[key] = true;
+    page[key] = key === 'compareDecision' ? { id: 'proposal' } : true;
     draw();
     assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
-    page[key] = false;
+    page[key] = key === 'compareDecision' ? null : false;
     draw();
     complete();
     assert.deepEqual(changes, []);
@@ -503,4 +557,17 @@ test('a native confirmation releases capture before the dialog appears', async t
   complete();
   assert.deepEqual(changes, []);
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
+
+test('a pairing review that appears on its own stops the recording immediately', async t => {
+  const backSteps = new BackSteps();
+  const app = shell();
+  const draw = panels(t, backSteps, 'Index', app);
+  const { calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  app.store.pairingReviews = ['pending'];
+  draw();
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+  complete();
+  assert.deepEqual(changes, []);
 });

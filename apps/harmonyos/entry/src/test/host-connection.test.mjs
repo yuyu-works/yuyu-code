@@ -2606,3 +2606,25 @@ test('an older pending record stays inactive after review and a second restart',
   await second.repair(travel);
   assert.deepEqual((await second.LiveHost.loadPairedHosts()).hosts.map(h => h.id).sort(), [desk.id, travel.id].sort());
 });
+
+test('relay rest preserves the failure reason and the live session start across the store boundary', () => {
+  const f = storeFixture();
+  const events = [];
+  f.regions.failed = (origin, unexpected) => events.push([origin, unexpected]);
+  f.regions.stable = (origin, since) => events.push([origin, since]);
+  const link = f.store.newLink('host');
+  link.options.onRelayFailed(kit.RELAY_URL, false);
+  link.options.onRelayFailed(kit.RELAY_URL, true);
+  link.options.onRelayStable(kit.RELAY_URL, 1234);
+  assert.deepEqual(events, [[kit.RELAY_URL, false], [kit.RELAY_URL, true], [kit.RELAY_URL, 1234]]);
+});
+
+test('rest retry skips the initial bearer sync when the app starts', () => {
+  const f = storeFixture();
+  const changes = [];
+  f.regions.networkChanged = (cellularOnly, changed) => changes.push([cellularOnly, changed]);
+  f.store.networkChanged(null);
+  f.store.networkChanged(false);
+  f.store.networkChanged(false);
+  assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
+});

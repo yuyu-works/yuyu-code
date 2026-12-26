@@ -8,7 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 const source = readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const factory = new Function(...Object.keys(kit), 'http', 'fileIo', 'preferences', 'accountSession', 'accountScopeKey',
-  'AppStorage', 'Date', 'setTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
+  'AppStorage', 'Date', 'setTimeout', 'clearTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
   stripTypeScriptTypes(source) + '\nreturn { store: relayRegions, relayRowsForDisplay };');
 const main = kit.RELAY_URL;
 const region = (id, overrides = {}) => ({
@@ -96,16 +96,28 @@ function setup(session) {
     { setOrCreate: (_key, snapshot) => f.snapshots.push(snapshot) }, { now: () => f.wall },
     (callback, ms) => {
       const timers = ms === 200 ? f.waitTimers : f.timers;
-      timers.push(callback);
-      return timers.length;
+      const timer = () => {
+        const index = timers.indexOf(timer);
+        if (index >= 0) timers.splice(index, 1);
+        callback();
+      };
+      timer.at = f.wall + ms;
+      timers.push(timer);
+      return timer;
+    },
+    timer => {
+      for (const timers of [f.timers, f.waitTimers]) {
+        const index = timers.indexOf(timer);
+        if (index >= 0) timers.splice(index, 1);
+      }
     },
     async (origin, pin, timeoutMs, signal) => {
       f.pings.push(origin);
       return f.pinPing ? f.pinPing(origin, pin, timeoutMs, signal) : 7;
     },
-    async (origin, path, pin, headers) => {
+    async (origin, path, pin, headers, timeout, signal) => {
       f.pinnedGets.push({ origin, path, pin, headers });
-      return f.pinGet ? f.pinGet(origin, path, pin, headers) : null;
+      return f.pinGet ? f.pinGet(origin, path, pin, headers, timeout, signal) : null;
     },
     { TimeType: { STARTUP: 0 }, getUptime: type => { assert.equal(type, 0); return f.getUptime ? f.getUptime() : f.now; } });
   f.store = result.store;
@@ -3033,7 +3045,7 @@ test('only the last approved server, account, node, generation and pin survive a
   assert.equal((await consent()).approved(), false);
 });
 
-test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+async function multiDesktop() {
   const f = desktopFixture();
   f.answer.sponsors = rd.multiSponsors;
   const { nodes } = await f.verifySponsors(rd.multiSponsors);
@@ -3042,6 +3054,106 @@ test('a returning desktop prefers its last node only while it still has a matchi
     f.tokens.set(node.id, { token: 'kr2.' + encoded(body) + '.' + rd.token.split('.')[2], expiresAtMs: body.e });
   }
   await f.initialize();
+  return { f, nodes };
+}
+
+test('RD preference applies only to new pictures with usable grants', async () => {
+  const { f, nodes } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  const other = nodes.find(n => n.id !== first.node.id);
+  f.store.setPreference({ kind: 'official', id: other.id });
+  const chosen = await f.store.rdGrant();
+  assert.equal(chosen.node.id, other.id, 'use the available preference');
+  assert.equal((await f.store.rdGrant(undefined, first.node)).node.id, first.node.id, 'reconnect');
+  assert.equal((await f.store.rdGrant(first)).node.id, first.node.id, 'confirm preparation');
+  f.store.setPreference({ kind: 'official', id: 'missing' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+  f.store.setPreference({ kind: 'auto' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+
+  f.store.setPreference({ kind: 'official', id: first.node.id });
+  f.wall += 60001;
+  f.rotate();
+  const renewed = await f.store.renewRdGrant(chosen, false);
+  assert.equal(renewed.node.id, rd.regionId, 'renew the prepared node');
+  f.wall += 60001;
+  f.tokens.delete(first.node.id);
+  f.rotate();
+  assert.ok(await f.store.renewRdGrant(renewed, false));
+  assert.equal((await f.store.rdGrant()).node.id, rd.regionId, 'skip an unusable preference');
+});
+
+test('the ordinary catalog alone cannot make a desktop node selectable after backgrounding', async () => {
+  const { f } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  f.store.setForeground(false);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  f.store.setForeground(true);
+  await f.store.refreshList();
+  assert.ok(f.snapshot().rdNodes.some(node => node.id === first.node.id));
+  assert.deepEqual(f.store.desktopNodes(), [], 'a catalog entry is not a desktop grant');
+  assert.equal(await f.store.confirmDesktopSwitch(first.node, () => true, assert.fail), undefined);
+  await f.store.refreshDesktopNodes(first.node);
+  const choices = f.store.desktopNodes();
+  assert.ok(choices.some(node => node.id === first.node.id));
+  assert.equal(f.exchangeCount, 2);
+  const approved = await f.store.confirmDesktopSwitch(first.node, () => true, async () => true);
+  assert.equal(approved.node.id, first.node.id);
+  assert.notEqual(approved.authorization, first.authorization);
+});
+
+test('restoring desktop choices cannot substitute another grant for a withdrawn node', async () => {
+  const { f } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  f.store.setForeground(false);
+  f.tokens.delete(first.node.id);
+  f.store.setForeground(true);
+  await f.store.refreshDesktopNodes(first.node);
+  const choices = f.store.desktopNodes();
+  assert.equal(choices.length, 1);
+  assert.notEqual(choices[0].id, first.node.id);
+  assert.equal(await f.store.confirmDesktopSwitch(first.node, () => true, assert.fail), undefined);
+});
+
+test('desktop choices stay ranked and vanish at sign-out, policy denial or grant expiry', async () => {
+  for (const reason of ['sign-out', 'policy', 'expiry']) {
+    const { f, nodes } = await multiDesktop();
+    const first = await f.store.rdGrant();
+    const other = nodes.find(n => n.id !== first.node.id);
+    f.store.setPreference({ kind: 'official', id: other.id });
+    assert.deepEqual(f.store.desktopNodes().map(n => n.id), [first.node.id, other.id]);
+    if (reason === 'policy') f.store.setOfficialOnly(true);
+    if (reason === 'expiry') f.wall = issued.e;
+    if (reason === 'sign-out') f.account.state = { status: 'signedOut' };
+    assert.deepEqual(f.store.desktopNodes(), [], reason);
+  }
+});
+
+test('a desktop switch asks again and binds consent to the current account, policy and grant', async () => {
+  const { f } = await multiDesktop();
+  const { node, authorization } = await f.store.rdGrant();
+  const approval = await f.store.rdApproval('alice', node);
+  const confirm = (ask, allowed = () => true) => f.store.confirmDesktopSwitch(node, allowed, ask);
+  const answer = Promise.withResolvers();
+  const pending = confirm(() => answer.promise);
+  await turn();
+  assert.equal(approval.approved(), false);
+  answer.resolve(false);
+  assert.equal(await pending, undefined);
+  assert.equal(approval.approved(), false);
+  let current = true;
+  assert.equal(await confirm(async () => { current = false; return true; }, () => current), undefined);
+  assert.equal(approval.approved(), false);
+  assert.deepEqual(await confirm(async () => true), { node, authorization });
+  assert.equal(approval.approved(), true);
+  assert.equal(await confirm(async () => false), undefined, 'a remembered approval cannot skip a switch prompt');
+  assert.equal(await f.store.confirmDesktopSwitch({ ...node, pin: 'changed' }, () => true, assert.fail), undefined);
+  assert.equal(await confirm(async () => { f.store.setOfficialOnly(true); return true; }), undefined);
+  assert.equal(await confirm(assert.fail), undefined);
+});
+
+test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+  const { f, nodes } = await multiDesktop();
   const first = await f.store.rdGrant();
   const other = nodes.find(n => n.id !== first.node.id);
   assert.equal((await f.store.rdGrant(undefined, other)).node.id, other.id, 'use the last node');
@@ -3532,4 +3644,290 @@ test('without a paired host, unknown and cellular allow one reading and wifi sta
   f.store.networkChanged(false);
   await advanceWaits(f);
   assert.equal(f.pings.length, 26);
+});
+
+function relayHistory(f) {
+  return JSON.parse(f.prefs.get('relayRest') ?? '{"nodes":{}}').nodes;
+}
+
+function restRelay(f, origin) {
+  for (let i = 0; i < 3; i++) f.store.dialed(origin, 'unreachable');
+  // Let the existing short cooldown expire without waiting in real time.
+  f.now += 16 * 60000;
+  f.wall += 16 * 60000;
+}
+
+test('relay rests survive a restart, ignore bad data and count each failed dial only once', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  const own = 'https://own.example';
+  f.store.dialed(hk, 'answered');
+  f.store.failed(hk, false);
+  f.store.failed(own);
+  f.store.dialed(own, 'joined');
+  f.store.dialed(own, 'unreachable');
+  assert.deepEqual(relayHistory(f), {});
+  f.store.dialed(hk, 'joined');
+  f.store.dialed(hk, 'unreachable');
+  assert.deepEqual(relayHistory(f)[hk].failures, [f.wall]);
+  f.store.failed(hk, true);
+  f.store.dialed(hk, 'unreachable');
+  const saved = f.prefs.get('relayRest');
+  assert.deepEqual(relayHistory(f)[hk], { joins: [f.wall], failures: [f.wall, f.wall, f.wall],
+    rests: 1, until: f.wall + 3600000, lastFailure: f.wall });
+  assert.ok(!JSON.stringify(f.snapshot()).includes('lastFailure'));
+  assert.ok(![...f.files.values()].some(value => value.includes('lastFailure')));
+
+  const reopen = async (data, wall) => {
+    const next = setup();
+    next.prefs.set('relayRest', data);
+    next.wall = wall;
+    next.now = 1;
+    await next.start();
+    return next.store;
+  };
+  const reopened = await reopen(saved, f.wall + 60000);
+  assert.equal(reopened.isCoolingDown(hk), false);
+  assert.equal(reopened.preferredRegions().includes('hk'), false);
+  for (const bad of ['{broken', JSON.stringify({ ...JSON.parse(saved), version: 2 }), '']) {
+    assert.ok((await reopen(bad, f.wall)).preferredRegions().includes('hk'));
+  }
+  assert.ok((await reopen(saved, f.wall - 1)).preferredRegions().includes('hk'));
+});
+
+test('relay rests apply before excluding the current path and never leave only main', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  const sh = region('sh').origin;
+  const relay = { id: 'host', urls: [main, hk, sh] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer,
+    [{ id: 'hk', rtt: 1 }, { id: 'sh', rtt: 90 }, { id: 'primary', rtt: 20 }]));
+  restRelay(f, hk);
+  const targets = excluding => f.store.resolveTargets(relay, { includeOfficial: true, excluding }).map(ep => ep.origin);
+  assert.ok(!targets().includes(hk));
+  assert.deepEqual(targets(sh), [main]);
+  assert.deepEqual(f.store.resolveEndpoints(relay, hk, sh), [main]);
+  assert.ok(!f.store.discoveryEndpoints().some(ep => ep.url === hk));
+  assert.ok(!f.store.preferredRegions().includes('hk'));
+  assert.ok(f.store.rttForOrigin(hk) !== null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(targets(sh)[0], hk);
+  assert.equal(f.store.preferredRegions()[0], 'hk');
+  f.store.setPreference({ kind: 'auto' });
+  restRelay(f, sh);
+  assert.ok(targets().includes(hk) && targets().includes(sh));
+  assert.deepEqual(f.store.preferredRegions().sort(), ['hk', 'sh']);
+});
+
+test('relay rests do not consume the cold start slots or let a last relay bypass the filter', async () => {
+  const f = setup();
+  f.answer = f.signed(2, ['hk', 'sh', 'sg', 'jp'].map(id => region(id)));
+  await f.start();
+  const relay = { id: 'cold', urls: [main] };
+  const hk = region('hk').origin;
+  restRelay(f, hk);
+  const endpoints = f.store.resolveEndpoints(relay, hk);
+  assert.ok(!endpoints.includes(hk));
+  assert.equal(endpoints.filter(url => url !== main).length, 3);
+});
+
+test('relay rests combine both preference lists, keep manual sponsors and omit resting legs', async () => {
+  const f = setup();
+  const sponsor = (id, ip) => region(id, { origin: 'https://203.0.113.' + ip + ':7443',
+    pin: 'pin-' + id, group: 'community', operator: 'sponsor' });
+  const [near, far] = [sponsor('s-near', 1), sponsor('s-far', 2)];
+  const sponsors = f.signed(5, [near, far]);
+  f.account.nodeToken = id => 'token-' + id;
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.signed(1, [region('hk'), region('primary', { origin: main })]), sponsors };
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'hk', rtt: 10 }]));
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors,
+    regions: [{ id: near.id, rtt: 5 }, { id: far.id, rtt: 10 }] });
+  const targets = () => f.store.resolveTargets(relay).map(ep => ep.origin);
+  const said = () => JSON.parse(f.store.preferSponsorMessage());
+  restRelay(f, near.origin);
+  f.pinPing = async () => 4;
+  await f.store.measureAll();
+  assert.equal(f.store.rttForOrigin(near.origin), 4);
+  assert.ok(!targets().includes(near.origin));
+  assert.deepEqual(said().regions, [far.id]);
+  assert.deepEqual(said().rtts, [{ id: far.id, rtt: 4 }]);
+  f.store.setPreference({ kind: 'official', id: near.id });
+  assert.ok(targets().includes(near.origin));
+  assert.equal(said().regions[0], near.id);
+  assert.equal(said().rtts, undefined);
+  f.store.setPreference({ kind: 'auto' });
+  restRelay(f, far.origin);
+  assert.equal(said(), null);
+  restRelay(f, region('hk').origin);
+  assert.deepEqual(said().regions.sort(), [far.id, near.id]);
+  assert.deepEqual(f.store.preferredRegions(), ['hk']);
+});
+
+test('relay rest clears at ten stable minutes and not on an ordinary probe or short join', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  restRelay(f, hk);
+  await f.store.measureAll();
+  assert.equal(relayHistory(f)[hk].joins.length, 0);
+  f.store.dialed(hk, 'joined');
+  f.store.stable(hk, f.wall - 599999);
+  assert.equal(relayHistory(f)[hk].rests, 1);
+  f.store.stable(hk, f.wall - 600000);
+  assert.equal(relayHistory(f)[hk], undefined);
+});
+
+const pinnedNode = (id, host) => region(id, { origin: 'https://203.0.113.' + host + ':7443', pin: 'pin-' + id });
+
+test('rest retry sleeps in background, retries once on return and accepts a refusal without timing it', async () => {
+  const f = setup();
+  const node = pinnedNode('west', 8);
+  f.answer = f.signed(1, [node, region('hk')]);
+  await f.start();
+  restRelay(f, node.origin);
+  const deadline = relayHistory(f)[node.origin].until;
+  assert.equal(f.timers.filter(t => t.at === deadline).length, 1);
+  f.store.setForeground(false);
+  assert.equal(f.timers.length, 1); // only the ordinary list refresh
+  f.wall = deadline + 1;
+  await turn();
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(true);
+  await turn();
+  assert.deepEqual(f.pinnedGets, [{ origin: node.origin, path: '/v1/ping', pin: node.pin, headers: undefined }]);
+  const next = relayHistory(f)[node.origin].until;
+  assert.equal(next, f.wall + 4 * 3600000);
+  const rtt = f.store.rttForOrigin(node.origin);
+  f.pinGet = async () => ({ status: 429 });
+  f.wall = next;
+  f.timers.find(t => t.at === next)();
+  await turn();
+  assert.equal(f.pinnedGets.length, 2);
+  assert.equal(f.store.rttForOrigin(node.origin), rtt);
+  assert.equal(relayHistory(f)[node.origin].until, 0);
+  assert.equal(relayHistory(f)[node.origin].rests, 2);
+  assert.equal(f.timers.length, 1);
+  assert.ok(f.store.preferredRegions().includes(node.id));
+});
+
+test('rest retry checks each node once on the new network and ignores an old reply after a join', async () => {
+  const f = setup();
+  const first = pinnedNode('one', 1);
+  const second = pinnedNode('two', 2);
+  f.answer = f.signed(1, [first, second, region('hk')]);
+  await f.start();
+  restRelay(f, first.origin);
+  restRelay(f, second.origin);
+  const late = deferred();
+  let inFlight;
+  f.pinGet = (url, path, pin, headers, timeout, signal) => {
+    if (url === first.origin) {
+      inFlight = signal;
+      return late.promise;
+    }
+    return { status: 503 };
+  };
+  f.store.networkChanged(true, false); // initial reading on restart
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(false);
+  f.store.networkChanged(false);
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(true);
+  await turn();
+  assert.deepEqual(f.pinnedGets.map(r => r.origin).sort(), [first.origin, second.origin]);
+  assert.ok(!f.store.preferredRegions().includes(first.id));
+  assert.ok(f.store.preferredRegions().includes(second.id));
+  f.store.setPreference({ kind: 'official', id: first.id });
+  assert.equal(f.store.preferredRegions()[0], first.id);
+  f.store.dialed(first.origin, 'joined');
+  assert.equal(inFlight.aborted, true);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[first.origin].until, 0);
+  assert.equal(relayHistory(f)[first.origin].rests, 1);
+  assert.equal(f.pinnedGets.length, 2);
+});
+
+test('rest retry accepts an HTTP error on a trusted unpinned origin and never contacts a saved address alone', async () => {
+  const f = setup();
+  const hk = region('hk').origin;
+  const removed = region('gone').origin;
+  const saved = { failures: [], joins: [], rests: 1, until: f.wall + 120000, lastFailure: null };
+  f.prefs.set('relayRest', JSON.stringify({ version: 1, nodes: { [removed]: saved, [hk]: saved } }));
+  await f.start();
+  const rtt = f.store.rttForOrigin(hk);
+  f.requests.length = 0;
+  f.respond = async () => ({ responseCode: 403 });
+  f.store.networkChanged(true);
+  await turn();
+  assert.deepEqual(f.requests.map(r => r.url), [hk + '/v1/ping']);
+  assert.equal(f.requests[0].options.usingCache, false);
+  assert.equal(relayHistory(f)[hk].until, 0);
+  assert.equal(f.store.rttForOrigin(hk), rtt);
+  assert.equal(f.httpRequests.at(-1).destroyed, true);
+});
+
+test('rest retry cancels a sponsor request when only official nodes are allowed', async () => {
+  const f = setup();
+  const node = { ...pinnedNode('s-near', 3), group: 'community', operator: 'sponsor' };
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.answer, sponsors: f.signed(2, [node]) };
+  await f.start();
+  restRelay(f, node.origin);
+  const late = deferred();
+  let inFlight;
+  f.pinGet = (url, path, pin, headers, timeout, signal) => { inFlight = signal; return late.promise; };
+  f.store.networkChanged(true);
+  await turn();
+  assert.equal(f.pinnedGets.length, 1);
+  f.store.setOfficialOnly(true);
+  assert.equal(inFlight.aborted, true);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[node.origin].rests, 1);
+  f.store.networkChanged(true);
+  assert.equal(f.pinnedGets.length, 1);
+});
+
+test('rest retry discounts a shared outage without starting another round of checks', async () => {
+  const f = setup();
+  const first = pinnedNode('one', 1);
+  const second = pinnedNode('two', 2);
+  f.answer = f.signed(1, [first, second]);
+  await f.start();
+  restRelay(f, first.origin);
+  restRelay(f, second.origin);
+  f.store.networkChanged(true);
+  await turn();
+  assert.equal(f.pinnedGets.length, 2);
+  for (const node of [first, second]) {
+    assert.equal(relayHistory(f)[node.origin].until, 0);
+    assert.equal(relayHistory(f)[node.origin].rests, 1);
+  }
+  assert.equal(f.timers.length, 1);
+});
+
+test('rest retry discards a late failure when a newer signed list replaces the pin', async () => {
+  const f = setup();
+  const node = pinnedNode('west', 8);
+  f.answer = f.signed(1, [node, region('hk')]);
+  await f.start();
+  restRelay(f, node.origin);
+  const late = deferred();
+  f.pinGet = (url, path, pin) => pin === node.pin ? late.promise : { status: 200 };
+  f.store.networkChanged(true);
+  await turn();
+  const updated = f.signed(2, [{ ...node, pin: 'new-pin' }]);
+  await f.store.adoptHostRegions('host', f.message(updated, [{ id: node.id, rtt: 2 }]));
+  await turn();
+  assert.deepEqual(f.pinnedGets.filter(r => r.path === '/v1/ping').map(r => r.pin), [node.pin, 'new-pin']);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[node.origin].until, 0);
+  assert.equal(relayHistory(f)[node.origin].rests, 1);
 });

@@ -285,6 +285,7 @@ async function setup(
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
+    pauseQueue(live: unknown): void
     timings: { botModeRetryMs: number }
     runningTurns: { give(live: unknown, turn: unknown): Promise<void> }
     holdReason(live: unknown): string | null
@@ -1846,6 +1847,72 @@ describe('a stricter mode the agent stays out of', () => {
       expect(h.agent.mode).toBe('read-only')
     })
 
+    it.each(['paused', 'cancelled', 'failed'])(
+      'does not promise a next turn for a paused queue (%s)',
+      async (when) => {
+        let level: BotGrantLevel = 'commands'
+        const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+        const answer = Promise.withResolvers<boolean>()
+        const holdTurn = vi.fn(() => answer.promise)
+        Object.assign(h.connection, { holdTurn })
+        await h.hear('Start work', 'act')
+        await h.reached('Start work')
+        const { itemId } = await h.type('Owner message')
+        if (when === 'paused') h.inside.pauseQueue(h.inside.live.get(CHAT))
+        level = 'write'
+        const lowered = h.sessions.capBotChat(CHAT)
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+        if (when === 'failed') {
+          h.agent.fail!()
+          await failed(h)
+        } else {
+          h.agent.end!(when === 'paused' ? 'end_turn' : 'cancelled')
+          await h.idle()
+        }
+        answer.resolve(false)
+        await lowered
+        const { session } = await h.sessions.snapshot(CHAT)
+        expect(session.queuePaused).toBe(true)
+        expect(session.queue.map((item) => item.id)).toEqual([itemId])
+        expect(h.modeFor('Owner message')).toBeUndefined()
+        expect(await noticesOf(h)).not.toContain('notice.queuedNextTurn.title')
+      },
+    )
+
+    it.each(['pending', 'refused'])(
+      'marks an owner steer for the next turn when a mode check is %s',
+      async (when) => {
+        let level: BotGrantLevel = 'commands'
+        const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+        const answer = Promise.withResolvers<boolean>()
+        const holdTurn = vi.fn(() => answer.promise)
+        Object.assign(h.connection, { holdTurn })
+        await h.hear('Start work', 'act')
+        await h.reached('Start work')
+        level = 'write'
+        const lowered = h.sessions.capBotChat(CHAT)
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+        if (when === 'refused') {
+          answer.resolve(false)
+          await lowered
+        }
+        const { itemId } = await h.type('Owner message')
+        await h.sessions.steer(CHAT, itemId!)
+        expect((await h.sessions.snapshot(CHAT)).session.queue[0]).toMatchObject({
+          id: itemId,
+          nextTurn: true,
+        })
+        expect(h.agent.steered).toEqual([])
+        h.finish()
+        await h.reached('Owner message')
+        answer.resolve(false)
+        await lowered
+        expect(await noticesOf(h)).toEqual([
+          when === 'pending' ? 'notice.queuedNextTurn.title' : warning,
+        ])
+      },
+    )
+
     it.each(['ends', 'retries'])('ignores a late failure after the prompt %s', async (when) => {
       let level: BotGrantLevel = 'commands'
       const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
@@ -3096,6 +3163,37 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect(h.modeFor('Second')).toBe(FULL)
   })
 
+  it.each([false, true])(
+    'keeps an urgent message behind its sender during mode preparation (retry: %s)',
+    async (retry) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      await goesOnIn(h, FULL)
+      h.finish()
+      await h.idle()
+      const arrive = hold(h)
+      if (retry) vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await fromBot(h, 'First')
+        await vi.advanceTimersByTimeAsync(retry ? h.inside.timings.botModeRetryMs : 0)
+        expect(h.agent.modes).toContain(ASK)
+        await fullBot(h, 'bot-1', 'Urgent', true)
+        expect(h.sessions.pendingInterSessionOf(CHAT).map((p) => p.from?.bot?.level)).toEqual([
+          'read',
+          'full',
+        ])
+      } finally {
+        vi.useRealTimers()
+        arrive()
+      }
+      await h.reached('First')
+      expect(h.modeFor('Urgent')).toBeUndefined()
+      h.finish()
+      await h.reached('Urgent')
+      expect(h.modeFor('Urgent')).toBe(FULL)
+    },
+  )
+
   it('keeps an urgent message from overtaking its own mode retry', async () => {
     const h = await setup(FULL, own, EVERY_MODE)
     h.inside.timings.botModeRetryMs = 30_000
@@ -3110,6 +3208,37 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
       'full',
     ])
   })
+
+  it.each([false, true])(
+    'batches child reports during a Bot retry (owner running: %s)',
+    async (running) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      h.inside.timings.botModeRetryMs = 30_000
+      h.agent.refuses = [ASK]
+      await fromBot(h, 'First')
+      const live = h.inside.live.get(CHAT)!
+      await vi.waitFor(() => expect(live.botModeRetry).toBeDefined())
+      const retry = live.interSessionTimer
+      if (running) await goesOnIn(h, FULL)
+      const report = (text: string) =>
+        h.sessions.queue(CHAT, [{ type: 'text', text }], undefined, undefined, undefined, {
+          kettu: true,
+          from: {
+            sessionId: text,
+            title: text,
+            ended: { agent: 'Child', stopReason: 'end_turn' },
+          },
+        })
+      await report('Result A')
+      await report('Result B')
+      if (running) h.finish()
+      await h.reached('Result A')
+      expect(h.agent.prompts.at(-1)?.text).toContain('Result B')
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+      expect(live.interSessionTimer).toBe(retry)
+      expect(live.botModeRetry?.failures).toBe(1)
+    },
+  )
 
   it('drains a report queued during a failed downgrade', async () => {
     const h = await setup(FULL, own, EVERY_MODE)

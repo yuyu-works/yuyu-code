@@ -814,3 +814,90 @@ test('on cellular a backlog does not pull long replies and wifi allows them agai
   assert.ok(f.pads.some(p => p.pad === 16384));
   assert.equal(f.current.path, HK);
 });
+
+function relayOutcomes() {
+  const failures = [];
+  const stable = [];
+  const attempts = [];
+  const linkOptions = {
+    onRelayFailed: (origin, unexpected) => failures.push([origin, unexpected]),
+    onRelayStable: (origin, since) => stable.push([origin, since]),
+    onRelayAttempted: (origin, outcome) => attempts.push([origin, outcome]),
+  };
+  return { failures, stable, attempts, linkOptions };
+}
+
+test('relay rest counts a dropped live relay and ignores local closes, drains and deliberate moves', async t => {
+  for (const reason of ['drop', 'close', 'drain', 'switch', 'disabled', 'account', 'own']) await t.test(reason, async t => {
+    const { failures, linkOptions } = relayOutcomes();
+    let allowed = true;
+    linkOptions.isOfficialRelayAllowed = () => allowed;
+    let pick = HK;
+    linkOptions.getPreferredRelayOrigin = () => pick;
+    const lines = reason === 'own' ? { [OWN]: 40 } : { [HK]: 40, [RELAY_URL]: 60 };
+    const f = await session(t, lines, { linkOptions });
+    if (reason === 'drop' || reason === 'own') f.current.drop();
+    if (reason === 'close') f.link.close();
+    if (reason === 'drain') f.current.drain();
+    if (reason === 'switch') { pick = RELAY_URL; f.link.relayChanged(true); }
+    if (reason === 'disabled') { allowed = false; f.link.relayChanged(); }
+    if (reason === 'account') {
+      f.link.host.account = 'previous';
+      f.link.options.getAccount = () => 'next';
+      f.link.accountChanged();
+      assert.equal(f.current.closed, true);
+    }
+    await f.pass(1000);
+    if (reason === 'drain' || reason === 'switch') assert.equal(f.current.path, RELAY_URL);
+    assert.deepEqual(failures.filter(([, unexpected]) => unexpected), reason === 'drop' ? [[HK, true]] : []);
+  });
+});
+
+test('relay rest reports a single unreachable result through the appropriate dial callback', async t => {
+  const { failures, attempts, linkOptions } = relayOutcomes();
+  const f = await session(t, { [RELAY_URL]: 60, [HK]: 20, [OWN]: 30 }, {
+    relay: { id: 'a'.repeat(26), urls: [RELAY_URL, HK], own: { url: OWN } }, linkOptions,
+  });
+  f.link.dialer.dialRelay = async () => { throw new Error('unreachable'); };
+  await f.pass(5000);
+  assert.deepEqual(attempts.filter(([, outcome]) => outcome === 'unreachable'), [[HK, 'unreachable']]);
+  assert.deepEqual(failures, [[OWN, false]]);
+});
+
+test('relay rest confirms ten minutes on the same live connection only once', async t => {
+  const { stable, linkOptions } = relayOutcomes();
+  const f = await session(t, { [HK]: 40 }, { linkOptions });
+  await f.pass(599999);
+  assert.deepEqual(stable, []);
+  await f.pass(20000);
+  assert.deepEqual(stable, [[HK, f.began]]);
+  f.link.close();
+  assert.equal(stable.length, 1);
+});
+
+test('relay rest confirms a stable connection ending between pongs, before recording the drop', async t => {
+  const events = [];
+  const f = await session(t, { [HK]: 40 }, { linkOptions: {
+    onRelayStable: () => events.push('stable'),
+    onRelayFailed: (_origin, unexpected) => { if (unexpected) events.push('drop'); },
+  } });
+  await f.pass(600000);
+  f.current.drop();
+  await f.pass(1);
+  assert.deepEqual(events, ['stable', 'drop']);
+});
+
+test('relay rest starts again on a new path and never confirms a temporary comparison', async t => {
+  const { stable, linkOptions } = relayOutcomes();
+  let pick = HK;
+  linkOptions.getPreferredRelayOrigin = () => pick;
+  const f = await session(t, { [HK]: 80, [RELAY_URL]: 40 }, { trials: true, linkOptions });
+  await f.pass(590000);
+  pick = RELAY_URL;
+  f.link.relayChanged(true);
+  await f.pass(20000);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.deepEqual(stable, []);
+  await f.pass(600000);
+  assert.deepEqual(stable.map(([origin]) => origin), [RELAY_URL]);
+});

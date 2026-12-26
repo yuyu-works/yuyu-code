@@ -162,6 +162,7 @@ import {
 import { titleGivenByUser } from './title-source'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions, toolView } from './tools'
+import { WakeCause } from './wake-cause'
 import type {
   AccountInfo,
   AssistantMessage,
@@ -511,6 +512,7 @@ interface Session {
   options: SessionOptions
   query: Query | null
   input: Input | null
+  wake: WakeCause
   mapper: ClaudeMapper
   models: ModelInfo[]
   modes: PermissionMode[]
@@ -1712,6 +1714,7 @@ export class ClaudeConnection implements AgentConnection {
       options,
       query: null,
       input,
+      wake: new WakeCause((effect) => this.tellTurn(session, effect)),
       mapper: new ClaudeMapper(sessionId, cwd, windowOf, this.plansFolder()),
       models: [],
       modes,
@@ -2393,6 +2396,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
+    if (!session.options.hidden) session.wake.observe(message)
     let turn = session.turn
     if (message.type === 'system') {
       const system = message as SystemMessage
@@ -3016,7 +3020,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   private goesOnByItself(session: Session, turn: Turn): void {
     turn.answered = false
-    if (!turn.byAgent) this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
+    session.wake.resume(turn.byAgent)
   }
 
   private armResultIdleTimer(session: Session, turn: Turn): void {
@@ -3120,6 +3124,7 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
+    session.wake.endRequest()
     this.clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
@@ -3498,6 +3503,7 @@ export class ClaudeConnection implements AgentConnection {
     this.noteTitle(session, `\n${text}\n`)
     // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
     const uuid = randomUUID()
+    session.wake.sent(uuid)
     session.input!.push({
       type: 'user',
       message: { role: 'user', content },
@@ -3521,7 +3527,7 @@ export class ClaudeConnection implements AgentConnection {
       current.byAgent = false
       current.resultSettling = false
       this.clearTurnTimers(current)
-      this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
+      session.wake.join()
       const promise = new Promise<PromptResult>((resolve, reject) => {
         current.resolve = resolve
         current.reject = reject
@@ -3551,7 +3557,7 @@ export class ClaudeConnection implements AgentConnection {
     turn.running = true
     turn.byAgent = true
     session.turn = turn
-    this.tellTurn(session, { kind: 'agentTurn', phase: 'started' })
+    session.wake.start()
     this.flushWakeupHandoff(session)
     return turn
   }
@@ -3902,6 +3908,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     this.context.hooks.traffic('out', { method: 'stopTask', sessionId, taskId })
     session.stoppedTasks.add(taskId)
+    session.wake.stop(taskId)
     try {
       await query.stopTask(taskId)
     } catch (error) {

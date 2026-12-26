@@ -119,7 +119,7 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
-import { validSubscriptionDay } from './UsageSubscriptions';
+import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
@@ -748,6 +748,7 @@ export interface SessionRequestsResult {
 interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
+  agentEvents?: Map<string, WireObject>;
   removed: boolean;
   /** The last summary its session sent since the request, which the content in the answer can predate. */
   summary?: WireObject;
@@ -2545,7 +2546,10 @@ export class LiveSessions {
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  constructor(hostId: string, hostName: string) {
+  private readonly subscriptionDates: boolean;
+
+  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
+    this.subscriptionDates = subscriptionDates;
     this.hostId = hostId;
     this.hostName = hostName;
   }
@@ -2917,12 +2921,13 @@ export class LiveSessions {
   botMemoryProposals(botId: string): LiveSessionRequest {
     return this.request('bots.memoryProposals', { botId: identifier(botId) });
   }
-  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean): LiveSessionRequest {
+  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean, digest?: string): LiveSessionRequest {
     return this.request('bots.answerMemoryProposal', {
       botId: identifier(botId),
       sessionId: identifier(sessionId),
       entryId: identifier(entryId),
       decision: remember ? 'remember' : 'skip',
+      digest: remember ? digest : undefined,
     });
   }
   sendBotMain(
@@ -4250,8 +4255,10 @@ export class LiveSessions {
 
   checkPluginUpdates(): LiveSessionRequest { return this.request('plugins.checkUpdates', null); }
 
-  applyPluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.applyUpdate', { pluginId: identifier(id) });
+  applyPluginUpdate(id: string, updateToken?: string): LiveSessionRequest {
+    const pluginId = identifier(id);
+    if (updateToken === undefined) return this.request('plugins.applyUpdate', { pluginId });
+    return this.request('plugins.applyUpdate', { pluginId, updateToken });
   }
 
   declinePluginUpdate(id: string): LiveSessionRequest {
@@ -4744,6 +4751,13 @@ export class LiveSessions {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
         if (rich === undefined) return {};
+        if (this.subscriptionDates) {
+          for (const read of this.pending.values()) {
+            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+            if (!read.agentEvents) read.agentEvents = new Map();
+            read.agentEvents.set(rich.id, object(raw));
+          }
+        }
         return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
       if (event.type === 'agents.signInLink') {
@@ -5840,7 +5854,20 @@ export class LiveSessions {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
-      for (const value of array(result)) {
+      // A list can predate a stop, sign-in change or recovery already shown on the agent page.
+      const rows = pending.agentEvents ? array(result).slice() : array(result);
+      const events = pending.agentEvents;
+      if (events) {
+        for (let i = 0; i < rows.length; i++) {
+          const id = text(object(rows[i]).id);
+          if (events.has(id)) {
+            rows[i] = events.get(id);
+            events.delete(id);
+          }
+        }
+        for (const status of events.values()) rows.push(status);
+      }
+      for (const value of rows) {
         const agent = object(value);
         const status = parseLiveAgentStatus(agent);
         allAgents.push(status);
@@ -5869,7 +5896,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }

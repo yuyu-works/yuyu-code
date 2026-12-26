@@ -25,6 +25,7 @@ export struct VoiceRecordingBar {
   private screens?: commonEventManager.CommonEventSubscriber;
   private screenLocked: boolean = false;
   private unwatchCover?: () => void;
+  private backStep: number = 0;
   private controller: VoiceInputController = new VoiceInputController({
     supported: supportsVoiceInput(),
     request: async (): Promise<boolean> => {
@@ -82,10 +83,15 @@ export struct VoiceRecordingBar {
       return;
     }
     this.unwatchCover = backSteps.watchCover((): void => this.cancel());
+    this.backStep = backSteps.open((): void => this.cancel(), false, false);
     void this.controller.start(this.original);
   }
 
   private stopWatching(): void {
+    if (this.backStep !== 0) {
+      backSteps.close(this.backStep);
+      this.backStep = 0;
+    }
     this.unwatchCover?.();
     this.unwatchCover = undefined;
     const screens = this.screens;

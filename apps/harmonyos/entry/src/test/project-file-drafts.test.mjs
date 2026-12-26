@@ -32,14 +32,14 @@ const note = 'sub/note.txt';
 async function project() {
   const accountSession = { state: { status: 'signedOut' } };
   let instance = 'official';
-  const { store } = openApp(new Map(), {
+  const { store, disk } = openApp(new Map(), {
     accountSession, currentHostStorageScope: () => instance,
     ...protocol, LiveHost: { async forgetHost() { if (f.forgetFails) throw new Error('locked'); } },
     removeAgentInboxHost: state => state, relayRegions: { setHostRoutePreference() {}, accountChanged() {} },
     homeHostFoldKey: id => 'host:' + id,
   });
   const f = {
-    store, writes: [], changes: [], dialogs: [],
+    store, disk, writes: [], changes: [], dialogs: [],
     switchTo(id, server = 'official') {
       instance = server;
       accountSession.state = { status: id ? 'signedIn' : 'signedOut', reading: { account: { id: id || 'old' } } };
@@ -404,13 +404,20 @@ test('forgetting a background computer clears its drafts and revokes old editors
   await other.start();
   await f.mount('/p', 'h2');
   (await f.edit()).applyTextChange('stay', true);
+  const removedPrefs = store.notificationChoicesKey('h1');
+  const keptPrefs = store.notificationChoicesKey('h2');
+  f.disk.set(removedPrefs, ['tasks']);
+  f.disk.set(keptPrefs, ['routines']);
   f.forgetFails = true;
   await store.removeHost('h1');
+  assert.deepEqual(f.disk.get(removedPrefs), ['tasks']);
   const old = await f.reopen();
   assert.equal(old.text, 'B');
   assert.equal(host.draft?.text, 'whole');
   f.forgetFails = false;
   await store.removeHost('h1');
+  assert.equal(f.disk.has(removedPrefs), false);
+  assert.deepEqual(f.disk.get(keptPrefs), ['routines']);
   old.applyTextChange('stale', true);
   whole.applyTextChange('stale', true);
   assert.equal((await f.reopen()).text, 'A');

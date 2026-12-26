@@ -54,6 +54,8 @@ struct NotificationSource {
   }
 
   private status(): string {
+    const checking = this.store.hostSwitchStatus(this.hostId, 'notifications');
+    if (checking !== '') return checking;
     if (!this.store.hostOnline(this.hostId)) return this.strings.connectionOffline;
     const zh = this.strings.language === 'zh-CN';
     if (this.reading === 'loading') return zh ? '读取中' : 'Loading';
@@ -62,7 +64,7 @@ struct NotificationSource {
   }
 
   private async change(on: boolean): Promise<void> {
-    if (this.saving || this.reading !== 'ready') return;
+    if (this.saving || this.reading !== 'ready' || this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') return;
     this.saving = true;
     try {
       await this.store.setHostNotificationsEnabled(this.hostId, on);
@@ -88,7 +90,8 @@ struct NotificationSource {
       }.layoutWeight(1).constraintSize({ minHeight: 44 })
       .onClick((): void => this.openDetails(this.hostId));
 
-      if (this.reading === 'ready' && this.store.hostOnline(this.hostId) &&
+      if (this.store.hostSwitchStatus(this.hostId, 'notifications') === '' &&
+        this.reading === 'ready' && this.store.hostOnline(this.hostId) &&
         this.store.hostNotificationsEnabled(this.hostId) !== undefined) {
         HostSwitch({
           label: this.store.hostById(this.hostId)?.name ?? '',
@@ -100,7 +103,12 @@ struct NotificationSource {
         });
       } else {
         Text(this.status()).fontSize(scaledFont(13.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3).constraintSize({ maxWidth: '45%' });
+          .fontColor(this.palette.ink3).constraintSize({ maxWidth: '45%' })
+          .onClick((): void => {
+            if (this.store.hostOnline(this.hostId) && this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
+              void this.load();
+            }
+          });
       }
     }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 4 });
   }

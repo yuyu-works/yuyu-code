@@ -2134,7 +2134,9 @@ export class AccountSession {
       'Content-Type: application/zip\r\n\r\n';
     const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);
     const headers: Record<string, string> = { 'Content-Type': 'multipart/form-data; boundary=' + boundary };
-    const response = await this.request({ method: 'POST', path: REPORT_PATH, body: body.buffer, headers, canSend });
+    const response = await this.request({
+      method: 'POST', path: REPORT_PATH, body: body.buffer as ArrayBuffer, headers, canSend,
+    });
     if (response.status === 408 || response.status === 504) throw new AccountError('report_unconfirmed');
     if (response.status < 200 || response.status >= 300) {
       const code = readServiceFailure(response)?.error ?? '';

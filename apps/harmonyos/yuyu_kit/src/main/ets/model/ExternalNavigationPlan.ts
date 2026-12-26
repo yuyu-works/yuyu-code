@@ -392,6 +392,7 @@ export type ExternalDeepLinkKind =
   | 'team_unsupported';
 
 export interface ExternalDeepLink {
+  agentId?: string;
   kind: ExternalDeepLinkKind;
   rawUri?: string;
   marketplaceAddress?: string;
@@ -417,6 +418,7 @@ export interface ExternalDeepLink {
 }
 
 export interface NotificationDeepLinkParams {
+  agentId?: string;
   kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported' | 'marketplace'>;
   hostId?: string;
   sessionId?: string;
@@ -510,6 +512,7 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   }
   const queryParts: string[] = [];
   appendQueryPart(queryParts, 'hostId', params.hostId);
+  if (params.kind === 'usage') appendQueryPart(queryParts, 'agentId', params.agentId);
   appendQueryPart(queryParts, 'sessionId', params.sessionId);
   appendQueryPart(queryParts, 'entryId', params.entryId);
   appendQueryPart(queryParts, 'taskId', params.taskId);
@@ -737,6 +740,7 @@ export function parseExternalDeepLink(
   }
   if (routeHost === 'usage') {
     const link: ExternalDeepLink = { kind: 'usage' };
+    if (hostId && query['agentId']) link.agentId = query['agentId'];
     if (hostId !== undefined) link.hostId = hostId;
     if (uri.length > 0) link.rawUri = uri;
     return link;
