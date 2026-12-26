@@ -26,6 +26,7 @@ import {
   type BotTemporaryGrant,
 } from '@shared/bots'
 import { HostError } from '../errors'
+import { raceAbort } from '../race-abort'
 import type { TurnSender } from '../sessions/outside-turns'
 import type { BotTargets } from './bot-targets'
 import type { BotChannelManager } from './channels/manager'
@@ -201,19 +202,26 @@ export class WorkLevels {
    */
   async recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
     const { sessions } = this.host.deps
-    for (const chat of botChats(bot)) {
-      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
-      if (chat.channel?.channelKey !== channelKey) continue
+    // Each session serializes its own changes. A slow group must not delay any other group or work.
+    const changes = botChats(bot).map(async (chat) => {
+      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) return
+      if (chat.channel?.channelKey !== channelKey) return
       try {
         if (ownLevel) await sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
         else await sessions.capBotChat?.(chat.sessionId)
       } catch (error) {
-        // 渠道配置已落盘；若对话正处于运行或等待审批中导致无法立刻切换模式（例如 Antigravity 进出完全访问），跳过阻塞。
+        // A busy agent can take the new level between turns.
         if (!(error instanceof HostError && error.code === 'busy')) throw error
+      } finally {
+        sessions.markBotContextDirty?.(chat.sessionId)
       }
-      sessions.markBotContextDirty?.(chat.sessionId)
+    })
+    changes.push(this.lowerRunning())
+    // Stop waiting for an unresponsive agent without cancelling the change it still owes.
+    const results = await raceAbort(Promise.allSettled(changes), AbortSignal.timeout(30_000))
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason
     }
-    await this.lowerRunning()
   }
 
   /** Holds work that runs for people outside to what the owner lets them do now. */
