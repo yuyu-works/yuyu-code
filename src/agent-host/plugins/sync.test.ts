@@ -99,6 +99,34 @@ describe('what a synced plugin lets agents do', () => {
     expect(await second.list()).toEqual([])
   })
 
+  it('keeps a legacy branch id and checks a new source independently', async () => {
+    const { item, repos } = await between({})
+    const dir = path.join(root, 'legacy')
+    const old = pluginsOf(dir, repos)
+    const { id } = await old.install(REVIEW_KIT)
+    await old.plugins.setSetting(id, 'team', 'main')
+    await old.plugins.flush()
+    // Earlier versions gave every branch the repository's local id.
+    const file = path.join(dir, 'state', 'kettu-plugins.json')
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    const url = `${REVIEW_KIT}/tree/main`
+    saved.plugins[id].source.url = url
+    await writeFile(file, JSON.stringify(saved))
+
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    expect((await current.install(url)).id).toBe(id)
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit', DOES_MORE)
+    expect(await plugins.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await plugins.syncRemove(item.id)).toEqual({ removed: false })
+    expect(await plugins.list()).toMatchObject([{ id, values: { team: 'main' } }])
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+    expect(await plugins.syncUpsert(item)).toEqual({ status: 'installed' })
+    expect(await plugins.syncRemove(`github:${url}`)).toEqual({ removed: true })
+    expect(await plugins.syncUpsert(item)).toEqual({ status: 'updated' })
+    expect(await plugins.list()).toHaveLength(1)
+  })
+
   it('requests the agreed GitHub commit and keeps the original source for updates', async () => {
     const { repos, item } = await between({})
     const fetch = repos.fetch

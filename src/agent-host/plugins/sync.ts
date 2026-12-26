@@ -76,7 +76,7 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   packageDir(record: PluginRecord): string
   accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
-  idOf(source: PluginSource): string
+  idOf(source: PluginSource, file: PluginsFile): string
   fetch(source: PluginSource, revision: string | null): Promise<Fetched>
   verifySync?(source: PluginSource, fetched: Fetched, item: HostSyncPluginItem): void
   /** Whether an update from one to the other waits for the user, whatever it changes. */
@@ -146,15 +146,8 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       }
     }
     const file = await this.host.load()
-    const targetId = this.host.idOf(source)
-    let record =
-      file.plugins[targetId] ??
-      Object.values(file.plugins).find(
-        (candidate) =>
-          !candidate.development &&
-          candidate.source.kind !== 'local' &&
-          stablePluginSyncId(candidate.source) === canonicalPluginId(item.id),
-      )
+    const targetId = this.host.idOf(source, file)
+    let record = file.plugins[targetId]
 
     if (record) {
       if (record.development || record.source.kind === 'local') {

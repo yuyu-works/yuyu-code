@@ -2,26 +2,16 @@ import { githubOriginUrl, githubSource, type GithubSource } from './github-sourc
 import { sanitizeUrlSecrets } from './left-out-values'
 import type { PluginSource } from './plugins'
 
-/** A checkout follows its ref, but changing refs replaces the plugin in that folder. */
-export function githubPluginLocation({ owner, repo, path }: GithubSource): GithubSource {
-  return {
-    owner: owner.toLowerCase(),
-    repo: repo.toLowerCase(),
-    path: path.toLowerCase(),
-    ref: null,
-  }
+// A Git ref and a path in its tree are both case-sensitive.
+export function githubPluginLocation(source: GithubSource): GithubSource {
+  return { ...source, owner: source.owner.toLowerCase(), repo: source.repo.toLowerCase() }
 }
 
 /** Preserve the case of the ref and folder when downloading from GitHub. */
 export function syncedGithubSource(url: string): string {
   const clean = sanitizeUrlSecrets(url).url
   const github = githubSource(clean)
-  if (!github) return clean
-  return githubOriginUrl({
-    ...github,
-    owner: github.owner.toLowerCase(),
-    repo: github.repo.toLowerCase(),
-  })
+  return github ? githubOriginUrl(githubPluginLocation(github)) : clean
 }
 
 /** Keep the URL form so older clients can still identify a removal. */

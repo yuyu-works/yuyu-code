@@ -333,8 +333,52 @@ async function legacyPair(url: string, other?: string) {
       expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
     }
   }
-  return { a, b, gateway, live, settle }
+  return { a, b, gateway, live, settle, repos }
 }
+
+it.each([
+  [FOLDER, FOLDER.replace('/main/', '/beta/')],
+  [FOLDER, FOLDER.replace('/main/', '/Main/')],
+  [FOLDER, FOLDER.replace('/foo', '/Foo')],
+  [REVIEW_KIT, `${REVIEW_KIT}/tree/main`],
+])('keeps %s and its data after trying and removing %s offline', async (original, trial) => {
+  const { a, b, repos, settle, live } = await legacyPair(original)
+  await settle()
+  const [first] = await b.host().plugins.list()
+  const notes = await keepNotes(b, first!.id)
+  if (trial.endsWith('/Foo')) {
+    repos.files[KITS] = Object.fromEntries(
+      Object.entries(pluginPackage('foo')).map(([name, data]) => [`plugins/Foo/${name}`, data]),
+    )
+  }
+  const { id } = await a.host().install(trial)
+  await a.host().plugins.setSetting(id, 'team', 'test')
+  await a.host().plugins.uninstall(id)
+  await settle()
+  expect(b.removed).toEqual([])
+  expect(await readFile(notes, 'utf8')).toBe(NOTES)
+  expect(live()).toEqual([encodeSyncItemId(`github:${original}`)])
+  expect(id).not.toBe(first!.id)
+  for (const each of [a, b]) {
+    expect(await each.host().plugins.list()).toMatchObject([{ id: first!.id, values: {} }])
+  }
+})
+
+it('keeps settings separate when both GitHub branches are installed', async () => {
+  const { a, b, settle, live } = await legacyPair(FOLDER)
+  const [main] = await a.host().plugins.list()
+  await a.host().plugins.setSetting(main!.id, 'team', 'red')
+  const beta = await a.host().install(FOLDER.replace('/main/', '/beta/'))
+  await a.host().plugins.setSetting(beta.id, 'team', 'blue')
+  await settle()
+  expect(live()).toHaveLength(2)
+  const installed = await b.host().plugins.list()
+  expect(installed.find(({ id }) => id === main!.id)?.values).toEqual({ team: 'red' })
+  expect(installed.find(({ id }) => id === beta.id)?.values).toEqual({ team: 'blue' })
+  await b.host().plugins.uninstall(beta.id)
+  await settle(b, a)
+  expect(await a.host().plugins.list()).toMatchObject([{ id: main!.id, values: { team: 'red' } }])
+})
 
 it.each([MIXED, FOLDER])('keeps a remote uninstall under its old id for %s', async (url) => {
   const { a, b, live, settle } = await legacyPair(url)
