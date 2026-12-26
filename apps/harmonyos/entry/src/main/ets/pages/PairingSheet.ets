@@ -105,6 +105,9 @@ export struct PairingSheet {
 
   /** Localized failure reason for discovery or link pairing errors. */
   private failureText(): string {
+    if (this.store.pairing.failure === 'device_limit') {
+      return this.st().onbDeviceLimitLead;
+    }
     if (this.store.pairing.kind !== 'account') {
       if (this.store.pairing.errorMessage === 'invalid_link') {
         return this.strings.pairInvalidLink;
@@ -236,7 +239,7 @@ export struct PairingSheet {
   private addFailure(): string {
     switch (this.store.pairing.failure) {
       case 'device_limit':
-        return this.isZh() ? '设备名额已满，请到账号里管理设备。' : 'Device limit reached. Manage the devices on your account.';
+        return this.st().onbDeviceLimitLead;
       case 'device_conflict':
         return this.isZh() ? '设备信息冲突，请先到账号里核对这台电脑。' :
           'Device conflict. Check this computer in your account’s device list.';
