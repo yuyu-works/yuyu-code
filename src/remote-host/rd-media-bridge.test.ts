@@ -189,7 +189,8 @@ describe('existing Remote Desktop traffic', () => {
     ['p2p', false, true],
     ['own-relay', true, true],
     ['official-relay', true, true],
-    ['rd-relay', true, true],
+    ['rd-relay', false, true],
+    ['rd-relay', true, false],
     ['ssh', true, true],
   ])(
     'keeps viewer packets, stream opens and acks on %s (feature %s, library %s)',
@@ -431,7 +432,7 @@ it('restores reliable backlog and every ack on fallback', async () => {
     })
     send('key', 3)
     await vi.waitFor(() => expect(packets).toEqual([2, 3]), { timeout: 2000 })
-    expect(switched).toHaveBeenCalledOnce()
+    expect(switched).toHaveBeenCalledExactlyOnceWith('direct')
     expect(b.messages).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 0 })
     const timed = { type: 'video.ack', seq: 3, decodeMs: 0 } as const
     viewer.write({ type: 'video.ack', seq: 3 })

@@ -105,6 +105,10 @@ export class MediaViewer {
     if (!this.closed) this.options.show(frame)
   }
 
+  get viaNode(): boolean {
+    return this.line?.viaNode === true
+  }
+
   setHidden(hidden: boolean): void {
     if (this.hidden && !hidden) this.visibleSince = this.clock.now()
     this.hidden = hidden

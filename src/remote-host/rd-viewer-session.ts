@@ -526,9 +526,9 @@ export class ViewerSession {
       if (!current()) return
       const began = performance.now()
       let switched: number | undefined
-      const reason = await viewer.openMedia(() => {
+      const reason = await viewer.openMedia((path) => {
         switched = performance.now()
-        this.options.log(`switched to media after ${Math.round(switched - began)} ms`)
+        this.options.log(`switched to media (${path}) after ${Math.round(switched - began)} ms`)
       })
       if (!current()) return
       const ran = switched === undefined ? 0 : performance.now() - switched

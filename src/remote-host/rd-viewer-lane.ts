@@ -46,7 +46,7 @@ export class HostViewer {
   private readonly ending = new AbortController()
   private readonly media?: MediaViewer
   private readingVideo = false
-  private switched?: () => void
+  private switched?: (path: 'direct' | 'node') => void
   private back?: (reason: BackReason) => void
   private lastAck?: number
   /** What was said before the control stream was there. */
@@ -62,7 +62,7 @@ export class HostViewer {
   ) {
     if (
       connection &&
-      mediaRoute(lane.routeKind) &&
+      (mediaRoute(lane.routeKind) || lane.routeKind === 'rd-relay') &&
       lane.welcome?.features.includes(REMOTE_DESKTOP_MEDIA_FEATURE)
     ) {
       this.media = new MediaViewer({
@@ -70,7 +70,7 @@ export class HostViewer {
           // MediaViewer.video delivers synchronously. Only the track can show a picture outside it.
           if (!this.readingVideo && this.switched) {
             this.lastAck = -Infinity
-            this.switched()
+            this.switched(this.media?.viaNode ? 'node' : 'direct')
             this.switched = undefined
           }
           this.events.packet(packet)
@@ -88,7 +88,7 @@ export class HostViewer {
     return this.ending.signal
   }
 
-  async openMedia(switched: () => void): Promise<BackReason> {
+  async openMedia(switched: (path: 'direct' | 'node') => void): Promise<BackReason> {
     if (!this.media || !this.connection || this.closed) return 'closed'
     const media = this.media
     const connection = this.connection

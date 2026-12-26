@@ -1157,10 +1157,10 @@ describe('choosing a separate media connection', () => {
   function watch(plan: Plan = { direct: { at: 0 } }) {
     const starts: { at: number; viewer: HostViewer }[] = []
     let back!: (reason: BackReason) => void
-    let switchNow!: () => void
+    let switchNow!: (route: 'direct' | 'node') => void
     vi.spyOn(HostViewer.prototype, 'openMedia').mockImplementation(function (
       this: HostViewer,
-      switched: () => void,
+      switched: (route: 'direct' | 'node') => void,
     ) {
       starts.push({ at: performance.now(), viewer: this })
       switchNow = switched
@@ -1170,8 +1170,40 @@ describe('choosing a separate media connection', () => {
     })
     const t = open(plan, {}, true, { media })
     t.host.rate = true
-    return { ...t, starts, back: () => back('silent'), switchNow: () => switchNow() }
+    return {
+      ...t,
+      starts,
+      back: () => back('silent'),
+      switchNow: (route: 'direct' | 'node' = 'direct') => switchNow(route),
+    }
   }
+
+  it.each([24, 25])(
+    'keeps the same visibility, delay and retry rules on a node (%i ms)',
+    async (shortest) => {
+      const t = watch({ node: { at: 0 } })
+      t.host.samples = [80, shortest, 50]
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(2500)
+      const line = t.line('node')!
+      expect(line.probes).toEqual([])
+      line.delay = 10
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(1500)
+      expect(line.probes).toHaveLength(3)
+      expect(t.starts).toHaveLength(shortest === 25 ? 1 : 0)
+      if (shortest === 25) {
+        t.switchNow('node')
+        expect(t.log.at(-1)).toMatch(/^switched to media \(node\) after \d+ ms$/)
+        t.back()
+        await passed(29_999)
+        expect(t.starts).toHaveLength(1)
+        await passed(1)
+        expect(t.starts).toHaveLength(2)
+      }
+      t.session.close()
+    },
+  )
 
   it('opens media after three 2.1 s replies miss the two-second deadlines', async () => {
     const t = watch()
@@ -1295,11 +1327,11 @@ describe('choosing a separate media connection', () => {
   it('closes the old viewer and tests the new route after handing over control', async () => {
     const t = watch({ direct: { failsAt: 50 }, p2p: { at: 6000 }, node: { at: 500 } })
     await passed(4000)
-    expect(t.starts).toEqual([])
+    expect(t.starts).toHaveLength(1)
     await passed(6500)
     const [first, second] = t.viewers()
     expect(first!.closed).toBe(true)
-    expect(t.starts.map((x) => x.viewer.id)).toEqual([second!.id])
+    expect(t.starts.map((x) => x.viewer.id)).toEqual([first!.id, second!.id])
     expect(t.host.controller).toBe(second!.id)
     t.type('KeyA')
     await passed(200)

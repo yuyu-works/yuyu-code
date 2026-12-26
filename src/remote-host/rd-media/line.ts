@@ -319,6 +319,11 @@ export class MediaLine {
     if (track.isOpen()) open()
   }
 
+  get viaNode(): boolean {
+    const pair = this.pc?.getSelectedCandidatePair()
+    return pair?.local.type === 'relay' || pair?.remote.type === 'relay'
+  }
+
   send(bytes: Uint8Array): void {
     if (this.closed || !this.opened || !bytes.length || bytes.length > MTU) return
     const packet = Buffer.allocUnsafe(RTP_HEADER + bytes.length)
