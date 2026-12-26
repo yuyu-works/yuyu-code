@@ -28,6 +28,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { WorkflowRunSettings } from './WorkflowRunSettings';
 
 const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
 
@@ -248,6 +249,9 @@ export struct WorkflowLibraryPage {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
             Column({ space: 16 }) {
+              WorkflowRunSettings({
+                store: this.store, hostId: this.hostId, refreshing: this.refreshing, lang: this.lang, palette: this.palette,
+              });
               if (this.grouped().length === 0) {
                 Column({ space: 8 }) {
                   Stack({ alignContent: Alignment.Center }) {

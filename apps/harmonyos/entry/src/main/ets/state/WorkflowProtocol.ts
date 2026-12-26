@@ -494,11 +494,11 @@ export function parseWorkflowRefresh(value: unknown, hostId: string): WorkflowRe
 
 export function parseWorkflowSettings(value: unknown): WorkflowSettings | undefined {
   const raw = asObj(value);
-  if (raw === undefined) return undefined;
+  if (raw === undefined || typeof raw.suggest !== 'boolean') return undefined;
   const agents: WorkflowSettingsAgent[] = [];
   for (const item of asArr(raw.agents)) {
     const a = asObj(item);
-    if (a === undefined) continue;
+    if (a === undefined || typeof a.allowed !== 'boolean' || typeof a.byDefault !== 'boolean') continue;
     const agentId = str(a.agentId);
     if (agentId.length === 0) continue;
     agents.push({
@@ -508,7 +508,7 @@ export function parseWorkflowSettings(value: unknown): WorkflowSettings | undefi
     });
   }
   return {
-    suggest: raw.suggest !== false,
+    suggest: raw.suggest,
     agents,
   };
 }
