@@ -43,3 +43,14 @@ test('installed search counts only visible tools and matching native plugins', (
   assert.ok(textOn(page).includes(ms.installedNoMatches));
   assert.ok(!textOn(page).includes(ms.installedBuiltInTitle));
 });
+
+test('installed tools follow MCP servers before skills and workflows', () => {
+  const page = shelf();
+  page.installedSummary.items = ['skill', 'plugin', 'mcp', 'workflow'].map(kind => ({
+    id: kind, kind, name: 'Sample ' + kind, enabled: true, status: 'ready',
+  }));
+  const words = textOn(page);
+  const positions = ['Sample plugin', 'Sample mcp', page.ms().installedBuiltInTitle, 'Sample skill',
+    'Sample workflow', 'Cloud'].map(name => words.indexOf(name));
+  assert.ok(positions.every((at, i) => at >= 0 && (!i || at > positions[i - 1])), words);
+});

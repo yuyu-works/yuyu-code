@@ -272,7 +272,7 @@ export struct SearchMarketplace {
 
   private readonly categoryItems: MarketplaceCategory[] = MARKETPLACE_CATEGORIES.slice();
   private readonly primarySpaceItems: MarketplacePrimarySpace[] = MARKETPLACE_PRIMARY_SPACES.slice();
-  private readonly installedKindOrder: MarketplaceItemKind[] = ['plugin', 'skill', 'mcp', 'workflow'];
+  private readonly installedKindOrder: MarketplaceItemKind[] = ['plugin', 'mcp', 'skill', 'workflow'];
   private discoverScroller: Scroller = new Scroller();
   private installedScroller: Scroller = new Scroller();
   private hostGeneration: number = 0;
@@ -2323,6 +2323,38 @@ export struct SearchMarketplace {
   }
 
   @Builder
+  private BuiltInToolsRow() {
+    Row({ space: 12 }) {
+      MarketItemTile({
+        kind: 'mcp',
+        builtIn: true,
+        title: providersThemesStrings(this.strings.language).themeBuiltinName,
+        tileSize: 40,
+        palette: this.palette,
+      });
+      Column({ space: 2 }) {
+        Text(this.ms().installedBuiltInTitle)
+          .fontSize(scaledFont(15, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(this.ms().installedBuiltInSub)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor(this.palette.card)
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => {
+      this.builtInSheetOpen = true;
+    });
+  }
+
+  @Builder
   private InstalledSpaceBody() {
     Column({ space: 0 }) {
       Search({ value: this.installedQuery, placeholder: this.ms().searchInstalledPlaceholder })
@@ -2617,7 +2649,8 @@ export struct SearchMarketplace {
               .alignItems(HorizontalAlign.Center);
             } else {
               ForEach(this.installedKindOrder, (kind: MarketplaceItemKind) => {
-                if (this.installedItemsOfKind(kind).length > 0) {
+                if (this.installedItemsOfKind(kind).length > 0 ||
+                  (kind === 'mcp' && this.showBuiltInTools(this.installedCategory))) {
                   Column({ space: 6 }) {
                     Text(marketplaceCategoryLabel(kind, this.ms()))
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -2640,6 +2673,12 @@ export struct SearchMarketplace {
                         },
                         (item: MarketplaceInstalledItem): string => `grp-${this.activeHostId}-${kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
                       );
+                      if (kind === 'mcp' && this.showBuiltInTools(this.installedCategory)) {
+                        if (this.installedItemsOfKind(kind).length > 0) {
+                          Divider().color(this.palette.lineSubtle).margin({ left: 66 });
+                        }
+                        this.BuiltInToolsRow();
+                      }
                     }
                     .width('100%')
                     .borderRadius(20)
@@ -2692,40 +2731,7 @@ export struct SearchMarketplace {
               });
             }
 
-            // 5. Built into Kettu entry row
-            if (this.showBuiltInTools(this.installedCategory)) {
-              Row({ space: 12 }) {
-                MarketItemTile({
-                  kind: 'mcp',
-                  builtIn: true,
-                  title: providersThemesStrings(this.strings.language).themeBuiltinName,
-                  tileSize: 40,
-                  palette: this.palette,
-                });
-                Column({ space: 2 }) {
-                  Text(this.ms().installedBuiltInTitle)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
-                  Text(this.ms().installedBuiltInSub)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-              .borderRadius(20)
-              .backgroundColor(this.palette.card)
-              .alignItems(VerticalAlign.Center)
-              .onClick((): void => {
-                this.builtInSheetOpen = true;
-              });
-            }
-
-            // 6. Read-only harness-native plugins (Claude Code / Codex)
+            // 5. Read-only harness-native plugins (Claude Code / Codex)
             if (this.matchingAgentPlugins().length > 0 && (this.installedCategory === 'all' || this.installedCategory === 'plugin')) {
               Column({ space: 6 }) {
                 Row() {
