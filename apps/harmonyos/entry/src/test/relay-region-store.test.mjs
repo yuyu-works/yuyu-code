@@ -3045,7 +3045,7 @@ test('only the last approved server, account, node, generation and pin survive a
   assert.equal((await consent()).approved(), false);
 });
 
-test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+async function multiDesktop() {
   const f = desktopFixture();
   f.answer.sponsors = rd.multiSponsors;
   const { nodes } = await f.verifySponsors(rd.multiSponsors);
@@ -3054,6 +3054,106 @@ test('a returning desktop prefers its last node only while it still has a matchi
     f.tokens.set(node.id, { token: 'kr2.' + encoded(body) + '.' + rd.token.split('.')[2], expiresAtMs: body.e });
   }
   await f.initialize();
+  return { f, nodes };
+}
+
+test('RD preference applies only to new pictures with usable grants', async () => {
+  const { f, nodes } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  const other = nodes.find(n => n.id !== first.node.id);
+  f.store.setPreference({ kind: 'official', id: other.id });
+  const chosen = await f.store.rdGrant();
+  assert.equal(chosen.node.id, other.id, 'use the available preference');
+  assert.equal((await f.store.rdGrant(undefined, first.node)).node.id, first.node.id, 'reconnect');
+  assert.equal((await f.store.rdGrant(first)).node.id, first.node.id, 'confirm preparation');
+  f.store.setPreference({ kind: 'official', id: 'missing' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+  f.store.setPreference({ kind: 'auto' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+
+  f.store.setPreference({ kind: 'official', id: first.node.id });
+  f.wall += 60001;
+  f.rotate();
+  const renewed = await f.store.renewRdGrant(chosen, false);
+  assert.equal(renewed.node.id, rd.regionId, 'renew the prepared node');
+  f.wall += 60001;
+  f.tokens.delete(first.node.id);
+  f.rotate();
+  assert.ok(await f.store.renewRdGrant(renewed, false));
+  assert.equal((await f.store.rdGrant()).node.id, rd.regionId, 'skip an unusable preference');
+});
+
+test('the ordinary catalog alone cannot make a desktop node selectable after backgrounding', async () => {
+  const { f } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  f.store.setForeground(false);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  f.store.setForeground(true);
+  await f.store.refreshList();
+  assert.ok(f.snapshot().rdNodes.some(node => node.id === first.node.id));
+  assert.deepEqual(f.store.desktopNodes(), [], 'a catalog entry is not a desktop grant');
+  assert.equal(await f.store.confirmDesktopSwitch(first.node, () => true, assert.fail), undefined);
+  await f.store.refreshDesktopNodes(first.node);
+  const choices = f.store.desktopNodes();
+  assert.ok(choices.some(node => node.id === first.node.id));
+  assert.equal(f.exchangeCount, 2);
+  const approved = await f.store.confirmDesktopSwitch(first.node, () => true, async () => true);
+  assert.equal(approved.node.id, first.node.id);
+  assert.notEqual(approved.authorization, first.authorization);
+});
+
+test('restoring desktop choices cannot substitute another grant for a withdrawn node', async () => {
+  const { f } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  f.store.setForeground(false);
+  f.tokens.delete(first.node.id);
+  f.store.setForeground(true);
+  await f.store.refreshDesktopNodes(first.node);
+  const choices = f.store.desktopNodes();
+  assert.equal(choices.length, 1);
+  assert.notEqual(choices[0].id, first.node.id);
+  assert.equal(await f.store.confirmDesktopSwitch(first.node, () => true, assert.fail), undefined);
+});
+
+test('desktop choices stay ranked and vanish at sign-out, policy denial or grant expiry', async () => {
+  for (const reason of ['sign-out', 'policy', 'expiry']) {
+    const { f, nodes } = await multiDesktop();
+    const first = await f.store.rdGrant();
+    const other = nodes.find(n => n.id !== first.node.id);
+    f.store.setPreference({ kind: 'official', id: other.id });
+    assert.deepEqual(f.store.desktopNodes().map(n => n.id), [first.node.id, other.id]);
+    if (reason === 'policy') f.store.setOfficialOnly(true);
+    if (reason === 'expiry') f.wall = issued.e;
+    if (reason === 'sign-out') f.account.state = { status: 'signedOut' };
+    assert.deepEqual(f.store.desktopNodes(), [], reason);
+  }
+});
+
+test('a desktop switch asks again and binds consent to the current account, policy and grant', async () => {
+  const { f } = await multiDesktop();
+  const { node, authorization } = await f.store.rdGrant();
+  const approval = await f.store.rdApproval('alice', node);
+  const confirm = (ask, allowed = () => true) => f.store.confirmDesktopSwitch(node, allowed, ask);
+  const answer = Promise.withResolvers();
+  const pending = confirm(() => answer.promise);
+  await turn();
+  assert.equal(approval.approved(), false);
+  answer.resolve(false);
+  assert.equal(await pending, undefined);
+  assert.equal(approval.approved(), false);
+  let current = true;
+  assert.equal(await confirm(async () => { current = false; return true; }, () => current), undefined);
+  assert.equal(approval.approved(), false);
+  assert.deepEqual(await confirm(async () => true), { node, authorization });
+  assert.equal(approval.approved(), true);
+  assert.equal(await confirm(async () => false), undefined, 'a remembered approval cannot skip a switch prompt');
+  assert.equal(await f.store.confirmDesktopSwitch({ ...node, pin: 'changed' }, () => true, assert.fail), undefined);
+  assert.equal(await confirm(async () => { f.store.setOfficialOnly(true); return true; }), undefined);
+  assert.equal(await confirm(assert.fail), undefined);
+});
+
+test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+  const { f, nodes } = await multiDesktop();
   const first = await f.store.rdGrant();
   const other = nodes.find(n => n.id !== first.node.id);
   assert.equal((await f.store.rdGrant(undefined, other)).node.id, other.id, 'use the last node');

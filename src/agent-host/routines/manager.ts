@@ -411,6 +411,12 @@ export class RoutinesManager {
     turnEnded: (sessionId, result) => this.turnEnded(sessionId, result),
     sessionGone: (sessionId) => this.sessionGone(sessionId),
     routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
+    currentRunRoutine: (id, agentId) => {
+      const current = this.routines.get(id)
+      return current?.enabled && this.isPresent(id) && this.agentOf(current) === agentId
+        ? current
+        : null
+    },
   }
 
   load(): Promise<void> {
@@ -1225,13 +1231,17 @@ export class RoutinesManager {
   }
 
   private async stopRevokedWork(previous: Routine, next?: Routine): Promise<void> {
-    if (!allowsBotFullAccess(previous)) return
+    const continuations = previous.botId
+      ? this.deps.sessions.recheckContinuations?.(previous.botId, previous.id)
+      : undefined
+    if (!allowsBotFullAccess(previous)) return continuations
     const live = this.activeOf(previous.id)
     const direct = live?.botFullAccess && !live.intent ? live : undefined
     const revoked = !next || !allowsBotFullAccess(next) || (previous.enabled && !next.enabled)
-    if (!revoked && !(previous.allowSubsessions && !next.allowSubsessions)) return
+    if (!revoked && !(previous.allowSubsessions && !next.allowSubsessions)) return continuations
     const sessionId = direct?.run.sessionId ?? undefined
     await Promise.all([
+      continuations,
       this.deps.bots?.stopRevokedWork?.(previous.id, sessionId),
       revoked && direct ? this.cancelRun(direct.run.id, true) : undefined,
     ])
@@ -2023,6 +2033,7 @@ export class RoutinesManager {
               : {}),
           },
           ...(hold ? { startedOutside: true } : {}),
+          hold,
           scope: effectiveScope,
           ...(effectiveReadRoots.length > 0 ? { readRoots: effectiveReadRoots } : {}),
           mode: askingModeForScope(effectiveAgent, effectiveScope.level),
@@ -2032,6 +2043,7 @@ export class RoutinesManager {
           ...(botRef
             ? {
                 bot: botRef,
+                botWorkspace,
                 // The prompt starts with a block for the agent, which no title may come from.
                 title: routine.name,
                 worktree: botWorktree,

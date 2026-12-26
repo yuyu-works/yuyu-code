@@ -29,6 +29,7 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   onOpen: (target: ThreadRefTarget) => void = () => {};
   onDetails: (target: ThreadRefTarget) => void = () => {};
 
+  reduceMotion: boolean = false;
   github?: GitHubReferences;
   onGitHub: (url: string) => void = () => {};
   onPluginLink?: (url: string) => boolean;
@@ -76,7 +77,8 @@ export class ThreadRefDirectory implements ThreadRefLookup {
     const lists: SessionSummary[][] = [
       store.sessions, store.subSessions, store.botSessions, store.taskSessions, store.archivedSessions,
     ];
-    let changed = false;
+    let changed = this.reduceMotion !== store.reduceMotion;
+    this.reduceMotion = store.reduceMotion;
     for (let i = 0; i < lists.length; i++) {
       if (lists[i] !== this.sessionLists[i]) {
         this.sessionsStale = true;

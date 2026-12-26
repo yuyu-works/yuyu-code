@@ -621,7 +621,7 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const config = () => [mode];
     const store = {
       setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
-      hostAgentsByHost: {}, projectFor: () => undefined,
+      hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
     };
     let pick;
     const page = modePage(name, lock, {

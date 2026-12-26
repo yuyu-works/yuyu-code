@@ -265,3 +265,16 @@ test('a recheck visits the computer that reported a stop before a newer healthy 
   assert.deepEqual(calls, [['two', 'two-local']]);
   feed.close();
 });
+
+test('a link from the agent joins the list read and discards replies after a disconnect', async () => {
+  const first = Promise.withResolvers();
+  const { feed, requests } = setup(() => first.promise);
+  feed.open([one]);
+  const waiting = feed.waitForAgents(one.id);
+  await tick();
+  assert.equal(requests.filter(([, method]) => method === 'agents.list').length, 1);
+  feed.updateHosts([{ ...one, online: false }]);
+  first.resolve([agent()]);
+  await assert.rejects(waiting);
+  feed.close();
+});

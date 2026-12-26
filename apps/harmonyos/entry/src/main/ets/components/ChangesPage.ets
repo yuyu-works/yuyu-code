@@ -4,6 +4,7 @@
 // BranchPullRequest card + PullRequestSheet, BranchTree commits + CommitDetails diff,
 // and sticky NextStepDock (Commit, Commit & Push, Pull, Push, Publish branch/repo, Create PR, Composer hand-off).
 
+import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   computeGitJourney,
@@ -896,12 +897,30 @@ export struct ChangesPage {
         // Sticky NextStepDock
         this.NextStepDock(this.status);
       }
-      Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, { height: SheetSize.LARGE, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.prSheetOpen, this.CreatePrSheetBuilder, { height: SheetSize.LARGE, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.prInspectOpen, this.PrInspectSheetBuilder, { height: SheetSize.LARGE, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.branchSheetOpen, this.BranchSheetBuilder, { height: SheetSize.LARGE, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.publishRepoOpen, this.PublishRepoSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.discardConfirmOpen, this.DiscardConfirmSheet, { height: SheetSize.MEDIUM, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.prSheetOpen, this.CreatePrSheetBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.prInspectOpen, this.PrInspectSheetBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.branchSheetOpen, this.BranchSheetBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.publishRepoOpen, this.PublishRepoSheetBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.MEDIUM, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.discardConfirmOpen, this.DiscardConfirmSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.MEDIUM, showClose: false,
+      });
     }
     .width('100%').height('100%');
   }

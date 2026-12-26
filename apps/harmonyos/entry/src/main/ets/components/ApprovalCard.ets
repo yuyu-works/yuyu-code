@@ -1,6 +1,7 @@
 // Inline tool permission approval card and collapsed AnsweredLine,
 // ported from Kettu for iOS RequestCards.swift.
 
+import { backSteps } from '../state/BackSteps';
 import {
   ASKED_ACCESS_FOLD_LIMIT,
   askedAccess,
@@ -695,6 +696,7 @@ export struct ApprovalCard {
       .borderRadius(16)
       .border({ width: 1, color: this.isDestructive() ? this.approvalPalette().dangerBorder : this.approvalPalette().attRing })
       .bindSheet($$this.fullDiffOpen, this.FullDiffSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE,
         dragBar: true,
         showClose: false,

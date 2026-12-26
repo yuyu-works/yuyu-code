@@ -5574,6 +5574,9 @@ export class BotManager {
     }
     const { before: current, grantsChanged } = writeOutcome
     const next = writeOutcome.saved
+    if (grantsChanged || (next.paused && !current.paused)) {
+      await this.deps.sessions.recheckRoutineTurns?.(botId)
+    }
     if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
@@ -16352,8 +16355,12 @@ export class BotManager {
   }
 
   /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
-  routineGrantLevel(botId: string, projectPath: string | null): Promise<BotGrantLevel | null> {
-    return this.routineRuns.routineGrantLevel(botId, projectPath)
+  routineGrantLevel(
+    botId: string,
+    projectPath: string | null,
+    runFolder?: string,
+  ): Promise<BotGrantLevel | null> {
+    return this.routineRuns.routineGrantLevel(botId, projectPath, runFolder)
   }
 
   /** Which of its limits on work keeps the Bot from another Routine run now; null when none does. */

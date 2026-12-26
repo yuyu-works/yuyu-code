@@ -39,6 +39,12 @@ export struct UsageTabView {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
+  @Prop originHost: string = '';
+  @Prop originAgent: string = '';
+  onBack: () => void = () => {};
+  onShowUsage: (hostId: string) => void = () => {};
+  @State private finding: boolean = false;
+  @State private lookupFailed: boolean = false;
   @Prop bottomSpace: number = 96;
   @Prop @Watch('refresh') refreshRequest: number = 0;
   @State selection: UsageFilterSelection = loadUsageFilterSelection();
@@ -63,13 +69,49 @@ export struct UsageTabView {
 
   aboutToAppear(): void {
     this.mounted = true;
-    this.store.openUsage();
+    if (this.fromAgent()) {
+      this.store.openUsage(this.originHost);
+      void this.findAccount();
+    } else {
+      this.store.openUsage();
+    }
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.store.closeUsage();
     this.onBusy(false);
+  }
+
+  private fromAgent(): boolean {
+    return SUBSCRIPTION_DATES && this.originHost.length > 0 && this.originAgent.length > 0;
+  }
+
+  private fromOriginalPlace(card: UsageLimitsCard): boolean {
+    return !card.provider && card.places.some(place =>
+      place.hostId === this.originHost && place.agentId === this.originAgent);
+  }
+
+  private async findAccount(): Promise<void> {
+    if (this.finding) return;
+    this.finding = true;
+    this.lookupFailed = false;
+    try {
+      await this.store.waitForUsageAgents(this.originHost);
+      if (!this.mounted) return;
+      const found = this.store.usageLimits.cards.find(card => this.fromOriginalPlace(card));
+      this.accountKey = found?.key ?? '';
+      this.accountOpen = true;
+    } catch {
+      if (this.mounted) this.lookupFailed = true;
+    } finally {
+      if (this.mounted) this.finding = false;
+    }
+  }
+
+  private closeAccount(): void {
+    this.accountOpen = false;
+    if (this.fromAgent()) this.onBack();
   }
 
   private async refresh(): Promise<void> {
@@ -100,7 +142,8 @@ export struct UsageTabView {
   }
 
   private card(key: string): UsageLimitsCard | null {
-    return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean => card.key === key) ?? null;
+    return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean =>
+      card.key === key && (!this.fromAgent() || this.fromOriginalPlace(card))) ?? null;
   }
 
   private cardTitle(key: string): string {
@@ -368,12 +411,18 @@ export struct UsageTabView {
         this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
       today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
-      onBack: () => { this.accountOpen = false; }, onRefresh: () => { void this.refreshAccount(); },
+      onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
-        this.selectHost(host); this.change(this.selection.range, this.selection.scope, this.selection.metric, agent);
+        if (!this.fromAgent()) this.selectHost(host);
+        this.change(this.selection.range, this.selection.scope, this.selection.metric, this.fromAgent() ? this.originAgent : agent);
         this.accountOpen = false;
+        if (this.fromAgent()) this.onShowUsage(this.originHost);
       },
       onOpenAgent: (host: string, agent: string) => {
+        if (this.fromAgent() && host === this.originHost && agent === this.originAgent) {
+          this.closeAccount();
+          return;
+        }
         this.accountOpen = false;
         this.onOpenAgent(host, agent);
       },
@@ -729,7 +778,36 @@ export struct UsageTabView {
     }
   }
 
+  @Builder
+  private LinkedAccount() {
+    if (this.finding || this.lookupFailed) {
+      Column({ space: 16 }) {
+        Button(this.t('Back', '返回')).fontColor(this.palette.control).backgroundColor(this.palette.card)
+          .constraintSize({ minHeight: 44 }).onClick((): void => this.onBack());
+        if (this.lookupFailed) {
+          Text(this.t('Couldn’t read plan limits from this computer.', '无法从这台电脑读取套餐限额。'))
+            .fontColor(this.palette.ink).fontSize(this.font(15));
+          Button(this.t('Try again', '重试')).fontColor(this.palette.control).backgroundColor(this.palette.card)
+            .constraintSize({ minHeight: 44 }).onClick((): void => { void this.findAccount(); });
+        } else {
+          Text(this.t('Reading…', '正在读取…')).fontColor(this.palette.ink).fontSize(this.font(15));
+        }
+      }.width('100%').height('100%').padding(16).backgroundColor(this.palette.app);
+    } else {
+      this.Account();
+    }
+  }
+
   build() {
+    if (this.fromAgent()) {
+      this.LinkedAccount();
+    } else {
+      this.DashboardScroll();
+    }
+  }
+
+  @Builder
+  private DashboardScroll() {
     Scroll(this.scroller) {
       Column() {
         if (this.store.usage) {

@@ -78,6 +78,7 @@ import {
   normalizeRelayOrder,
   parseComputerPermission,
   parseHttpOrigin,
+  validAutoFixLimit,
   RELAY_URL,
   safeOfficialRegionName,
   sanitizePowerLoad,
@@ -193,6 +194,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const proxy = obj(o.proxy) ?? {};
   const term = obj(o.terminal) ?? {};
   const git = obj(o.git) ?? {};
+  const limit = optNum(git.autoFixMaxFailures);
   const mcp = obj(o.mcp) ?? {};
   const upd = obj(o.updates) ?? {};
   const usage = obj(o.usage) ?? {};
@@ -234,6 +236,8 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       lightModel: lightObj !== undefined
         ? { agent: optStr(lightObj.agent), model: optStr(lightObj.model) }
         : undefined,
+      strictPermissions: optBool(gen.strictPermissions),
+      agentPasswords: optBool(gen.agentPasswords),
       promptSuggestions: optBool(gen.promptSuggestions),
       sessionTitles: optBool(gen.sessionTitles),
       routinePausePercent: optNum(gen.routinePausePercent),
@@ -265,6 +269,8 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       commitStyle: str(git.commitStyle),
       prStyle: str(git.prStyle),
       worktreeDirectory: str(git.worktreeDirectory),
+      backgroundFetch: optBool(git.backgroundFetch),
+      autoFixMaxFailures: validAutoFixLimit(limit) ? limit : undefined,
       defaultBranch: str(git.defaultBranch),
     },
     mcp: {
@@ -338,6 +344,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
     if (patch.general.lightModel !== undefined) g.lightModel = patch.general.lightModel;
+    if (patch.general.strictPermissions !== undefined) g.strictPermissions = patch.general.strictPermissions;
+    if (patch.general.agentPasswords !== undefined) g.agentPasswords = patch.general.agentPasswords;
     if (patch.general.promptSuggestions !== undefined) g.promptSuggestions = patch.general.promptSuggestions;
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
@@ -368,6 +376,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.git.commitStyle !== undefined) g.commitStyle = patch.git.commitStyle;
     if (patch.git.prStyle !== undefined) g.prStyle = patch.git.prStyle;
     if (patch.git.worktreeDirectory !== undefined) g.worktreeDirectory = patch.git.worktreeDirectory;
+    if (patch.git.backgroundFetch !== undefined) g.backgroundFetch = patch.git.backgroundFetch;
+    if (validAutoFixLimit(patch.git.autoFixMaxFailures)) g.autoFixMaxFailures = patch.git.autoFixMaxFailures;
     if (patch.git.defaultBranch !== undefined) g.defaultBranch = patch.git.defaultBranch;
     out.git = g;
   }
@@ -1174,15 +1184,16 @@ export function parseHostNotificationsState(raw: unknown): HostNotificationsStat
   const hostObj = obj(o.host);
 
   const choices: HostNotificationChoices = {
-    permission: bool(c.permission, true),
-    turnEnded: bool(c.turnEnded, true),
-    errors: bool(c.errors, true),
-    routines: bool(c.routines, false),
+    permission: optBool(c.permission),
+    turnEnded: optBool(c.turnEnded),
+    errors: optBool(c.errors),
+    routines: optBool(c.routines),
     onlyAway: bool(c.onlyAway, true),
     details: bool(c.details, true),
     muted: strArray(c.muted),
     updates: optBool(c.updates),
     planLimits: optBool(c.planLimits),
+    subscriptionExpiry: optBool(c.subscriptionExpiry),
     liveActivityProgress: optBool(c.liveActivityProgress),
     tasks: optBool(c.tasks),
     device: optBool(c.device),
@@ -1207,6 +1218,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
   if (patch.muted !== undefined) choices.muted = patch.muted;
   if (patch.updates !== undefined) choices.updates = patch.updates;
   if (patch.planLimits !== undefined) choices.planLimits = patch.planLimits;
+  if (patch.subscriptionExpiry !== undefined) choices.subscriptionExpiry = patch.subscriptionExpiry;
   if (patch.liveActivityProgress !== undefined) choices.liveActivityProgress = patch.liveActivityProgress;
   if (patch.tasks !== undefined) choices.tasks = patch.tasks;
   if (patch.device !== undefined) choices.device = patch.device;

@@ -593,12 +593,14 @@ test('app lock blocks extension undo at enqueue and behind an upload until a new
 });
 
 const connectionActions = [
+  'settings.update', 'notifications.set', 'memory.setEnabled', 'memory.setBotEnabled',
   'plugins.install', 'plugins.setChannelKinds',
   'plugins.linkCard', 'market.undoExtensionChange',
   'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
+  'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ];
 
@@ -1880,7 +1882,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   const link = store.newLink(host.id);
   store.connections.set(host.id, link);
   store.savedHosts.set(host.id, host);
-  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+  for (const name of ['refreshCommands', 'refreshAgentOptions', 'refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
     'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
     'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
     'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};

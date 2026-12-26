@@ -2,6 +2,8 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
 import { display, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
@@ -45,6 +47,8 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { HostSwitch } from '../components/HostSwitch';
+import { HostNotificationSources } from '../components/HostNotificationSources';
 import { NotificationSoundRows } from '../components/NotificationSoundRows';
 import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
@@ -1323,6 +1327,16 @@ export struct SettingsPage {
       onTap: (): void => {
         this.openSub('input');
       },
+    });
+    this.RowDivider();
+    SettingsCardRow({
+      icon: 'mic',
+      title: voiceText(this.strings.language).title,
+      subtitle: supportsVoiceInput() ? voiceText(this.strings.language).supported :
+        voiceText(this.strings.language).unsupported,
+      tail: 'none',
+      palette: this.livePalette(),
+      textSizeIndex: this.store.textSizeIndex,
     });
     this.RowDivider();
     this.AppIconRow();
@@ -2870,45 +2884,13 @@ export struct SettingsPage {
         textSizeIndex: this.store.textSizeIndex,
       });
       Column() {
-        if (this.store.hosts.length === 0) {
-          Text(this.isZh() ? '还没有已配对的电脑' : 'No paired computers yet')
-            .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.livePalette().ink3)
-            .padding(14)
-            .width('100%');
-        } else {
-          ForEach(this.store.hosts, (host: HostSummary, idx: number) => {
-            if (idx > 0) {
-              this.RowDivider();
-            }
-            Row({ space: 12 }) {
-              Stack() {
-                HostIcon({
-                  platform: host.platform,
-                  iconSize: 20,
-                  tint: host.connection === 'offline' ? this.livePalette().ink3 : this.livePalette().ink,
-                });
-              }
-              .width(24);
-              Text(host.name)
-                .fontSize(scaledFont(16, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink)
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(host.connection === 'offline' ? this.strings.connectionOffline : this.strings.youOn)
-                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink3);
-              YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.livePalette().faint });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-            .onClick((): void => {
-              this.notifHostId = host.id;
-              this.openSub('hostNotifications');
-            });
-          }, (host: HostSummary): string => `notif-${host.id}`);
-        }
+        HostNotificationSources({
+          store: this.store, palette: this.livePalette(), strings: this.strings,
+          openDetails: (hostId: string): void => {
+            this.notifHostId = hostId;
+            this.openSub('hostNotifications');
+          },
+        });
       }
       .groupCard();
 
@@ -3061,6 +3043,28 @@ export struct SettingsPage {
   // ============================================================================
 
   @Builder
+  private CacheNoticeRow(expiry: boolean) {
+    Row({ space: 12 }) {
+      Column({ space: 2 }) {
+        Text(expiry ? (this.isZh() ? '到期提醒' : 'Expiration reminder') :
+          (this.isZh() ? '命中率下降提醒' : 'Hit rate drop notice'))
+          .fontSize(scaledFont(16, this.store.textSizeIndex)).fontColor(this.livePalette().ink);
+        Text(expiry ?
+          (this.isZh() ? '写消息时，提醒你缓存即将到期或已过期。' : 'While typing, see when the cache is about to expire or has expired.') :
+          (this.isZh() ? '本轮使用的缓存比例明显下降时提醒你。' : 'Show a notice when a turn reads much less from the cache.'))
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.livePalette().ink3);
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      HostSwitch({
+        palette: this.livePalette(), language: this.strings.language,
+        usable: expiry ? !this.store.savingCacheExpiry : !this.store.savingCacheDrop,
+        on: expiry ? this.store.cacheExpiryNotice : this.store.cacheDropNotice,
+        current: (): boolean => expiry ? this.store.cacheExpiryNotice : this.store.cacheDropNotice,
+        change: (on: boolean): Promise<void> => this.store.setCacheNotice(expiry ? 'expiry' : 'drop', on),
+      });
+    }.width('100%').padding({ left: 14, right: 14, top: 13, bottom: 13 });
+  }
+
+  @Builder
   private InputContent() {
     Column() {
       Column() {
@@ -3088,6 +3092,23 @@ export struct SettingsPage {
       .groupCard();
     }
     .width('100%');
+
+    Column() {
+      SettingsGroupHeader({
+        text: this.isZh() ? '提示词缓存' : 'Prompt cache',
+        palette: this.livePalette(), textSizeIndex: this.store.textSizeIndex,
+      });
+      Column() {
+        this.CacheNoticeRow(true);
+        this.RowDivider(14);
+        this.CacheNoticeRow(false);
+      }.groupCard();
+      SettingsGroupFooter({
+        text: this.isZh() ? '提醒仅在本机显示。你随时可以在会话信息里查看缓存状态。' :
+          'Reminders appear only on this device. Cache details are always available in session info.',
+        palette: this.livePalette(), textSizeIndex: this.store.textSizeIndex,
+      });
+    }.width('100%');
 
     Column() {
       SettingsGroupHeader({
@@ -3666,11 +3687,15 @@ struct SettingsCardRow {
   build() {
     Row({ space: 12 }) {
       Stack() {
-        YuyuIcon({
-          icon: this.icon,
-          iconSize: 20,
-          tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
-        });
+        if (this.icon === 'mic') {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(20).fontColor([this.palette.iconInk]);
+        } else {
+          YuyuIcon({
+            icon: this.icon,
+            iconSize: 20,
+            tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
+          });
+        }
       }
       .width(24);
       Column({ space: 2 }) {

@@ -52,6 +52,7 @@ import {
   SurfaceTabPill,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
+import { backSteps } from '../state/BackSteps';
 import { BackArrow } from '../components/BackStep';
 
 function rawIdFromFullSession(fullSessionId: string): string {
@@ -882,6 +883,9 @@ export struct BrowserLivePage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.app)
-    .bindSheet($$this.allTabsOpen, this.AllTabsSheet, { height: SheetSize.LARGE, showClose: false });
+    .bindSheet($$this.allTabsOpen, this.AllTabsSheet, {
+      onWillAppear: (): void => backSteps.notifyCover(),
+      height: SheetSize.LARGE, showClose: false,
+    });
   }
 }

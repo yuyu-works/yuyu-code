@@ -123,6 +123,7 @@ export interface BotSessionBridge {
   discardPreparedBotSession?(botId: string, portId: string, preparedId?: string): Promise<void>
   /** Drops every un-adopted prepared session belonging to `botId` across all ports. */
   dropPreparedForBot?(botId: string): Promise<void>
+  recheckRoutineTurns?(botId: string): Promise<void>
   /** Lists agent slash commands and skills available in a Bot workspace before its first turn. */
   listCommands?(params: {
     agentId: AgentId

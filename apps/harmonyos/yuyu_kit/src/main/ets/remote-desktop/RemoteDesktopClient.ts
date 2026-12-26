@@ -1,6 +1,6 @@
 import type { RemoteDesktopClipboardPart } from './RemoteDesktopClipboard';
 import type { ViewerTrace } from './ViewerTrace';
-import type { RdNode } from '../protocol/RdCatalog';
+import type { RdNode, RdSwitch } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, DataLaneUnsupported } from './ClientDataLane';
@@ -76,6 +76,7 @@ export interface RemoteDesktopSink {
   canReclaim?: (ready: DesktopEvent) => boolean;
   keepViewOnly?: () => void;
   preferred?: RdNode;
+  switchTo?: RdSwitch;
   decoderQueueDepth: () => number;
   nowUs: () => number;
   pluginVersion?: string;
@@ -275,7 +276,7 @@ export class RemoteDesktopBinarySession {
     };
     await ClientDataLane.dial(options, {
       viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
-      language: sink.language, preferred: sink.preferred, hostAnswers, attach,
+      language: sink.language, preferred: sink.preferred, switchTo: sink.switchTo, hostAnswers, attach,
     });
     if (!session) throw new DataLaneCancelled();
     session.activate();

@@ -20,6 +20,12 @@ export interface DesktopStrings {
   rdBadge: string;
   rdHint: string;
   rdNode: string;
+  switchNode: string;
+  automatic: string;
+  nodeInUse: string;
+  directNoNode: string;
+  switchFailed: string;
+  returnNode: string;
   title: string;
   entry: string;
   offline: string;
@@ -99,6 +105,12 @@ const EN_DESKTOP: DesktopStrings = {
   rdBadge: 'Sponsor · Remote Desktop',
   rdHint: 'Available to signed-in users when direct and P2P connections fail.',
   rdNode: 'Eligible desktop node',
+  switchNode: 'Switch node',
+  automatic: 'Automatic',
+  nodeInUse: 'In use',
+  directNoNode: 'Connected directly. No node is needed.',
+  switchFailed: 'Couldn’t switch nodes.',
+  returnNode: 'Return to %s',
   title: 'Remote Desktop',
   entry: 'View and control this computer',
   offline: 'Reconnect to this computer before opening its desktop.',
@@ -178,6 +190,12 @@ const ZH_DESKTOP: DesktopStrings = {
   rdBadge: '赞助 · 可传远程桌面',
   rdHint: '直连和 P2P 失败后使用，登录即可。',
   rdNode: '获批画面节点',
+  switchNode: '切换节点',
+  automatic: '自动',
+  nodeInUse: '使用中',
+  directNoNode: '现在是直连，用不上节点',
+  switchFailed: '未能切换节点。',
+  returnNode: '返回%s',
   title: '远程桌面',
   entry: '查看和控制这台电脑',
   offline: '请先重新连接这台电脑，再打开远程桌面。',

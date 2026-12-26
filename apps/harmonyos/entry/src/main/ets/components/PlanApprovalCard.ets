@@ -1,6 +1,7 @@
 // Dedicated Plan Approval card, LCS Plan Changes diff view, Full Plan sheet, and settled line,
 // ported from Kettu for iOS AskCards.swift (PlanApprovalCard, PlanChanges) & FullPlanPage.swift.
 
+import { backSteps } from '../state/BackSteps';
 import {
   diffPlanLines,
   parseMarkdown,
@@ -507,6 +508,7 @@ export struct PlanApprovalCard {
         this.sight.report(permissionOpenKey(this.request), part, true);
       })
       .bindSheet($$this.fullPlanOpen, this.FullPlanSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE,
         dragBar: true,
         showClose: false,

@@ -48,6 +48,7 @@ function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopCh
   };
   const hostId = 'fixture-host';
   f.binding = {
+    allowed: () => true,
     link: {
       hostId, route, features: [],
       async request(method, params) {
@@ -327,7 +328,7 @@ function offerLane(t, connect) {
 }
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node) {
   const f = fixture(t, 'cloud', '1.1.1', choices);
   f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
   f.binding.link.hostAnswers = hostAnswers;
@@ -339,6 +340,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     options.onStage('direct');
     options.onStage(route);
     return {
+      node,
       async openStream(target, config) {
         const channel = target.channel;
         if (channel === 'rd/control') {
@@ -364,6 +366,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     };
   });
   await f.start(true);
+  f.request = dial.mock.calls[0].arguments[1];
   assert.equal(dial.mock.calls[0].arguments[0].bypassPeerBackoff, true);
   assert.deepEqual([...streams.keys()], ['rd/control', 'rd/video']);
   assert.equal(f.state.route, route);
@@ -1062,6 +1065,164 @@ test('an old host that answers after closing a stream ended it, on any route', a
       assert.equal(f.state.lost, !answers);
       assert.equal(f.state.phase, 'stopped');
     }
+  }
+});
+
+test('a direct stream lost before presentation keeps the last displayed node for the next attempt', async t => {
+  const node = { id: 'a' };
+  const first = await binary(t, undefined, true, undefined, 'rdRelay', node);
+  first.ready();
+  first.presented();
+  first.viewer.lose();
+  const direct = await binary(t, first.choices, true, undefined, 'direct');
+  direct.ready();
+  direct.video(1);
+  direct.viewer.lose();
+  direct.presented();
+  const retry = await binary(t, direct.choices, true, undefined, 'direct');
+  assert.equal(retry.request.preferred, node, 'keep A until a different picture is presented');
+  assert.equal(retry.choices.lastRoute, 'rdRelay');
+  retry.ready();
+  retry.presented();
+  assert.equal(retry.choices.lastRoute, 'direct');
+  assert.equal(retry.choices.node, undefined);
+});
+
+test('declining a node with no other route ends automatic retries until the user retries', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const choices = new DesktopChoices();
+  const start = () => {
+    const f = fixture(t, 'cloud', undefined, choices);
+    f.binding.link.features = [DATA_LANE_FEATURE];
+    f.binding.options.rd = {};
+    return f;
+  };
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    if (options.rd) await request.consent('South');
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, options.rd ? 'declined' : 'unavailable');
+  });
+  const first = start();
+  const waiting = first.start(true);
+  await setImmediate();
+  assert.equal(first.state.approval, 'South');
+  first.viewer.answer(false);
+  await waiting;
+  assert.equal(first.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(first.state, false), false, 'cancel must stop the reconnect loop');
+  r.wait(30000);
+  assert.equal(r.opened, 0);
+  choices.openedByUser();
+  const retry = start();
+  const again = retry.start(true);
+  await setImmediate();
+  assert.equal(retry.state.approval, 'South');
+  retry.viewer.answer(false);
+  await again;
+});
+
+test('a prior decline is still explained when the remaining routes fail on reconnect', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const f = fixture(t, 'cloud');
+  f.choices.declined = true;
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.binding.options.rd = {};
+  t.mock.method(ClientDataLane, 'dial', async options => {
+    assert.equal(options.rd, undefined);
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, 'unavailable');
+  });
+  await f.start(true);
+  assert.equal(f.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(f.state, false), false);
+});
+
+test('a switch preserves the display, quality and control claim and commits only on presentation', async t => {
+  for (const mode of ['view', 'control']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
+    first.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    first.presented();
+    first.viewer.setQuality('crisp');
+    const target = { node: { id: 'new' }, authorization: {} };
+    let saves = 0;
+    first.viewer.switchNode(target, () => saves++, () => true);
+    first.viewer.close('paused');
+    const next = await binary(t, first.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(next.request.switchTo, target);
+    assert.equal(next.meta.replaces, first.id);
+    assert.equal('takeOver' in next.meta, false);
+    assert.equal(next.meta.mode, mode);
+    assert.equal(next.meta.quality, 'crisp');
+    assert.equal(next.meta.displayIndex, 1);
+    next.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    next.video(1, 1);
+    assert.equal(saves, 0);
+    next.presented();
+    assert.equal(saves, 1);
+    assert.equal(next.state.control, mode === 'control');
+    next.viewer.lose();
+    const retry = await binary(t, next.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(retry.request.switchTo, undefined);
+    assert.equal(retry.request.preferred, target.node);
+    assert.equal(saves, 1);
+  }
+});
+
+test('a switch cannot dial a new session after consent or while checking desktop status', async t => {
+  for (const when of ['before restart', 'during status']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
+    first.ready();
+    first.presented();
+    let current = true;
+    const target = { node: { id: 'new' }, authorization: {} };
+    assert.equal(first.viewer.switchNode(target, assert.fail, () => current), true);
+    first.viewer.close('paused');
+    const next = fixture(t, 'cloud', undefined, first.choices);
+    next.binding.link.features = [DATA_LANE_FEATURE];
+    const dial = t.mock.method(ClientDataLane, 'dial', async () => { throw new Error('unexpected dial'); });
+    if (when === 'before restart') current = false;
+    next.answers.status = () => { current = false; return ready; };
+    await next.start(true);
+    assert.equal(dial.mock.callCount(), 0, 'stale consent must never reach the data lane');
+    assert.equal(next.sent('status').length, when === 'before restart' ? 0 : 1);
+    assert.equal(next.state.previousNode.id, 'old');
+    assert.equal(next.choices.change, undefined);
+  }
+});
+
+test('a failed switch offers the previous route without automatic or legacy fallback', async t => {
+  const previous = { id: 'old' };
+  const target = { node: { id: 'new' }, authorization: {} };
+  for (const failure of ['offline', 'legacy', 'lost', 'replaced', 'denied']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', previous);
+    first.ready();
+    first.presented();
+    first.viewer.switchNode(target, assert.fail, () => true);
+    first.viewer.close('paused');
+    const next = !['offline', 'legacy'].includes(failure)
+      ? await binary(t, first.choices, true, undefined, 'rdRelay', failure === 'replaced' ? previous : target.node)
+      : fixture(t, 'direct', undefined, first.choices);
+    if (next.ready) {
+      next.ready();
+      if (failure === 'denied') next.binding.allowed = () => false;
+      if (failure === 'lost') next.viewer.lose();
+      next.presented();
+    } else if (failure === 'offline') await next.viewer.start(undefined, first.choices, true);
+    else await next.start(true);
+    assert.equal(next.sent('open').length, 0);
+    if (failure === 'legacy') {
+      assert.equal(next.state.failure.direct, undefined);
+      assert.equal(next.state.failure.peer, undefined);
+      assert.equal(next.state.failure.relay, 'unsupported');
+    }
+    assert.equal(next.state.previousNode, previous);
+    assert.equal(next.viewer.switchNode(target, assert.fail, () => true), false);
+    const back = { node: previous, authorization: {} };
+    assert.equal(next.viewer.switchNode(back, () => {}, () => true), true);
+    assert.equal(next.choices.change.target, back);
+    const retry = new DesktopReconnect(assert.fail, assert.fail, () => {}, () => 0);
+    retry.pictureCame();
+    assert.equal(retry.stopped(next.state, false), false);
   }
 });
 
