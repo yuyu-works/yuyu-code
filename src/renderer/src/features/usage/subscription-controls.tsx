@@ -1,0 +1,401 @@
+import { useId, useState, type ReactNode } from 'react'
+import { ArrowUpRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { enUS, zhCN } from 'react-day-picker/locale'
+import { useTranslation } from 'react-i18next'
+import type { AgentSubscription } from '@shared/agent-subscription'
+import type { AccountPlan } from '@shared/plan-subscriptions'
+import { localDay } from '@shared/remote/relay-report'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { GlideList } from '@renderer/components/glide-list'
+import { Button } from '@renderer/components/ui/button'
+import { Calendar } from '@renderer/components/ui/calendar'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { calendarDate, monthDay, monthDayTime } from '@renderer/lib/format'
+import { currentLocale } from '@renderer/lib/i18n'
+import { useHostName } from '@renderer/stores/window-host'
+import { useSubscriptionEdit } from './use-subscription-edit'
+import './subscription-controls.css'
+
+// The host sends civil dates. A bare ISO day would be parsed as midnight UTC.
+function atNoon(day: string) {
+  return new Date(day + 'T12:00:00').getTime()
+}
+
+export function SubscriptionDateText({
+  subscription,
+  today,
+  full = false,
+}: {
+  subscription: AgentSubscription
+  today: string
+  full?: boolean
+}) {
+  const { t } = useTranslation('usage')
+  const { date, renews } = subscription
+  if (!date) return t('subscription.fill')
+  const day = (full ? calendarDate : monthDay)(atNoon(date.day))
+  if (date.day < today) return t('subscription.passed', { date: day })
+  if (date.source === 'estimated') {
+    return t(renews ? 'subscription.estimateRenewal' : 'subscription.estimateExpiry', { date: day })
+  }
+  return t(renews ? 'subscription.renewal' : 'subscription.expiry', { date: day })
+}
+
+export function SubscriptionSource({ subscription }: { subscription: AgentSubscription }) {
+  const { t } = useTranslation('usage')
+  const { date } = subscription
+  if (!date) return t('subscription.missing')
+  if (date.source === 'estimated') return t('subscription.estimated')
+  if (date.source === 'user') return t('subscription.manual')
+  return (
+    <>
+      {t('subscription.exact')}{' '}
+      {date.asOf
+        ? t('subscription.asOf', { date: calendarDate(atNoon(date.asOf)) })
+        : date.checkedAt !== undefined &&
+          t('subscription.checked', { time: monthDayTime(date.checkedAt) })}
+    </>
+  )
+}
+
+function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
+  const { t } = useTranslation('usage')
+  const { subscription, attention } = plan
+  if (subscription?.stopped)
+    return (
+      <>
+        <b data-tone="bad">{t('subscription.stopped')}</b>
+        <small>{t('subscription.stoppedOn', { date: monthDay(subscription.stopped.at) })}</small>
+      </>
+    )
+  if (attention === 'login')
+    return (
+      <>
+        <b data-tone="warn">{t('subscription.loginLabel')}</b>
+        <small>{t('subscription.loginDate')}</small>
+      </>
+    )
+  if (!subscription) return null
+  const { date } = subscription
+  if (!date)
+    return (
+      <>
+        <b className="k-sub-fill">{t('subscription.fill')}</b>
+        <small>{t('subscription.missing')}</small>
+      </>
+    )
+  const count = Math.round((atNoon(date.day) - atNoon(today)) / 86_400_000)
+  const soon = attention === 'soon'
+  const day = monthDay(atNoon(date.day))
+  const detail = soon
+    ? date.source === 'estimated'
+      ? t('subscription.estimate', { date: day })
+      : day
+    : count > 0
+      ? t('subscription.left', { count })
+      : count === 0
+        ? t('subscription.renewsToday')
+        : date.source === 'exact'
+          ? t('subscription.unchecked')
+          : null
+  const source =
+    date.source === 'user'
+      ? t('subscription.manual')
+      : date.asOf
+        ? t('subscription.asOf', { date: monthDay(atNoon(date.asOf)) })
+        : null
+  return (
+    <>
+      <b data-tone={soon ? 'warn' : undefined}>
+        {soon ? (
+          count === 0 ? (
+            t('subscription.today')
+          ) : (
+            t('subscription.soon', { count })
+          )
+        ) : (
+          <SubscriptionDateText subscription={subscription} today={today} />
+        )}
+      </b>
+      <small>{[detail, source].filter(Boolean).join(' · ')}</small>
+    </>
+  )
+}
+
+export function SubscriptionCalendar({
+  today,
+  initial,
+  disabled,
+  onCancel,
+  onSave,
+}: {
+  today: string
+  initial?: string
+  disabled: boolean
+  onCancel: () => void
+  onSave: (day: string) => void
+}) {
+  const { t } = useTranslation('usage')
+  const [day, setDay] = useState(initial ?? today)
+  const selected = new Date(atNoon(day))
+  return (
+    <div className="k-sub-calendar">
+      <b>{t('subscription.pick')}</b>
+      <p>{t('subscription.guide')}</p>
+      <Calendar
+        mode="single"
+        required
+        autoFocus
+        locale={currentLocale() === 'zh-CN' ? zhCN : enUS}
+        weekStartsOn={1}
+        selected={selected}
+        defaultMonth={selected}
+        onSelect={(value) => setDay(localDay(value.getTime()))}
+      />
+      {day < today && <p role="status">{t('subscription.past')}</p>}
+      <footer>
+        <Button variant="ghost" onClick={onCancel}>
+          {t('subscription.cancel')}
+        </Button>
+        <Button disabled={disabled} onClick={() => onSave(day)}>
+          {t('subscription.save', { date: monthDay(selected.getTime()) })}
+        </Button>
+      </footer>
+    </div>
+  )
+}
+
+export function RenewalSwitch({
+  renews,
+  disabled,
+  onChange,
+}: {
+  renews: boolean
+  disabled: boolean
+  onChange: (value: boolean) => void
+}) {
+  const { t } = useTranslation('usage')
+  return (
+    <label className="k-sub-switch">
+      <span>
+        {t('subscription.automatic')}
+        <small>{t('subscription.automaticHint')}</small>
+      </span>
+      <button
+        type="button"
+        role="switch"
+        className="k-u-qswitch"
+        disabled={disabled}
+        aria-checked={renews}
+        onClick={() => onChange(!renews)}
+      />
+    </label>
+  )
+}
+
+export function SubscriptionLink({
+  plan,
+  primary = false,
+}: {
+  plan: AccountPlan
+  primary?: boolean
+}) {
+  const { t } = useTranslation('usage')
+  if (!plan.subscription) return null
+  const harness = plan.target.agent.harnessId
+  const url =
+    harness === 'claude-code'
+      ? 'https://claude.ai/settings/billing'
+      : harness === 'codex'
+        ? 'https://chatgpt.com/'
+        : null
+  if (!url) return null
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className={primary ? 'k-u-qbtn' : 'k-sub-item'}>
+      <Icon icon={ArrowUpRight01Icon} size={14} />
+      {t(primary ? 'subscription.renew' : 'subscription.manage')}
+    </a>
+  )
+}
+
+export function SubscriptionControls({
+  plan,
+  name,
+  scope,
+  now,
+  away,
+  onUsage,
+  onSettings,
+  action,
+}: {
+  plan?: AccountPlan
+  name: string
+  scope: string
+  now: number
+  away: boolean
+  onUsage?: () => void
+  onSettings: () => void
+  action?: ReactNode
+}) {
+  const { t } = useTranslation('usage')
+  const hostName = useHostName()
+  const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const dateId = useId()
+  const menuId = useId()
+  const edit = useSubscriptionEdit(plan, scope)
+  const subscription = plan?.subscription
+  const today = localDay(now)
+  const disabled = away || edit.busy
+  const canEdit = subscription && plan?.attention !== 'login'
+  const failed = edit.failure?.targets.map(({ hostId }) => hostName(hostId))
+  const showDate = plan && (subscription || plan.attention)
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(value) => {
+        setOpen(value)
+        setEditing(false)
+      }}
+    >
+      {showDate ? (
+        <PopoverTrigger id={dateId} className="k-sub-date k-num">
+          <DateCell plan={plan} today={today} />
+        </PopoverTrigger>
+      ) : (
+        <span aria-hidden />
+      )}
+      <div className="k-sub-actions">
+        {action ??
+          (plan?.attention === 'login' ? (
+            <button type="button" className="k-u-qbtn" disabled={away} onClick={onSettings}>
+              {t('subscription.signIn')}
+            </button>
+          ) : (
+            plan && plan.attention && <SubscriptionLink plan={plan} primary />
+          ))}
+        <PopoverTrigger
+          id={menuId}
+          className="k-sub-more"
+          aria-label={t('subscription.more', { name })}
+        >
+          <Icon icon={MoreHorizontalIcon} size={16} />
+        </PopoverTrigger>
+      </div>
+      <PopoverContent align="end" className="k-sub-pop" aria-label={name}>
+        {editing && canEdit ? (
+          <SubscriptionCalendar
+            today={today}
+            initial={subscription.date?.day}
+            disabled={disabled}
+            onCancel={() => setEditing(false)}
+            onSave={(day) => {
+              edit.change({ day })
+              setEditing(false)
+            }}
+          />
+        ) : (
+          <GlideList rows=".k-sub-item" className="k-sub-options">
+            {subscription && plan && (
+              <>
+                <header>
+                  <b>
+                    <SubscriptionDateText subscription={subscription} today={today} full />
+                  </b>
+                  <p>
+                    <SubscriptionSource subscription={subscription} />
+                  </p>
+                </header>
+                {canEdit && (
+                  <>
+                    <RenewalSwitch
+                      renews={subscription.renews}
+                      disabled={disabled}
+                      onChange={(renews) => edit.change({ renews })}
+                    />
+                    <button
+                      type="button"
+                      className="k-sub-item"
+                      disabled={disabled}
+                      onClick={() => setEditing(true)}
+                    >
+                      {t(subscription.date ? 'subscription.edit' : 'subscription.fill')}
+                    </button>
+                    {subscription.date?.source === 'user' && (
+                      <button
+                        type="button"
+                        className="k-sub-item"
+                        disabled={disabled}
+                        onClick={() => edit.change({ day: null })}
+                      >
+                        {t('subscription.clear')}
+                      </button>
+                    )}
+                    {subscription.renewsSet && (
+                      <button
+                        type="button"
+                        className="k-sub-item"
+                        disabled={disabled}
+                        onClick={() => edit.change({ renews: null })}
+                      >
+                        {t('subscription.reset')}
+                      </button>
+                    )}
+                  </>
+                )}
+                <SubscriptionLink plan={plan} />
+                <button
+                  type="button"
+                  className="k-sub-item"
+                  disabled={disabled}
+                  onClick={edit.recheck}
+                >
+                  {t('subscription.recheck')}
+                </button>
+                <hr />
+              </>
+            )}
+            {onUsage && (
+              <button
+                type="button"
+                className="k-sub-item"
+                onClick={() => {
+                  setOpen(false)
+                  onUsage()
+                }}
+              >
+                {t('quota.viewAccountUsage')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="k-sub-item"
+              disabled={away}
+              onClick={() => {
+                setOpen(false)
+                onSettings()
+              }}
+            >
+              {t('subscription.settings')}
+            </button>
+          </GlideList>
+        )}
+        {failed && (
+          <div role="alert" className="k-sub-error">
+            {failed.length
+              ? t('subscription.failed', { hosts: [...new Set(failed)].join(', ') })
+              : t('subscription.unavailable')}
+            <button
+              type="button"
+              className="k-u-qfoot__link"
+              disabled={disabled}
+              onClick={edit.retry}
+            >
+              {t('error.retry')}
+            </button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}

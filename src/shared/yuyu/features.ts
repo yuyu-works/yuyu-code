@@ -14,6 +14,9 @@ export function canShare(sharing: YuyuSharing | null | undefined): boolean {
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
 export const HOSTED_WEB_APP: boolean = false
 
+/** Subscription dates and account actions in desktop Plan limits and agent details. */
+export const SUBSCRIPTION_ACCOUNTS: boolean = false
+
 /** Workspace sync across all backends, including private relays and plugins. */
 export const CLOUD_SYNC: boolean = true
 
@@ -62,6 +65,3 @@ export const TEAM_TASKS: boolean = false
  * no such feature, so every client, phones included, shows Bots as before.
  */
 export const PERSONAL_AGENT_V1: boolean = true
-
-/** Subscription dates and account actions in desktop Plan limits and agent details. */
-export const SUBSCRIPTION_ACCOUNTS: boolean = false
