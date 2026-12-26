@@ -16,7 +16,7 @@ struct OverviewCapsule: View {
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: count)
     }
-    .accessibilityLabel(Text("Overview, \(count) running", tableName: "Yuyu"))
+    .accessibilityLabel(count > 0 ? Text("Overview, \(count) running", tableName: "Yuyu") : Text("Overview"))
   }
 
   private func face(showDots: Bool) -> some View {
