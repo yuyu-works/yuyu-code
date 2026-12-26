@@ -816,6 +816,112 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
+  it('keeps unreadable session limits with the original across restarts', async () => {
+    const affected = { ...session, id: 's2', title: 'Review', stepAllowedPaths: ['docs/'] }
+    const original = JSON.stringify({
+      version: 1,
+      sessions: [session, { ...affected, stepAllowedPaths: 'future' }],
+    })
+    const store = sessionsFile(dir, log)
+    await mkdir(path.dirname(store.file), { recursive: true })
+    await writeFile(store.file, original)
+    expect(await store.load()).toEqual({ version: 1, sessions: [session] })
+    expect(await readFile(store.backupPath!, 'utf8')).toBe(original)
+    expect(store.unreadable?.notices()).toMatchObject([
+      { entries: 1, sessionNames: ['Review (s2)'], copy: store.backupPath },
+    ])
+    const reopened = sessionsFile(dir, log)
+    expect(await reopened.load()).toEqual({ version: 1, sessions: [session] })
+    expect(reopened.unreadable?.mayHold(affected.id)).toBe(true)
+    const repaired = { version: 1, sessions: [session, affected] }
+    await writeFile(store.file, JSON.stringify(repaired))
+    expect(await sessionsFile(dir, log).load()).toEqual(repaired)
+  })
+
+  it('isolates unreadable permission and source fields by session', () => {
+    const bot = { botId: 'b1', role: 'work' }
+    const task = { taskId: 't', stepId: 's', roundId: 'r' }
+    for (const fields of [
+      { bot: { ...bot, sourceKind: 'future' } },
+      { bot: { ...bot, role: 'future' } },
+      { bot: { ...bot, homeHostId: 7 } },
+      { remoteStartedBy: { sessionId: 's1' } },
+      { remoteStartedBy: { hostId: 'peer', sessionId: 's1', tools: 'future' } },
+      { startedBy: 42 },
+      { startedOutside: 'future' },
+      { botOutsideOnly: 'future' },
+      { task: { ...task, outside: 'future' } },
+      { task: { ...task, stepMode: 'future' } },
+      { task: { stepId: 's' } },
+      { routine: { routineId: 'r' } },
+      { botWorkScope: { level: 'future', web: false } },
+      { botWorkPermission: { level: 'future' } },
+      { botWorkPermission: { level: 'read', requestedMode: 42 } },
+      { permissionPolicy: { source: 'explicit', level: 'future' } },
+      { botTurnRestore: { optionId: 'mode', applied: 'default' } },
+      { botTools: { installed: 'future', items: [] } },
+      { routineAllowSubsessions: 'future' },
+      { turnRole: 7 },
+      { stepPathBase: 'future' },
+      ...[null, 'docs/guide.md', [], ['../escape.ts', '/abs']].map((stepAllowedPaths) => ({
+        stepAllowedPaths,
+      })),
+    ]) {
+      const bad = { ...session, id: 's2', origin: 'bot_work', ...fields }
+      const data = { sessions: [bad, session] }
+      const left: UnreadableEntry[] = []
+      expect(parseSessionsFile(data, left), JSON.stringify(fields)).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+      expect(left).toEqual([{ list: 'sessions', value: bad }])
+      expect(parseSessionsFile(data)).toBe('session 0 is malformed')
+    }
+  })
+
+  it('retains the original when a queued source cannot be read', () => {
+    const prompt = { id: 'q', content: [{ type: 'text', text: 'Check' }], at: 1 }
+    const from = { sessionId: 's', title: 'Parent' }
+    for (const fields of [
+      { channel: { title: 'Team' } },
+      { channel: { channelKey: 'team', title: 'Team', access: 'future' } },
+      { source: 'future' },
+      { from: { title: 'Parent' } },
+      { from: { ...from, turnOrigin: 'future' } },
+      { from: { ...from, outside: 'future' } },
+      { from: { ...from, access: 'future' } },
+    ]) {
+      const bad = { ...session, id: 's2', queue: [{ ...prompt, ...fields }] }
+      const left: UnreadableEntry[] = []
+      expect(parseSessionsFile({ sessions: [session, bad] }, left)).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+      expect(left).toEqual([{ list: 'sessions', value: bad }])
+    }
+  })
+
+  it('round-trips saved limits and older sessions with optional fields absent', () => {
+    const work = {
+      ...session,
+      id: 's2',
+      origin: 'bot_work',
+      bot: { botId: 'b1', role: 'work', sourceKind: 'channel', homeHostId: null },
+      botWorkScope: { level: 'edit', web: false },
+      botWorkPermission: { level: 'write', requestedMode: 'auto' },
+      remoteStartedBy: { hostId: 'peer', sessionId: 'parent' },
+    }
+    const owner = {
+      ...session,
+      id: 's3',
+      permissionPolicy: { source: 'explicit', level: 'full-access' },
+      sessionAlwaysAllow: true,
+      modeChosen: true,
+    }
+    const saved = { version: 1, sessions: [session, work, owner] }
+    expect(parseSessionsFile(saved)).toEqual(saved)
+  })
+
   it('falls back unrecognized origin and turnLevel fields to the strictest values without dropping the session', () => {
     // Older records omitting these four fields stay unchanged.
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
@@ -934,15 +1040,14 @@ describe('the host files', () => {
     }
   })
 
-  it("keeps the skills and servers a Bot's work came with, and drops a set that does not read", () => {
+  it("keeps the skills and servers a Bot's work came with", () => {
     const item = { kind: 'mcp', id: 'exa', name: 'exa', source: 'registry' } as const
     const botTools = { items: [item], installed: false }
     const work = { ...session, botTools, missingBotTools: ['Exa'] }
     expect(parseSessionsFile({ sessions: [work] })).toEqual({ version: 1, sessions: [work] })
-    expect(parseSessionsFile({ sessions: [{ ...session, botTools: 'all' }] })).toEqual({
-      version: 1,
-      sessions: [session],
-    })
+    expect(parseSessionsFile({ sessions: [{ ...session, botTools: 'all' }] })).toBe(
+      'session 0 is malformed',
+    )
   })
 
   it('keeps when a limit-stopped session is carried on, and its cancellation', () => {
@@ -1756,7 +1861,7 @@ describe('the host files', () => {
       })
     }
 
-    // Persisted stepAllowedPaths normalizes valid relative paths, drops invalid ones, and stays omitted when empty.
+    // A usable list keeps its valid relative paths, normalized and deduplicated.
     expect(
       parseSessionsFile({
         sessions: [
@@ -1778,12 +1883,6 @@ describe('the host files', () => {
       version: 1,
       sessions: [{ ...session, stepAllowedPaths: ['docs/guide.md', 'docs/sub/'] }],
     })
-    for (const stepAllowedPaths of [null, 'docs/guide.md', [], ['../escape.ts', '/abs']]) {
-      expect(parseSessionsFile({ sessions: [{ ...session, stepAllowedPaths }] })).toEqual({
-        version: 1,
-        sessions: [session],
-      })
-    }
   })
 
   it("keeps a project's worktree settings key by key", () => {
