@@ -45,7 +45,7 @@ import { McpToolReviewSheet } from '../components/McpToolReviewSheet';
 import { TurnDots } from '../components/TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
+import { buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -108,8 +108,8 @@ function cloneServer(s: McpLibraryServer): McpLibraryServer {
 export struct McpServerPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop serverId: string = '';
+  @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop @Watch('targetChanged') serverId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
@@ -161,6 +161,11 @@ export struct McpServerPage {
   // Sub-sheets
   @State private reviewSheetOpen: boolean = false;
   @State private keysSheetOpen: boolean = false;
+  private loadGeneration: number = 0;
+  private targetGeneration: number = 0;
+  @State private detection: string = '';
+  @State private confirmingFlow: boolean = false;
+  @State private detectionKey: string = '';
   @State private connectSheetOpen: boolean = false;
   @State private terminalSheetOpen: boolean = false;
   @State private terminalSheetTarget: string = '';
@@ -198,6 +203,8 @@ export struct McpServerPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.loadGeneration++;
+    this.resetSignIn();
     if (this.unsubEvents !== null) {
       this.unsubEvents();
       this.unsubEvents = null;
@@ -242,7 +249,25 @@ export struct McpServerPage {
     this.editStartSeconds = String(s.run.startSeconds);
   }
 
+  private targetChanged(): void {
+    this.resetSignIn();
+    this.server = null;
+    this.check = undefined;
+    this.connection = undefined;
+    this.saving = false;
+    if (this.alive) void this.loadAll();
+  }
+
+  private resetSignIn(): void {
+    this.targetGeneration++;
+    this.confirmingFlow = false;
+    this.detection = '';
+    this.detectionKey = '';
+    this.connectSheetOpen = false;
+  }
+
   private async loadAll(): Promise<void> {
+    const generation = ++this.loadGeneration;
     if (this.hostId.length === 0 || this.serverId.length === 0) {
       this.loading = false;
       return;
@@ -263,9 +288,13 @@ export struct McpServerPage {
           .catch((): McpCallRecord[] => []),
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
-      if (!this.alive) return;
+      if (!this.alive || generation !== this.loadGeneration) return;
       const servers = results[0];
       const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
+      if (found?.spec.url !== this.server?.spec.url || found?.spec.type !== this.server?.spec.type) {
+        this.resetSignIn();
+        this.saving = false;
+      }
       this.server = found;
       if (found !== null) this.syncSettingsDraft(found);
       this.check = results[1][this.serverId];
@@ -286,7 +315,7 @@ export struct McpServerPage {
     } catch (err) {
       if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      if (this.alive) this.loading = false;
+      if (this.alive && generation === this.loadGeneration) this.loading = false;
     }
   }
 
@@ -368,19 +397,26 @@ export struct McpServerPage {
     }
   }
 
-  private async saveServerMutation(updated: McpLibraryServer, toastMsg?: string): Promise<void> {
-    if (this.saving) return;
+  private async saveServerMutation(updated: McpLibraryServer, toastMsg?: string): Promise<boolean> {
+    if (this.saving) return false;
+    const generation = this.targetGeneration;
     this.saving = true;
     this.errorText = '';
     try {
       await this.store.putMcpLibraryServers(this.hostId, [updated]);
-      if (!this.alive) return;
+      if (!this.alive || generation !== this.targetGeneration) return false;
+      if (updated.spec.url !== this.server?.spec.url) {
+        this.resetSignIn();
+        this.saving = false;
+      }
       this.server = updated;
       if (toastMsg !== undefined && toastMsg.length > 0) this.store.showToast(toastMsg);
+      return true;
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive && generation === this.targetGeneration) this.errorText = err instanceof Error ? err.message : String(err);
+      return false;
     } finally {
-      if (this.alive) this.saving = false;
+      if (this.alive && generation === this.targetGeneration) this.saving = false;
     }
   }
 
@@ -571,8 +607,65 @@ export struct McpServerPage {
     }
   }
 
+  private signInKey(): string {
+    const server = this.server;
+    if (!server || server.id !== this.serverId || server.spec.type === 'stdio' || !server.spec.url?.trim()) return '';
+    return JSON.stringify([this.hostId, this.serverId, server.spec.url]);
+  }
+
+  private signInFlow(): 'browser' | 'device' | undefined {
+    const key = this.signInKey();
+    if (!key) return undefined;
+    if (this.server?.spec.oauthFlow) return this.server.spec.oauthFlow;
+    if (key !== this.detectionKey) return undefined;
+    return this.detection === 'browser' || this.detection === 'device' ? this.detection : undefined;
+  }
+
+  private async signInAction(): Promise<void> {
+    const key = this.signInKey();
+    const url = this.server?.spec.url;
+    if (!key || !url || !this.server || this.saving || this.confirmingFlow || (this.detectionKey === key && this.detection === 'checking')) return;
+    const generation = this.targetGeneration;
+    const current = (): boolean => this.alive && generation === this.targetGeneration && key === this.signInKey();
+    const flow = this.signInFlow();
+    if (!flow) {
+      this.detectionKey = key;
+      this.detection = 'checking';
+      try {
+        const reply = await this.store.requestHost(this.hostId, 'market.detectSignIn', buildDetectSignInParams(url));
+        if (current()) this.detection = parseDetectedSignIn(reply);
+      } catch {
+        if (current()) this.detection = 'failed';
+      }
+      return;
+    }
+    if (!this.server.spec.oauthFlow) {
+      this.confirmingFlow = true;
+      try {
+        const servers = await this.store.fetchMcpLibraryServers(this.hostId);
+        if (!current()) return;
+        const latest = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId);
+        if (!latest || latest.spec.url !== url || latest.spec.type !== this.server.spec.type ||
+          (latest.spec.oauthFlow && latest.spec.oauthFlow !== flow)) {
+          this.resetSignIn();
+          void this.loadAll();
+          return;
+        }
+        const next = cloneServer(latest);
+        next.spec.oauthFlow = flow;
+        if (!await this.saveServerMutation(next)) return;
+      } catch {
+        if (current()) this.detection = 'failed';
+        return;
+      } finally {
+        if (generation === this.targetGeneration) this.confirmingFlow = false;
+      }
+    }
+    if (current() && this.server.spec.oauthFlow === flow) this.connectSheetOpen = true;
+  }
+
   private effectiveCheck(): McpCheck | undefined {
-    const hasOAuth = this.server?.spec.oauthFlow !== undefined || this.connection !== undefined;
+    const hasOAuth = this.signInFlow() !== undefined;
     return shownMcpCheck(this.check, hasOAuth, this.connection);
   }
 
@@ -689,7 +782,7 @@ export struct McpServerPage {
       serverId: this.serverId,
       serverName: this.server?.title ?? this.serverId,
       serverUrl: this.server?.spec.url ?? this.server?.site ?? '',
-      oauthFlow: this.server?.spec.oauthFlow ?? '',
+      oauthFlow: this.signInFlow() ?? '',
       palette: this.palette,
       lang: this.strings.language,
       textSizeIndex: this.store.textSizeIndex,
@@ -978,7 +1071,7 @@ export struct McpServerPage {
             .onClick((): void => {
               this.reviewSheetOpen = true;
             });
-        } else if (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') {
+        } else if (this.signInFlow() && (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect')) {
           if ((this.connection?.reason ?? this.connection?.message ?? '').length > 0) {
             MarketWarnTag({
               text: this.connection?.reason ?? this.connection?.message ?? '',
@@ -995,7 +1088,7 @@ export struct McpServerPage {
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.control)
             .onClick((): void => {
-              this.connectSheetOpen = true;
+              void this.signInAction();
             });
         } else if (this.effectiveCheck()?.state === 'error' || this.connection?.state === 'error') {
           MarketWarnTag({
@@ -1271,7 +1364,21 @@ export struct McpServerPage {
       .alignItems(HorizontalAlign.Start);
 
       // 4. Account / Keys card
-      if (srv.spec.oauthFlow !== undefined || this.connection !== undefined) {
+      if (this.signInKey() && !this.signInFlow()) {
+        Column({ space: 8 }) {
+          if (this.detectionKey === this.signInKey() && (this.detection === 'failed' || this.detection === 'agent')) {
+            Text(this.detection === 'agent' ? this.ms().agentSignIn : this.ms().detectFailed)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2);
+          }
+          Button(this.detection === 'checking' ? this.ms().detecting : this.ms().detectSignIn)
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint)
+            .enabled(!this.saving && this.detection !== 'checking')
+            .onClick((): void => { void this.signInAction(); });
+        }.width('100%').padding(12).borderRadius(20).backgroundColor(this.palette.card);
+      }
+      if (this.signInFlow() || this.connection?.state === 'connected') {
         Column({ space: 6 }) {
           Text(this.mks().installedAccountSection)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -1295,6 +1402,8 @@ export struct McpServerPage {
               .layoutWeight(1);
 
               Button(this.connection?.state === 'connected' ? this.mks().installedReconnect : this.ms().signIn)
+                .visibility(this.signInFlow() ? Visibility.Visible : Visibility.None)
+                .enabled(!this.saving)
                 .type(ButtonType.Capsule)
                 .height(32)
                 .padding({ left: 14, right: 14 })
@@ -1303,7 +1412,7 @@ export struct McpServerPage {
                 .fontColor(this.palette.control)
                 .backgroundColor(this.palette.controlTint)
                 .onClick((): void => {
-                  this.connectSheetOpen = true;
+                  void this.signInAction();
                 });
             }
             .width('100%')

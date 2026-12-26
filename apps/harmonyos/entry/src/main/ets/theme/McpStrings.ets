@@ -33,6 +33,10 @@ export interface McpStrings {
   toolsChangedHeld: string;
   manage: string;
   openServerPage: string;
+  detectSignIn: string;
+  detecting: string;
+  detectFailed: string;
+  agentSignIn: string;
   signIn: string;
   signOut: string;
   disconnect: string;
@@ -239,6 +243,10 @@ const EN: McpStrings = {
   toolsChangedHeld: '{n} tools changed, held back',
   manage: 'Manage',
   openServerPage: 'Open server page',
+  detectSignIn: "Check sign-in method",
+  detecting: "Checking sign-in method…",
+  detectFailed: "Couldn’t check the sign-in method. Check the address and try again.",
+  agentSignIn: "You may need to sign in through the agent.",
   signIn: 'Sign in',
   signOut: 'Sign out',
   disconnect: 'Disconnect',
@@ -435,6 +443,10 @@ const ZH: McpStrings = {
   toolsChangedHeld: '{n} 个工具已变更，已暂缓',
   manage: '管理',
   openServerPage: '打开服务器详情',
+  detectSignIn: "检查登录方式",
+  detecting: "正在检查登录方式…",
+  detectFailed: "无法检查登录方式，请检查地址后重试。",
+  agentSignIn: "这台服务器可能需要通过智能体登录。",
   signIn: '登录',
   signOut: '退出登录',
   disconnect: '断开连接',

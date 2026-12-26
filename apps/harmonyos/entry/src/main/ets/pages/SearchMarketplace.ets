@@ -1099,6 +1099,10 @@ export struct SearchMarketplace {
 
   private handleAttentionAction(item: MarketplaceInstalledItem): void {
     if (item.kind === 'mcp' && item.status === 'needs_sign_in') {
+      if (!this.libraryServerById(item.id)?.spec.oauthFlow) {
+        this.openInstalledItemPage(item);
+        return;
+      }
       this.connectServerId = item.id;
       this.connectServerName = item.name;
       this.connectMcpOpen = true;
