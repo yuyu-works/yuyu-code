@@ -29,6 +29,9 @@ const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppS
 export function openApp(disk = new Map(), system = {}) {
   const app = { disk, calls: [], background: 0, uploads: 0, removed: [], answers: {} };
   class PreferencesDraftStorage {
+    async removePrefix(prefix) {
+      for (const key of disk.keys()) if (key.startsWith(prefix)) disk.delete(key);
+    }
     read(id) {
       const v = disk.get(id);
       return v === undefined ? '' : (typeof v === 'string' ? v : JSON.stringify(v));

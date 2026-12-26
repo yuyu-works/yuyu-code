@@ -454,3 +454,115 @@ test('legacy drafts use the restored account only when the saved owner matches',
     assert.equal(open(state).read(second), 'new draft');
   }
 });
+
+function recoveringEditor(disk, notices) {
+  const { store } = openApp(disk, { loadStoredStringPref: (_key, fallback) => fallback, writeAppearancePref() {} });
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Studio' });
+  Object.assign(store, {
+    showToast: message => notices.push(message), canUpload: () => false,
+    availableAgents: async () => [{ id: 'pi' }], listProjects: async () => [],
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+  });
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...parts, NEW_SESSION_DRAFT: 'new-session', ...load('theme/HomeNewSessionStrings.ets'),
+  });
+  return Object.assign(new NewSessionPage.struct(), { store, hosts: store.hosts, strings,
+    loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi' });
+}
+
+for (const mode of ['automatic', 'picked', 'manual']) {
+  test('draft recovery: new-session files stay with their computer on ' + mode + ' selection', async () => {
+    const disk = new Map();
+    const notices = [];
+    const page = recoveringEditor(disk, notices);
+    const { store } = page;
+    const key = store.newSessionDraftId;
+    const old = { id: 'old-file', name: 'old.png', type: 'image' };
+    const added = { id: 'new-file', name: 'new.png', type: 'image' };
+    disk.set(key, { text: 'yesterday', held: [], attachments: [old], attachmentHost: 'h2', options: { hostId: 'h2' } });
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = id => {
+      if (id === key) throw new Error('unavailable');
+      return read(id);
+    };
+    page.aboutToAppear();
+    await tick();
+    assert.equal(page.hostId, 'h1');
+    if (mode === 'manual') await page.chooseHost('h1', true);
+    page.editPrompt('today');
+    const firstBox = store.attachmentBox(key, 'h1');
+    if (mode === 'picked') firstBox.addRecord(added);
+    store.draftStorage.read = read;
+    store.flushDraft(key);
+    await tick();
+    if (mode === 'automatic') {
+      assert.equal(page.hostId, 'h2');
+      assert.equal(page.prompt, 'today\n\nyesterday');
+      assert.deepEqual(page.tiles().map(tile => tile.record), [old]);
+      firstBox.addRecord(added);
+      store.canUpload = () => true;
+      store.pickDraftFiles = async box => box.addRecord(added);
+      await store.pickFiles(key, 'h1', 'files', {}, 'en');
+      store.flushDraft(key);
+      assert.deepEqual(disk.get(key).attachments, [old]);
+      assert.equal(disk.get(key).options.hostId, 'h2');
+      return;
+    }
+    assert.equal(page.hostId, 'h1');
+    assert.equal(disk.get(key).text, 'today');
+    assert.deepEqual(page.tiles().map(tile => tile.record), mode === 'picked' ? [added] : []);
+    assert.ok(notices.some(message => message.includes('Studio')));
+    const again = recoveringEditor(disk, notices);
+    if (mode === 'picked') again.initialHostId = 'h2';
+    again.aboutToAppear();
+    await tick();
+    if (mode === 'manual') {
+      assert.equal(again.prompt, 'today');
+      await again.chooseHost('h2', true);
+    }
+    assert.equal(again.prompt, 'yesterday');
+    assert.deepEqual(again.tiles().map(tile => tile.record), [old]);
+    await again.chooseHost('h1', true);
+    assert.equal(again.prompt, 'today');
+    assert.deepEqual(again.tiles().map(tile => tile.record), mode === 'picked' ? [added] : []);
+    again.store.flushDraft(key);
+  });
+}
+
+for (const action of ['forget', 'damaged']) {
+  test('draft recovery: ' + action + ' removes unopened drafts and isolated backups on that computer only', async () => {
+    const saved = new Map();
+    let blocked = true;
+    const prefs = {
+      hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+      getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
+      deleteSync(key) { if (blocked) throw new Error('unavailable'); saved.delete(key); }, flush: async () => {},
+    };
+    const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
+    storage.initializeDrafts({}, 'official', { status: 'signedOut' });
+    const { store } = openApp(new Map(), {
+      LiveHost: { async forgetHost() {} }, writeStoredStringListPref() {}, writeAppearancePref() {},
+      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {} },
+    });
+    store.connections.clear();
+    store.clients.clear();
+    store.refreshDevices = async () => {};
+    store.drafts.storage = new storage.PreferencesDraftStorage();
+    const botKey = 'h1/bot-chat/bot-busy/main';
+    const other = ['h10/s1', 'h10/s1.unreadable', 'new-session'];
+    for (const id of [...other, botKey, botKey + '.unreadable', 'h1/isolated.unreadable', 'h1/s1']) {
+      saved.set(id, JSON.stringify({ text: 'saved', held: [] }));
+    }
+    if (action === 'forget') await store.removeHost('h1');
+    else {
+      store.removableHostIds = ['h1'];
+      assert.equal(await store.removeUnreadableHosts(), null);
+    }
+    await tick();
+    assert.equal(saved.has(botKey), true);
+    blocked = false;
+    store.drafts.flushAll();
+    await tick();
+    assert.deepEqual([...saved.keys()], other);
+  });
+}

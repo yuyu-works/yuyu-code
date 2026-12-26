@@ -222,6 +222,15 @@ for (const target of ['session', 'bot']) {
     disk.set(key, original);
     const read = store.draftStorage.read.bind(store.draftStorage);
     store.draftStorage.read = id => {
+      if (id === key) {
+        store.draftStorage.read = read;
+        throw new Error('unavailable');
+      }
+      return read(id);
+    };
+    // The initial preview and the explicit import can both encounter an unavailable record.
+    store.draftText(key);
+    store.draftStorage.read = id => {
       if (id === key) throw new Error('unavailable');
       return read(id);
     };
@@ -251,7 +260,12 @@ test('unread draft: discarding a share without a note still asks for confirmatio
   const key = store.newDraftKey('share-one');
   const original = { text: 'edited', held: [], sharedFileIds: [] };
   disk.set(key, original);
-  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = id => {
+    if (id !== key) return read(id);
+    store.draftStorage.read = read;
+    throw new Error('unavailable');
+  };
   const dialogs = [];
   const closed = [];
   sheet.getUIContext = () => ({ getPromptAction: () => ({
@@ -994,3 +1008,33 @@ test('a late attachment picker cannot upload into a share from a different accou
   assert.equal(active, false);
   assert.equal(app.writes.length, 1);
 });
+
+for (const stage of ['moving', 'moved', 'reopened']) {
+  test('draft recovery: discarding an invalid share asks while ' + stage, async () => {
+    const records = [{ content: 'shared' }];
+    const first = computers(records);
+    const key = first.store.newDraftKey('share-one');
+    const raw = JSON.stringify({ text: 'edited', held: [], attachments: [{ id: 'broken' }] });
+    first.disk.set(key, raw);
+    if (stage !== 'moving') {
+      first.store.sharedDraftForDiscard('share-one');
+      await tick();
+    }
+    const { sheet, store, disk } = stage === 'reopened' ? computers(records, first.disk) : first;
+    let prompts = 0;
+    const closed = [];
+    sheet.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: async () => ({ index: prompts++ }),
+    }) });
+    sheet.onClose = (reason, id) => { closed.push(reason); store.discardSharedDraft(id); };
+    await sheet.discardShare();
+    await tick();
+    assert.equal(prompts, 1);
+    assert.deepEqual(closed, []);
+    assert.equal(disk.get(key + '.unreadable'), raw);
+    await sheet.discardShare();
+    await tick();
+    assert.deepEqual(closed, ['discarded']);
+    assert.equal(disk.has(key + '.unreadable'), false);
+  });
+}

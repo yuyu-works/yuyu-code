@@ -483,7 +483,7 @@ export struct BotChatPage {
       this.setFirstDraft('');
       this.closeFirstDraft();
     }
-    this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
+    void this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
   }
 
   private storeFirstDraft(): void {
@@ -701,6 +701,7 @@ export struct BotChatPage {
   }
 
   private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
+    if (!this.firstDraftId || !this.store.prepareDraftSend(this.firstDraftId)) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
     const hasAttachments = this.firstTiles.length > 0;
@@ -727,15 +728,10 @@ export struct BotChatPage {
     const draftId = this.firstDraftId;
     const box = this.firstBox;
     const options = this.firstOptions();
-    const item = this.store.startSend(draftId, bot.id, trimmed, box !== null ? box.records() : [], [], JSON.stringify(options));
+    const records = box?.records() ?? [];
+    const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
     this.setFirstDraft('');
     const taken: DraftTile[] = box !== null ? box.take() : [];
-    const records: AttachmentRecord[] = [];
-    for (let i = 0; i < taken.length; i++) {
-      if (taken[i].record !== undefined) {
-        records.push(taken[i].record!);
-      }
-    }
 
     const res = await this.pendingActions.run(
       sourceKey,

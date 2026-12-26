@@ -240,3 +240,58 @@ test('a draft that cannot be saved is reported and stays in memory', async () =>
   assert.deepEqual(phone.problems, [['h/a', 'draft']]);
   assert.equal(drafts.load('h/a').text, 'still here');
 });
+
+test('draft recovery: closing and backgrounding retry the merged version after a failed write', async () => {
+  for (const retry of ['close', 'background', 'edit']) {
+    const { saved, storage, start } = device();
+    saved.set('id', JSON.stringify({ text: 'yesterday', held: [] }));
+    const drafts = start();
+    const read = storage.read;
+    storage.read = () => { throw new Error('unavailable'); };
+    drafts.open('id');
+    drafts.type('id', 'today');
+    storage.read = read;
+    storage.failing = true;
+    assert.equal(await drafts.save('id'), false);
+    assert.equal(drafts.load('id').text, 'today\n\nyesterday');
+    storage.failing = false;
+    if (retry === 'close') drafts.close();
+    if (retry === 'background') drafts.flushAll();
+    if (retry === 'edit') drafts.type('id', 'edited');
+    await settle();
+    assert.equal(start().load('id').text, retry === 'edit' ? 'edited' : 'today\n\nyesterday', retry);
+  }
+});
+
+test('draft recovery: failed deletion retries both records without saving an old edit', async () => {
+  const { saved, storage, start } = device();
+  const draft = start();
+  for (const id of ['h1/s1', 'h1/s10']) {
+    saved.set(id, JSON.stringify({ text: id, held: [] }));
+    saved.set(id + '.unreadable', 'backup');
+  }
+  draft.open('h1/s1');
+  draft.type('h1/s1', 'pending');
+  storage.failing = true;
+  await draft.discard('h1/s1');
+  storage.failing = false;
+  draft.flushAll();
+  await settle();
+  assert.deepEqual([...saved.keys()], ['h1/s10', 'h1/s10.unreadable']);
+});
+
+test('draft recovery: an explicit reread after a failed autosave still leaves the edit to flush', async () => {
+  const { saved, storage, start } = device();
+  saved.set('id', JSON.stringify({ text: 'yesterday', held: [] }));
+  const drafts = start();
+  const read = storage.read;
+  storage.read = () => { throw new Error('unavailable'); };
+  drafts.open('id');
+  drafts.type('id', 'today');
+  assert.equal(await drafts.save('id'), false);
+  storage.read = read;
+  assert.equal(drafts.retryRead('id'), true);
+  drafts.close();
+  await settle();
+  assert.equal(start().load('id').text, 'today\n\nyesterday');
+});

@@ -55,6 +55,11 @@ export interface SharedSessionSend {
 }
 
 export interface SessionDraft {
+  /** Independent new-session drafts when recovery finds files on another computer. */
+  otherDrafts?: SessionDraft[];
+  /** Identify a Bot draft across retries, even if the destination write outlives its flush. */
+  botDraftVersion?: string;
+  movedBotVersion?: string;
   /** A write may succeed even when its flush fails. Match retries by inbox item. */
   importedShares?: DraftShare[];
   text: string;
@@ -82,6 +87,8 @@ export interface DraftStorage {
   read(id: string): string;
   /** Null removes the saved draft. */
   write(id: string, encoded: string | null): Promise<void>;
+  /** Enumerate inside the same queue as writes, including records never loaded here. */
+  removePrefix(prefix: string): Promise<void>;
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -102,7 +109,8 @@ export function withRefs(current: ContentRefItem[], added: ContentRefItem[]): Co
 
 /** Options alone are not a draft: nothing was written that could be lost. */
 export function draftHasContent(draft: SessionDraft): boolean {
-  return draft.sharedFileIds !== undefined || !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
+  return !!draft.otherDrafts?.length || draft.sharedFileIds !== undefined || !boxIsEmpty(draft) ||
+    draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
 }
 
 export function boxIsEmpty(draft: SessionDraft): boolean {
@@ -252,9 +260,15 @@ function savedShareSends(draft: StoredDraft): SharedSessionSend[] | undefined {
 
 export function decodeDraft(encoded: string): SessionDraft {
   if (encoded.length === 0) return { text: '', held: [] };
-  const value = JSON.parse(encoded) as StoredDraft;
+  return decodeStoredDraft(JSON.parse(encoded) as StoredDraft);
+}
+
+function decodeStoredDraft(value: StoredDraft): SessionDraft {
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.otherDrafts !== undefined && (!Array.isArray(value.otherDrafts) ||
+      value.otherDrafts.some((other: SessionDraft): boolean => !isObject(other) ||
+        !savedString(other.attachmentHost) || other.otherDrafts !== undefined))) ||
     (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
       value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
         !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
@@ -275,6 +289,9 @@ export function decodeDraft(encoded: string): SessionDraft {
   return withSessionChanges(value as StoredDraft, {
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
+    otherDrafts: value.otherDrafts?.map((other: SessionDraft): SessionDraft => decodeStoredDraft(other)),
+    botDraftVersion: savedString(value.botDraftVersion),
+    movedBotVersion: savedString(value.movedBotVersion),
     held: value.held.map(saved),
     pending: savedSend(value.pending),
     shareSends: savedShareSends(value as StoredDraft), shareUnconfirmed: undefined, shareSend: undefined,
@@ -282,12 +299,27 @@ export function decodeDraft(encoded: string): SessionDraft {
   });
 }
 
+// Keep the two drafts in one atomic storage update. Only the selected computer owns the visible box.
+function selectHostDraft(draft: SessionDraft, hostId: string): SessionDraft {
+  const others = draft.otherDrafts ?? [];
+  const selected: SessionDraft = others.find((other: SessionDraft): boolean => other.attachmentHost === hostId) ??
+    { text: '', held: [], attachmentHost: hostId };
+  const kept = others.filter((other: SessionDraft): boolean => other.attachmentHost !== hostId);
+  const current = withSessionChanges(draft, { otherDrafts: undefined });
+  if (draftHasContent(current)) kept.push(current);
+  return withSessionChanges(selected, { otherDrafts: kept.length ? kept : undefined });
+}
+
 /** Only edits made before the first successful read are in memory here. */
 function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
+  if (edits.attachmentHost && saved.attachmentHost && edits.attachmentHost !== saved.attachmentHost &&
+    (saved.attachments?.length || saved.otherDrafts?.length)) {
+    saved = selectHostDraft(saved, edits.attachmentHost);
+  }
   const files = edits.attachments ?? [];
   const original = saved.attachments ?? [];
-  if (files.length && original.length && edits.attachmentHost && saved.attachmentHost &&
-    edits.attachmentHost !== saved.attachmentHost) throw new Error('Draft attachments belong to different hosts');
+  const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
+    saved.attachmentHost !== edits.options.hostId;
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
     attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
@@ -298,7 +330,8 @@ function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
     outgoing: edits.outgoing,
     pending: edits.pending ?? saved.pending,
     switchTo: edits.switchTo ?? saved.switchTo,
-    options: edits.options ?? saved.options,
+    options: restoreHost ? withSessionChanges(saved.options ?? {}, { hostId: saved.attachmentHost }) :
+      edits.options ?? saved.options,
   });
 }
 
@@ -308,6 +341,9 @@ export class ComposerDrafts {
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
   private readonly unread: Set<string> = new Set();
+  private readonly dirty: Set<string> = new Set();
+  private readonly deleting: Set<string> = new Set();
+  private readonly deletingHosts: Set<string> = new Set();
   private readonly moves: Map<string, Promise<boolean>> = new Map();
   private readonly recovered?: (id: string, draft: SessionDraft) => void;
   private readonly timers: Map<string, number> = new Map();
@@ -367,6 +403,7 @@ export class ComposerDrafts {
   load(id: string): SessionDraft {
     const cached = this.drafts.get(id);
     if (cached !== undefined) return cached;
+    if (this.removing(id)) return { text: '', held: [] };
     let draft: SessionDraft = { text: '', held: [] };
     try {
       draft = this.read(id) ?? draft;
@@ -380,8 +417,22 @@ export class ComposerDrafts {
 
   isUnread(id: string): boolean { return this.unread.has(id); }
 
+  needsDiscardConfirmation(id: string): boolean {
+    if (this.unread.has(id) || this.moves.has(id)) return true;
+    try {
+      return this.storage.read(id + '.unreadable') !== '';
+    } catch {
+      return true;
+    }
+  }
+
+  private removing(id: string): boolean {
+    return this.deleting.has(id) || this.deletingHosts.has(id.slice(0, id.indexOf('/') + 1));
+  }
+
   /** Retry only on a write or an explicit action, never on a render or an options refresh. */
   retryRead(id: string): boolean {
+    if (this.removing(id)) return false;
     if (!this.drafts.has(id)) {
       this.load(id);
       return !this.unread.has(id);
@@ -403,8 +454,23 @@ export class ComposerDrafts {
   }
 
   replace(id: string, draft: SessionDraft): void {
+    if (this.removing(id)) return;
     this.load(id);
     this.drafts.set(id, draft);
+  }
+
+  selectHost(id: string, hostId: string, userInitiated: boolean): boolean {
+    const draft = this.load(id);
+    if (this.unread.has(id)) {
+      if (!userInitiated) return false;
+      // An explicit choice, unlike the page's automatic default, counts before any files are added.
+      this.replace(id, withSessionChanges(draft, { attachmentHost: hostId }));
+      return false;
+    }
+    if (!draft.otherDrafts?.length || draft.attachmentHost === hostId) return false;
+    this.replace(id, selectHostDraft(draft, hostId));
+    void this.save(id);
+    return true;
   }
 
   /** The session whose draft the shared composer state now shows. */
@@ -431,6 +497,7 @@ export class ComposerDrafts {
   }
 
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
+    if (this.removing(id)) return this.load(id);
     let next = withSessionChanges(this.load(id), changes);
     if (next.pending !== undefined && boxIsEmpty(next)) next = withSessionChanges(next, { pending: undefined });
     this.drafts.set(id, next);
@@ -450,13 +517,18 @@ export class ComposerDrafts {
   }
 
   flush(id: string): void {
-    if (this.timers.has(id) || (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
+    if (this.deleting.has(id)) void this.discard(id);
+    else if (this.dirty.has(id) || this.timers.has(id) ||
+      (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
   }
 
   flushAll(): void {
     const pending = new Set(this.timers.keys());
     this.unread.forEach((id: string): void => { pending.add(id); });
-    for (const id of Array.from(pending)) this.flush(id);
+    for (const id of this.dirty) pending.add(id);
+    for (const id of this.deleting) pending.add(id);
+    for (const id of pending) this.flush(id);
+    for (const prefix of this.deletingHosts) void this.discardPrefix(prefix);
   }
 
   private cancelTimer(id: string): void {
@@ -464,28 +536,51 @@ export class ComposerDrafts {
     this.timers.delete(id);
   }
 
-  /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
-  async discard(id: string): Promise<void> {
+  private clear(id: string): void {
     this.cancelTimer(id);
+    this.dirty.delete(id);
     this.unread.delete(id);
     this.moves.delete(id);
     if (this.openId === id) this.openId = null;
     this.drafts.set(id, { text: '', held: [] });
+  }
+
+  /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
+  async discard(id: string): Promise<void> {
+    this.clear(id);
+    this.deleting.add(id);
     try {
       await Promise.all([this.storage.write(id, null), this.storage.write(id + '.unreadable', null)]);
+      this.deleting.delete(id);
     } catch {
       this.problem(id, 'draft');
     }
   }
 
+  async discardPrefix(prefix: string): Promise<void> {
+    this.deletingHosts.add(prefix);
+    for (const id of this.drafts.keys()) {
+      if (id.startsWith(prefix)) this.clear(id);
+    }
+    try {
+      await this.storage.removePrefix(prefix);
+      this.deletingHosts.delete(prefix);
+    } catch {
+      this.problem(prefix, 'draft');
+    }
+  }
+
   async save(id: string): Promise<boolean> {
     this.cancelTimer(id);
+    if (this.removing(id)) return false;
+    this.dirty.add(id);
     try {
       if (!this.retryRead(id)) return false;
       const move = this.moves.get(id);
-      if (move !== undefined && !await move) return false;
+      if (move !== undefined && (!await move || this.removing(id))) return false;
       const draft = this.load(id);
       await this.storage.write(id, draftHasContent(draft) ? JSON.stringify(draft) : null);
+      if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {
       this.problem(id, 'draft');

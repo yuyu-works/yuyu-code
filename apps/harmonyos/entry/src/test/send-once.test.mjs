@@ -66,6 +66,7 @@ function phone(t, host) {
   const start = () => {
     const Store = load(...Object.values(deps), class {
       read(id) { return saved.get(id) ?? ''; }
+      async removePrefix(prefix) { for (const id of saved.keys()) if (id.startsWith(prefix)) saved.delete(id); }
       async write(id, encoded) { if (encoded === null) saved.delete(id); else saved.set(id, encoded); }
     });
     const store = new Store();
@@ -98,8 +99,9 @@ test('unread draft: coordinator updates and returned messages wait for the origi
   const store = app.start();
   const adapter = store.sendCoordinator.adapter;
   const read = store.draftStorage.read.bind(store.draftStorage);
-  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  failFirstRead(store, id);
   adapter.updateDraft(id, { text: '', held: [] });
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
   assert.equal(await adapter.persistDraft(id), false);
   const added = { ...file, id: 'new' };
   adapter.putBackDraft(id, 'returned', [added], []);
@@ -126,10 +128,11 @@ test('unread draft: restoring a held message keeps it editable and reports a pen
   app.saved.set(id, saved);
   const store = app.start();
   const read = store.draftStorage.read.bind(store.draftStorage);
-  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  failFirstRead(store, id);
   store.sendCoordinator.adapter.updateDraft(id, { text: 'typed', held: [
     { id: 'held', text: 'check', send: { unsure: true, needsReview: true } },
   ] });
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
   store.restoreHeld(id, 'held');
   assert.equal(store.activeDraft.text, 'check\n\ntyped');
   assert.equal(app.saved.get(id), saved);
@@ -149,7 +152,7 @@ test('unread draft: removing a session or computer clears drafts and backups wit
     const read = store.draftStorage.read.bind(store.draftStorage);
     let reads = 0;
     store.draftStorage.read = key => {
-      if (++reads === 1 || removeHost) throw new Error('unavailable');
+      if (++reads === 1) throw new Error('unavailable');
       return read(key);
     };
     store.setDraft(id, 'typing');
@@ -834,4 +837,101 @@ test('a failed optional summary gives notice before sending the queued body', as
   assert.match(notices[0][0], /summary/);
   assert.equal(notices[0][1], 1);
   assert.deepEqual(host.ran, ['Body']);
+});
+
+function failFirstRead(store, id) {
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = key => {
+    if (key !== id) return read(key);
+    store.draftStorage.read = read;
+    throw new Error('unavailable');
+  };
+}
+
+function recoverQueue(t, host, held, text = '') {
+  const app = phone(t, host);
+  const store = app.start();
+  const id = 'h1/s1';
+  app.saved.set(id, JSON.stringify({ text, held }));
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  failFirstRead(store, id);
+  store.setDraft(id, 'today');
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  return { store, id, resume() { store.draftStorage.read = read; } };
+}
+
+for (const trigger of ['send', 'save', 'schedule']) {
+  test('draft recovery: waiting messages keep their place on ' + trigger, async t => {
+    const host = studio();
+    const { store, id, resume } = recoverQueue(t, host, [{ id: 'first', text: 'first', sending: false }]);
+    resume();
+    if (trigger === 'send') {
+      const ok = await store.sendMessage(id, 'today', 'send', [], true);
+      await settle();
+      assert.deepEqual(host.ran, []);
+      assert.equal(ok, false);
+    } else if (trigger === 'save') {
+      t.mock.timers.tick(1000);
+    } else {
+      store.scheduleHeld(id);
+    }
+    await settle();
+    assert.deepEqual(store.activeDraft.held.map(item => item.text), ['first']);
+    assert.equal(store.activeDraft.text, 'today');
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.deepEqual(host.ran, ['first']);
+    assert.equal(await send(store, 'today'), true);
+    assert.deepEqual(host.ran, ['first', 'today']);
+  });
+}
+
+test('draft recovery: offline sends stop on an unread or changed draft before taking the box', async t => {
+  const host = studio();
+  const { store, id, resume } = recoverQueue(t, host, [], 'yesterday');
+  store.readySession = null;
+  store.hosts[0].signal = 'reconnecting';
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), false);
+  assert.equal(store.activeDraft.text, 'today');
+  resume();
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), false);
+  assert.equal(store.activeDraft.text, 'today\n\nyesterday');
+  assert.equal(store.activeDraft.held.length, 0);
+  assert.deepEqual(host.ran, []);
+});
+
+test('draft recovery: an unchanged message can still go on the first tap', async t => {
+  const host = studio();
+  const { store, id, resume } = recoverQueue(t, host, []);
+  resume();
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), true);
+  assert.deepEqual(host.ran, ['today']);
+});
+
+test('draft recovery: deleting a closed session retries without showing or rewriting the old draft', async t => {
+  const { saved, start } = phone(t, studio());
+  const id = 'h1/closed';
+  const content = JSON.stringify({ text: 'yesterday', held: [] });
+  saved.set(id, content);
+  saved.set(id + '.unreadable', 'backup');
+  saved.set(id + '-other', content);
+  const store = start();
+  const write = store.draftStorage.write.bind(store.draftStorage);
+  let blocked = true;
+  const written = [];
+  store.draftStorage.write = async (key, value) => {
+    written.push(value);
+    if (blocked && key === id) throw new Error('disk');
+    return write(key, value);
+  };
+  store.discardSessionDraft(id);
+  await settle();
+  assert.equal(saved.get(id), content);
+  store.setDraft(id, 'late');
+  blocked = false;
+  store.drafts.flushAll();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.deepEqual([...saved.keys()], [id + '-other']);
+  assert.ok(written.every(value => value === null));
 });

@@ -146,7 +146,11 @@ export struct NewSessionPage {
   @State retryableFiles: DraftTile[] = [];
   @State reuploading: boolean = false;
   private tilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
-    if (recoveredText !== undefined && this.visible && this.shareCurrent()) this.prompt = recoveredText;
+    if (recoveredText !== undefined && this.visible && this.shareCurrent()) {
+      this.prompt = recoveredText;
+      const owner = this.shareId ? undefined : this.store.newSessionDraftHost();
+      if (owner && owner !== this.hostId) void this.chooseHost(owner, false);
+    }
     if (!this.shareId) return;
     this.sharedTiles = this.shareBox?.items ?? [];
     this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
@@ -611,7 +615,9 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
-    const isRealSwitch = userInitiated && previousHost.length > 0 && previousHost !== id;
+    const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored && !this.initialPrompt) this.prompt = this.store.draftText(this.draftId());
+    const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
     const prevProjectName = this.project()?.name ?? '';
     const prevAgentId = this.agentId;
@@ -1132,10 +1138,11 @@ export struct NewSessionPage {
   }
 
   private async start(): Promise<void> {
-    if (!this.shareCurrent()) return;
+    if (!this.shareCurrent() || this.starting) return;
+    if (this.ownerDraftId && !this.initialPrompt && !this.store.prepareDraftSend(this.ownerDraftId)) return;
     if (this.shareId && (!this.visible || !this.optionsReady || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
-    if (this.starting || !attachmentsReady(this.tiles()) ||
+    if (!attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
