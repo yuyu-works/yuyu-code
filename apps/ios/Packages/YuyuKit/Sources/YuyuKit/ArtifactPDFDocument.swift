@@ -58,11 +58,20 @@ public struct ArtifactPDFDocument: Sendable {
     else { throw invalid }
     context.setFillColor(gray: 1, alpha: 1)
     context.fill(rect)
-    context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+    // Map the crop box to the rounded pixel dimensions exactly. A fractional white border
+    // around a solid cover would otherwise look like ink.
+    context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: false))
     context.drawPDFPage(page)
     guard let pixels = context.data else { throw invalid }
     let samples = UnsafeRawBufferPointer(start: pixels, count: width * height * 4)
-    guard samples.contains(where: { $0 != 255 }) else { return nil }
+    // The background can be any color. Allow for rounding noise but keep even a small mark.
+    let background = ((height / 2) * width + width / 2) * 4
+    let hasInk = stride(from: 0, to: samples.count, by: 4).contains { offset in
+      abs(Int(samples[offset]) - Int(samples[background])) > 2
+        || abs(Int(samples[offset + 1]) - Int(samples[background + 1])) > 2
+        || abs(Int(samples[offset + 2]) - Int(samples[background + 2])) > 2
+    }
+    guard hasInk else { return nil }
     return try png(context)
   }
 
