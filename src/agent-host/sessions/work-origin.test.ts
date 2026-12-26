@@ -80,7 +80,7 @@ function record(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
     description: null,
     branch: null,
     workOrigin: 'owner',
-    stillOwn: true,
+    ownSince: 0,
     ...over,
   }
 }
@@ -114,7 +114,7 @@ type Deps = ConstructorParameters<typeof SessionManager>[0]
 /** A manager over `records`, or over what the last one left; its agent answers once told to. */
 async function setup(
   records: readonly SessionRecord[],
-  over: Partial<Pick<Deps, 'outside' | 'botWorkReceived' | 'threads' | 'plugins'>> = {},
+  over: Partial<Pick<Deps, 'now' | 'outside' | 'botWorkReceived' | 'threads' | 'plugins'>> = {},
 ) {
   await close()
   if (records.length > 0) {
@@ -125,12 +125,12 @@ async function setup(
   const running = new Map<string, { end: () => void; fail: (error: Error) => void }>()
   const targets = new Map<string, SessionTarget>()
   /** What the agent got, with what the disk said of its session by then. */
-  type Saved = Pick<SessionRecord, 'workOrigin' | 'stillOwn' | 'received'>
+  type Saved = Pick<SessionRecord, 'workOrigin' | 'ownSince' | 'received'>
   const got: { text: string; saved: Saved }[] = []
   const deliver = (acpId: string, blocks: readonly PromptBlock[]) => {
-    const { workOrigin, stillOwn, received } = onDisk(acpId.replace('acp-', ''))
+    const { workOrigin, ownSince, received } = onDisk(acpId.replace('acp-', ''))
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
-    got.push({ text, saved: { workOrigin, stillOwn, received } })
+    got.push({ text, saved: { workOrigin, ownSince, received } })
   }
   const reopened = async () => ({ config: [], commands: [] })
   /** Whether the agent may have left a subagent running that it does not tell of. */
@@ -306,6 +306,392 @@ const OWN_TURN_ENDS: MapperEffect = {
   phase: 'ended',
   result: { stopReason: 'end_turn', tokens: null, models: [] },
 }
+
+describe('what carries on the current work', () => {
+  const start = { kind: 'agentTurn', phase: 'started', since: 301 } as const
+  const answer = (h: Awaited<ReturnType<typeof setup>>, madeAt: number) =>
+    h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
+      source: 'answer',
+      madeAt,
+      kettu: true,
+    })
+
+  it('keeps the start across own turns and dates a new span from the next user turn', async () => {
+    let now = 300
+    const h = await setup([record('own', { ownSince: undefined })], { now: () => now })
+    for (const source of ['routine', 'user'] as const) {
+      await h.turn('own', () => h.say('own', source))
+      now += 10
+    }
+    await h.turn('own', () => answer(h, 301))
+    expect(h.sessions.workOrigin('own')).toBe('continued')
+    await h.sessions.flush()
+    expect(onDisk('own').ownSince).toBe(300)
+    await h.turn('own', () => h.say('own', 'plugin'))
+    now = 350
+    await h.turn('own', () => h.say('own', 'user'))
+    await h.sessions.flush()
+    expect(onDisk('own').ownSince).toBe(350)
+    await h.turn('own', () => answer(h, 310))
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it('does not make an older card current when the clock moves back and catches up', async () => {
+    let now = 500
+    const h = await setup([record('own')], { now: () => now })
+    await h.turn('own', () => h.say('own', 'plugin'))
+    const madeAt = now
+    now = 400
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+    now = 510
+    await h.turn('own', () => answer(h, madeAt))
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it('asks after a wake without a local start across a restart', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const again = await setup([])
+    await again.turn('own', () => again.say('own', 'resume'))
+    expect(again.sessions.workOrigin('own')).toBe('owner')
+    again.effect('own', { kind: 'agentTurn', phase: 'started' })
+    expect(again.sessions.workOrigin('own')).toBe('unattended')
+    again.effect('own', OWN_TURN_ENDS)
+  })
+
+  it('asks when a scheduled reminder wakes the agent without a task', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'routine'))
+    h.effect('own', { kind: 'scheduled', jobs: 1 }, { kind: 'agentTurn', phase: 'started' })
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    h.effect('own', OWN_TURN_ENDS)
+  })
+
+  it.each(Array.from({ length: 10 }, (_, i) => i + 1))(
+    'never restores an earlier span across interruptions (seed %i)',
+    async (seed) => {
+      let a = seed
+      const next = (limit: number) => {
+        a = (a + 0x6d2b79f5) >>> 0
+        let t = Math.imul(a ^ (a >>> 15), a | 1)
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+        return ((t ^ (t >>> 14)) >>> 0) % limit
+      }
+      let now = 300
+      const clock = { now: () => now }
+      let h = await setup([record('own')], clock)
+      let boundary: number | undefined = 0
+      let attached = false
+      let running = false
+      const dates = [100]
+      for (let i = 0; i < 20; i++) {
+        now += 10
+        const date = dates[next(dates.length)]!
+        dates.push(now + 1)
+        const step = next(10)
+        if (step === 0) {
+          // Cut power with only the last completed write, even in the middle of a turn.
+          const saved = onDisk('own') as SessionRecord
+          h = await setup([saved], clock)
+          attached = running = false
+        } else if (running && step < 4) {
+          h.effect('own', { kind: 'agentTurnCause', since: step === 1 ? undefined : date })
+          if (step === 1 || (boundary !== undefined && date <= boundary)) boundary = undefined
+        } else if (attached && step === 4) {
+          h.effect('own', { kind: 'heardElsewhere' })
+          boundary = undefined
+        } else if (running) {
+          h.effect('own', OWN_TURN_ENDS)
+          running = false
+        } else if (attached && step < 4) {
+          h.effect('own', { ...start, since: step === 1 ? undefined : date })
+          running = true
+          if (step === 1 || (boundary !== undefined && date <= boundary)) boundary = undefined
+        } else {
+          const source = (
+            ['user', 'routine', 'own_report', 'plugin', 'answer', 'late_resume'] as const
+          )[next(6)]!
+          await h.turn('own', () => (source === 'answer' ? answer(h, date) : h.say('own', source)))
+          attached = true
+          if (source === 'user' || source === 'routine') boundary ??= now
+          else if (
+            source === 'plugin' ||
+            source === 'late_resume' ||
+            (source === 'answer' && boundary !== undefined && date <= boundary)
+          )
+            boundary = undefined
+        }
+        const { records, live } = h.sessions as unknown as {
+          records: Map<string, SessionRecord>
+          live: Map<string, { originSaved: Promise<void> | null }>
+        }
+        await live.get('own')?.originSaved
+        for (const item of [records.get('own')!, onDisk('own')]) {
+          if (item.ownSince !== undefined) {
+            expect(item.ownSince, 'step ' + i).toBeGreaterThanOrEqual(boundary ?? Infinity)
+          }
+        }
+        if (boundary === undefined)
+          expect(fullAccessHolds(h.sessions.workOrigin('own'))).toBe(false)
+      }
+    },
+  )
+
+  it.each(['spec', 'html'] as const)('checks a %s card against its original time', async (mode) => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const { entryId } = h.sessions.genuiCreated(
+      'own',
+      {
+        mode,
+        interaction: 'passive',
+        title: 'Choice',
+        state: {},
+        fallbackMarkdown: 'Choose',
+        ...(mode === 'html' ? { html: '<p>Choose</p>' } : {}),
+      },
+      0,
+    )!
+    await h.turn('own', () =>
+      h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }),
+    )
+    expect(h.sessions.workOrigin('own')).toBe(mode === 'spec' ? 'continued' : 'unattended')
+  })
+
+  it('asks about a card from history even if its clock time looks current', async () => {
+    const h = await setup([record('own', { ownSince: 400 })], { now: () => 520 })
+    await h.turn('own', () => h.say('own', 'user'))
+    const { entryId } = h.sessions.genuiCreated(
+      'own',
+      { mode: 'spec', interaction: 'passive', title: 'One', state: {}, fallbackMarkdown: 'One' },
+      0,
+    )!
+    const { live } = h.sessions as unknown as {
+      live: Map<string, { historyTo: number; nextPos: number }>
+    }
+    const previous = live.get('own')!
+    previous.historyTo = previous.nextPos
+    await h.turn('own', () =>
+      h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }),
+    )
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it.each([301, 299, undefined])('checks file access on reopen for a card dated %s', async (at) => {
+    const h = await setup([record('own', { ownSince: 300 })])
+    await h.turn('own', () => h.say('own', 'user'))
+    const item = {
+      sessionId: 'own',
+      entryId: 'file',
+      paths: ['/notes'],
+      access: 'read',
+      source: 'fallback',
+    } as const
+    if (at !== undefined)
+      h.patch('own', {
+        op: 'entry.add',
+        entry: {
+          id: item.entryId,
+          kind: 'file_access',
+          at,
+          requestId: 0,
+          paths: [...item.paths],
+          access: 'read',
+          source: 'fallback',
+          reason: '',
+          after: null,
+          hasDirectory: false,
+          outcome: null,
+        },
+      })
+    await h.turn('own', () =>
+      h.sessions.reconcileFileAccessReopenOnStartup(
+        {
+          version: 1,
+          createdAt: 400,
+          items: [{ ...item, paths: [...item.paths] }],
+        },
+        true,
+      ),
+    )
+    expect(h.sessions.workOrigin('own')).toBe(at === 301 ? 'continued' : 'unattended')
+  })
+
+  it.each(['outside', 'plugin', 'channel', 'missing'] as const)(
+    'asks about a task left by %s before the user wrote',
+    async (source) => {
+      let now = 300
+      const h = await setup([record('own')], { now: () => now })
+      await h.turn('own', () =>
+        source === 'outside'
+          ? h.tell('own', from('outside'))
+          : h.say(
+              'own',
+              source === 'missing' ? undefined : source,
+              'Look',
+              source === 'channel' ? GROUP : undefined,
+            ),
+      )
+      now = 310
+      await h.turn('own', () => h.say('own', 'user'))
+      h.effect('own', start)
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
+      h.effect('own', OWN_TURN_ENDS)
+    },
+  )
+
+  it('does not join an earlier turn when a known task joins the user', async () => {
+    let now = 300
+    const h = await setup([record('own', { workOrigin: 'outside', ownSince: undefined })], {
+      now: () => now,
+    })
+    await h.say('own', 'user')
+    await h.started('own')
+    now = 302
+    h.effect('own', { ...start, phase: 'joined' })
+    expect(h.sessions.workOrigin('own')).toBe('continued')
+    await h.ended('own')
+  })
+
+  it.each(['known', 'unknown', 'older', 'joined'] as const)(
+    'accounts for the %s cause before the previous turn has closed',
+    async (cause) => {
+      let now = 300
+      const h = await setup([record('own', { ownSince: 300 })], { now: () => now })
+      await h.say('own', 'user')
+      await h.started('own')
+      now = 305
+      h.effect('own', start)
+      const { live } = h.sessions as unknown as {
+        live: Map<string, { pendingAgentSince?: number }>
+      }
+      expect(live.get('own')?.pendingAgentSince).toBe(301)
+      if (cause === 'joined') {
+        h.effect('own', { kind: 'agentTurn', phase: 'joined' })
+        expect(live.get('own')?.pendingAgentSince).toBeUndefined()
+        await h.ended('own')
+        expect(h.sessions.workOrigin('own')).toBe('unattended')
+        return
+      }
+      h.effect('own', {
+        kind: 'agentTurnCause',
+        since: cause === 'known' ? 303 : cause === 'older' ? 299 : undefined,
+      })
+      if (cause === 'unknown') h.effect('own', { kind: 'agentTurnCause', since: 303 })
+      const earliest = cause === 'known' ? 301 : cause === 'older' ? 299 : undefined
+      expect(live.get('own')?.pendingAgentSince).toBe(earliest)
+      h.end('own')
+      await vi.waitFor(async () => {
+        const { entries } = await h.sessions.snapshot('own')
+        expect(entries.filter((e) => e.kind === 'turn_end')).toHaveLength(1)
+      }, PATIENT)
+      expect(h.sessions.summary('own').status).toBe('running')
+      expect(live.get('own')?.pendingAgentSince).toBeUndefined()
+      expect(h.sessions.workOrigin('own')).toBe(cause === 'known' ? 'continued' : 'unattended')
+      h.patch('own', {
+        op: 'entry.add',
+        entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false },
+      })
+      h.effect('own', OWN_TURN_ENDS)
+      await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('ready'), PATIENT)
+      expect(
+        (await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end'),
+      ).toHaveLength(2)
+    },
+  )
+
+  it.each([302, 299, undefined])(
+    'limits a joined cause dated %s to its own turn',
+    async (since) => {
+      const h = await setup([record('own', { ownSince: 300 })])
+      await h.say('own', 'user')
+      await h.started('own')
+      const cause = { kind: 'agentTurnCause', since } as const
+      h.effect('own', start, { ...start, phase: 'joined' }, cause)
+      const expected = since === 302 ? 'continued' : 'unattended'
+      expect(h.sessions.workOrigin('own')).toBe(expected)
+      h.effect('own', { kind: 'agentTurnCause', since: 303 })
+      expect(h.sessions.workOrigin('own')).toBe(expected)
+      await h.ended('own')
+      expect(h.sessions.summary('own').status).toBe('ready')
+      await h.say('own', 'user')
+      await h.started('own')
+      h.effect('own', { kind: 'agentTurnCause' })
+      expect(h.sessions.workOrigin('own')).toBe('owner')
+      await h.ended('own')
+      expect(
+        (await h.sessions.snapshot('own')).entries.filter((entry) => entry.kind === 'turn_end'),
+      ).toHaveLength(2)
+    },
+  )
+
+  it('lowers an open turn in place when another cause is unknown', async () => {
+    const h = await setup([record('own', { workOrigin: 'owner', ownSince: 300 })])
+    await h.turn('own', () => h.say('own', 'user'))
+    h.effect('own', start, { kind: 'agentTurnCause', since: 302 })
+    h.patch('own', {
+      op: 'entry.add',
+      entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false },
+    })
+    expect(h.sessions.workOrigin('own')).toBe('continued')
+    h.effect('own', { kind: 'agentTurnCause' }, { kind: 'agentTurnCause', since: 303 })
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    expect(h.sessions.summary('own').status).toBe('running')
+    h.effect('own', OWN_TURN_ENDS)
+    expect(h.sessions.summary('own').status).toBe('ready')
+    expect(
+      (await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end'),
+    ).toHaveLength(2)
+  })
+
+  it('counts a message that did not come through the app even without a previous turn', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const { records } = h.sessions as unknown as { records: Map<string, SessionRecord> }
+    const session = records.get('own')!
+    delete session.turnOrigin
+    delete session.workOrigin
+    expect(h.sessions.actsForUser('own')).toBe(true)
+    h.effect('own', { kind: 'heardElsewhere' })
+    expect(h.sessions.actsForUser('own')).toBe(false)
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it.each(['idle', 'user', 'agent'] as const)(
+    'records a message that did not come through the app during %s time',
+    async (phase) => {
+      const h = await setup([work({ workOrigin: 'owner', ownSince: 300 })])
+      await h.say('work', 'user')
+      await h.started('work')
+      if (phase !== 'user') await h.ended('work')
+      if (phase === 'agent') h.effect('work', start)
+      const before = await h.sessions.snapshot('work')
+      const save = vi.spyOn(h.file, 'flushWritten')
+      h.effect('work', { kind: 'heardElsewhere' })
+      expect(save).toHaveBeenCalled()
+      expect(h.sessions.workOrigin('work')).toBe('unattended')
+      expect(h.sessions.actsForUser('work')).toBe(false)
+      expect(h.sessions.workReceived('work')).toBe('unattended')
+      expect((await h.sessions.snapshot('work')).entries).toEqual(before.entries)
+      await vi.waitFor(
+        () =>
+          expect(onDisk('work')).toMatchObject({
+            workOrigin: 'unattended',
+            received: 'unattended',
+          }),
+        PATIENT,
+      )
+      expect(onDisk('work').ownSince).toBeUndefined()
+      if (phase === 'user') await h.ended('work')
+      if (phase === 'agent') h.effect('work', OWN_TURN_ENDS)
+      expect(h.sessions.summary('work').status).toBe('ready')
+      await h.turn('work', () => h.say('work', 'user'))
+      expect(h.sessions.workOrigin('work')).toBe('owner')
+      expect(h.sessions.workReceived('work')).toBe('unattended')
+    },
+  )
+})
 
 describe('what a session sends out', () => {
   it("is the user's own only in a turn they wrote or a Routine started", async () => {
@@ -540,6 +926,8 @@ describe('what a session sends out', () => {
       h.waits(false, 'activity')
       h.waits(true)
       expect(await writes()).toEqual(['owner', true])
+      await h.sessions.flush()
+      expect(onDisk('own').ownSince).toBeGreaterThan(0)
       // It can go on by itself just as the message reaches it, and then takes that up instead.
       h.waits(true)
       h.steering.meanwhile = () => h.waits(false, 'activity')
@@ -672,6 +1060,31 @@ describe('what a session sends out', () => {
       await h.say('own', 'user')
       await h.started('own')
       expect(h.whose()).toEqual(['owner', true])
+      await h.ended('own')
+    })
+
+    it('accounts for a message that did not come through the app in the parent session', async () => {
+      const h = await start()
+      h.effect('own', {
+        kind: 'subagent',
+        sessionId: 'acp-worker',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        swarmMember: {
+          coordinatorSessionId: 'own',
+          name: 'worker',
+          role: 'worker',
+          model: null,
+          workspaceMode: 'inherit',
+          killed: false,
+          directPromptable: true,
+        },
+      })
+      const worker = h.sessions.list().find((item) => item.parentId === 'own')!.id
+      await h.say(worker, 'user')
+      await h.started('worker')
+      h.effect('worker', { kind: 'heardElsewhere' })
+      expect(h.whose()).toEqual(['unattended', false])
+      h.end('worker')
       await h.ended('own')
     })
 
@@ -955,7 +1368,15 @@ describe('what a session sends out', () => {
       const h = await setup([record('own')])
       await h.turn('own', () => h.tell('own', outside))
       await h.turn('own', () => h.say('own', 'user', 'Thanks'))
+      const madeAt = Date.now()
       await leaves(h)
+      await h.turn('own', () =>
+        h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
+          source: 'answer',
+          madeAt,
+        }),
+      )
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
       // Kettu goes on by itself, as to compact.
       await h.turn('own', () => h.say('own', 'resume'))
       expect(await goesOnAs(h)).toEqual(asks)
@@ -1037,7 +1458,7 @@ describe('what a session sends out', () => {
         expect(h.sessions.workOrigin('own')).toBe('owner')
         expect(got.text.includes(NOTE)).toBe(expected === asks)
         // On disk before the agent got it.
-        expect({ name, savedMark: got.saved.stillOwn === true }).toEqual({
+        expect({ name, savedMark: got.saved.ownSince !== undefined }).toEqual({
           name,
           savedMark: expected === held,
         })
@@ -1138,13 +1559,13 @@ describe('what a session sends out', () => {
           const { entries } = await h.sessions.snapshot('own')
           expect(entries.filter(({ kind }) => kind === 'notice')).toHaveLength(1)
         }, PATIENT)
-        expect(raw(h).stillOwn).toBeUndefined()
+        expect(raw(h).ownSince).toBeUndefined()
         // The index is written seconds later unless it is told to go at once.
         await vi.waitFor(
           () => {
             const now = onDisk('own')
             expect(now.workOrigin).toBe('outside')
-            expect(now.stillOwn).toBeUndefined()
+            expect(now.ownSince).toBeUndefined()
           },
           { timeout: 500, interval: 5 },
         )
@@ -1191,7 +1612,7 @@ describe('what a session sends out', () => {
       it('asks after the user stops the message before dispatch', async () => {
         const on = { it: false }
         const asked = Promise.withResolvers<never[]>()
-        const h = await setup([record('own', { workOrigin: 'unattended', stillOwn: undefined })], {
+        const h = await setup([record('own', { workOrigin: 'unattended', ownSince: undefined })], {
           plugins: pluginsOf(on, { attachments: () => asked.promise }),
         })
         on.it = true
@@ -1252,7 +1673,7 @@ describe('what a session sends out', () => {
       })
 
       it('trusts later reports only after retrying the same unsent user message', async () => {
-        const fresh = () => setup([record('own', { workOrigin: undefined, stillOwn: undefined })])
+        const fresh = () => setup([record('own', { workOrigin: undefined, ownSince: undefined })])
         const h = await fresh()
         const sessions = h.sessions as unknown as { connect(): Promise<unknown> }
         vi.spyOn(sessions, 'connect').mockRejectedValueOnce(new Error('Lost the connection'))
@@ -1321,10 +1742,18 @@ describe('what a session sends out', () => {
       }
       const h = await setup([record('own')], { outside: reader, threads })
       await h.turn('own', () => h.say('own', 'user'))
+      const madeAt = Date.now()
       await h.sessions.close('own')
       holder = { pid: 1, entrypoint: 'cli', busy: true }
       expect((await h.sessions.open('own')).session.heldOutside).toBe(true)
       holder = null
+      await h.turn('own', () =>
+        h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
+          source: 'answer',
+          madeAt,
+        }),
+      )
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
       expect(await goesOnAs(h)).toEqual(held)
@@ -1347,7 +1776,7 @@ describe('what a session sends out', () => {
     })
 
     it('but asks in a session of an older version until the user writes there', async () => {
-      const h = await setup([record('own', { workOrigin: 'report', stillOwn: undefined })])
+      const h = await setup([record('own', { workOrigin: 'report', ownSince: undefined })])
       expect(h.sessions.workOrigin('own')).toBe('unattended')
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
@@ -1384,7 +1813,7 @@ describe("what a Bot's work has received", () => {
       if (isOwnOrigin(h.sessions.workReceived('work'))) own.push(source)
     }
     // To work that asked, an answer and what goes on by itself bring nothing new.
-    expect(own).toEqual(['user', 'routine', 'resume', 'late_resume', 'agent', 'answer'])
+    expect(own).toEqual(['user', 'routine', 'resume', 'late_resume', 'agent', 'own_task', 'answer'])
 
     const sent: (TurnOrigin | undefined)[] = []
     for (const origin of ['owner', 'routine', 'report', 'unattended', undefined] as const) {
@@ -1421,13 +1850,21 @@ describe("what a Bot's work has received", () => {
     expect(holds).toEqual(
       TURN_SOURCES.filter(
         (source) =>
+          source !== 'elsewhere' &&
           source !== 'channel' &&
           source !== 'workflow' &&
           source !== 'auto_fix' &&
           source !== 'plugin',
       ),
     )
-    for (const bad of ['channel', 'workflow', 'auto_fix', 'plugin', undefined] as const) {
+    for (const bad of [
+      'channel',
+      'workflow',
+      'auto_fix',
+      'plugin',
+      'elsewhere',
+      undefined,
+    ] as const) {
       const h = await setup([work()])
       await h.turn('work', () => h.say('work', bad))
       expect(h.sessions.workReceived('work')).toBe('unattended')
@@ -1588,7 +2025,7 @@ describe('what counts for less from now on', () => {
   it('is saved before the agent of a session that has had no turn yet gets it', async () => {
     const h = await setup([record('own')])
     await h.sessions.flush()
-    expect(onDisk('own').stillOwn).toBe(true)
+    expect(onDisk('own').ownSince).toBe(0)
     await h.turn('own', () => h.say('own', 'plugin'))
     expect(h.got[0]!.saved).toEqual({ workOrigin: 'unattended' })
   })

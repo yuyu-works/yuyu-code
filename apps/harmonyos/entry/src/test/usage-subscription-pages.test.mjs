@@ -137,3 +137,50 @@ test('stopped usage is identified as the last reading, and a balance is not an u
   assert.match(textOn(detail), /余额.*100/);
   assert.doesNotMatch(textOn(detail), /尚未读取|会自动续费/);
 });
+
+test('an agent link waits for its own place, stays on the same account, then returns to its agent', async () => {
+  const listed = Promise.withResolvers();
+  const visits = [];
+  const store = {
+    usageLimits: { cards: [card({ key: 'cached' })] }, hosts: [host],
+    openUsage: id => visits.push(id), closeUsage: () => visits.push('close'),
+    waitForUsageAgents: id => { visits.push(id); return listed.promise; },
+  };
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...pages(), SUBSCRIPTION_DATES: true,
+    usageText: format.usageLimitsText, scaledFont: size => size, loadUsageFilterSelection: () => ({}) });
+  const tab = open(UsageTabView, { store, strings: { language: 'en' }, palette: {},
+    originHost: host.hostId, originAgent: host.agentId, onBack: () => visits.push('back') });
+  assert.match(textOn(tab), /Reading/);
+  assert.doesNotMatch(textOn(tab), /no longer|example@/);
+  const wrongHost = card({ key: 'b', places: [{ ...host, hostId: 'two' }], email: 'wrong@example.invalid' });
+  const wrongAgent = card({ key: 'c', places: [{ ...host, agentId: 'else' }], email: 'wrong@example.invalid' });
+  const right = card({ key: 'correct', agentId: 'other', places: [{ ...host, agentId: 'other' }, host] });
+  store.usageLimits = { cards: [wrongHost, wrongAgent, right] };
+  listed.resolve();
+  await new Promise(setImmediate);
+  assert.equal(tab.accountKey, 'correct');
+  assert.match(textOn(tab), /example@example.invalid/);
+  store.usageLimits = { cards: [card({ key: 'new' }), { ...wrongAgent, key: 'correct' }] };
+  assert.match(textOn(tab), /no longer reports/);
+  tab.closeAccount();
+  tab.aboutToDisappear();
+  assert.deepEqual(visits, ['one', 'one', 'back', 'close']);
+});
+
+test('a failed agent lookup can retry and a late list cannot reopen a closed page', async () => {
+  const list = Promise.withResolvers();
+  const store = { usageLimits: { cards: [card()] }, hosts: [host], openUsage() {}, closeUsage() {},
+    waitForUsageAgents: async () => { throw Error('offline'); } };
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...pages(), SUBSCRIPTION_DATES: true,
+    usageText: format.usageLimitsText, scaledFont: size => size, loadUsageFilterSelection: () => ({}) });
+  const tab = open(UsageTabView, { store, strings: { language: 'en' }, palette: {},
+    originHost: host.hostId, originAgent: host.agentId });
+  await new Promise(setImmediate);
+  store.waitForUsageAgents = () => list.promise;
+  controls(tab).find(c => c.label === 'Try again').press();
+  assert.match(textOn(tab), /Reading/);
+  tab.aboutToDisappear();
+  list.resolve();
+  await new Promise(setImmediate);
+  assert.equal(tab.accountKey, '');
+});

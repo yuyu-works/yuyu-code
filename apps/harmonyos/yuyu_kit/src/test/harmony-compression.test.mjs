@@ -110,7 +110,7 @@ test('streamed snapshots yield and reject broken UTF-8 at a slice boundary', asy
       setTimeout(() => order.push('timer'), 0);
       return bytes;
     },
-  });
+  }, (id, cause) => order.push({ id, cause }));
   downloads.beginResponse(5, 2, 0, true);
   await downloads.end(2, true);
   assert.equal(order[0], 'timer');
@@ -118,5 +118,7 @@ test('streamed snapshots yield and reject broken UTF-8 at a slice boundary', asy
   bytes[131072] = 0xff;
   downloads.beginResponse(6, 4, 0, true);
   await downloads.end(4, true);
-  assert.equal(order.at(-1).type, 'error');
+  assert.deepEqual(order.slice(2), ['timer', { id: 6, cause: 'invalid_message' }]);
+  assert.equal(downloads.active.size, 0);
+  assert.equal(downloads.allocated, 0);
 });

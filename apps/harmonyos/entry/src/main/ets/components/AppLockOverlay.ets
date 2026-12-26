@@ -6,12 +6,15 @@
 import { COMPACT_HEIGHT_MAX_VP } from '@yuyu/kit';
 import {
   APP_INACTIVE_PRIVACY_KEY,
+  BOTTOM_INSET_KEY,
+  TOP_INSET_KEY,
   WINDOW_HEIGHT_KEY,
 } from '../entryability/EntryAbility';
 import { AuthAttemptOutcome, primaryAuthKind, SecurityLockSnapshot } from '../state/SecurityLockModel';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock } from '../state/SecurityLockStore';
 import { securityOutcomeMessage } from '../pages/SecuritySettings';
-import type { ThemePalette } from '../theme/Palette';
+import { resolveProtectedPalette, ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { scaledFont } from '../theme/Typography';
@@ -25,6 +28,37 @@ export interface LockAppearance {
   language: AppLanguage;
   textSizeIndex: number;
   reduceMotion: boolean;
+}
+
+// Both the modal and the main window cover offer manual verification. Only Index starts it automatically.
+@Component
+export struct AppLockPanel {
+  @StorageProp(LOCK_APPEARANCE_KEY) appearance: LockAppearance = {
+    dark: false, language: 'en', textSizeIndex: 2, reduceMotion: false,
+  };
+  @StorageProp(TOP_INSET_KEY) topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
+
+  build() {
+    Stack() {
+      if (this.security.locked) {
+        AppLockOverlay({
+          palette: resolveProtectedPalette(this.appearance.dark),
+          isDark: this.appearance.dark,
+          strings: stringsFor(this.appearance.language),
+          textSizeIndex: this.appearance.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          reduceMotion: this.appearance.reduceMotion,
+        });
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(resolveProtectedPalette(this.appearance.dark).desk)
+    .onClick((): void => {});
+  }
 }
 
 @Component

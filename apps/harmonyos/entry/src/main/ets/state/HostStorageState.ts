@@ -13,6 +13,7 @@ export class HostStorageState {
   private hostId: string = '';
   private connection: number = 0;
   private epoch: number = 0;
+  private attempt: number = 0;
   online: boolean = false;
   loading: boolean = false;
   cleaning: boolean = false;
@@ -32,7 +33,10 @@ export class HostStorageState {
   async sync(hostId: string, online: boolean, connection: number = 0): Promise<void> {
     if (this.hostId === hostId && this.online === online && this.connection === connection) return;
     this.epoch++;
-    this.cleanNotSent = false;
+    if (this.hostId !== hostId) {
+      this.attempt++;
+      this.cleanNotSent = false;
+    }
     this.cleanFailed = this.hostId === hostId && (this.cleaning || this.cleanFailed);
     this.hostId = hostId;
     this.connection = connection;
@@ -42,7 +46,7 @@ export class HostStorageState {
     this.loadFailed = false;
     this.scan = undefined;
     this.result = undefined;
-    this.selected.clear();
+    if (!this.cleanNotSent) this.selected.clear();
     this.confirmation = [];
     if (online) await this.refresh(true);
     else this.changed();
@@ -52,7 +56,10 @@ export class HostStorageState {
     if (!this.online || this.loading || this.cleaning) return;
     const epoch = this.epoch;
     this.loading = true;
-    this.cleanNotSent = false;
+    if (!reconnecting) {
+      this.attempt++;
+      this.cleanNotSent = false;
+    }
     this.confirmation = [];
     this.loadFailed = false;
     this.changed();
@@ -114,6 +121,7 @@ export class HostStorageState {
       return;
     }
     const epoch = this.epoch;
+    const attempt = ++this.attempt;
     this.cleaning = true;
     this.cleanNotSent = false;
     this.cleanFailed = false;
@@ -128,9 +136,18 @@ export class HostStorageState {
         if (item.ok) this.selected.delete(item.id);
       }
     } catch (error) {
-      if (epoch !== this.epoch) return;
+      if (attempt !== this.attempt) return;
       if (isUnsentHostRequest(error as Error)) {
         this.cleanNotSent = true;
+        this.cleanFailed = false;
+        if (epoch !== this.epoch) {
+          for (const id of ids) this.selected.add(id);
+          if (this.scan) this.apply(this.scan);
+          this.changed();
+          return;
+        }
+      } else if (epoch !== this.epoch) {
+        return;
       } else {
         this.cleanFailed = true;
         this.selected.clear();

@@ -7,7 +7,7 @@ import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { heldKeys, withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
-import { serverHeaders } from '../marketplace/servers'
+import { serverCommand, serverHeaders } from '../marketplace/servers'
 import type { PackageFile } from './package'
 import { PluginsService } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
@@ -205,7 +205,7 @@ describe('what a plugin’s script adds', () => {
     ).toEqual(['${TRACKER_TOKEN}'])
   })
 
-  it('confirms variables in local server arguments and environment together', async () => {
+  it('confirms expanded environment values but passes arguments literally', async () => {
     const h = await installed()
     await h.plugins.extensions.addServer(h.id, 'local', {
       type: 'stdio',
@@ -214,8 +214,29 @@ describe('what a plugin’s script adds', () => {
       env: { FOLDER: '${DIR}/data' },
     })
     const server = h.settings.servers.find((s) => s.name === 'local')!
-    expect(heldKeys(server, undefined)).toEqual(['${PROFILE}', '${DIR}'])
-    expect(heldKeys(withConfirmedKeys(server), undefined)).toEqual([])
+    expect(heldKeys(server, undefined)).toEqual(['${DIR}'])
+    const confirmed = withConfirmedKeys(server)
+    expect(heldKeys(confirmed, undefined)).toEqual([])
+    const env = { PROFILE: 'private', DIR: '/work' }
+    expect(serverCommand(confirmed, new Map(), env, undefined)).toMatchObject({
+      args: [expect.stringMatching(/cli\.js$/), '${PROFILE}'],
+      env: { FOLDER: '/work/data' },
+    })
+  })
+
+  it('runs a legacy plugin with an unconfirmed literal argument', async () => {
+    const h = await installed()
+    await h.plugins.extensions.addServer(h.id, 'local', {
+      type: 'stdio',
+      command: 'node',
+      args: ['cli.js', '${PROFILE}'],
+    })
+    const server = h.settings.servers.find((s) => s.name === 'local')!
+    server.keyTargets = { '${PROFILE}': [] }
+    expect(heldKeys(server, undefined)).toEqual([])
+    expect(serverCommand(server, new Map(), {}, undefined)).toMatchObject({
+      args: ['cli.js', '${PROFILE}'],
+    })
   })
 
   it('keeps local program consent across two package updates', async () => {
@@ -224,7 +245,7 @@ describe('what a plugin’s script adds', () => {
       type: 'stdio',
       command: './bin/server',
       args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
-      env: { RULES: '${PLUGIN_ROOT}/rules' },
+      env: { RULES: '${PLUGIN_ROOT}/rules', TEAM: '${TEAM_NAME}' },
     }
     const server = () => h.settings.servers.find((item) => item.name === 'local')!
     await h.plugins.extensions.addServer(h.id, 'local', spec)
@@ -238,7 +259,7 @@ describe('what a plugin’s script adds', () => {
       expect(heldKeys(server(), undefined)).toEqual([])
     }
     await h.plugins.extensions.addServer(h.id, 'local', { ...spec, args: ['other', '${PROFILE}'] })
-    expect(heldKeys(server(), undefined)).toEqual(['${PROFILE}'])
+    expect(heldKeys(server(), undefined)).toEqual(['${TEAM_NAME}'])
   })
 
   it('restores confirmed and pending server choices together', async () => {

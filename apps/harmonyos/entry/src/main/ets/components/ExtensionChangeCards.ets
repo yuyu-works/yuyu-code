@@ -17,6 +17,7 @@ import type {
   ExtensionChangeDecision,
   ExtensionChangeEntry,
   ExtensionChangeRpcOutcome,
+  ExtensionUndoState,
 } from '@yuyu/kit';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -25,6 +26,8 @@ import { requestStrings } from '../theme/RequestStrings';
 import { scaledFont } from '../theme/Typography';
 import {
   extensionChangeAlreadyAnsweredText,
+  extensionUndoError,
+  extensionUndoCheckLabel,
   EXTENSION_DOCK_PREVIEW_LIMIT,
   extensionChangeConfirmLabel,
   extensionChangeDeclineLabel,
@@ -119,6 +122,8 @@ export struct ExtensionChangeCard {
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop dismissed: boolean = false;
+  @Prop undoState: ExtensionUndoState = 'idle';
+  onUndo?: (entryId: string) => Promise<void>;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -152,6 +157,11 @@ export struct ExtensionChangeCard {
 
   private cardState(): ExtensionChangeCardState {
     return resolveExtensionChangeCardState(this.entry, this.effectiveAnswerState());
+  }
+
+  private undoLabel(): string {
+    if (!this.entry.canUndo || !this.onUndo || this.undoState === 'conflict' || this.undoState === 'unsupported') return '';
+    return this.undoState === 'uncertain' ? extensionUndoCheckLabel(this.lang) : requestStrings(this.lang).undo;
   }
 
   private settledIcon(state: ExtensionChangeCardState): string {
@@ -237,6 +247,12 @@ export struct ExtensionChangeCard {
         .alignItems(VerticalAlign.Center);
       } else {
         RequestDoneLine({
+          trailingLabel: this.undoLabel(),
+          trailingDisabled: !this.online,
+          trailingBusy: this.undoState === 'busy',
+          onTrailingClick: (): void => {
+            if (this.online && this.undoState !== 'busy' && this.undoLabel()) void this.onUndo?.(this.entry.id);
+          },
           icon: this.settledIcon(this.cardState()),
           tone: this.settledTone(this.cardState()),
           text: extensionChangeSettledLineText(this.entry, this.cardState(), this.lang),
@@ -244,6 +260,10 @@ export struct ExtensionChangeCard {
           palette: this.palette,
           textSizeIndex: this.textSizeIndex,
         });
+        if (this.entry.canUndo && extensionUndoError(this.undoState, this.lang)) {
+          Text(extensionUndoError(this.undoState, this.lang))
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.danger);
+        }
       }
     } else {
       Column({ space: 0 }) {

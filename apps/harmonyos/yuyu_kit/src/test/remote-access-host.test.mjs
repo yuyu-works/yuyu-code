@@ -195,7 +195,7 @@ test('pairing again keeps the name, the route and the relays this phone has', ()
   assert.deepEqual(other, { id: 'b', hostKey: 'b', name: 'PC' });
   assert.match(read('state/LiveHost.ets'), /keepDeviceLocalState\(host, previous\);\s+await LiveHost\.savePairedHost/);
   const store = read('state/AppStore.ets');
-  assert.match(store, /link\.pair\(resolvedLink, this\.savedHosts\.get\(id\)\)/);
+  assert.match(store, /link\.pair\(resolvedLink, this\.savedHosts\.get\(id\),/);
   assert.match(store, /keepDeviceLocalState\(host, this\.savedHosts\.get\(host\.id\)\);\s+try \{\s+await LiveHost\.savePairedHost/);
 });
 

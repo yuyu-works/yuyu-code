@@ -780,6 +780,8 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'extension_change' && this.row.entries[0].extensionChange !== undefined) {
         ExtensionChangeCard({
           entry: this.row.entries[0].extensionChange,
+          undoState: this.store.extensionUndoState(this.sessionId, this.row.entries[0].extensionChange.id),
+          onUndo: (entryId: string): Promise<void> => this.store.undoExtensionChange(this.sessionId, entryId),
           online: this.online,
           answersInDock: this.answersInDock,
           dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),

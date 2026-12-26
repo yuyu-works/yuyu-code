@@ -19,13 +19,15 @@ import type { CancelSignal, FrameTransport, TransportDialer } from '../transport
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import {
-  AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
-  RELAY_WAITING_EARLY_COMPARE_MS,
+  AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostResponseError,
+  HostUploadError, parseHostAddresses, RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
+import type { ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
-import { timePaths, tryPaths } from './PathTrial';
+import { RELAY_STABLE_MS } from './RelayRest';
+import { carriers, timePaths, tryPaths } from './PathTrial';
 import type { TimedPath } from './PathTrial';
 import type { PathRef } from './PathTimes';
 import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_URL } from './Relay';
@@ -124,9 +126,15 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 // Replaying these actions can create another copy or apply an obsolete confirmation.
 // Project files.write and files.delete still use the host's normal resume cursor.
 const NON_REPLAYABLE_METHODS = new Set<string>([
+  'settings.update', 'notifications.set', 'memory.setEnabled', 'memory.setBotEnabled',
+  'plugins.install', 'plugins.setChannelKinds',
+  'plugins.linkCard', 'market.undoExtensionChange',
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sshVault.upsertServer', 'sshVault.upsertCredential',
+  'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
@@ -188,6 +196,8 @@ export class HostLink {
   private leftAt: number = 0;
   private desktopLocked = false;
   private cellularOnly: boolean = false;
+  // Until the bearer is known, allow ordinary dials but no traffic just for measuring.
+  private allowTrials: boolean = false;
   private stopped: boolean = false;
   private welcomed: boolean = false;
   private failures: number = 0;
@@ -220,6 +230,7 @@ export class HostLink {
   private drainingPath: string | undefined;
   private earlyCompareLink: HostConnection | null = null;
   private localDisconnect: HostConnection | null = null;
+  private relaySince: number | undefined;
   private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
   private signalReason: string | undefined;
@@ -748,11 +759,15 @@ export class HostLink {
   }
 
   cancelRequest(id: number): void {
+    this.cancelPending(id, 'Request cancelled');
+  }
+
+  private cancelPending(id: number, reason: string): void {
     const request = this.requests.get(id);
     if (request === undefined) return;
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
-    request.reject(new Error('Request cancelled'));
+    request.reject(new Error(reason));
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -801,10 +816,11 @@ export class HostLink {
   }
 
   /** This device changed its network. No path is held back any more for what failed on the one before. */
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.networkEpoch++;
     this.punchFailed = false;
-    this.cellularOnly = cellularOnly;
+    this.cellularOnly = cellularOnly === true;
+    this.allowTrials = cellularOnly === false;
     this.desktopListeners.forEach(listener => listener(true));
     this.leftAt = Date.now();
     this.trial?.abort();
@@ -1002,7 +1018,7 @@ export class HostLink {
     return true;
   }
 
-  private preferredOriginForHost(host: PairedHost): string | null {
+  private preferredOriginForHost(host: PairedHost, currentOrigin?: string): string | null {
     const relay = host.relay;
     if (relay === undefined) {
       return null;
@@ -1018,15 +1034,15 @@ export class HostLink {
       }
       return matched.url;
     }
-    if (routePref === 'follow') {
+    if (routePref === 'follow' && (currentOrigin === undefined || this.options.getPreferredRelayOrigin === undefined)) {
       const effective = this.effectivePolicyForHost(host);
-      // When following a host with explicit priority policy, tiered failover + 60s failback governs routing.
+      // Only the host-scoped resolver can check a pick against the current relay's tier.
       if (effective.hasHostPolicy && effective.mode === 'priority') {
         return null;
       }
     }
     if (this.options.getPreferredRelayOrigin !== undefined) {
-      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference);
+      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference, currentOrigin);
       if (routePref === 'official' && resolved !== null && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === resolved)) {
         return null;
       }
@@ -1126,9 +1142,9 @@ export class HostLink {
     const path = `relay ${origin}`;
     this.times.failed(path);
     const keepOpening = this.connection?.pathKey === path && this.openingTrial?.signal.aborted === false;
-    if (!keepOpening && (this.connection?.pathKey === path || this.standby?.pathKey === path ||
-      Array.from(this.candidates).some((link: HostConnection): boolean => link.pathKey === path))) {
-      this.trial?.abort();
+    if (!keepOpening && this.connection?.pathKey === path) this.trial?.abort();
+    for (const link of Array.from(this.candidates)) {
+      if (link.pathKey === path) this.discard(link);
     }
     if (this.standby?.pathKey === path) {
       const standby = this.standby;
@@ -1261,14 +1277,14 @@ export class HostLink {
    * Counts a failure of the path, which is tried after the others for a while, unless this device
    * left since `alive`, when its connection last answered or its dial began.
    */
-  private recordPathFailure(pathKey: string, origin: string | undefined, alive: number): void {
+  private recordPathFailure(pathKey: string, origin: string | undefined, alive: number, unexpected: boolean = false): void {
     if (pathKey.length === 0 || this.left(alive)) {
       return;
     }
     this.times.failed(pathKey);
     const relayOrigin = origin ?? (pathKey.startsWith('relay ') ? pathKey.slice(6) : undefined);
     if (relayOrigin !== undefined && relayOrigin.length > 0 && !this.stopped) {
-      this.options.onRelayFailed?.(relayOrigin);
+      this.options.onRelayFailed?.(relayOrigin, unexpected);
     }
   }
 
@@ -1290,10 +1306,13 @@ export class HostLink {
       // Desktop calls share the wire counter. A late open still needs its viewer closed.
       expectsResponse: (id: number): boolean => this.connection === link &&
         (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
+      onResponseFailure: (wire: number, cause: ResponseFailure): void => this.responseFailed(link, wire, cause),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
+      onPong: (): void => this.confirmRelayStability(link),
       onDisconnect: (error: Error): void => {
+        if (this.connection === link) this.confirmRelayStability(link, true);
         if (this.standby === link) {
           this.standby = null;
           this.joinSoon();
@@ -1301,7 +1320,7 @@ export class HostLink {
         if (!this.moving) this.dropped(link, error);
       },
       onVerificationCode: (): void => {},
-      trialAllowed: (): boolean => this.foreground && this.connection?.supportsPathTrial === true &&
+      trialAllowed: (): boolean => this.foreground && this.allowTrials && this.connection?.supportsPathTrial === true &&
         this.canUse(this.connection, true) && this.canUse(link, true),
       onRoundTrip: (ms: number): void => { this.times.sample(link.pathKey, ms); },
       onEarlyCompare: (): void => {
@@ -1311,7 +1330,8 @@ export class HostLink {
       onRelayDialUnreachable: (origin: string, sendsToken: boolean): void => {
         this.times.failed(`relay ${origin}`);
         if (!this.stopped && (!sendsToken || this.options.onRelayAttempted === undefined)) {
-          this.options.onRelayFailed?.(origin);
+          // Own relays still get a short cooldown. A cloud dial reported above must not count twice.
+          this.options.onRelayFailed?.(origin, sendsToken);
         }
       },
       onPathFailed: (pathKey: string, origin?: string): void => {
@@ -1324,12 +1344,25 @@ export class HostLink {
   // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (isNonReplayable(request.message)) this.cancelRequest(id);
+      if (!isNonReplayable(request.message)) continue;
+      // Only a request still waiting for its first wire ID is definitely unsent.
+      this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
     }
+  }
+
+  /** A standby, a trial and time on the previous relay cannot confirm this session. */
+  private confirmRelayStability(link: HostConnection | null, ending: boolean = false): void {
+    if (link === null || this.connection !== link || this.relaySince === undefined) return;
+    const since = this.relaySince;
+    const stable = Date.now() - since >= RELAY_STABLE_MS && !this.isGivenUp;
+    if (ending || stable) this.relaySince = undefined;
+    if (stable && link.origin !== undefined) this.options.onRelayStable?.(link.origin, since);
   }
 
   private connected(link: HostConnection, next: PairedHost): void {
       this.cancelNonReplayableRequests();
+      this.confirmRelayStability(this.connection, true);
+      this.relaySince = link.origin !== undefined && !link.isOwnRelay ? Date.now() : undefined;
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -1381,13 +1414,13 @@ export class HostLink {
           relay: link.pathKey.startsWith('relay '),
           received: (): number => link.receivedBytes,
           backlog: (): void => {
-            // An older host cannot measure alternatives before the one-minute fallback.
-            if (!link.supportsPathTrial && link.backlogMs < UNTRIED_MS) return;
+            // Without rate trials, wait for the one-minute fallback.
+            if ((!link.supportsPathTrial || !this.allowTrials) && link.backlogMs < UNTRIED_MS) return;
             if (this.connection === link && this.foreground && !this.comparing) this.compares.backlog();
           },
           heldUp: (since: number): void => {
-            if (this.connection === link && this.foreground && !this.comparing && link.supportsPathTrial &&
-              this.preferredOriginForHost(next) === null && this.times.question(link.pathKey)) this.compares.worse(since);
+            if (this.connection === link && this.foreground && !this.comparing && this.allowTrials && link.supportsPathTrial &&
+              this.preferredOriginForHost(next, link.origin) === null && this.times.question(link.pathKey)) this.compares.worse(since);
           },
         }));
       void this.flush();
@@ -1631,14 +1664,14 @@ export class HostLink {
     if (!suspect && currentTier !== null && currentTier > 0 && !failbackReady) {
       this.scheduleFailbackCheck();
     }
-    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host);
+    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host, currentOrigin);
     const hasScopedPreference = preferredOrigin !== null;
     const preferred = (link: HostConnection): boolean =>
       preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
     const locked = !suspect && preferred(current);
     const automatic = !suspect && !hasScopedPreference && currentTier === null;
     let backlogMs = automatic && !picked && !again ? current.backlogMs : 0;
-    const mayTry = automatic && current.supportsPathTrial && !picked;
+    const mayTry = automatic && this.allowTrials && current.supportsPathTrial && !picked;
     const officialAvailable = this.hasOfficialRelay(host);
     const onUnwantedOwn = host.route === 'relay' && !suspect &&
       host.relayPreference === 'official' &&
@@ -1673,12 +1706,10 @@ export class HostLink {
       }
       let onlyOrigins: Set<string> | undefined = undefined;
       let skipRelayProbe = false;
-      if (!suspect && !hasScopedPreference && host.route === 'relay' && effective.mode === 'priority' && currentTier !== null) {
-        // In priority mode while healthy:
-        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
-        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
-        const allowedProbe: Set<string> = new Set();
-        const candidateOrigins: string[] = [];
+      const priorityProbe = !suspect && !hasScopedPreference && host.route === 'relay' &&
+        effective.mode === 'priority' && currentTier !== null;
+      const candidateOrigins: string[] = [];
+      if (priorityProbe || (backlogMs > 0 && effective.mode !== 'priority')) {
         if (this.options.resolveRelayTargets !== undefined) {
           const resolved = this.options.resolveRelayTargets(host.relay, {
             includeOfficial: officialAvailable,
@@ -1699,6 +1730,12 @@ export class HostLink {
             }
           }
         }
+      }
+      if (priorityProbe && currentTier !== null) {
+        // In priority mode while healthy:
+        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
+        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
+        const allowedProbe: Set<string> = new Set();
         for (let i = 0; i < candidateOrigins.length; i++) {
           const orig = candidateOrigins[i];
           if (orig === currentOrigin || excludeOrigins.has(orig)) continue;
@@ -1720,7 +1757,15 @@ export class HostLink {
           skipRelayProbe = true;
         }
       }
-      if (!skipRelayProbe) {
+      if (backlogMs > 0 && effective.mode !== 'priority') {
+        // A staggered dial only authenticates its first winner. Compare each carrier separately.
+        const allowed = candidateOrigins.filter((origin: string): boolean => !excludeOrigins.has(origin));
+        for (const origin of carriers(this.times, allowed, current.pathKey, this.standby?.pathKey)) {
+          probes.push(this.probeRelay(host, {
+            excluding: currentOrigin, onlyOrigins: new Set<string>([origin]), timeoutMs: PROBE_TIMEOUT_MS,
+          }, cut));
+        }
+      } else if (!skipRelayProbe && backlogMs === 0) {
         const preferredOnly = host.route === 'relay' && !suspect && hasScopedPreference;
         probes.push(this.probeRelay(host, {
           excluding: currentOrigin,
@@ -2195,6 +2240,32 @@ export class HostLink {
     }
   }
 
+  private responseFailed(link: HostConnection, wire: number, cause: ResponseFailure): void {
+    if (link === this.connection) {
+      this.legacyOpens.delete(wire);
+      const call = this.desktop?.calls.get(wire);
+      if (call) {
+        this.desktop?.calls.delete(wire);
+        clearTimeout(call.timer);
+        call.reject(new HostResponseError(cause));
+        return;
+      }
+    }
+    const id = this.inFlight.get(wire);
+    if (id === undefined) return;
+    const request = this.requests.get(id);
+    if (request?.sentOn !== link || request.wire !== wire) return;
+    this.inFlight.delete(wire);
+    // The resume cursor already covers the stream header. Only a new read can replace it.
+    if (cause === 'transport' && request.message.method === 'sessions.snapshot' && !this.stopped) {
+      request.sentOn = null;
+      return;
+    }
+    this.requests.delete(id);
+    request.reject(new HostResponseError(cause));
+    link.setWaiting(this.requests.size > 0);
+  }
+
   private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {
     const onRaw = request.onRawResponse;
     if (onRaw === undefined) return;
@@ -2268,7 +2339,8 @@ export class HostLink {
       this.localDisconnect = null;
     }
     if (!wasLocalDisconnect && !this.stopped && !(error instanceof HostClosedError) && link.pathKey.length > 0) {
-      this.recordPathFailure(link.pathKey, link.origin, link.answeredAt);
+      const unexpected = this.welcomed && !link.isOwnRelay && link.pathKey !== this.drainingPath;
+      this.recordPathFailure(link.pathKey, link.origin, link.answeredAt, unexpected);
     }
     const standby = this.standby;
     if (this.welcomed && standby?.isStandby && link.resumeCursor !== undefined &&
@@ -2355,6 +2427,7 @@ export class HostLink {
   }
 
   private releaseDial(): void {
+    this.confirmRelayStability(this.connection, true);
     this.connection = null;
     clearTimeout(this.attemptTimer);
     // A detached dial can no longer end its token wait through onTokenWait.

@@ -8,6 +8,7 @@ import {
 } from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, QueuedBotShare } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
@@ -20,12 +21,7 @@ import type { WaitingBotWorkItem } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { botPermissionLabel, botPlural, botStrings } from '../theme/BotStrings';
-import {
-  botExampleDescription,
-  botExampleRoleMarkdown,
-  botExampleTitle,
-  botV2Strings,
-} from '../theme/BotV2Strings';
+import { botExampleTitle, botV2Strings } from '../theme/BotV2Strings';
 import type { BotSettingsTab, NewBotPrefill } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotNeedsApprovalCard } from '../components/BotApprovalViews';
@@ -255,11 +251,11 @@ export struct BotsTabView {
     const prefill: NewBotPrefill = {
       name: botExampleTitle(tpl.id, this.strings.language),
       handle: tpl.handle,
-      description: botExampleDescription(tpl.id, this.strings.language),
+      description: yuyuBotExampleDescription(tpl.id, this.strings.language),
       avatar: tpl.avatar,
       agentId: '',
       grants: [],
-      roleMarkdown: botExampleRoleMarkdown(tpl.id, this.strings.language),
+      roleMarkdown: yuyuBotExampleRoleMarkdown(tpl.id, this.strings.language),
       limits: tpl.limits,
       chatLevel: tpl.scope.level === 'read' ? 'read' : (tpl.scope.level === 'edit' ? 'write' : 'commands'),
     };

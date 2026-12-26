@@ -1229,6 +1229,29 @@ describe('fresh re-verification before allowing on the island', () => {
     expect(entry.commandInput).toBeUndefined()
   })
 
+  it.each([
+    [{}, true],
+    [{ cwd: '/other' }, false],
+    [{ env: { PATH: '/other' } }, false],
+    [{ BypassSandbox: true }, false],
+  ] as const)('checks the agy command on the island with %j', async (extra, allowed) => {
+    const entry = mappedCommand('agy', extra)
+    const island = await runningMutable(() => entry)
+    try {
+      const once = island.card().options.find((o) => o.style === 'allow_once')
+      expect(Boolean(once)).toBe(allowed)
+      if (once) {
+        expect(island.card().lines).toEqual(['ls -la'])
+        await island.answerRaw('allow', once.id)
+        expect(island.responded).toHaveBeenCalledTimes(1)
+      } else {
+        expect(island.card().options.map((o) => o.style)).toEqual(['deny'])
+      }
+    } finally {
+      island.quit()
+    }
+  })
+
   it.each([true, 'true'])('shows agy BypassSandbox %j and requires the window', async (value) => {
     const entry = mappedCommand('agy', { BypassSandbox: value, IsDaemon: true })
     expect(JSON.parse(entry.commandInput ?? 'null')).toMatchObject({ BypassSandbox: value })

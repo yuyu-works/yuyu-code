@@ -8,6 +8,7 @@
 // - Manage hub linking all 13 host administration destinations
 // - Relay preference selector, connection details, and Remove computer confirmation
 
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
@@ -94,6 +95,7 @@ export type HostManageDestination =
   | 'mobileDevices'
   | 'archived'
   | 'load'
+  | 'terminal'
   | 'remoteDesktop'
   | 'providers'
   | 'ssh'
@@ -976,6 +978,8 @@ export struct HostViewPage {
                 this.ManageRow('cloud', providersThemesStrings(this.strings.language).syncTitle, 'sync');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('brain', hostAdminStrings(this.strings.language).hostManageMemory, 'memory');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.ManageRow('terminal', terminalPageText(this.strings.language).terminal, 'terminal');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('shield', providersThemesStrings(this.strings.language).remoteAccessTitle, 'remoteAccess');
               }

@@ -229,6 +229,10 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
   const parts = {
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
+    ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
+    emptySecuritySnapshot: () => ({ loaded: true }), securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
+    APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
+    loadStoredNumberPref: (_key, fallback) => fallback, writeAppearancePref() {},
   };
   const component = load('pages/' + pageName + '.ets', parts)[pageName];
   const page = open(component, {
@@ -367,4 +371,21 @@ test('booting an Android virtual device selects its new serial on both paths', a
   session.store.deviceOpen = async () => booted;
   await session.page.openDeviceSurface(avd);
   assert.equal(session.page.selectedDevice()?.id, booted.id);
+});
+
+test('leaving a session while a device opens discards its answer, even on the same computer', async t => {
+  const { page, store } = await deviceList(t, [free], [mine], 'SurfacesPage');
+  const late = Promise.withResolvers();
+  store.deviceOpen = () => late.promise;
+  const opening = page.openDeviceSurface(free);
+  await settle();
+  assert.equal(page.openingDeviceId, 'phone');
+  page.sessionId = 'h1/other';
+  page.onHostChanged();
+  await settle();
+  late.resolve(used);
+  await opening;
+  assert.equal(page.openingDeviceId, '');
+  assert.equal(page.selectedDevice(), null);
+  assert.deepEqual(page.openDevices(), []);
 });

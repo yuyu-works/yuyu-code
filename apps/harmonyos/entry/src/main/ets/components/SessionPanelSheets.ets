@@ -54,6 +54,8 @@ import { UsageFormat } from './UsageFormat';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
+import { terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -113,8 +115,15 @@ export struct SessionPanelSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onHandoffToComposer?: (prompt: string) => void;
 
+  private onScreen: boolean = false;
+
   aboutToAppear(): void {
+    this.onScreen = true;
     void this.loadPanel();
+  }
+
+  aboutToDisappear(): void {
+    this.onScreen = false;
   }
 
   private hostId(): string {
@@ -307,16 +316,27 @@ export struct SessionPanelSheet {
     const dir = this.folder();
     if (hId.length === 0 || dir.length === 0) return;
     this.surfaceBusy = true;
+    const session = this.sessionId;
+    const current = (): boolean => this.onScreen && this.panel === 'files' && this.sessionId === session &&
+      this.hostId() === hId && this.folder() === dir;
     try {
-      const rawSid = rawSessionIdOf(this.sessionId);
-      const created = await this.store.terminalCreate(hId, dir, 80, 24, rawSid, folderRel.length > 0 ? folderRel : undefined);
-      if (created !== null) {
+      const created = await this.store.terminalCreate(hId, dir, 80, 24, rawSessionIdOf(session), current,
+        folderRel.length > 0 ? folderRel : undefined);
+      if (current() && created !== null) {
         this.activeTerminalInfo = created;
         this.activeTerminalId = created.id;
         this.fullTerminals = this.fullTerminals.concat([created]);
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (!current()) return;
+      if (terminalWriteUnconfirmed(err)) {
+        this.store.showToast(terminalPageText(this.strings.language).unconfirmed);
+        const list = await this.store.listTerminalsFull(hId, dir).catch((): null => null);
+        if (list !== null && current()) this.fullTerminals = list;
+      } else {
+        this.store.showToast(terminalWriteUnsent(err) ? terminalPageText(this.strings.language).notSent
+          : (err instanceof Error ? err.message : String(err)));
+      }
     } finally {
       this.surfaceBusy = false;
     }

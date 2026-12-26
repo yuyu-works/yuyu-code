@@ -6,6 +6,7 @@ import { checkSentDelivery, createSentMark, messageContent } from './OptimisticS
 import type { OptimisticReceipt } from './OptimisticSend';
 import { afterFailure, mayHaveArrived } from './PendingSend';
 import type { PendingSend } from './PendingSend';
+import { withSessionChanges } from './SessionUpdates';
 
 export type PendingSendStatus = 'arrived' | 'missing' | 'unsupported';
 
@@ -86,7 +87,7 @@ export interface SessionSendAdapter {
 export function isLostConnectionError(error: unknown): boolean {
   if (error instanceof HostCallError) return false;
   if (!(error instanceof Error)) return false;
-  return error.message === 'offline' || error.message === 'host_restarted' || error.message === 'transport';
+  return error.message === 'offline' || error.message === 'transport' || mayHaveArrived(error);
 }
 
 export function sessionHasSwitch(
@@ -324,7 +325,8 @@ export class SessionSendCoordinator {
    * Drains waiting `held` messages oldest-first once the host is live with a fresh thread.
    * Any message carrying a `SentMark` is checked against the host thread & queue first:
    * - `arrived`: settled without resending or putting back;
-   * - `missing`: resent cleanly (preserving any staged `switchTo`);
+   * - on a host without receipts, a snapshot can confirm an unsure send but never authorize a retry;
+   * - `missing`: resend only when safe (preserving any staged `switchTo`);
    * - `unknown`: returned to the composer with an unanswered warning.
    */
   async flushHeld(sessionId: string): Promise<void> {
@@ -338,29 +340,30 @@ export class SessionSendCoordinator {
     const epoch = this.sessionEpoch.get(sessionId) ?? 0;
     try {
       const taken = new Set<string>();
+      const skipped = new Set<string>();
       while ((this.sessionEpoch.get(sessionId) ?? 0) === epoch &&
           this.adapter.isLive(sessionId) && this.adapter.canSend(sessionId)) {
-        const next = this.adapter.loadDraft(sessionId).held.find((item: HeldMessage): boolean => item.sending !== true);
+        const next = this.adapter.loadDraft(sessionId).held.find((item: HeldMessage): boolean =>
+          item.sending !== true && !skipped.has(item.id));
         if (next === undefined) break;
-        let confirmedMissing = false;
+        let status: PendingSendStatus | undefined;
         if (next.send?.unsure === true && this.adapter.checkPendingSend !== undefined) {
-          let status: PendingSendStatus;
           try {
             status = await this.adapter.checkPendingSend(sessionId, next.send);
           } catch {
             break;
           }
           if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) break;
+          if (!this.adapter.loadDraft(sessionId).held.some((item: HeldMessage): boolean => item.id === next.id)) continue;
           if (status === 'arrived') {
             this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
             await this.adapter.persistDraft(sessionId);
             continue;
           }
-          if (status === 'missing') {
-            confirmedMissing = true;
-          }
         }
-        if (!confirmedMissing && next.sent !== undefined) {
+        const review = status === 'unsupported' || next.send?.needsReview === true;
+        if (next.send?.replyStarted && !review) break;
+        if (status !== 'missing' && next.sent !== undefined) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;
@@ -371,7 +374,7 @@ export class SessionSendCoordinator {
             await this.adapter.persistDraft(sessionId);
             continue;
           }
-          if (delivery === 'unknown') {
+          if (!review && delivery === 'unknown') {
             const latest = this.adapter.loadDraft(sessionId);
             this.adapter.updateDraft(sessionId, {
               ...latest,
@@ -383,6 +386,20 @@ export class SessionSendCoordinator {
             this.adapter.onStateChanged?.(sessionId);
             continue;
           }
+        }
+        if (review) {
+          // Keep the original, including its refs and request id, available for a later match.
+          skipped.add(next.id);
+          if (next.send !== undefined && !next.send.needsReview) {
+            const latest = this.adapter.loadDraft(sessionId);
+            const send = withSessionChanges(next.send, { needsReview: true });
+            const held = latest.held.map((entry: HeldMessage): HeldMessage =>
+              entry.id === next.id ? withSessionChanges(entry, { send }) : entry);
+            this.adapter.updateDraft(sessionId, withSessionChanges(latest, { held }));
+            this.adapter.onStateChanged?.(sessionId);
+            await this.adapter.persistDraft(sessionId);
+          }
+          continue;
         }
         const ok = await this.deliverItem(sessionId, next, 'send', next.text, undefined, undefined, true);
         if (!ok) break;
@@ -657,7 +674,7 @@ export class SessionSendCoordinator {
       // then put them back into the composer in order.
       const latest = this.adapter.loadDraft(sessionId);
       const toPutBack = latest.held.filter(
-        (entry: HeldMessage): boolean => entry.id === item.id || entry.sending !== true,
+        (entry: HeldMessage): boolean => entry.id === item.id || (entry.sending !== true && !entry.send?.needsReview),
       );
       const putBackIds = new Set(toPutBack.map((entry: HeldMessage): string => entry.id));
       for (const entry of toPutBack) this.clearLateTimer(entry.id);

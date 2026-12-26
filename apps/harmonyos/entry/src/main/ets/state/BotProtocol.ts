@@ -1313,6 +1313,11 @@ export function parseBotMemoryProposal(value: unknown): BotMemoryProposal | unde
     entryId,
     title: str(raw.title),
     description: str(raw.description),
+    body: optStr(raw.body),
+    bodyIncomplete: optBool(raw.bodyIncomplete),
+    action: optStr(raw.action),
+    targetTitle: optStr(raw.targetTitle),
+    digest: optStr(raw.digest),
     createdAt: num(raw.createdAt, 0),
   };
 }

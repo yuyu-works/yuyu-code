@@ -53,6 +53,9 @@ import type { NoticePress, NoticeSubject } from './NotificationAnswers';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
+import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
+import { subscriptionNotice } from './SubscriptionNotices';
+import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -177,6 +180,7 @@ class NotificationController {
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
+  private expiryEvents: Set<string> = new Set();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private enabled: boolean = false;
@@ -606,7 +610,15 @@ class NotificationController {
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
-  handleHostSoundEvent(eventType: string, raw: Object | null | undefined): boolean {
+  handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
+    if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
+      if (!SUBSCRIPTION_DATES || !source || !this.enabled || !canIUse('SystemCapability.Notification.Notification')) return false;
+      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, this.expiryEvents);
+      if (!notice || (notice.stopped ? !this.prefs.errors : !this.prefs.turnEnded)) return false;
+      for (const key of notice.keys) this.expiryEvents.add(key);
+      void this.publishSubscription(notice);
+      return true;
+    }
     const scenario = parseHostSoundScenario(eventType, raw);
     if (scenario === null) return false;
     if (scenario === 'approval' && !this.prefs.requests) return false;
@@ -616,6 +628,25 @@ class NotificationController {
     }
     this.playSound(scenario);
     return true;
+  }
+
+  // Only live alerts from a connected computer. Let the notification deliver the tone once.
+  private async publishSubscription(notice: SubscriptionNotice): Promise<void> {
+    const id = stableNotificationId('subscription/' + notice.keys[0]);
+    const tap = await this.createWantAgent(notice.link, id);
+    const request: notificationManager.NotificationRequest = {
+      id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: tap,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: notice.title, text: notice.text, additionalText: notice.additionalText },
+      },
+    };
+    // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
+    if (!await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true)) {
+      for (const key of notice.keys) this.expiryEvents.delete(key);
+    }
+    if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
   }
 
   /** Publishes or withdraws the local notification for incoming remote device pairing requests. */

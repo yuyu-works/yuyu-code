@@ -438,6 +438,13 @@ export function formatRpcFailure(
   const hasComputer = computerName !== undefined && computerName.trim().length > 0;
   const host = hasComputer ? computerName!.trim() : '';
 
+  if (cleanCode === 'report_build_failed') {
+    if (cleanReason === 'too_large') {
+      return zh ? '问题报告太大，请缩短时间范围或减少附加内容。'
+        : 'The report is too large. Choose a shorter time range or include fewer details.';
+    }
+    if (cleanReason === 'failed') return zh ? '准备问题报告失败。' : 'Failed to prepare the report.';
+  }
   if (cleanCode === 'offline' || lowerMessage === 'offline' || lowerMessage === 'host is offline') {
     if (hasComputer) {
       return zh

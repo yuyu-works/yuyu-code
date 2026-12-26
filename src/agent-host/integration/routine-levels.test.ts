@@ -14,10 +14,12 @@ import { sanitizeRoutineTemplate, type PortableRoutineItem } from '../../main/sy
 import type { ChannelInboundMessage } from '../bots/channels/types'
 import type { InboundAnswer } from '../bots/channel-inbound'
 import { signWebhookBody } from '../bots/webhooks'
+import type { PermissionRequest } from '../connection'
+import type { Live } from '../sessions/live'
 import type { InstalledBotChannel } from '../plugins/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
-import { FakeAppServer, turn } from '../testing/fake-app-server'
+import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -90,7 +92,10 @@ type Tool = (
   input: unknown,
 ) => Promise<ToolAnswer>
 interface Inside {
-  sessions: { findByAcp(agentId: string, acpSessionId: string): object | undefined }
+  sessions: {
+    findByAcp(agentId: string, acpSessionId: string): object | undefined
+    live: Map<string, Live>
+  }
   plugins: { botChannels(): InstalledBotChannel[] }
   pluginHost: {
     activate(pluginId: string, trigger: string): Promise<void>
@@ -108,7 +113,12 @@ interface InsideBots {
 
 async function startHost(userDataPath?: string, skew = 0) {
   const server = new FakeAppServer()
-  server.on('turn/start', (_params, self) => ({ turn: turn(self.nextTurnId()) }))
+  const turns = new Map<string, string>()
+  server.on('turn/start', ({ threadId }, self) => {
+    const turnId = self.nextTurnId()
+    turns.set(String(threadId), turnId)
+    return { turn: turn(turnId) }
+  })
   server.on('turn/interrupt', ({ threadId, turnId }, self) => {
     self.notify('turn/completed', { threadId, turn: turn(String(turnId), 'interrupted') })
     return {}
@@ -263,6 +273,8 @@ async function startHost(userDataPath?: string, skew = 0) {
   }
   return {
     host,
+    server,
+    turns,
     window,
     bots,
     sessions,
@@ -923,5 +935,388 @@ describe('a synced Routine', () => {
     const [routine] = await routines.listRawForSync()
     expect(routine).toMatchObject({ id })
     expect(routine!.hold).toBeUndefined()
+  })
+})
+
+describe('Bot Routine permissions after an Overview answer (#1361)', () => {
+  async function scheduled(full = true, workspace = true, offered = true) {
+    const folder = await keptFolder()
+    const h = await startHost(folder)
+    const botId = await makeBot(h, 'full')
+    if (!offered) vi.spyOn(h.host.host.agents, 'offersFullAccess').mockReturnValue(false)
+    const routineId = await ownRoutine(h, {
+      botId,
+      projectPath: workspace ? null : h.host.project,
+      botFullAccess: full,
+      permissionMode: undefined,
+    })
+    h.forward(HOUR + 60_000)
+    const { sessionId, trigger } = await h.runOf(routineId, 'my own routine')
+    expect(trigger).toBe('schedule')
+    const { id } = h.host.host.agentInbox.add({
+      sessionId,
+      botId,
+      routineId,
+      kind: 'hand_off',
+      title: 'Fetch changes?',
+      taskTitle: 'Mine',
+    })
+    const threadId = (await h.sessions.snapshot(sessionId)).session.acpSessionId!
+    h.server.notify('turn/completed', { threadId, turn: turn(h.turns.get(threadId)!, 'completed') })
+    await vi.waitFor(async () => expect((await h.routines())[0]!.activeRun).toBeNull())
+    const reopen = async () => {
+      await h.stop()
+      return startHost(folder, HOUR + 60_000)
+    }
+    const answer = async (next: Host) => {
+      await next.window.request('agentInbox.answer', { id, answer: { text: 'Please fetch' } })
+      const sandbox = await next.sandboxOf('Please fetch', sessionId)
+      const mode = (await next.sessions.snapshot(sessionId)).session.config.find(
+        (option) => option.category === 'mode',
+      )?.value
+      return { sandbox, mode }
+    }
+    const approval = async (next: Host, command = 'git fetch') => {
+      const { answer } = next.server.request('item/commandExecution/requestApproval', {
+        threadId,
+        turnId: next.turns.get(threadId),
+        itemId: 'fetch',
+        command,
+        cwd: next.sessions.summary(sessionId).projectPath,
+        reason: null,
+        startedAtMs: 1,
+      })
+      let decision: unknown
+      void answer.then((value) => (decision = value))
+      return vi.waitFor(() => {
+        if (decision) return decision
+        if (next.sessions.summary(sessionId).permissionCount) return 'asked'
+        throw new Error('No approval or decision yet')
+      })
+    }
+    return { h, botId, routineId, sessionId, threadId, reopen, answer, approval }
+  }
+
+  it('starts an explicitly full Bot workspace run in Full access', async () => {
+    const { h, sessionId } = await scheduled()
+    expect(await h.sandboxOf('my own routine', sessionId)).toBe('dangerFullAccess')
+  })
+
+  it.each(['live', 'reopened'])('allows git fetch after an answer in a %s run', async (state) => {
+    const { h, reopen, answer, approval } = await scheduled()
+    const next = state === 'live' ? h : await reopen()
+    const options = await answer(next)
+    expect(await approval(next)).toEqual({ decision: 'accept' })
+    expect(options).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
+  })
+
+  it('keeps the scope when this agent cannot offer Full access', async () => {
+    const { h, sessionId } = await scheduled(true, true, false)
+    expect(await h.sandboxOf('my own routine', sessionId)).toBe('workspaceWrite')
+  })
+
+  it.each(['live', 'reopened'])('keeps the commands scope without opt-in (%s)', async (state) => {
+    const { h, reopen, answer, approval } = await scheduled(false)
+    const next = state === 'live' ? h : await reopen()
+    expect(await answer(next)).toEqual({ sandbox: 'workspaceWrite', mode: 'workspace-write' })
+    expect(await approval(next)).toEqual({ decision: 'accept' })
+  })
+
+  it.each(['lowered', 'disabled', 'grant removed', 'grant reduced', 'target moved'])(
+    'does not resume with the old Full access when %s',
+    async (change) => {
+      const project = change.startsWith('grant')
+      const { h, botId, routineId, reopen, answer, approval } = await scheduled(true, !project)
+      if (project) {
+        await h.bots.update(botId, {
+          grants:
+            change === 'grant removed'
+              ? []
+              : [{ kind: 'project', hostId: null, path: h.host.project, level: 'read' }],
+        })
+      } else {
+        await h.window.request('routines.update', {
+          routineId,
+          changes:
+            change === 'disabled'
+              ? { enabled: false }
+              : change === 'target moved'
+                ? { projectPath: h.host.project }
+                : { scope: { level: 'read', web: false } },
+        })
+      }
+      const next = await reopen()
+      expect(await answer(next)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+      expect(await approval(next)).toBe('asked')
+    },
+  )
+
+  it('does not reinstate a kept session after its Routine is deleted', async () => {
+    const { h, sessionId, routineId, reopen } = await scheduled()
+    await h.window.request('sessions.pin', { sessionId, pinned: true })
+    await h.host.host.routines.syncDeleteTemplate(routineId)
+    const next = await reopen()
+    expect(next.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    expect(next.sessions.surfaceAccessOf(sessionId).fullAccess).toBe(false)
+  })
+
+  it.each(['message', 'mode'])('remembers user takeover by %s', async (how) => {
+    const { h, sessionId, threadId, reopen, answer, approval } = await scheduled()
+    if (how === 'mode') {
+      await h.window.request('sessions.setConfigOption', {
+        sessionId,
+        optionId: 'mode',
+        value: 'workspace-write',
+      })
+    } else {
+      await h.window.request('sessions.prompt', {
+        sessionId,
+        content: [{ type: 'text', text: 'I will take this' }],
+      })
+      expect(await h.sandboxOf('I will take this', sessionId)).toBe('dangerFullAccess')
+      h.server.notify('turn/completed', {
+        threadId,
+        turn: turn(h.turns.get(threadId)!, 'completed'),
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    }
+    const next = await reopen()
+    const options = await answer(next)
+    expect(options).toEqual(
+      how === 'mode'
+        ? { sandbox: 'workspaceWrite', mode: 'workspace-write' }
+        : { sandbox: 'dangerFullAccess', mode: 'agent-full-access' },
+    )
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('still asks for a risky command after the answer', async () => {
+    const { reopen, answer, approval } = await scheduled()
+    const next = await reopen()
+    await answer(next)
+    expect(await approval(next, 'rm -rf build')).toBe('asked')
+  })
+
+  it.each(['commands', 'lowered'])(
+    'keeps command confirmations after reopening (%s)',
+    async (state) => {
+      const { h, routineId, reopen, answer, approval } = await scheduled(state === 'lowered')
+      if (state === 'lowered') {
+        await h.window.request('routines.update', { routineId, changes: { botFullAccess: false } })
+      }
+      const next = await reopen()
+      expect(await answer(next)).toEqual({ sandbox: 'workspaceWrite', mode: 'workspace-write' })
+      expect(await approval(next, 'rm -rf build')).toBe('asked')
+    },
+  )
+
+  it.each(['disabled', 'lowered', 'project'])(
+    'stops a running continuation when access changes (%s)',
+    async (change) => {
+      const { botId, sessionId, threadId, routineId, reopen, answer, approval } = await scheduled(
+        true,
+        change !== 'project',
+      )
+      const next = await reopen()
+      expect(await answer(next)).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
+      const turnId = next.turns.get(threadId)
+      await next.window.request('routines.update', { routineId, changes: { name: 'My reports' } })
+      expect(next.server.sent('turn/interrupt')).toHaveLength(0)
+      if (change === 'project') {
+        await next.bots.update(botId, { grants: [] })
+      } else {
+        await next.window.request('routines.update', {
+          routineId,
+          changes: change === 'disabled' ? { enabled: false } : { botFullAccess: false },
+        })
+      }
+      expect(next.server.sent('turn/interrupt')).toContainEqual(
+        expect.objectContaining({ threadId, turnId }),
+      )
+      await vi.waitFor(() => expect(next.sessions.summary(sessionId).status).toBe('ready'))
+      await next.sessions.sendFromKettu(sessionId, 'Next report', undefined, { source: 'agent' })
+      expect(await next.sandboxOf('Next report', sessionId)).toBe(
+        change === 'lowered' ? 'workspaceWrite' : 'readOnly',
+      )
+      expect(await approval(next, change === 'lowered' ? 'rm -rf build' : 'git fetch')).toBe(
+        'asked',
+      )
+    },
+  )
+
+  it.each(['live', 'reopened'])(
+    'checks the mode delivered to a workflow follow-up (%s)',
+    async (state) => {
+      const { h, sessionId, reopen, approval } = await scheduled()
+      const next = state === 'live' ? h : await reopen()
+      // A fresh server starts numbering at one again. Keep the resumed run's thread distinct.
+      let threads = 0
+      if (state === 'reopened')
+        next.server.on('thread/start', () => threadResponse(`step-${++threads}`))
+      const step = await next.sessions.createStep({
+        agentId: 'codex',
+        projectPath: next.host.project,
+        worktree: null,
+        prepare: false,
+        options: {},
+        prompt: 'Check the latest report',
+        title: 'Review',
+        task: { taskId: 'workflow', stepId: 'review', roundId: 'round' },
+      })
+      await next.sandboxOf('Check the latest report', step.id)
+      expect(next.sessions.turnOrigin(step.id)).toBe('unattended')
+      const sent = await next.inside.artifactService.sessionTools.call(
+        { sessionId: step.id, project: next.host.project },
+        'send_message',
+        { id: sessionId, text: 'Refresh the report' },
+      )
+      expect(sent.isError, sent.content[0]?.text).toBeFalsy()
+      const sandbox = await next.sandboxOf('Refresh the report', sessionId)
+      expect(next.inside.sessions.live.get(sessionId)!.record.received).toBe('unattended')
+      expect(sandbox).toBe('readOnly')
+      expect(await approval(next)).toBe('asked')
+    },
+  )
+
+  it('checks the current permission even if the host has kept the run open', async () => {
+    const { h, routineId, answer, approval } = await scheduled()
+    await h.window.request('routines.update', {
+      routineId,
+      changes: { scope: { level: 'read', web: false } },
+    })
+    expect(await answer(h)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(h)).toBe('asked')
+  })
+
+  it('does not assume a grant when the Bot lookup fails', async () => {
+    const { reopen, answer, approval } = await scheduled()
+    const next = await reopen()
+    vi.spyOn(next.bots, 'routineGrantLevel').mockRejectedValue(new Error('Unavailable'))
+    expect(await answer(next)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('rechecks a grant withdrawn while the agent switches to Full access', async () => {
+    const { h, routineId, sessionId, answer, approval } = await scheduled(false, false)
+    await h.window.request('routines.update', { routineId, changes: { botFullAccess: true } })
+    const live = h.inside.sessions.live.get(sessionId)!
+    vi.spyOn(h.bots, 'routineGrantLevel').mockImplementation(async () => {
+      const mode = live.thread.session.config.find((o) => o.category === 'mode')
+      return mode?.value === 'workspace-write' ? 'full' : null
+    })
+    expect(await answer(h)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(h)).toBe('asked')
+  })
+
+  it('keeps a one-run limit even if the saved Routine still has Full access', async () => {
+    const folder = await keptFolder()
+    const h = await startHost(folder)
+    const botId = await makeBot(h, 'full')
+    const routineId = await ownRoutine(h, {
+      botId,
+      projectPath: null,
+      botFullAccess: true,
+      permissionMode: undefined,
+    })
+    await h.host.host.routines.runNow(routineId, { level: 'read', outside: false })
+    const { sessionId } = await h.runOf(routineId, 'my own routine')
+    await h.sessions.cancel(sessionId)
+    await vi.waitFor(async () => expect((await h.routines())[0]!.activeRun).toBeNull())
+    await h.stop()
+    const next = await startHost(folder)
+    const session = await next.window.open(sessionId)
+    expect(session.session.config.find((o) => o.category === 'mode')?.value).toBe('read-only')
+    await next.sessions.queue(
+      sessionId,
+      [{ type: 'text', text: 'Check reports' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, source: 'session', from: { sessionId: 'other', title: 'Work' } },
+    )
+    expect(await next.sandboxOf('Check reports', sessionId)).toBe('readOnly')
+  })
+
+  it('grants nothing from a legacy run without an ownership record', async () => {
+    const { h, sessionId, reopen, answer, approval } = await scheduled()
+    delete h.inside.sessions.live.get(sessionId)!.record.routineRunHold
+    await h.window.request('sessions.pin', { sessionId, pinned: true })
+    const next = await reopen()
+    expect(await answer(next)).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('keeps a plan and a form for the user and never answers a question itself', async () => {
+    const { sessionId, reopen, answer } = await scheduled()
+    const next = await reopen()
+    await answer(next)
+    const live = next.inside.sessions.live.get(sessionId)!
+    const request = (id: string, fields: Partial<PermissionRequest>, signal: AbortSignal) =>
+      live.target.requestPermission(
+        {
+          toolCallId: id,
+          toolEntryId: id,
+          options: [{ id: 'allow', kind: 'allow_once', name: 'Allow' }],
+          output: {
+            effects: [],
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  id,
+                  kind: 'tool',
+                  toolKind: 'other',
+                  title: id,
+                  status: 'in_progress',
+                  locations: [],
+                  content: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+          },
+          ...fields,
+        },
+        signal,
+      )
+    for (const [id, fields] of [
+      ['plan', { plan: 'Prepare the files' }],
+      [
+        'form',
+        { elicitation: { kind: 'form', server: 'test', message: 'Choose a name', fields: [] } },
+      ],
+    ] satisfies [string, Partial<PermissionRequest>][]) {
+      const controller = new AbortController()
+      const pending = request(id, fields, controller.signal).catch((error: unknown) => {
+        if (error !== controller.signal.reason) throw error
+      })
+      await vi.waitFor(() =>
+        expect(live.thread.byId[id]).toMatchObject({
+          kind: 'tool',
+          permission: { requestId: expect.any(String) },
+        }),
+      )
+      controller.abort()
+      await pending
+    }
+    expect(
+      await request(
+        'question',
+        {
+          questions: [
+            {
+              header: 'Confirm',
+              question: 'Proceed?',
+              options: [],
+              multiSelect: false,
+              allowsText: true,
+              secret: false,
+            },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ unsupported: expect.any(String) })
   })
 })

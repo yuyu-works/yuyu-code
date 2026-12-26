@@ -48,6 +48,31 @@ func TestNodeMode(t *testing.T) {
 	}
 }
 
+func TestNodeProxyIPs(t *testing.T) {
+	env := map[string]string{"KETTU_RELAY_NODE": "https://account.example.com", "KETTU_RELAY_LISTEN": ":24443"}
+	for _, value := range []string{"*", "0.0.0.0", "::", "ff02::1", "fe80::1%en0", "192.0.2.0/24", "proxy.example.com", "192.0.2.1,"} {
+		env["KETTU_RELAY_NODE_PROXY_IPS"] = value
+		if _, err := parse(env); err == nil {
+			t.Errorf("accepted proxy %q", value)
+		}
+	}
+	env["KETTU_RELAY_NODE_PROXY_IPS"] = "192.0.2.4, 2001:db8::2"
+	c, err := parse(env)
+	if err != nil || len(c.NodeProxyIPs) != 2 || c.NodeProxyIPs[0].String() != "192.0.2.4" || c.NodeProxyIPs[1].String() != "2001:db8::2" {
+		t.Fatalf("node proxy IPs %v, %v", c.NodeProxyIPs, err)
+	}
+	env["KETTU_RELAY_STUN_LISTEN"] = ":3478"
+	if _, err := parse(env); err == nil {
+		t.Fatal("proxy node accepted STUN")
+	}
+	delete(env, "KETTU_RELAY_STUN_LISTEN")
+	delete(env, "KETTU_RELAY_NODE")
+	delete(env, "KETTU_RELAY_LISTEN")
+	if _, err := parse(env); err == nil {
+		t.Fatal("standalone relay accepted node proxy IPs")
+	}
+}
+
 func TestRDUDP(t *testing.T) {
 	env := map[string]string{"KETTU_RELAY_NODE": "http://127.0.0.1", "KETTU_RELAY_LISTEN": "127.0.0.1:24443"}
 	env["KETTU_RELAY_RD_UDP"] = "on"

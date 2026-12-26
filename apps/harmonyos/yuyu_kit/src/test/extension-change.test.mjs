@@ -23,7 +23,7 @@ import * as botHelpers from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import * as drafts from '../../../entry/src/main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
 import * as sends from '../../../entry/src/main/ets/state/PendingSend.ts';
-import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
@@ -118,6 +118,7 @@ function createAppStoreHarness() {
     withThread,
     HostCallError,
     HostSessions,
+    isUnsentHostRequest,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
     writeAppearancePref: () => {},
@@ -168,7 +169,8 @@ function createAppStoreHarness() {
   const client = new HostSessions(
     hostId,
     'WorkMac',
-    async (raw) => {
+    async (raw, _upload, _onRawResponse, canSend) => {
+      if (canSend && !canSend()) throw new Error('Request cancelled');
       const req = JSON.parse(raw);
       rpcCalls.push(req);
       if (rpcHandler) {
@@ -1477,4 +1479,209 @@ test('Item 7: ExtensionChangeDock prioritizes MCP commands, permissions, and hos
   const dockSection = cardsSource.slice(cardsSource.indexOf('export struct ExtensionChangeDock'));
   assert.match(dockSection, /\.scrollBar\(BarState\.On\)/);
   assert.doesNotMatch(dockSection, /\.scrollBar\(BarState\.Off\)/);
+});
+
+test('only completed changes with a restore array can be undone, without retaining snapshots', () => {
+  const restore = [{ from: 'private snapshot' }];
+  const done = { kind: 'done' };
+  const parse = overrides => parseExtensionChangeEntry(validInstallWire({}, { outcome: done, ...overrides }));
+  for (const value of [undefined, null, {}, true, [], 'bad']) {
+    assert.equal(parse({ restore: value, undoable: true }).canUndo, false);
+  }
+  const completed = parse({ restore });
+  assert.equal(completed.canUndo, true);
+  assert.equal(JSON.stringify(completed).includes('private snapshot'), false);
+  for (const outcome of [null, { kind: 'done', undone: true }, { kind: 'done', stale: true },
+    ...['failed', 'declined', 'expired', 'ended', 'applying'].map(kind => ({ kind }))]) {
+    assert.equal(parse({ restore, outcome }).canUndo, false);
+  }
+  assert.equal(parse({ restore, outcome: { kind: 'done', undone: 'false' } }), undefined);
+  assert.equal(parse({ restore, action: 'switch', install: null, items: [
+    { kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true },
+  ] }).canUndo, true);
+});
+
+function undoSnapshot(outcome = {}, seq = 1) {
+  return { seq, session: summary(), entries: [validInstallWire({}, {
+    id: 'ext-1', restore: [{ kind: 'uninstall_plugin' }], outcome: { kind: 'done', ...outcome },
+  })] };
+}
+
+async function undoHarness(t) {
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+  h.setSnapshot(undoSnapshot());
+  await h.store.openSession(h.fullSessionId);
+  h.undo = () => h.store.undoExtensionChange(h.fullSessionId, 'ext-1');
+  h.state = () => h.store.extensionUndoState(h.fullSessionId, 'ext-1');
+  h.entry = () => h.client.wire.thread(h.rawSessionId).entries[0].extensionChange;
+  h.requests = () => h.rpcCalls.filter(req => req.method === 'market.undoExtensionChange');
+  return h;
+}
+
+test('undo targets one original host session and entry, locks double taps and waits for the record', async t => {
+  const h = await undoHarness(t);
+  await h.store.undoExtensionChange('h2/' + h.rawSessionId, 'ext-1');
+  await h.store.undoExtensionChange(h.fullSessionId, 'ext-2');
+  assert.equal(h.requests().length, 0);
+  const pending = h.undo();
+  await h.undo();
+  await pending;
+  assert.deepEqual(h.requests().map(r => r.params), [{ sessionId: h.rawSessionId, entryId: 'ext-1', locale: 'en' }]);
+  assert.notEqual(h.entry().outcome.undone, true);
+  assert.equal(h.state(), 'uncertain');
+  await h.undo();
+  assert.equal(h.state(), 'uncertain');
+  assert.equal(h.requests().length, 1);
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.entry().outcome.undone, true);
+  assert.equal(h.entry().canUndo, false);
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  await h.store.undoMcpChange(h.fullSessionId, 'mcp');
+  assert.equal(h.rpcCalls.filter(r => r.method === 'market.undoMcpChange').length, 1);
+  assert.equal(h.requests().length, 1);
+});
+
+test('an undo timeout keeps repeated status checks read-only until the record settles', async t => {
+  const h = await undoHarness(t);
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.cancelRequest(req.id, 'Request timed out');
+    return true;
+  });
+  const snapshots = () => h.rpcCalls.filter(req => req.method === 'sessions.snapshot').length;
+  const before = snapshots();
+  for (let i = 1; i <= 3; i++) {
+    await h.undo();
+    assert.equal(h.entry().canUndo, true);
+    assert.equal(h.state(), 'uncertain');
+    assert.equal(h.requests().length, 1);
+    assert.equal(snapshots(), before + i);
+  }
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.state(), 'idle');
+  assert.equal(h.entry().outcome.undone, true);
+  assert.equal(h.requests().length, 1);
+});
+
+test('a lost undo reply stays unconfirmed after reconnecting to an unchanged record', async t => {
+  const h = await undoHarness(t);
+  h.setRpcHandler(req => {
+    if (req.method === 'market.undoExtensionChange') {
+      h.store.hosts[0].signal = 'offline';
+      throw new Error('Request cancelled');
+    }
+  });
+  await h.undo();
+  assert.equal(h.state(), 'uncertain');
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  h.store.hosts[0].signal = 'connected';
+  h.setRpcHandler(null);
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  assert.equal(h.state(), 'uncertain');
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  assert.equal(h.entry().outcome.undone, true);
+  await h.store.loadSession(h.fullSessionId, true);
+  assert.equal(h.entry().canUndo, false);
+});
+
+test('only a local offline refusal proves that undo was never sent', async t => {
+  const h = await undoHarness(t);
+  h.setRpcHandler(req => {
+    if (req.method === 'market.undoExtensionChange') throw new Error('offline');
+  });
+  await h.undo();
+  assert.equal(h.state(), 'retry');
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'internal', message: 'offline' } });
+    return true;
+  });
+  await h.undo();
+  assert.equal(h.state(), 'uncertain');
+  await h.undo();
+  assert.equal(h.requests().length, 2);
+});
+
+test('a blocked undo or an explicit host rejection permits a fresh tap', async t => {
+  const h = await undoHarness(t);
+  h.client.isAppLocked = () => true;
+  await h.undo();
+  assert.equal(h.state(), 'retry');
+  h.client.isAppLocked = () => false;
+  assert.equal(h.requests().length, 0);
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'unavailable', message: 'Undo failed' } });
+    return true;
+  });
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  assert.equal(h.state(), 'retry');
+  h.setRpcHandler(null);
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.requests().length, 2);
+  assert.equal(h.entry().outcome.undone, true);
+});
+
+test('a conflict refreshes remote undo or stale state, and permission errors stay visible', async t => {
+  const h = await undoHarness(t);
+  let code = 'permission_denied';
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.receive({ type: 'error', id: req.id, error: { code, message: 'Denied' } });
+    return true;
+  });
+  await h.undo();
+  assert.equal(h.state(), 'denied');
+  assert.equal(h.entry().canUndo, true);
+  code = 'conflict';
+  h.setSnapshot(undoSnapshot({ stale: true }, 2));
+  await h.undo();
+  assert.equal(h.entry().outcome.stale, true);
+  await h.undo();
+  assert.equal(h.requests().length, 2);
+  const other = await undoHarness(t);
+  other.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await other.store.loadSession(other.fullSessionId, true);
+  await other.undo();
+  assert.equal(other.requests().length, 0);
+});
+
+test('the settled extension line offers undo only with evidence and can check a missing receipt', () => {
+  const parts = { ...kit, ...extText, scaledFont: size => size, TurnDots: () => {} };
+  Object.assign(parts, load('theme/RequestStrings.ets', parts));
+  Object.assign(parts, load('components/RequestCardParts.ets', parts));
+  const { ExtensionChangeCard } = load('components/ExtensionChangeCards.ets', parts);
+  const calls = [];
+  const card = open(ExtensionChangeCard, { entry: parseExtensionChangeEntry(undoSnapshot().entries[0]),
+    online: false, lang: 'en', palette: {}, onUndo: async id => calls.push(id) });
+  const press = label => controls(card).find(c => c.label === label)?.press();
+  press('Undo');
+  assert.deepEqual(calls, []);
+  card.online = true;
+  press('Undo');
+  assert.deepEqual(calls, ['ext-1']);
+  card.undoState = 'denied';
+  assert.match(textOn(card), /permission/);
+  card.undoState = 'uncertain';
+  assert.match(textOn(card), /Check status/);
+  assert.doesNotMatch(textOn(card), /Undone/);
+  card.undoState = 'conflict';
+  assert.doesNotMatch(textOn(card), /Undo/);
+  card.lang = 'zh-CN';
+  card.entry = parseExtensionChangeEntry(undoSnapshot({ undone: true }).entries[0]);
+  assert.match(textOn(card), /已撤销/);
+  assert.equal(controls(card).some(c => c.label === '撤销'), false);
+  card.entry = parseExtensionChangeEntry(validInstallWire({}, { outcome: { kind: 'done' } }));
+  card.undoState = 'idle';
+  assert.doesNotMatch(textOn(card), /撤销/);
 });

@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -165,6 +166,12 @@ class PluginPermissionAndPlanTest {
 
         client.applyPluginUpdate("plug-1")
         val applyParams = channel.recorded.last { it.method == "plugins.applyUpdate" }.params
+        assertNull(applyParams["updateToken"])
         assertNull(applyParams["shown"], "Android must not declare shown access on applyUpdate")
+        val token = "aB09".repeat(16)
+        client.applyPluginUpdate("plug-1", updateToken = token)
+        val reviewed = channel.recorded.last().params
+        assertEquals(JsonPrimitive(token), reviewed["updateToken"])
+        assertNull(reviewed["shown"])
     }
 }

@@ -78,3 +78,19 @@ export function modePendingShortHintText(language: string, wait: PendingConfigWa
 export function cancelModeSwitchText(language: string): string {
   return isZh(language) ? '取消' : 'Cancel';
 }
+
+export function sentMessagesText(language: string): string {
+  return isZh(language) ? '发过的话' : 'Sent messages';
+}
+
+export function noSentMessagesText(language: string): string {
+  return isZh(language) ? '这里还没有发过的话' : 'No sent messages here';
+}
+
+export function restoreDraftText(language: string): string {
+  return isZh(language) ? '恢复草稿' : 'Restore draft';
+}
+
+export function modelRefreshFailedText(language: string): string {
+  return isZh(language) ? '刷新模型失败，重新打开菜单可重试。' : 'Could not refresh models. Reopen to retry.';
+}

@@ -8,6 +8,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECORD_DAMAGED, type AgentStatus } from '@shared/agent-host'
 import type { Bot, BotRemoteAnswer, BotRequest, BotWorkSessionState } from '@shared/bots'
+import { MEMORY_BODY_CHARS } from '@shared/memory'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { DamagedRecords } from '../damaged-records'
 import { HostError } from '../errors'
@@ -371,6 +372,28 @@ describe('a session that did not read', () => {
     }
     await becomes('folder', { ...UNREAD_SESSION, sessionId: 's-folder' })
     expect(opened).toEqual([])
+  })
+
+  it('lists only complete memory bodies across restarts', async () => {
+    await start()
+    const draft = { title: 'Ports', description: 'Relay settings' }
+    const body = '📝'.repeat(MEMORY_BODY_CHARS)
+    manager.noteMemoryProposal('s', 'full', { ...draft, body })
+    manager.noteMemoryProposal('s', 'missing', draft)
+    manager.noteMemoryProposal('s', 'long', { ...draft, body: body + '!' })
+    const check = async (): Promise<void> => {
+      const proposals = await manager.listMemoryProposals(bot.id)
+      expect(proposals).toHaveLength(3)
+      for (const proposal of proposals.slice(1)) {
+        expect(proposal.bodyIncomplete).toBe(true)
+        expect(proposal.body).toBeUndefined()
+      }
+      expect(proposals[0].body).toBe(body)
+      expect(proposals[0].bodyIncomplete).toBeFalsy()
+    }
+    await check()
+    await start()
+    await check()
   })
 
   it('keeps the memory it proposed', async () => {
