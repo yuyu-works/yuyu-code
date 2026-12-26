@@ -677,6 +677,35 @@ test('returning refused held messages merges each set of refs, including refs wi
   assert.deepEqual(store.loadDraft(id).refs, [a, b, c]);
 });
 
+for (const waiting of [false, true]) {
+  test('Send actions: send now survives reopening ' + (waiting ? 'behind an earlier message' : 'while offline'), async t => {
+    const host = studio();
+    const app = phone(t, host);
+    const before = app.start();
+    const id = 'h1/s1';
+    const immediate = [];
+    const handle = host.handle.bind(host);
+    host.handle = request => {
+      if (request.method === 'sessions.sendNow') immediate.push(request.params.itemId);
+      return handle(request);
+    };
+    before.hosts[0].signal = 'reconnecting';
+    if (waiting) {
+      assert.equal(await send(before, 'First'), true);
+      before.hosts[0].signal = 'connected';
+      // The drain is already busy when the user presses Send now.
+      before.sendCoordinator.flushing.add(id);
+    }
+    assert.equal(await send(before, 'Now', 'now'), true);
+    assert.deepEqual(host.ran, []);
+    const store = app.start();
+    await store.flushHeld(id);
+    assert.deepEqual(host.ran, waiting ? ['First', 'Now'] : ['Now']);
+    assert.deepEqual(immediate, [waiting ? 'q2' : 'q1']);
+    assert.deepEqual(store.loadDraft(id).held, []);
+  });
+}
+
 test('a queued summary survives reopening and runs only before the first body attempt', async t => {
   const host = studio();
   const app = phone(t, host);
