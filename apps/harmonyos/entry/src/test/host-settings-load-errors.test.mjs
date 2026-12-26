@@ -1945,3 +1945,79 @@ test('subscription expiry is gated, follows the host and rolls back on disconnec
   assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
   assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
 });
+
+test('post-pairing retry reads back an uncertain save on the same connection before writing', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  for (const applied of [true, false]) {
+    const mac = paired({
+      'notifications.set': {},
+      'notifications.get': rpcError('internal', REASON),
+    });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = 0;
+    page.onDismiss = () => { dismissed++; };
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get']);
+    assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked.splice(2), ['notifications.get']);
+    const desired = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, permission: false } };
+    mac.handlers['notifications.get'] = applied ? desired : NOTIF_STATE;
+    mac.handlers['notifications.set'] = desired;
+    page.notifyPermission = false;
+    await page.finish();
+    assert.deepEqual(mac.asked.slice(2), applied ? ['notifications.get'] : ['notifications.get', 'notifications.set']);
+    assert.equal(mac.store.hostSwitchStatus('h1', 'notifications'), '');
+    assert.equal(mac.store.hostNotificationsByHost.h1.choices.permission, false);
+    assert.equal(dismissed, 1);
+  }
+});
+
+test('the computer name stays disabled while either post-pairing save is waiting', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const renamed = Promise.withResolvers();
+  const saved = Promise.withResolvers();
+  const mac = paired({ 'notifications.set': () => saved.promise });
+  mac.store.renameHost = () => renamed.promise;
+  const page = await openPage(HostAddedSetupSheet, mac);
+  const name = () => all(page, 'TextInput')[0];
+  page.nameDraft = 'Desk';
+  const saving = page.finish();
+  assert.equal(name().enabled?.[0], false);
+  name().onChange[0]('Late change');
+  assert.equal(page.nameDraft, 'Desk');
+  renamed.resolve('computer');
+  await settled();
+  assert.deepEqual(mac.asked, ['notifications.set']);
+  assert.equal(name().enabled?.[0], false);
+  saved.resolve(rpcError('internal', REASON));
+  await saving;
+  assert.equal(name().enabled[0], true);
+  name().onChange[0]('New name');
+  assert.equal(page.nameDraft, 'New name');
+});
+
+test('a pairing notification read that finishes offline cannot authorize another write', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const mac = paired({ 'notifications.set': {}, 'notifications.get': rpcError('internal', REASON) });
+  const page = await openPage(HostAddedSetupSheet, mac);
+  let dismissed = false;
+  page.onDismiss = () => { dismissed = true; };
+  page.notifyErrors = false;
+  await page.finish();
+  const read = Promise.withResolvers();
+  mac.handlers['notifications.get'] = () => read.promise;
+  page.notifyErrors = false;
+  const saving = page.finish();
+  await settled();
+  mac.setOnline(false);
+  read.resolve(NOTIF_STATE);
+  await saving;
+  assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get', 'notifications.get']);
+  assert.equal(dismissed, false);
+  assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+});
