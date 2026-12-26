@@ -342,7 +342,8 @@ struct NewBotFormPolicyTests {
     page.cancel()
     release.finish()
     for await _ in finished {}
-    await page.value
+    let created = await page.value
+    #expect(created)
     #expect(creates == 1)
     #expect(opened == ["new"])
     let source = try read("YuyuCode/Bots/NewBotPage.swift")
