@@ -127,6 +127,7 @@ function loadNewBotPage(extraParts = {}) {
   };
   return load('pages/NewBotPage.ets', {
     ...kit,
+    finishInBackground: (work) => work(),
     homeComputerSwitchedText,
     reconfirmFullAccessGrantMessage,
     reconfirmFullChatLevelMessage,
@@ -862,4 +863,35 @@ test('a late resource grant from the previous computer cannot enter the new draf
   assert.equal(page.addResourceOpen, true);
   second.onAddGrants([{ kind: 'computer', hostId: null, level: 'read' }]);
   assert.equal(page.grants[0].level, 'read');
+});
+
+test('an unanswered origin card cannot delay opening the Bot or cause a second creation', async () => {
+  const opened = [];
+  const replies = [];
+  const reply = Promise.withResolvers();
+  let creates = 0;
+  let background;
+  const page = newBotForm({
+    finishInBackground: (work) => { background = work(); return background; },
+  }, {
+    onCreated: (host, bot) => opened.push([host, bot]),
+  });
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.store.createBot = async () => ({ id: 'bot-' + ++creates });
+  page.store.answerBotChange = async (...args) => {
+    replies.push(args);
+    await reply.promise;
+  };
+  const creating = page.submitCreate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(opened, [['a', 'bot-1']]);
+  assert.ok(background instanceof Promise);
+  assert.deepEqual(replies, [['a/source', 'card', 'confirm', undefined, 'bot-1']]);
+  await page.submitCreate();
+  assert.equal(creates, 1);
+  await creating;
+  page.aboutToDisappear?.();
+  reply.resolve();
+  await background;
+  assert.equal(page.createError, '');
 });

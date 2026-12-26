@@ -60,6 +60,7 @@ import {
   reconfirmFullChatLevelMessage,
 } from '../yuyu/YuyuNewBotText';
 import { securityLock } from '../state/SecurityLockStore';
+import { finishInBackground } from '../state/BackgroundWork';
 import { BotAddResourceSheet } from '../components/BotAddResourceSheet';
 import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
@@ -105,6 +106,7 @@ export struct NewBotPage {
   @State creating: boolean = false;
   @State createError: string = '';
   @State homeSwitchedNotice: string = '';
+  private created: boolean = false;
   private lastKnownHostName: string = '';
   private originHostId: string = '';
   private verifiedFullGrantIds: Set<string> = new Set<string>();
@@ -375,7 +377,7 @@ export struct NewBotPage {
   }
 
   private canCreate(): boolean {
-    return !this.creating &&
+    return !this.created && !this.creating &&
       this.hostId.length > 0 &&
       this.store.isHostConnected(this.hostId) &&
       this.name.trim().length > 0 &&
@@ -426,31 +428,27 @@ export struct NewBotPage {
         }
       }
       const created: BotView = await this.store.createBot(targetHostId, draft);
-      if (shouldSetCreatedBotAsPersonal(setAsPersonal, this.store.hostSupportsPersonalAgent(targetHostId))) {
-        try {
-          await this.store.setPersonalBot(targetHostId, created.id);
-        } catch {
-          this.store.showToast(personalAgentCopy(this.lang()).personalSetupSetPersonalFailed, '', undefined, 'alert');
-        }
+      this.created = true;
+      const store = this.store;
+      if (shouldSetCreatedBotAsPersonal(setAsPersonal, store.hostSupportsPersonalAgent(targetHostId))) {
+        const failed = personalAgentCopy(this.lang()).personalSetupSetPersonalFailed;
+        void finishInBackground(async (): Promise<void> => {
+          await store.setPersonalBot(targetHostId, created.id);
+        }).catch((): void => { store.showToast(failed, '', undefined, 'alert'); });
       }
       if (prefill !== null) {
-        const originAnswer = resolveBotChangeOriginAnswer(
+        const answer = resolveBotChangeOriginAnswer(
           prefill.sourceSessionId,
           prefill.sourceEntryId,
           originHostId,
           targetHostId,
           created.id,
         );
-        if (originAnswer !== null) {
-          try {
-            await this.store.answerBotChange(
-              originAnswer.sessionId,
-              originAnswer.entryId,
-              originAnswer.decision,
-              undefined,
-              originAnswer.createdBotId,
-            );
-          } catch { /* host may have already settled */ }
+        if (answer !== null) {
+          // The originating computer can be asleep. Its reply must not hold the creation page open.
+          void finishInBackground((): Promise<void> => store.answerBotChange(
+            answer.sessionId, answer.entryId, answer.decision, undefined, answer.createdBotId,
+          )).catch((): void => { /* The Bot already exists even if the card has expired. */ });
         }
       }
       this.onCreated(targetHostId, created.id);
