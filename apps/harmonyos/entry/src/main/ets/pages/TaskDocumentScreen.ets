@@ -74,6 +74,7 @@ export struct TaskDocumentScreen {
   @State private commentError: string = '';
   @State private replying: string = '';
   @State private replyText: string = '';
+  private replyDrafts: Map<string, string> = new Map();
   @State private markPending: string[] = [];
   @State private obsolete: boolean = false;
   @State private commentsRevision: number = 0;
@@ -93,6 +94,7 @@ export struct TaskDocumentScreen {
 
   private closeDocument(): void {
     this.opened = false;
+    this.replyDrafts.clear();
     this.pageId++;
     this.stopWatching?.();
     this.stopWatching = undefined;
@@ -122,6 +124,7 @@ export struct TaskDocumentScreen {
 
   private openDocument(): void {
     if (!this.opened) return;
+    this.replyDrafts.clear();
     this.pageId++;
     this.stopWatching?.();
     this.stopWatching = undefined;
@@ -261,6 +264,7 @@ export struct TaskDocumentScreen {
       });
       if (!this.sameDocument(page)) return;
       if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
+        if (action === 'reply') this.replyDrafts.delete(thread.id);
         this.replying = '';
         this.replyText = '';
       }
@@ -630,8 +634,8 @@ export struct TaskDocumentScreen {
                   .fontSize(13).fontColor(this.palette.control).height(36)
                   .enabled(this.canComment())
                   .onClick((): void => {
-                    if (this.replying !== thr.id) this.replyText = '';
                     this.replying = this.replying === thr.id ? '' : thr.id;
+                    this.replyText = this.replyDrafts.get(this.replying) ?? '';
                   });
               }
               Text(thr.resolvedAt === null ? documentWords(this.lang).resolve : documentWords(this.lang).reopen)
@@ -648,7 +652,12 @@ export struct TaskDocumentScreen {
                 TextInput({ text: this.replyText, placeholder: documentWords(this.lang).replyHint })
                   .placeholderColor(this.palette.ink2).fontColor(this.palette.ink)
                   .fontSize(14).maxLength(ARTIFACT_COMMENT_MAX_CHARS).layoutWeight(1)
-                  .onChange((value: string): void => { this.replyText = value; });
+                  .onChange((value: string): void => {
+                    if (this.replying !== thr.id || !this.sameDocument(this.pageId)) return;
+                    this.replyText = value;
+                    if (value) this.replyDrafts.set(thr.id, value);
+                    else this.replyDrafts.delete(thr.id);
+                  });
                 Button(documentWords(this.lang).sendReply)
                   .height(36).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
