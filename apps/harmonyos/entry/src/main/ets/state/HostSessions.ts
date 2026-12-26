@@ -1,6 +1,6 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, SessionThread, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
-import { needsUnlockedApp } from './AppLockActions';
+import { grantsApproval, needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
@@ -53,6 +53,11 @@ interface PendingCall {
   onSettled?: () => void;
 }
 
+export interface ApprovalCheck {
+  current: () => boolean;
+  verify: () => Promise<boolean>;
+}
+
 export interface HostReadAheadHandle {
   readonly requestId: number;
   readonly promise: Promise<ReadAheadPayload>;
@@ -101,6 +106,8 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  */
 export class HostSessions {
   isAppLocked: () => boolean = (): boolean => false;
+  approvalCheck?: (request: LiveSessionRequest) => ApprovalCheck | undefined;
+  private disconnects: number = 0;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -153,15 +160,51 @@ export class HostSessions {
 
   setConnected(connected: boolean): void {
     this.slowMonitor.setConnected(connected);
-    if (!connected) this.cancelProbe();
+    if (!connected) {
+      this.disconnects++;
+      this.cancelProbe();
+    }
+  }
+
+  get disconnectCount(): number {
+    return this.disconnects;
+  }
+
+  // A reply from a different device can arrive before the next UI frame.
+  pendingThread(sessionId: string): SessionThread | undefined {
+    return this.updates.get(sessionId)?.thread;
   }
 
   private cancelProbe(): void {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+  async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
+    mode?: 'noReplay', uploadGate?: UploadGate,
+    verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond'): Promise<LiveSessionUpdate> {
+    // Some answers must authenticate before choosing a recipient or creating a Bot.
+    const guarded = verified === request.method && canSend !== undefined && mode === 'noReplay';
+    if (!guarded && this.approvalCheck && grantsApproval(request.method, request.params)) {
+      try {
+        const check = this.approvalCheck(request);
+        if (check !== undefined) {
+          const original = canSend;
+          const before = JSON.stringify(request);
+          const current = (resending?: boolean, writing?: boolean): boolean =>
+            !resending && check.current() && JSON.stringify(request) === before &&
+            (!original || original(false, writing));
+          if (!current(false, false) || !await check.verify() || !current(false, false)) {
+            throw new HostRequestNotStarted(yuyuSecurityText(shownLanguage()).verificationRequired);
+          }
+          canSend = current;
+          mode = 'noReplay';
+        }
+      } catch (error) {
+        const message = yuyuSecurityText(shownLanguage()).verificationRequired;
+        this.wire.failRequest(request.id, message);
+        throw new HostRequestNotStarted(message);
+      }
+    }
     if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, uploadGate);
     return this.pictures.following(request, upload,
       (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, uploadGate));
@@ -351,6 +394,7 @@ export class HostSessions {
   }
 
   close(): void {
+    this.disconnects++;
     clearTimeout(this.frame);
     this.frame = undefined;
     this.updates.clear();
