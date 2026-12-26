@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
 import { codexCallbackUrl, codexRedirect } from '@shared/codex-login'
 import type { MarketServer } from '@shared/marketplace'
+import { canEditAt } from '@shared/rewind'
 import {
   applyPatches,
   threadEntries,
@@ -4235,6 +4236,68 @@ describe('forks', () => {
 })
 
 describe('a replay', () => {
+  it('never makes a second prompt in a turn an independent rewind point', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set(
+      'thread-old',
+      ['t1', 't1', 't2', ''].map((turnId, i) => ({
+        turnId,
+        item: {
+          type: 'userMessage' as const,
+          id: 'u' + i,
+          content: [{ type: 'text' as const, text: 'Continue', text_elements: [] }],
+        },
+      })),
+    )
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries().map((_, i) => canEditAt(t.thread(), i))).toEqual([true, false, true, false])
+    expect(t.entries().map((e) => e.kind === 'user' && [e.id, e.agentRef, !!e.steered])).toEqual([
+      ['m:u0', 't1', false],
+      ['m:u1', undefined, true],
+      ['m:u2', 't2', false],
+      ['m:u3', undefined, true],
+    ])
+  })
+
+  it('keeps turn and item identities on reread prompts', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set('thread-old', [
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'Continue', text_elements: [] }],
+        },
+      },
+    ])
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries()).toMatchObject([{ kind: 'user', id: 'm:u2', agentRef: 'turn-2' }])
+  })
+
+  it('reads the stored history without resuming the thread or taking its writer lock', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set('thread-old', [
+      {
+        turnId: 't1',
+        item: { type: 'agentMessage', id: 'a1', text: 'Seen', phase: 'final_answer' },
+      },
+    ])
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries()).toMatchObject([{ kind: 'agent', markdown: 'Seen' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    expect(server.sent('thread/start')).toHaveLength(0)
+  })
+
   it('replays the history with attachments back as Kettu sent them', async () => {
     const { server, connection } = await connect()
     const png = 'iVBORw0KGgo='

@@ -735,6 +735,7 @@ export const HOST_METHODS_CLOSED = {
     'migration.apply',
   ],
   trust: [
+    'sessions.rereadHistory',
     'projects.changeFolder',
     'projects.cancelFolderChange',
     'market.answerMcpChange',

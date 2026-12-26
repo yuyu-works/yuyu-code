@@ -1326,6 +1326,7 @@ export interface AgentStatus {
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
+    rereadHistory?: true // Can replay to a separate target without resuming the session.
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
     /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
@@ -4192,6 +4193,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: boolean }
   // Reads the native conversation branch tree inside a single session (Pi).
   'sessions.branches': {
     params: { sessionId: string }
@@ -5943,6 +5945,7 @@ export const HOST_METHODS = [
   'sessions.previewUndoTurn',
   'sessions.undoTurn',
   'sessions.fork',
+  'sessions.rereadHistory',
   'sessions.branches',
   'sessions.switchBranch',
   'worktrees.inspect',

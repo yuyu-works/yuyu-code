@@ -953,6 +953,11 @@ export interface SessionOptions {
   allowDetachedModelFallback?: boolean
 }
 
+export interface HistoryOptions extends Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'> {
+  /** An alternate reference recorded at send time for this native prompt. */
+  promptAlias?(reference: string, alias: string): void
+}
+
 /** Kettu's memory as a session starts with it. */
 export interface SessionMemory {
   /** The index of both layers and how to use them, marked as reference data. */
@@ -1068,6 +1073,13 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /** Reads only the native history into a separate target, without opening or resuming a session. */
+  replayHistory?(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: HistoryOptions,
+  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。

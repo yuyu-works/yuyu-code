@@ -172,7 +172,7 @@ export class Indexer {
       const to = this.db.threadState(sessionId)?.updatedAt
       if (to === undefined) return
       const changes = messageChanges(change.entries)
-      if (change.replace) {
+      if (change.replace || change.insertOnly) {
         if (changes.deferred.length === 0) {
           this.index.replace(sessionId, changes.upserts, to)
           this.deferred.delete(sessionId)

@@ -5,8 +5,10 @@
 
 import { readFile } from 'node:fs/promises'
 import type { SessionBranchesResult, SessionBranchNode } from '@shared/agent-host'
+import type { HistoryOptions, SessionTarget } from '../connection'
+import { paced } from '../replay-pace'
 import { withoutAhead } from '../session-updates'
-import { blockText, typedText } from './mapper'
+import { activeBranch, blockText, SessionMapper, TIMESTAMP_REF_PREFIX, typedText } from './mapper'
 import type { PiEntry } from './protocol'
 
 const PREVIEW_CHARS = 120
@@ -27,7 +29,11 @@ export interface PiEntriesSnapshot {
  * Parses a Pi session JSONL file into its append-order entries and default leaf id (the latest
  * entry appended to the file). Skips the session header line and any malformed trailing line.
  */
-export function parsePiSessionJsonl(text: string): PiEntriesSnapshot {
+export function parsePiSessionJsonl(text: string, strict = false): PiEntriesSnapshot {
+  const seen = new Set<string>()
+  const malformed = (): void => {
+    if (strict) throw new Error('Invalid Pi session entry')
+  }
   const entries: PiEntry[] = []
   let leafId: string | null = null
   for (const raw of text.split('\n')) {
@@ -37,13 +43,34 @@ export function parsePiSessionJsonl(text: string): PiEntriesSnapshot {
     try {
       parsed = JSON.parse(line)
     } catch {
+      malformed()
       continue
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      malformed()
+      continue
+    }
     const record = parsed as Record<string, unknown>
     if (record.type === 'session') continue
-    if (typeof record.type !== 'string' || typeof record.id !== 'string' || record.id === '') {
+    if (
+      !record.type ||
+      typeof record.type !== 'string' ||
+      typeof record.id !== 'string' ||
+      !record.id
+    ) {
+      malformed()
       continue
+    }
+    if (strict) {
+      if (
+        seen.has(record.id) ||
+        (record.parentId !== null &&
+          (typeof record.parentId !== 'string' || !seen.has(record.parentId))) ||
+        (record.type === 'message' &&
+          (!record.message || typeof record.message !== 'object' || !('role' in record.message)))
+      )
+        malformed()
+      seen.add(record.id)
     }
     const parentId =
       typeof record.parentId === 'string' && record.parentId !== '' ? record.parentId : null
@@ -54,9 +81,45 @@ export function parsePiSessionJsonl(text: string): PiEntriesSnapshot {
 }
 
 /** Reads and parses a Pi session JSONL file on disk. */
-export async function readPiSessionEntries(file: string): Promise<PiEntriesSnapshot> {
+export async function readPiSessionEntries(
+  file: string,
+  strict = false,
+): Promise<PiEntriesSnapshot> {
   const text = await readFile(file, 'utf8')
-  return parsePiSessionJsonl(text)
+  return parsePiSessionJsonl(text, strict)
+}
+
+/** Replay only the requested branch, retaining the alternate references used by live prompts. */
+export async function replayPiBranch(
+  file: string,
+  cwd: string,
+  preferred: string | null | undefined,
+  target: Pick<SessionTarget, 'context' | 'apply'>,
+  promptAlias: HistoryOptions['promptAlias'],
+): Promise<void> {
+  const { entries, leafId } = await readPiSessionEntries(file, true)
+  const selected = preferred === undefined ? leafId : preferred
+  if (!selected || !entries.some((entry) => entry.id === selected)) {
+    throw new Error('Missing Pi session branch')
+  }
+  const branch = activeBranch(entries, selected)
+  const mapper = new SessionMapper(cwd)
+  await paced(branch, (entry) => {
+    const message = entry.message
+    if (
+      entry.type === 'message' &&
+      message?.role === 'user' &&
+      typeof message.timestamp === 'number'
+    ) {
+      promptAlias?.(entry.id, TIMESTAMP_REF_PREFIX + message.timestamp)
+    }
+    let part = 0
+    const output = mapper.entry(entry, {
+      ...target.context(),
+      nextId: () => 'pi:' + entry.id + ':' + ++part,
+    })
+    if (output) target.apply(output)
+  })
 }
 
 /** Resolves the latest non-empty native bookmark label for each entry id. */

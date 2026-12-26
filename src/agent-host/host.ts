@@ -11859,6 +11859,10 @@ export class AgentHost {
 
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
+    const writableId = (id: string): string => {
+      sessions.assertUserWritable(id)
+      return id
+    }
     return {
       'agents.list': () => agents.list(),
       'agents.check': ({ agentId }) => agents.check(agentId),
@@ -12726,14 +12730,9 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissNotice(sessionId, entryId)
       },
-      'sessions.rewind': ({ sessionId, entryId, draft }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.rewind(sessionId, entryId, draft)
-      },
-      'sessions.putBack': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.putBack(sessionId)
-      },
+      'sessions.rewind': ({ sessionId, entryId, draft }) =>
+        sessions.rewind(writableId(sessionId), entryId, draft),
+      'sessions.putBack': ({ sessionId }) => sessions.putBack(writableId(sessionId)),
       'sessions.previewUndoTurn': ({ sessionId, toolIds }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.previewUndoTurn(sessionId, toolIds)
@@ -12799,11 +12798,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
       },
+      'sessions.rereadHistory': ({ sessionId }) => sessions.rereadHistory(writableId(sessionId)),
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
-      'sessions.switchBranch': ({ sessionId, branchId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.switchBranch(sessionId, branchId)
-      },
+      'sessions.switchBranch': ({ sessionId, branchId }) =>
+        sessions.switchBranch(writableId(sessionId), branchId),
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktreeToRemove(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
