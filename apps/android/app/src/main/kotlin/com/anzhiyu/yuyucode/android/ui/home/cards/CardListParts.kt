@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletDetailHasBack
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarDocked
@@ -43,6 +45,7 @@ import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup.Kind
 import com.anzhiyu.yuyucode.kit.model.SessionListSection
+import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.sessionSectionCount
 import kotlinx.coroutines.delay
 
@@ -56,6 +59,15 @@ internal fun listClock(): Long {
         }
     }
     return now
+}
+
+/** Keep the list transparent over the themed window, with the Home desk as its fallback. */
+@Composable
+internal fun CardListPage(content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().background(Palette.colors.desk)) {
+        ThemeBackgroundLayer(region = YuyuThemeBackgroundRegion.WINDOW)
+        Column(Modifier.fillMaxSize().topSafeInsetPadding().bottomSafeInsetPadding(), content = content)
+    }
 }
 
 @Composable
@@ -144,6 +156,7 @@ internal fun CardSearch(query: String, hint: String, onChange: (String) -> Unit)
         decorationBox = { input ->
             Row(
                 Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(15.dp))
+                    .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(15.dp))
                     .heightIn(min = 44.dp).padding(start = 13.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -191,27 +204,45 @@ internal fun SectionLabel(
     count: Int,
     waiting: Boolean = false,
     expanded: Boolean? = null,
+    grouped: Boolean = false,
     onClick: () -> Unit = {},
 ) {
     val colors = Palette.colors
+    val closed = expanded == false
+    val surface = when {
+        !closed -> Modifier.background(colors.desk)
+        grouped -> Modifier
+        else -> Modifier.clip(RoundedCornerShape(18.dp)).background(colors.card)
+    }
     Row(
-        Modifier.fillMaxWidth().background(colors.app).then(
-            if (expanded == null) Modifier.heightIn(min = 36.dp)
-            else Modifier.clip(RoundedCornerShape(18.dp)).background(colors.card)
-                .clickable(role = Role.Button, onClick = onClick).heightIn(min = 54.dp),
-        ).padding(horizontal = if (expanded == null) 8.dp else 14.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().then(surface)
+            .then(if (expanded == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .heightIn(min = if (closed) 54.dp else 36.dp)
+            .padding(start = if (closed) 17.dp else 8.dp, end = if (closed) 16.dp else 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            title, Modifier.weight(1f, false), fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-            color = if (waiting) colors.att else colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        Text(count.toString(), color = colors.ink3, fontSize = 15.sp)
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Text(
+                title, Modifier.weight(1f, false),
+                fontWeight = if (closed) FontWeight.Medium else FontWeight.SemiBold,
+                fontSize = if (closed) 16.sp else 15.sp,
+                color = when {
+                    closed -> colors.ink
+                    waiting -> colors.att
+                    else -> colors.ink2
+                },
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(count.toString(), color = colors.ink3, fontSize = 15.sp)
+        }
         if (expanded != null) {
             YuyuIconView(
                 if (expanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
-                size = 16.dp, tint = colors.ink3,
+                size = 14.dp, tint = colors.ink3,
                 contentDescription = YuyuStrings.t(if (expanded) "Collapse" else "Expand"),
             )
         }
@@ -229,34 +260,65 @@ internal fun <T> LazyListScope.cardSections(
     batchStates: (T) -> List<HomeListState> = { emptyList() },
     row: @Composable (T) -> Unit,
 ) {
+    fun title(section: SessionListSection, entries: List<T>): String = when (section) {
+        SessionListSection.Waiting -> YuyuStrings.t("Needs you")
+        SessionListSection.Running -> YuyuStrings.t("Running")
+        is SessionListSection.Project -> projectLabel(entries.first())
+        is SessionListSection.Group -> when (val kind = section.kind) {
+            Kind.Pinned -> YuyuStrings.t("Pinned")
+            Kind.Today -> YuyuStrings.t("Today")
+            Kind.Yesterday -> YuyuStrings.t("Yesterday")
+            Kind.ThisWeek -> YuyuStrings.t("Earlier this week")
+            is Kind.Month -> formatYearMonthHeader(kind.yearMonth)
+            else -> YuyuStrings.t("Sessions")
+        }
+        SessionListSection.Main -> ""
+    }
+
+    val closed = mutableListOf<SessionListSection>()
+    fun emitClosedSections() {
+        if (closed.isEmpty()) return
+        val group = closed.toList()
+        closed.clear()
+        item(key = "closed/${group.first()}") {
+            val colors = Palette.colors
+            val shape = RoundedCornerShape(18.dp)
+            Column(Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.lineSubtle, shape)) {
+                group.forEachIndexed { index, section ->
+                    if (index > 0) {
+                        Box(Modifier.padding(start = 17.dp).fillMaxWidth().height(0.5.dp).background(colors.line))
+                    }
+                    val entries = sections.getValue(section)
+                    SectionLabel(
+                        title(section, entries), sessionSectionCount(section, entries, batchStates),
+                        expanded = false, grouped = true,
+                    ) { onExpand(expanded + "section/$section") }
+                }
+            }
+        }
+    }
+
     for ((section, entries) in sections) {
         val id = "section/$section"
         val kind = (section as? SessionListSection.Group)?.kind
-        val folded = kind == Kind.ThisWeek || kind is Kind.Month || section is SessionListSection.Project
-        val open = !folded || searching || id in expanded
+        val foldable = !searching && (kind == Kind.ThisWeek || kind is Kind.Month || section is SessionListSection.Project)
+        if (foldable && id !in expanded) {
+            closed.add(section)
+            continue
+        }
+        emitClosedSections()
         if (section != SessionListSection.Main) {
             stickyHeader(key = id) {
-                val title = when (section) {
-                    SessionListSection.Waiting -> YuyuStrings.t("Needs you")
-                    SessionListSection.Running -> YuyuStrings.t("Running")
-                    is SessionListSection.Project -> projectLabel(entries.first())
-                    else -> when (kind) {
-                        Kind.Pinned -> YuyuStrings.t("Pinned")
-                        Kind.Today -> YuyuStrings.t("Today")
-                        Kind.Yesterday -> YuyuStrings.t("Yesterday")
-                        Kind.ThisWeek -> YuyuStrings.t("Earlier this week")
-                        is Kind.Month -> formatYearMonthHeader(kind.yearMonth)
-                        else -> YuyuStrings.t("Sessions")
-                    }
-                }
                 SectionLabel(
-                    title, sessionSectionCount(section, entries, batchStates), waiting = section == SessionListSection.Waiting,
-                    expanded = open.takeIf { folded && !searching },
-                ) { onExpand(if (open) expanded - id else expanded + id) }
+                    title(section, entries), sessionSectionCount(section, entries, batchStates),
+                    waiting = section == SessionListSection.Waiting,
+                    expanded = if (foldable) true else null,
+                ) { onExpand(expanded - id) }
             }
         }
-        if (open) items(entries, key = { "row/${key(it)}" }) { row(it) }
+        items(entries, key = { "row/${key(it)}" }) { row(it) }
     }
+    emitClosedSections()
 }
 
 @Composable

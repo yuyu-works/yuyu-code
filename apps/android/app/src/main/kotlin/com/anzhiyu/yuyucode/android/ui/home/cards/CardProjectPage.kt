@@ -202,8 +202,7 @@ private fun CardProjectPage(
     }
     val scroll = rememberLazyListState()
     LaunchedEffect(scroll.isScrollInProgress) { if (scroll.isScrollInProgress) swipe.value = null }
-    val colors = Palette.colors
-    Column(Modifier.fillMaxSize().background(colors.app).topSafeInsetPadding().bottomSafeInsetPadding()) {
+    CardListPage {
         CardListHeader(
             title = if (selecting) YuyuStrings.tf("%lld selected", chosen.size) else item.displayName,
             subtitle = listOfNotNull(state.name, git?.head?.branch).joinToString(" · "),

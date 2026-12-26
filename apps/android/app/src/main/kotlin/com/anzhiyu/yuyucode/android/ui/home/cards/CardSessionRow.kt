@@ -51,6 +51,7 @@ internal fun CardSessionRow(
     onNavigate: (AppRoute) -> Unit,
     swipe: MutableState<String?>,
     bot: BotView? = null,
+    showBotBadge: Boolean = true,
     suffix: String? = null,
     chosen: Boolean? = null,
     onSelect: () -> Unit = {},
@@ -113,7 +114,7 @@ internal fun CardSessionRow(
                 waiting = asks.size,
                 running = node.running,
                 nowMs = now,
-                dispatchedBy = bot,
+                dispatchedBy = if (showBotBadge) bot else null,
                 onSession = { onNavigate(AppRoute.Session(SessionRef(host.id, it))) },
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,
                 onOpen = {

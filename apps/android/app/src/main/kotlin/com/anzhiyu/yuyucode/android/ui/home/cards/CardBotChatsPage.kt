@@ -87,7 +87,7 @@ internal fun CardBotChatsPage(
     }
     LaunchedEffect(host, botId, online) { if (online) host.refreshBot(botId) }
     if (bot == null) {
-        Column(Modifier.fillMaxSize().background(Palette.colors.app).topSafeInsetPadding()) {
+        CardListPage {
             CardListHeader(YuyuStrings.t("Bot"), state.name, onBack) {}
             ListMessage(YuyuStrings.t("Bot not found"))
         }
@@ -246,8 +246,7 @@ private fun BotLists(
     }
     BackHandler(selecting) { select(false) }
     LaunchedEffect(scroll.isScrollInProgress) { if (scroll.isScrollInProgress) swipe.value = null }
-    val colors = Palette.colors
-    Column(Modifier.fillMaxSize().background(colors.app).topSafeInsetPadding().bottomSafeInsetPadding()) {
+    CardListPage {
         CardListHeader(
             title = when {
                 selecting -> YuyuStrings.tf("%lld selected", count)
@@ -319,7 +318,7 @@ private fun BotLists(
                     projectLabel = { row -> row.project?.displayName ?: YuyuStrings.t("No project") },
                 ) { row ->
                     CardSessionRow(
-                        app, row.node, questions.forNode(row.node), now, onNavigate, swipe, bot,
+                        app, row.node, questions.forNode(row.node), now, onNavigate, swipe, bot, showBotBadge = false,
                         suffix = if (batch == null) row.project?.displayName ?: YuyuStrings.t("No project") else null,
                         chosen = if (selecting) row.key in selected else null,
                         onSelect = { toggle(row.key) },
@@ -423,7 +422,7 @@ private fun ChatTabs(current: ChatTab, chats: Int, work: Int, archived: Int, onC
     val colors = Palette.colors
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp))
-            .background(colors.subtle).selectableGroup().padding(2.dp),
+            .background(colors.selected).selectableGroup().padding(2.dp),
     ) {
         ChatTab.entries.forEach { tab ->
             val count = when (tab) {
@@ -434,7 +433,7 @@ private fun ChatTabs(current: ChatTab, chats: Int, work: Int, archived: Int, onC
             val selected = tab == current
             Row(
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                    .then(if (selected) Modifier.background(colors.card) else Modifier)
+                    .then(if (selected) Modifier.background(colors.raised) else Modifier)
                     .selectable(selected, role = Role.Tab, onClick = { onChange(tab) })
                     .heightIn(min = 44.dp).padding(horizontal = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
