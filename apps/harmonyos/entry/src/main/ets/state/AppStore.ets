@@ -854,7 +854,7 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
-import { acceptedUpdate, batchAnswer, continuesUpdate, UpdateBatchItem } from '../yuyu/YuyuUpdateBatch';
+import { acceptedUpdate, batchAnswer, continuesUpdate, sameUpdateBatch, UpdateBatchItem } from '../yuyu/YuyuUpdateBatch';
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
@@ -15734,31 +15734,38 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  fleetUpdateAction(): () => void {
-    const epoch = this.updateForegroundEpoch;
-    return (): void => {
-      if (this.foreground && epoch === this.updateForegroundEpoch) void this.fleetUpdateAll();
-    };
+  private updateBatch(): UpdateBatchItem[] {
+    const items: UpdateBatchItem[] = [];
+    for (const host of this.fleetUpdateSummary().primaryHosts) {
+      if (!host.canTrigger || !this.clients.has(host.id)) continue;
+      if (host.phase === 'ready' && this.fleetStrategy === 'downloadOnly') continue;
+      if (host.phase !== 'ready' && host.phase !== 'available' && host.phase !== 'failed') continue;
+      items.push({
+        hostId: host.id, action: host.phase === 'ready' ? 'restart' : 'download',
+        version: host.targetVersion ?? '', device: this.deviceIdForHost(host.id), strategy: this.fleetStrategy,
+        current: this.updateOwner(host.id),
+      });
+    }
+    return items;
   }
 
-  async fleetUpdateAll(): Promise<void> {
-    const summary = this.fleetUpdateSummary();
-    const tasks: Promise<void>[] = [];
-    for (let i = 0; i < summary.primaryHosts.length; i++) {
-      const item = summary.primaryHosts[i];
-      if (!item.canTrigger || !this.clients.has(item.id)) continue;
-      const id = item.id;
-      const batch: UpdateBatchItem = {
-        version: item.targetVersion ?? '', device: this.deviceIdForHost(id), strategy: this.fleetStrategy,
-        current: this.updateOwner(id),
-      };
-      if (item.phase === 'ready' && this.fleetStrategy !== 'downloadOnly') {
-        tasks.push(this.restartHostUpdate(id, batch).catch((): void => {}));
-      } else if (item.phase === 'available' || item.phase === 'failed') {
-        tasks.push(this.downloadHostUpdate(id, batch).catch((): void => {}));
-      }
+  fleetUpdateAction(): () => void {
+    const shown = this.updateBatch();
+    return (): void => { void this.fleetUpdateAll(shown); };
+  }
+
+  async fleetUpdateAll(shown?: UpdateBatchItem[]): Promise<void> {
+    const batch = this.updateBatch();
+    // Validate the whole selection before any computer starts and changes the summary.
+    if (shown && !sameUpdateBatch(shown, batch)) {
+      this.hostUpdatesRevision++;
+      return;
     }
-    this.hostUpdatesRevision++;
+    const tasks: Promise<void>[] = [];
+    for (const item of batch) {
+      const start = this.updateStart(item.hostId, item.action, item);
+      tasks.push(start().catch((): void => {}));
+    }
     await Promise.all(tasks);
   }
 

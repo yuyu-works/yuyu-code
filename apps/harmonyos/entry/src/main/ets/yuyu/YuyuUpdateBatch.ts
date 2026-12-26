@@ -7,11 +7,22 @@ import type {
 
 // One host in a batch. Only the response to our own call can supply the request ID.
 export interface UpdateBatchItem {
+  hostId: string;
+  action: 'download' | 'restart';
   version: string;
   strategy: FleetUpdateStrategy;
   device: string;
   current: () => boolean;
   requestId?: string;
+}
+
+export function sameUpdateBatch(shown: UpdateBatchItem[], latest: UpdateBatchItem[]): boolean {
+  if (shown.length !== latest.length) return false;
+  return shown.every((item: UpdateBatchItem, index: number): boolean => {
+    const next = latest[index];
+    return item.hostId === next.hostId && item.device === next.device && item.version === next.version &&
+      item.action === next.action && item.strategy === next.strategy && item.current();
+  });
 }
 
 export function acceptedUpdate(item: UpdateBatchItem, status?: HostUpdateStatus): string | undefined {

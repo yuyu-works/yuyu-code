@@ -489,6 +489,42 @@ test('backgrounding retires an accepted batch decision before the timing questio
   assert.deepEqual(mac.answered, [{ requestId: 'r1', action: 'now' }]);
 });
 
+test('update all uses only the computers, actions and strategy shown together', async () => {
+  for (const change of ['add', 'replace', 'strategy', 'version', 'action', 'device', 'pairing', 'connection', 'account']) {
+    const mac = await paired(READY);
+    const { store } = mac;
+    const calls = [];
+    const other = new HostSessions('h2', 'Other', async raw => {
+      const req = JSON.parse(raw);
+      calls.push(req.method);
+      other.receive({ type: 'response', id: req.id, result: READY });
+    }, update => store.receiveUpdate('h2', update));
+    store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+    store.clients.set('h2', other);
+    const sheet = await show(FleetUpdateSheet, mac);
+    const old = controls(sheet).find(c => c.label === copy.fleetUpdateAll);
+    assert.deepEqual(store.fleetUpdateSummary().primaryHosts.map(h => h.id), ['h1']);
+    if (change === 'add' || change === 'replace') {
+      other.receive({ type: 'event', event: { type: 'updates.changed', status: READY } });
+      if (change === 'replace') statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+    }
+    if (change === 'strategy') await press(sheet, copy.fleetStrategyNow);
+    if (change === 'version') statusEvent(mac, update({ kind: 'ready', version: '1.2.0' }));
+    if (change === 'action') statusEvent(mac, AVAILABLE);
+    if (change === 'device') store.hostDeviceIds.set('h1', 'another');
+    if (change === 'pairing') mac.pairing++;
+    if (change === 'connection') store.connections.get('h1').connectionGeneration = 2;
+    if (change === 'account') store.accountConnectionEpoch++;
+    old.press();
+    await settled();
+    assert.deepEqual([mac.asked, calls], [[], []], change);
+    await press(sheet, copy.fleetUpdateAll);
+    assert.deepEqual(mac.asked, change === 'replace' ? [] : [change === 'action' ? 'updates.download' : 'updates.restart']);
+    assert.deepEqual(calls, ['add', 'replace'].includes(change) ? ['updates.restart'] : []);
+    other.close();
+  }
+});
+
 test('update actions share one pending call per computer across both pages', async () => {
   for (const [status, label, method] of [
     [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],
