@@ -152,7 +152,7 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
       try container.decodeIfPresent(RelayRoutePreference.self, forKey: .relayRoutePreference) ?? .follow
   }
 
-  static func recognizes(_ field: String) -> Bool { CodingKeys(rawValue: field) != nil }
+  static func recognizes(_ field: String) -> Bool { CodingKeys(stringValue: field) != nil }
 
   /// Whether the host belongs to another Kettu account than `signedIn`, the one this device is
   /// signed in to now, so it is folded away rather than listed or dialed. A device signed in to
