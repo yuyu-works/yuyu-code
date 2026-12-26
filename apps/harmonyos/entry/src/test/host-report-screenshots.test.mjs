@@ -117,12 +117,46 @@ test('the host request preserves recorded bounds and carries no local filenames 
   assert.doesNotMatch(JSON.stringify(calls), /photos|screenshot|private.png/);
   assert.doesNotMatch(Buffer.from(page.phone.bytes).toString(), /private|confidential/);
   assert.equal(calls.length, 1);
-  assert.doesNotMatch(page.description, /confidential/);
+  assert.doesNotMatch(page.phone.description, /confidential/);
   page.invalidate();
   await page.submitBundle();
   assert.equal(page.builtReport, null);
   assert.equal(page.phone, null);
   assert.equal(calls.length, 1);
+});
+
+test('preview and an unconfirmed upload keep both original fields until a valid receipt', async () => {
+  const { page, env, store, calls } = report('host');
+  const original = '  搜索 token 后页面闪退，重启无效  ';
+  const error = 'Authorization: Bearer private-error';
+  page.description = original;
+  page.draftError = error;
+  await page.buildBundle();
+  assert.equal(page.description, original);
+  assert.equal(page.draftError, error);
+  assert.equal(page.phone.description, '[redacted]');
+  assert.equal(calls[0][2], '[redacted]');
+  assert.doesNotMatch(textOn(page), /token|private-error/);
+  await page.saveBundle();
+  assert.doesNotMatch(Buffer.from(env.saved).toString(), /token|private-error/);
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => '';
+  await page.submitBundle();
+  assert.equal(page.description, original);
+  assert.equal(page.draftError, error);
+  controls(page).find(button => button.label === 'I checked my feedback list').press();
+  const reply = Promise.withResolvers();
+  store.draftHostProblemReport = () => reply.promise;
+  const pending = page.draft();
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.equal(calls.at(-1)[1].description, '[redacted]');
+  assert.equal(page.submitted.id, 'KR-123ABC');
+  reply.resolve('Late draft');
+  await pending;
+  assert.equal(page.description, '');
+  assert.equal(page.draftError, '');
+  assert.equal(page.candidate, '');
 });
 
 test('computer and phone reports share the same copy without split pairing codes', async () => {
