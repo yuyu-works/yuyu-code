@@ -138,7 +138,7 @@ class SelfHostedRelayReachabilityAndFailbackTest {
     // ------------------------------------------------------------------------
 
     @Test
-    fun `RelayRegionService preferredOrigin returns null when following host PRIORITY policy despite global official preference`() = runBlocking {
+    fun `priority honors the pick only when comparing a relay of equal or lower priority`() = runBlocking {
         val dir = Files.createTempDirectory("kettu-pref-priority-test").toFile()
         try {
             val main = "https://main.relay.test"
@@ -210,6 +210,11 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                     ),
                 )
 
+                assertNull(service.preferredOrigin(hostId, priorityRelay, true, comparing = ownOrigin))
+                assertEquals(officialSg, service.preferredOrigin(hostId, priorityRelay, true, comparing = officialHk))
+                assertEquals(officialSg, service.preferredOrigin(hostId, priorityRelay, true, comparing = main))
+                assertNull(service.preferredOrigin(hostId, priorityRelay, false, comparing = main))
+
                 // Explicit AUTO override or legacy host without policy still honors global Official("sg-pro").
                 assertEquals(
                     officialSg,
@@ -230,6 +235,8 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                         routePreference = HostRelayPreference.FOLLOW,
                     ),
                 )
+                service.failed(officialSg)
+                assertNull(service.preferredOrigin(hostId, priorityRelay, true, comparing = officialSg))
             } finally {
                 service.close()
             }

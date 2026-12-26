@@ -2273,16 +2273,15 @@ class RelayRegionService(
     }
 
     /**
-     * Resolves the preferred relay origin scoped to a specific host, returning null whenever
-     * the global or per-host preference does not match a healthy available route on that host,
-     * or when following a host's explicit priority policy (which uses tiered priority failover
-     * and 60s failback instead of hard-locking a single global URL).
+     * Under host priority a healthy pick applies only when comparing a relay of equal or
+     * lower priority. Initial dialing still follows the host's tier order.
      */
     suspend fun preferredOrigin(
         hostId: String,
         hostRelay: HostRelay?,
         includeOfficial: Boolean,
         routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
+        comparing: String? = null,
     ): String? {
         if (hostRelay == null) return null
         val effective = resolveEffectivePolicy(hostId, hostRelay, routePreference)
@@ -2290,7 +2289,11 @@ class RelayRegionService(
             effective.hasHostPolicy &&
             effective.mode == RelayRoutingMode.PRIORITY
         ) {
-            return null
+            if (comparing == null || preference !is RelayPreference.Official) return null
+            val tier = slotTierIndex(comparing, isOwn = !isOfficialOrigin(comparing), order = effective.order)
+            return rankedEndpoints(hostId, hostRelay, includeOfficial).firstOrNull {
+                it.isPicked && !it.coolingDown && (it.tier ?: Int.MAX_VALUE) <= tier
+            }?.origin
         }
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
         val ownOrigins = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).map { Relay.origin(it.url) ?: it.url }

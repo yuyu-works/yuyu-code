@@ -2544,6 +2544,7 @@ class RemoteChannel private constructor(
         exactTier: Int? = null,
         forFailback: Boolean = false,
         among: Set<String>? = null,
+        onlyPicked: String? = null,
         beating: Double? = null,
         trial: PathTrial? = null,
     ): (suspend () -> Pair<Transport, HostReach>)? {
@@ -2751,7 +2752,9 @@ class RemoteChannel private constructor(
                     }
                     resolved = sortFallback(regions?.authorized(fallback) ?: fallback)
                 }
-                var filtered = if (hasTierFilter) {
+                var filtered = if (onlyPicked != null) {
+                    resolved.filter { it.origin == onlyPicked && it.isPicked && !it.coolingDown }
+                } else if (hasTierFilter) {
                     resolved.filter { tierMatches(it.tier) }
                 } else {
                     resolved
@@ -3225,6 +3228,7 @@ class RemoteChannel private constructor(
         includeOfficial: Boolean,
         routePref: HostRelayPreference,
         main: String,
+        comparing: String? = null,
     ): String? {
         if (hostRelay == null) return null
         if (svc != null) {
@@ -3233,6 +3237,7 @@ class RemoteChannel private constructor(
                 hostRelay = hostRelay,
                 includeOfficial = includeOfficial,
                 routePreference = routePref,
+                comparing = comparing,
             )
         }
         return when (routePref) {
@@ -3437,6 +3442,7 @@ class RemoteChannel private constructor(
             )
         }
         val suspect = failing || snap.isEarlyCompare
+        val currentRelayOrigin = (snap.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
         val preferredOrigin = if (suspect) {
             null
         } else {
@@ -3447,9 +3453,9 @@ class RemoteChannel private constructor(
                 includeOfficial = snap.includeOfficial,
                 routePref = snap.routePref,
                 main = snap.main,
+                comparing = currentRelayOrigin,
             )
         }
-        val currentRelayOrigin = (snap.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
         val lockedOnPreferred = !suspect &&
             snap.reach is HostReach.Relay &&
             preferredOrigin != null &&
@@ -3516,7 +3522,16 @@ class RemoteChannel private constructor(
                 }
             }
             val keptStandby = standby?.takeIf { it.isStanding }
-            if (backlogMs > 0) {
+            if (preferredOrigin != null && currentReach is HostReach.Relay &&
+                effectivePolicy.mode == RelayRoutingMode.PRIORITY && snap.routePref == HostRelayPreference.FOLLOW
+            ) {
+                if (!lockedOnPreferred) {
+                    val open = buildRelayRouteLocked(
+                        excluding = currentReach.origin, dialTimeoutMs = timing.probeMs, onlyPicked = preferredOrigin, trial = trial,
+                    )
+                    if (open != null) candidates.add(Candidate(direct = null, open = open))
+                }
+            } else if (backlogMs > 0) {
                 if (effectivePolicy.mode != RelayRoutingMode.PRIORITY) {
                     for (origin in times.carriers(origins, currentReach.pathKey, keptStandby?.reach?.pathKey)) {
                         val open = buildRelayRouteLocked(
@@ -3708,7 +3723,8 @@ class RemoteChannel private constructor(
                 }
                 var chosenIdx: Int = when {
                     directTargetIdx >= 0 -> directTargetIdx
-                    !effectiveFailing && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null -> {
+                    !effectiveFailing && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null &&
+                        !(snap.routePref == HostRelayPreference.FOLLOW && preferredOrigin != null) -> {
                         val now = nowMonotonicMs()
                         val elapsed = now - maxOf(lastRouteTransitionMs, lastFailbackCheckMs)
                         var priorityIdx = -1

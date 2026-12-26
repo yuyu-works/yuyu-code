@@ -739,6 +739,42 @@ class PathMovesTest {
         assertEquals(here.name, path())
     }
 
+    @Test
+    fun `priority keeps a picked premium relay until the pick changes or fails`() {
+        val nodes = YuyuNodesTest()
+        nodes.withProNodes(ordinaryMs = 10) { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 120)
+            val ordinary = Line(catalog.secondOrdinary, 20)
+            relays = listOf(main, premium, ordinary)
+            val policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community"))
+            val relay = HostRelay(id = relayId, urls = listOf(main.name), policy = policy)
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            service.setPreference(RelayPreference.Official(catalog.id))
+            onTestClock {
+                connect(
+                    by = premium, relay = relay,
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                channel.comparePaths()
+                assertEquals(0, ordinary.dials)
+                assertEquals(0, main.dials)
+                assertEquals(premium.name, path())
+
+                service.setPreference(RelayPreference.Official(catalog.secondId))
+                until { path() == ordinary.name }
+                service.setPreference(RelayPreference.Official(catalog.id))
+                until { path() == premium.name }
+                assertEquals(0, main.dials)
+                main.joinMs = 5_000
+                premium.end.close()
+                until { path() == ordinary.name }
+            }
+        }
+    }
+
     /**
      * For Pro the premium node ranks first, though it would save too little to move for. The ordinary
      * one would save enough, so it is tried first, as the desktop does.
