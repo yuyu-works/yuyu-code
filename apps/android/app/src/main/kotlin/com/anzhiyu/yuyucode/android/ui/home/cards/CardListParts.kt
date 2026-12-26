@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -209,6 +210,9 @@ internal fun SectionLabel(
 ) {
     val colors = Palette.colors
     val closed = expanded == false
+    // The list already adds 8 dp on each side. A 16 dp top inset and a 20 sp line
+    // put the heading center 34 dp after the previous card and 18 dp before its own.
+    val lineHeight = if (closed) TextUnit.Unspecified else 20.sp
     val surface = when {
         !closed -> Modifier.background(colors.desk)
         grouped -> Modifier
@@ -218,7 +222,10 @@ internal fun SectionLabel(
         Modifier.fillMaxWidth().then(surface)
             .then(if (expanded == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
             .heightIn(min = if (closed) 54.dp else 36.dp)
-            .padding(start = if (closed) 17.dp else 8.dp, end = if (closed) 16.dp else 8.dp, top = 7.dp, bottom = 7.dp),
+            .padding(
+                start = if (closed) 17.dp else 8.dp, end = if (closed) 16.dp else 8.dp,
+                top = if (closed) 7.dp else 16.dp, bottom = if (closed) 7.dp else 0.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -229,7 +236,7 @@ internal fun SectionLabel(
             Text(
                 title, Modifier.weight(1f, false),
                 fontWeight = if (closed) FontWeight.Medium else FontWeight.SemiBold,
-                fontSize = if (closed) 16.sp else 15.sp,
+                fontSize = if (closed) 16.sp else 15.sp, lineHeight = lineHeight,
                 color = when {
                     closed -> colors.ink
                     waiting -> colors.att
@@ -237,7 +244,7 @@ internal fun SectionLabel(
                 },
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            Text(count.toString(), color = colors.ink3, fontSize = 15.sp)
+            Text(count.toString(), color = colors.ink3, fontSize = 15.sp, lineHeight = lineHeight)
         }
         if (expanded != null) {
             YuyuIconView(
