@@ -107,7 +107,8 @@ interface Registration {
   abort: AbortController
   grant: RdRelayGrant
   ready: Promise<void>
-  latest: Promise<boolean>
+  checks: number
+  applied: number
   udp: boolean
 }
 
@@ -199,9 +200,10 @@ export class RdRelay {
             host.lost(reason, code)
           },
         }).then(() => {})
-        registration = { grant, abort, users: new Set(), ready, latest: cleared, udp: false }
+        registration = { grant, abort, users: new Set(), ready, checks: 0, applied: 0, udp: false }
         this.registrations.set(grant.id, registration)
-      } else registration.latest = cleared
+      }
+      const check = ++registration.checks
       const release = (): void => {
         registration.users.delete(signal)
         if (!registration.users.size) {
@@ -213,8 +215,11 @@ export class RdRelay {
       signal.addEventListener('abort', release, { once: true })
       try {
         const [, udp] = await Promise.all([registration.ready, cleared])
-        // A second viewer can learn that the node stopped offering UDP while the first is active.
-        if (registration.latest === cleared) registration.udp = udp
+        // Only a newer successful check can supersede this viewer's result.
+        if (check > registration.applied) {
+          registration.applied = check
+          registration.udp = udp
+        }
         return signal.aborted || registration.abort.signal.aborted ? 'failed' : null
       } catch (error) {
         release()

@@ -117,8 +117,8 @@ async function setup(
         if (!binary) {
           const request = JSON.parse(data.toString())
           udp.messages.push(request)
-          if (udp.node && udp.answer !== 'silent')
-            udp.reply(udp.answer === 'refuse' ? undefined : udp.node.register(request))
+          if (udp.answer === 'refuse') udp.reply()
+          else if (udp.node && udp.answer !== 'silent') udp.reply(udp.node.register(request))
         }
         if (binary && !unanswered) {
           bytes += Buffer.byteLength(data.toString())
@@ -588,6 +588,60 @@ describe('the paired desktop relay path', () => {
     await expect(register!(hostIce, deviceIce, new AbortController().signal)).resolves.toBeNull()
     expect(env.udp.messages).toEqual([])
     expect(lane.closed).toBe(false)
+  })
+
+  const overlappingChecks = async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { udp, hostRelay } = env
+    udp.supported = true
+    udp.answer = 'refuse'
+    const { lane } = await env.reach()
+    const { register } = udp
+    expect(register).toBeTypeOf('function')
+    const info = vi.spyOn(relayNet, 'readRelayInfo')
+    onTestFinished(() => {
+      info.mockRestore()
+    })
+    const check = (viewerId: string) => {
+      const reply = Promise.withResolvers<unknown>()
+      info.mockReturnValueOnce(reply.promise)
+      const viewer = new AbortController()
+      onTestFinished(() => viewer.abort())
+      const ready = hostRelay.prepare(
+        { id: env.id, key: env.key, accept: () => {}, lost: () => {} },
+        { generation, regionId: vector.regionId, viewerId },
+        viewer.signal,
+      )
+      return { reply, ready }
+    }
+    const expectDisabled = async () => {
+      await expect(register!(hostIce, deviceIce, new AbortController().signal)).resolves.toBeNull()
+      expect(udp.messages).toEqual([])
+      expect(lane.closed).toBe(false)
+    }
+    return { earlier: check('earlier'), later: check('later'), expectDisabled }
+  }
+
+  const noUdp = { relay: 'yuyu', protocol: 1, features: [RD_RELAY_FEATURE] }
+
+  it('keeps UDP disabled when a later check fails', async () => {
+    const { earlier, later, expectDisabled } = await overlappingChecks()
+    earlier.reply.resolve(noUdp)
+    expect(await earlier.ready).toBeNull()
+    await expectDisabled()
+    later.reply.reject(new Error('unreachable'))
+    expect(await later.ready).toBe('failed')
+    await expectDisabled()
+  })
+
+  it('keeps UDP disabled when an earlier check returns late', async () => {
+    const { earlier, later, expectDisabled } = await overlappingChecks()
+    later.reply.resolve(noUdp)
+    expect(await later.ready).toBeNull()
+    earlier.reply.resolve({ ...noUdp, features: [RD_RELAY_FEATURE, 'rd-udp-v1'] })
+    expect(await earlier.ready).toBeNull()
+    await expectDisabled()
   })
 
   it('shares a ready registration until the last pending viewer leaves', async () => {
