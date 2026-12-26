@@ -490,6 +490,8 @@ test('a failed log read can be retried without running setup, external worktrees
   await f.log('');
   assert.equal(f.button('Retry'), undefined);
   f.press('Show output');
+  assert.doesNotMatch(textOn(card), /No output yet/);
+  await f.log('');
   assert.match(textOn(card), /No output yet/);
   assert.doesNotMatch(textOn(card), /Preparing/);
   assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog', 'worktrees.setupLog']);
@@ -556,6 +558,55 @@ test('late poll output cannot overwrite a new failure', async t => {
   assert.match(textOn(card), /failed again/);
   assert.doesNotMatch(textOn(card), /stale/);
 });
+
+function readingAboveEnd(f) {
+  const scrolled = [];
+  const card = f.show({
+    ScrollState: { Idle: 0, Scroll: 1 },
+    Scroller: class {
+      isAtEnd() { return false; }
+      scrollToIndex(index) { scrolled.push(index); }
+    },
+  });
+  const reloads = [];
+  card.output.registerDataChangeListener({ onDataReloaded: () => reloads.push(card.output.totalCount()) });
+  return { card, scrolled, reloads };
+}
+
+test('a failure keeps all 6000 rows and the reading position through an unchanged final read', async t => {
+  const f = phone(t, 'setup');
+  const { card, scrolled, reloads } = readingAboveEnd(f);
+  const log = Array.from({ length: 6000 }, (_, i) => 'line ' + i).join('\n');
+  await f.log(log);
+  f.press('Show output');
+  all(card, 'List')[0].onDidScroll[0](-500, 1);
+  f.push('setup-failed');
+  const waiting = textOn(card);
+  await f.log(log);
+  assert.deepEqual({ reloads: reloads.slice(), scrolled, follow: card.follow }, { reloads: [6000], scrolled: [], follow: false });
+  assert.doesNotMatch(waiting, /No output yet/);
+  assert.equal(all(card, 'List').length, 1);
+});
+
+for (const next of ['setup', 'setup-failed']) {
+  test('a new run retains old rows until replacement and resumes following: ' + next, async t => {
+    const f = phone(t);
+    const { card, scrolled, reloads } = readingAboveEnd(f);
+    await f.log('OLD ERROR');
+    f.press('Show output');
+    await f.log('OLD ERROR');
+    all(card, 'List')[0].onDidScroll[0](-500, 1);
+    f.press('Retry');
+    await f.reply();
+    f.push(next);
+    assert.doesNotMatch(textOn(card), /No output yet/);
+    assert.equal(card.output.getData(0), 'OLD ERROR');
+    await f.log('NEW START\nnext line');
+    assert.deepEqual(reloads, [1, 2]);
+    assert.equal(card.output.getData(0), 'NEW START');
+    assert.deepEqual(scrolled, [1]);
+  });
+}
 
 test('scrolling up within a wrapped last row pauses following until the actual end', async t => {
   const f = phone(t, 'setup');

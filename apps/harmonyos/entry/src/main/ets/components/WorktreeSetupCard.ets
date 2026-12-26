@@ -39,7 +39,7 @@ export struct WorktreeSetupCard {
   @State private phase: string = '';
   @State private load: 'loading' | 'ready' | 'unsupported' | 'offline' | 'error' = 'loading';
   @State private preview: string = '';
-  @State private empty: boolean = true;
+  @State private showEmpty: boolean = false;
   @State private expanded: boolean = false;
   @State private pending: boolean = false;
   @State private problem: 'refused' | 'unconfirmed' | '' = '';
@@ -71,10 +71,12 @@ export struct WorktreeSetupCard {
     this.asking = false;
     this.pending = false;
     this.retryAcknowledgedAt = undefined;
-    if (!keepOutput) this.expanded = false;
-    this.follow = true;
-    this.output.update('');
-    this.empty = true;
+    this.showEmpty = false;
+    if (!keepOutput) {
+      this.expanded = false;
+      this.follow = true;
+      this.output.update('');
+    }
   }
 
   private sameTree(tree?: SessionWorktree): boolean {
@@ -100,19 +102,23 @@ export struct WorktreeSetupCard {
       tree?.path === this.tree?.path && (phase === 'setup' || phase === 'setup-failed');
     this.tree = tree;
     if (sameTree && connection === this.connection) return;
+    // A failure finishes the current run. Only a restart should resume following its output.
+    const newRun = keepOutput && this.phase === 'setup-failed';
     this.problem = sameTree ? (this.pending ? 'unconfirmed' : this.problem) : '';
     this.reset(keepOutput);
+    if (newRun) this.follow = true;
     this.boundId = this.sessionId;
     this.connection = connection;
     this.phase = phase;
     this.load = online ? 'loading' : 'offline';
     this.fallback = (tree?.failure?.message ?? '').trimEnd().split(/\r?\n/).slice(-6).join('\n').slice(-2000);
-    this.preview = this.fallback;
-    if (connection >= 0 && (phase === 'setup' || phase === 'setup-failed')) void this.read();
+    if (!keepOutput || newRun || this.preview.length === 0) this.preview = this.fallback;
+    if (connection >= 0 && (phase === 'setup' || phase === 'setup-failed')) void this.read(newRun);
   }
 
-  private async read(): Promise<void> {
+  private async read(newRun: boolean = false): Promise<void> {
     const generation = this.generation;
+    this.showEmpty = false;
     try {
       const read = await this.store.worktreeSetupLog(this.sessionId);
       if (generation !== this.generation) return;
@@ -123,9 +129,9 @@ export struct WorktreeSetupCard {
       this.load = 'ready';
       // The host only clears the last command's log after local files have been copied.
       const changed = this.output.update(this.tree?.failure?.stage === 'copy' ? this.tree.failure.message : read);
-      this.empty = this.output.totalCount() === 0;
+      this.showEmpty = this.output.totalCount() === 0;
       this.preview = this.output.tail(this.phase === 'setup' ? 1 : 6) || this.fallback;
-      if (changed && this.expanded && this.follow && !this.empty) {
+      if ((changed || newRun) && this.expanded && this.follow && !this.showEmpty) {
         this.scroller.scrollToIndex(this.output.totalCount() - 1, false, ScrollAlign.END);
       }
       if (this.phase === 'setup') this.poll = setTimeout((): void => { void this.read(); }, 2000);
@@ -216,7 +222,7 @@ export struct WorktreeSetupCard {
       }.width('100%');
       if (this.load === 'error') {
         Text(worktreeSetupText(this.lang).readError).fontColor(this.palette.danger);
-      } else if (this.empty) {
+      } else if (this.showEmpty) {
         Text(worktreeSetupText(this.lang).empty).fontColor(this.palette.ink2);
       }
       List({ scroller: this.scroller, initialIndex: Math.max(0, this.output.totalCount() - 1) }) {
