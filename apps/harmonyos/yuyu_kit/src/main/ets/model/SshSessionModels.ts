@@ -390,7 +390,7 @@ export interface SshVaultServer {
   tier: SshServerTier;
   credentialId?: string;
   jumpServerId?: string;
-  group?: string;
+  groups: string[];
   tags: string[];
   note?: string;
   hostKey?: SshHostKey;
@@ -417,7 +417,7 @@ export interface SshServerUpsertInput {
   tier: SshServerTier;
   credentialId?: string;
   jumpServerId?: string;
-  group?: string;
+  groups?: string[];
   tags?: string[];
   note?: string;
 }

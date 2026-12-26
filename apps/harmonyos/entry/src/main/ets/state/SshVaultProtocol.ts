@@ -110,7 +110,7 @@ export function parseSshVaultServer(raw: unknown): SshVaultServer | undefined {
     tier: parseTier(o.tier),
     credentialId: optStr(o.credentialId),
     jumpServerId: optStr(o.jumpServerId) ?? optStr(o.bastionId),
-    group: optStr(o.group),
+    groups: strArray(o.groups ?? [o.group]),
     tags: strArray(o.tags),
     note: optStr(o.note),
     hostKey: parseHostKey(o.hostKey ?? o.pinnedHostKey),
@@ -310,7 +310,7 @@ export function encodeSshServerUpsertInput(input: SshServerUpsertInput): WireObj
   if (input.id !== undefined) out.id = input.id;
   if (input.credentialId !== undefined) out.credentialId = input.credentialId;
   if (input.jumpServerId !== undefined) out.jumpServerId = input.jumpServerId;
-  if (input.group !== undefined) out.group = input.group;
+  if (input.groups !== undefined) out.groups = input.groups;
   if (input.tags !== undefined) out.tags = input.tags;
   if (input.note !== undefined) out.note = input.note;
   return out;

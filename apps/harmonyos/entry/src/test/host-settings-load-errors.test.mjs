@@ -13,6 +13,7 @@ import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
+import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
@@ -38,6 +39,7 @@ const parts = {
   ...mobileDeviceProtocol,
   ...providerEdits,
   ...providersProtocol,
+  ...sshVaultEdits,
   ...sshVaultProtocol,
   ...sshText,
   yuyuUiCopy,

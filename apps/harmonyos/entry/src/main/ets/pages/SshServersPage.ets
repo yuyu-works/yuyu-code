@@ -10,10 +10,12 @@ import type {
   SshAuditRecord,
   SshAuthType,
   SshCredentialMeta,
+  SshCredentialUpsertInput,
   SshPortForward,
   SshProbeResult,
   SshProbeStatus,
   SshServerTier,
+  SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultFullSnapshot,
   SshVaultServer,
@@ -27,6 +29,8 @@ import {
   trustableSshHostKeyEntries,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { credentialSaveCheck, serverSaveCheck, sshSaveProblem } from '../state/SshVaultEdits';
+import type { SshSaveCheck, SshSaveProblem } from '../state/SshVaultEdits';
 import {
   deleteSshCredential,
   deleteSshServers,
@@ -61,7 +65,7 @@ import {
   sshProbeStatusIcon,
   sshProbeUnreachableBadgeText,
   sshSavedRefreshFailed,
-  sshSaveUnconfirmed,
+  sshSaveNotice,
 } from '../yuyu/YuyuSshText';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -106,6 +110,10 @@ export struct SshServersPage {
 
   @State importer: SshConfigImport = new SshConfigImport();
   @State importOpen: boolean = false;
+
+  private editorSeq: number = 0;
+  private saveCheck: SshSaveCheck | undefined = undefined;
+  @State saveProblem: SshSaveProblem = 'none';
 
   // Server editor state
   @State editingServerId: string = '';
@@ -156,6 +164,8 @@ export struct SshServersPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.resetEditor();
+    this.credSheetOpen = false;
     this.disconnect();
     if (this.unsubConn !== null) {
       this.unsubConn();
@@ -181,6 +191,7 @@ export struct SshServersPage {
     this.connectionSeq++;
     this.loadSeq++;
     this.loading = false;
+    if (this.savingServer || this.savingCred) this.saveProblem = 'uncertain';
     this.savingServer = false;
     this.savingCred = false;
     this.trustingKeys = false;
@@ -190,13 +201,11 @@ export struct SshServersPage {
 
   private changeHost(): void {
     this.disconnect();
+    this.resetEditor();
     this.importer = new SshConfigImport();
     this.importOpen = false;
     this.viewMode = 'main';
     this.credSheetOpen = false;
-    this.credSecret = '';
-    this.credPassphrase = '';
-    this.editingAgent = undefined;
     this.deleteServerConfirmOpen = false;
     this.verifySheetOpen = false;
     this.probeResults = [];
@@ -284,6 +293,8 @@ export struct SshServersPage {
   private async reloadAll(afterSave: boolean = false): Promise<void> {
     if (!this.alive || !this.isOnline()) return;
     const seq = ++this.loadSeq;
+    // A read already in flight when the write failed cannot settle its outcome.
+    const check = !afterSave && this.saveProblem === 'uncertain' ? this.saveCheck : undefined;
     this.loading = true;
     this.loadFailure = null;
     this.savedRefreshFailed = false;
@@ -300,6 +311,15 @@ export struct SshServersPage {
       const fwds = await listSshForwards(r).catch((): SshPortForward[] => []);
       if (seq === this.loadSeq) {
         this.applyVault(snap);
+        if (check && check === this.saveCheck) {
+          const ids = check.matches(snap);
+          if (ids.length === 1) {
+            if (check.kind === 'server') this.editingServerId = ids[0];
+            else this.editingCredId = ids[0];
+          }
+          this.saveProblem = ids.length > 1 ? 'ambiguous' : ids.length === 1 ? 'matched' : 'none';
+          this.saveCheck = undefined;
+        }
         this.leases = ls;
         this.forwards = fwds;
         const applied = this.loadSeq;
@@ -330,7 +350,54 @@ export struct SshServersPage {
     })
   }
 
+  private resetEditor(): void {
+    this.editorSeq++;
+    this.savingServer = false;
+    this.savingCred = false;
+    this.saveProblem = 'none';
+    this.saveCheck = undefined;
+    this.credSecret = '';
+    this.credPassphrase = '';
+    this.editingAgent = undefined;
+  }
+
+  private canSave(): boolean {
+    return this.alive && this.isOnline() && !this.savingServer && !this.savingCred &&
+      this.saveProblem !== 'uncertain' && this.saveProblem !== 'ambiguous';
+  }
+
+  private async saveEntry(check: SshSaveCheck, send: () => Promise<Object>): Promise<void> {
+    const connection = this.connectionSeq;
+    const editor = this.editorSeq;
+    this.saveCheck = check;
+    this.saveProblem = 'none';
+    this.savingServer = check.kind === 'server';
+    this.savingCred = check.kind === 'credential';
+    try {
+      await send();
+    } catch (error) {
+      if (connection === this.connectionSeq && editor === this.editorSeq) {
+        this.saveProblem = sshSaveProblem(error as Error);
+        this.store.showToast(sshSaveNotice(this.saveProblem, this.lang), '', undefined, 'alert');
+      }
+      return;
+    } finally {
+      if (connection === this.connectionSeq && editor === this.editorSeq) {
+        this.savingServer = false;
+        this.savingCred = false;
+      }
+    }
+    if (connection !== this.connectionSeq) return;
+    if (editor === this.editorSeq) {
+      this.resetEditor();
+      if (check.kind === 'server') this.viewMode = 'main';
+      else this.credSheetOpen = false;
+    }
+    await this.reloadAll(true);
+  }
+
   private openAddServer(): void {
+    this.resetEditor();
     this.editingServerId = '';
     this.srvAlias = '';
     this.srvHost = '';
@@ -344,6 +411,7 @@ export struct SshServersPage {
   }
 
   private openServerDetail(s: SshVaultServer): void {
+    this.resetEditor();
     this.editingServerId = s.id;
     this.srvAlias = s.alias;
     this.srvHost = s.host;
@@ -351,46 +419,39 @@ export struct SshServersPage {
     this.srvUsername = s.username;
     this.srvTier = s.tier;
     this.srvCredentialId = s.credentialId ?? '';
-    this.srvGroup = s.group ?? '';
+    this.srvGroup = s.groups[0] ?? '';
     this.srvNote = s.note ?? '';
     this.viewMode = 'server';
   }
 
   private async saveServer(): Promise<void> {
-    if (this.savingServer || this.srvHost.trim().length === 0) return;
-    const connection = this.connectionSeq;
+    if (!this.canSave() || !this.vault || this.viewMode !== 'server' || !this.srvHost.trim()) return;
     const parsedPort = Number(this.srvPort.trim());
     const port = Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
       ? Math.round(parsedPort)
       : 22;
-    this.savingServer = true;
-    try {
-      await upsertSshServer(this.rpc(), {
-        id: this.editingServerId.length > 0 ? this.editingServerId : undefined,
-        alias: this.srvAlias.trim().length > 0 ? this.srvAlias.trim() : this.srvHost.trim(),
-        host: this.srvHost.trim(),
-        port,
-        username: this.srvUsername.trim(),
-        tier: this.srvTier,
-        credentialId: this.srvCredentialId.length > 0 ? this.srvCredentialId : undefined,
-        group: this.srvGroup.trim().length > 0 ? this.srvGroup.trim() : undefined,
-        note: this.srvNote.trim().length > 0 ? this.srvNote.trim() : undefined,
-      });
-    } catch {
-      if (connection === this.connectionSeq) this.store.showToast(sshSaveUnconfirmed(this.lang), '', undefined, 'alert');
-      return;
-    } finally {
-      if (connection === this.connectionSeq) this.savingServer = false;
-    }
-    if (connection !== this.connectionSeq) return;
-    this.viewMode = 'main';
-    await this.reloadAll(true);
+    const groups = this.editingServer()?.groups.slice(1) ?? [];
+    if (this.srvGroup.trim()) groups.unshift(this.srvGroup.trim());
+    const input: SshServerUpsertInput = {
+      id: this.editingServerId || undefined,
+      alias: this.srvAlias.trim() || this.srvHost.trim(),
+      host: this.srvHost.trim(),
+      port,
+      username: this.srvUsername.trim(),
+      tier: this.srvTier,
+      credentialId: this.srvCredentialId || undefined,
+      groups,
+      note: this.srvNote.trim() || undefined,
+    };
+    await this.saveEntry(serverSaveCheck(input, this.vault), () => upsertSshServer(this.rpc(), input));
   }
 
   private async confirmDeleteServer(): Promise<void> {
     if (this.editingServerId.length === 0) return;
+    const editor = this.editorSeq;
     this.deleteServerConfirmOpen = false;
-    if (await this.applyMutation(deleteSshServers(this.rpc(), [this.editingServerId]))) {
+    if (await this.applyMutation(deleteSshServers(this.rpc(), [this.editingServerId])) && editor === this.editorSeq) {
+      this.resetEditor();
       this.editingServerId = '';
       this.viewMode = 'main';
     }
@@ -437,12 +498,10 @@ export struct SshServersPage {
   }
 
   private openAddCredential(): void {
-    this.editingAgent = undefined;
+    this.resetEditor();
     this.editingCredId = '';
     this.credLabel = '';
     this.credAuthType = 'key';
-    this.credSecret = '';
-    this.credPassphrase = '';
     this.credAgentProvider = 'system';
     this.credSheetOpen = true;
   }
@@ -452,43 +511,41 @@ export struct SshServersPage {
       this.store.showToast(sshEditOnComputer(this.lang), '', undefined, 'info');
       return;
     }
+    this.resetEditor();
     this.editingAgent = c.authType === 'agent' ? c : undefined;
     this.editingCredId = c.id;
     this.credLabel = c.label;
     this.credAuthType = c.authType;
-    this.credSecret = '';
-    this.credPassphrase = '';
     this.credAgentProvider = c.agentProvider ?? 'system';
     this.credSheetOpen = true;
   }
 
   private async saveCredential(): Promise<void> {
-    if (this.savingCred || this.credLabel.trim().length === 0) return;
-    const connection = this.connectionSeq;
-    this.savingCred = true;
-    try {
-      await upsertSshCredential(this.rpc(), {
-        id: this.editingCredId.length > 0 ? this.editingCredId : undefined,
-        label: this.credLabel.trim(),
-        authType: this.credAuthType,
-        secret: this.credSecret.length > 0 ? this.credSecret : undefined,
-        passphrase: this.credPassphrase.length > 0 ? this.credPassphrase : undefined,
-        agentProvider: this.credAuthType === 'agent' ? this.credAgentProvider : undefined,
-        customAgentSocket: this.editingAgent?.agentProvider === this.credAgentProvider
-          ? this.editingAgent?.customAgentSocket : undefined,
-        agentPublicKey: this.editingAgent?.agentPublicKey,
+    if (!this.canSave() || !this.vault || !this.credSheetOpen || !this.credLabel.trim()) return;
+    const input: SshCredentialUpsertInput = {
+      id: this.editingCredId || undefined,
+      label: this.credLabel.trim(),
+      authType: this.credAuthType,
+      secret: this.credSecret || undefined,
+      passphrase: this.credPassphrase || undefined,
+      agentProvider: this.credAuthType === 'agent' ? this.credAgentProvider : undefined,
+      customAgentSocket: this.editingAgent?.agentProvider === this.credAgentProvider
+        ? this.editingAgent?.customAgentSocket : undefined,
+      agentPublicKey: this.editingAgent?.agentPublicKey,
+    };
+    await this.saveEntry(credentialSaveCheck(input, this.vault), () => upsertSshCredential(this.rpc(), input));
+  }
+
+  private credentialDismissal(): () => void {
+    const editor = this.editorSeq;
+    return (): void => {
+      if (editor !== this.editorSeq) return;
+      // Invalidate callbacks now. ArkUI disallows state changes inside onWillDisappear.
+      const closed = ++this.editorSeq;
+      void Promise.resolve().then(() => {
+        if (closed === this.editorSeq) this.resetEditor();
       });
-    } catch {
-      if (connection === this.connectionSeq) this.store.showToast(sshSaveUnconfirmed(this.lang), '', undefined, 'alert');
-      return;
-    } finally {
-      if (connection === this.connectionSeq) this.savingCred = false;
-    }
-    if (connection !== this.connectionSeq) return;
-    this.credSheetOpen = false;
-    this.credSecret = '';
-    this.credPassphrase = '';
-    await this.reloadAll(true);
+    };
   }
 
   private async revokeAllLeases(): Promise<void> {
@@ -758,6 +815,21 @@ export struct SshServersPage {
   }
 
   @Builder
+  private SaveFeedback() {
+    if (this.saveProblem !== 'none') {
+      Row({ space: 8 }) {
+        Text(sshSaveNotice(this.saveProblem, this.lang))
+          .fontSize(scaledFont(13, this.textScaleIndex)).fontColor(this.palette.ink2).layoutWeight(1)
+        if (this.saveProblem === 'uncertain') {
+          Button(hostAdminStrings(this.lang).refresh)
+            .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+            .enabled(!this.loading && this.isOnline()).onClick(() => { void this.reloadAll(); })
+        }
+      }.width('100%')
+    }
+  }
+
+  @Builder
   private CredentialEditorSheet() {
     Column({ space: 12 }) {
       Text(this.editingCredId.length > 0
@@ -869,6 +941,7 @@ export struct SshServersPage {
         }
       }
 
+      this.SaveFeedback()
       Button() {
         if (this.savingCred) {
           TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
@@ -883,7 +956,7 @@ export struct SshServersPage {
       .height(44)
       .borderRadius(12)
       .backgroundColor(this.palette.control)
-      .enabled(this.credLabel.trim().length > 0 && !this.savingCred)
+      .enabled(this.credLabel.trim().length > 0 && this.canSave())
       .onClick(() => { void this.saveCredential(); })
     }
     .width('100%')
@@ -1404,6 +1477,15 @@ export struct SshServersPage {
             .borderRadius(10)
             .onChange((v: string) => { this.srvUsername = v; })
 
+          TextInput({ text: this.srvGroup, placeholder: providersThemesStrings(this.lang).sshGroupLabel })
+            .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle).borderRadius(10)
+            .onChange((v: string) => { this.srvGroup = v; })
+          TextInput({ text: this.srvNote, placeholder: providersThemesStrings(this.lang).sshNoteLabel })
+            .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle).borderRadius(10)
+            .onChange((v: string) => { this.srvNote = v; })
+
           Text(providersThemesStrings(this.lang).sshTierLabel)
             .fontSize(scaledFont(12, this.textScaleIndex))
             .fontColor(this.palette.ink3)
@@ -1457,6 +1539,7 @@ export struct SshServersPage {
           }
           .width('100%')
 
+          this.SaveFeedback()
           Button() {
             if (this.savingServer) {
               TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
@@ -1471,7 +1554,7 @@ export struct SshServersPage {
           .height(44)
           .borderRadius(12)
           .backgroundColor(this.palette.control)
-          .enabled(this.srvHost.trim().length > 0 && !this.savingServer)
+          .enabled(this.srvHost.trim().length > 0 && this.canSave())
           .onClick(() => { void this.saveServer(); })
         }
         .width('100%')
@@ -1744,6 +1827,7 @@ export struct SshServersPage {
   }
 
   private goBack(): void {
+    if (this.viewMode === 'server') this.resetEditor();
     if (this.viewMode === 'main') this.onBack();
     else this.viewMode = 'main';
   }
@@ -1866,7 +1950,8 @@ export struct SshServersPage {
         showClose: false,
       })
       Column().width(0).height(0).bindSheet($$this.credSheetOpen, this.CredentialEditorSheet, {
-        height: SheetSize.MEDIUM,
+        height: SheetSize.LARGE,
+        onWillDisappear: this.credentialDismissal(),
         dragBar: true,
         backgroundColor: this.palette.card,
         showClose: false,
