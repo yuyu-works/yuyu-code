@@ -29,7 +29,6 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.formatElapsedSince
-import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
@@ -157,7 +156,7 @@ internal fun CardSessionTree(
                     detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
                         else summary?.currentWorkText(),
                     status = status, unread = item.isUnread,
-                    time = summary?.updatedAt?.let { formatShortAgo(it, nowMs) },
+                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
                 ) {
                     val mark = item.agentId
                     when {

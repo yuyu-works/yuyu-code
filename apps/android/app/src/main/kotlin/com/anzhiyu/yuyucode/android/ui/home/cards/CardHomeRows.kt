@@ -26,6 +26,24 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
+    if (epochMs <= 0.0) return ""
+    val age = nowMs - epochMs.toLong()
+    if (age < 60_000L) return YuyuStrings.t("Now")
+    if (age < 86_400_000L) return YuyuStrings.tf("%@ ago", formatShortAgo(epochMs, nowMs))
+    val zone = ZoneId.systemDefault()
+    val day = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone).toLocalDate()
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    if (day == today.minusDays(1)) return YuyuStrings.t("Yesterday")
+    val locale = if (YuyuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+    return day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+}
 
 internal fun SessionSummary.currentWorkText(): String? =
     activity?.detail?.trim()?.takeIf { it.isNotEmpty() }
@@ -59,7 +77,7 @@ internal data class CardHomeRow(
 
     fun subtitle(nowMs: Long): String {
         val session = node.runningSession ?: node.session
-        val time = formatShortAgo(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
+        val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
         return when {
             batch.isNotEmpty() -> listOfNotNull(
                 if (running > 0) YuyuStrings.tf("%lld running", running) else null,

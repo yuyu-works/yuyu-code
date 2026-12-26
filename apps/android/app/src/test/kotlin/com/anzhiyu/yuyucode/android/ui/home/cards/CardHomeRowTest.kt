@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -13,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class CardHomeRowTest {
     @Test fun pendingWorkCountsOnlyOnceAlongsideRunningSiblings() {
@@ -46,6 +49,25 @@ class CardHomeRowTest {
             assertEquals(2, section.waiting)
         } finally {
             host.stop()
+        }
+    }
+
+    @Test fun onlyElapsedDurationsGetAnAgoSuffix() {
+        val locale = YuyuStrings.currentLocale
+        val now = LocalDate.of(2026, 1, 15).atTime(14, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        fun ago(minutes: Int) = formatCardTime(now - minutes * 60_000.0, now)
+        try {
+            YuyuStrings.currentLocale = "zh"
+            assertEquals("刚刚", ago(0))
+            assertEquals("12 分钟前", ago(12))
+            assertEquals("3 小时前", ago(180))
+            assertEquals("昨天", ago(25 * 60))
+            assertTrue(!ago(48 * 60).endsWith("前"))
+            YuyuStrings.currentLocale = "en"
+            assertEquals("12 min ago", ago(12))
+            assertEquals("Yesterday", ago(25 * 60))
+        } finally {
+            YuyuStrings.currentLocale = locale
         }
     }
 }
