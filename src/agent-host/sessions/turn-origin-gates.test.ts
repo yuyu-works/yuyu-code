@@ -476,7 +476,7 @@ describe('the Full access tier of delegated work', () => {
       const id = sessions.summary('work').botGrantCheck
       expect(id).toBeTruthy()
       if (change === 'outside message') {
-        const sender = { ...from('chat'), outside: true as const, ceiling: null }
+        const sender: FromSession = { ...from('chat'), outside: true, ceiling: 'full' }
         expect(await h.tell('work', sender)).toEqual({ delivered: 'steered' })
         expect(sessions.workReceived('work')).toBe('outside')
       } else if (change === 'pending mode') {
