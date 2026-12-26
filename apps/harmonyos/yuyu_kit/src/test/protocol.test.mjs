@@ -343,13 +343,14 @@ test('live pairing uses the handshake hash and waits for both local comparison a
   assert.equal(fixture.verification(), await linkPairingCode(fixture.handshake.handshakeHash));
   assert.equal(fixture.messages[0].type, 'hello');
   assert.equal(fixture.messages[0].client.kind, 'harmonyos');
-  // The hello carries exactly the features the client implements, pairing or reconnecting.
+  // Rollback is advertised only on the pairing socket.
   assert.deepEqual(fixture.messages[0].features, [
     'image-refs',
     'tool-digests',
     'tool-output-append',
     'response-stream',
     'device-list-watch',
+    'pairing-rollback-v2',
   ]);
   assert.equal(fixture.tokenCalls(), 0);
   fixture.connection.confirmPairing(true);
@@ -1126,5 +1127,94 @@ test('account relay trust requires an unambiguous authority', () => {
   assert.equal(trustedRelay('https://region.kettu.sh', main), true);
   for (const host of ['other.example', 'relay%2fregion.kettu.sh', 'relay\\region.kettu.sh', 'name@region.kettu.sh']) {
     assert.equal(trustedRelay('https://' + host, main), false);
+  }
+});
+
+test('rollback belongs only to the original uncommitted pairing socket', async t => {
+  for (const mode of ['regular', 'legacy', 'committed', 'resumed', 'closed', 'attached']) {
+    const f = await liveHostFixture({ pairing: mode !== 'regular', welcomeFields: {
+      features: mode === 'legacy' ? [] : ['pairing-rollback-v2'], resumed: mode === 'resumed' ? true : undefined,
+    } });
+    t.after(() => f.connection.disconnect());
+    if (mode === 'regular') {
+      const key = encodeBase64Url(f.payload.hostKey);
+      await f.connection.connect({ id: key, hostKey: key, addresses: f.payload.addresses }, f.deviceKey);
+      assert.equal(f.messages[0].features.includes('pairing-rollback-v2'), false);
+    } else {
+      const pending = f.connection.pair(f.payload, f.deviceKey);
+      await f.verified;
+      f.connection.confirmPairing(true);
+      await pending;
+    }
+    if (mode === 'committed') f.connection.commitPairing();
+    if (mode === 'closed') f.connection.disconnect();
+    await f.connection.abandonPairing(mode === 'attached');
+    assert.equal(f.messages.some(m => m.method === 'pairing.rollback'), false, mode);
+    f.connection.disconnect();
+  }
+});
+
+test('rollback sends one empty request and only trusts removed or preserved', async t => {
+  for (const mode of ['removed', 'preserved', 'unknown', 'denied', 'lost', 'timeout']) {
+    const sent = Promise.withResolvers();
+    const f = await liveHostFixture({ welcomeFields: { features: ['pairing-rollback-v2'] },
+      onRequest: request => sent.resolve(request) });
+    t.after(() => f.connection.disconnect());
+    const pending = f.connection.pair(f.payload, f.deviceKey);
+    await f.verified;
+    f.connection.confirmPairing(true);
+    await pending;
+    if (mode === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    const abandoned = f.connection.abandonPairing(false);
+    const twice = f.connection.abandonPairing(false);
+    const request = await sent.promise;
+    assert.equal(request.method, 'pairing.rollback');
+    assert.deepEqual(request.params, {});
+    if (mode === 'removed') await f.send({ type: 'closing', reason: 'removed' });
+    else if (mode === 'denied') await f.send({ type: 'error', id: request.id, error: { code: 'forbidden' } });
+    else if (mode === 'lost') f.connection.disconnect();
+    else if (mode === 'timeout') t.mock.timers.tick(2000);
+    else await f.send({ type: 'response', id: request.id, result: mode });
+    assert.equal(await abandoned, ['removed', 'preserved'].includes(mode) ? mode : 'unknown', mode);
+    await twice;
+    assert.equal(f.messages.filter(m => m.method === 'pairing.rollback').length, 1);
+    assert.equal(f.closed(), true);
+  }
+});
+
+test('a failed or cancelled review write prevents the pairing hello', async t => {
+  for (const cancel of [true, false]) {
+    const f = await liveHostFixture({ rejectHello: true });
+    t.after(() => f.connection.disconnect());
+    await assert.rejects(f.connection.pair(f.payload, f.deviceKey, async () => {
+      if (cancel) f.connection.disconnect();
+      else throw new Error('Storage unavailable');
+    }), /Disconnected|Storage unavailable/);
+    assert.deepEqual(f.messages, []);
+    assert.equal(await f.connection.abandonPairing(false), 'clear');
+  }
+});
+
+test('rollback can discard a welcome before comparison but never credits an earlier removal', async t => {
+  for (const early of [true, false]) {
+    const sent = Promise.withResolvers();
+    const f = await liveHostFixture({ welcomeFields: { features: ['pairing-rollback-v2'] },
+      onRequest: request => sent.resolve(request) });
+    t.after(() => f.connection.disconnect());
+    const ended = assert.rejects(f.connection.pair(f.payload, f.deviceKey));
+    await f.verified;
+    while (!f.connection.welcome) await new Promise(resolve => setImmediate(resolve));
+    if (early) {
+      await f.send({ type: 'closing', reason: 'removed' });
+      await ended;
+      assert.equal(await f.connection.abandonPairing(false), 'unknown');
+      assert.equal(f.messages.some(m => m.method === 'pairing.rollback'), false);
+    } else {
+      const pending = f.connection.abandonPairing(false);
+      await sent.promise;
+      await f.send({ type: 'closing', reason: 'removed' });
+      assert.equal(await pending, 'removed');
+      await ended;
+    }
   }
 });
