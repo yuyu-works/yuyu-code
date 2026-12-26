@@ -1,6 +1,7 @@
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BusyTerminal, MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
+import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { ProjectFolderMove } from '@shared/project-move'
 import type { PortDevice } from '@shared/remote/device'
 import type { ProxySettings, TerminalSettings } from '@shared/settings'
@@ -50,6 +51,7 @@ function isBusyTerminal(value: unknown): value is BusyTerminal {
 export class TerminalHost {
   private readonly host: UtilityHost<MainToTerminalHost, TerminalHostToMain>
   private projects: string[] = []
+  private mappedRoots: MappedDriveRoot[] = []
   private authCommands: string[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusyTerminal>) => void>()
   private nextBusyId = 1
@@ -81,6 +83,7 @@ export class TerminalHost {
         settings: deps.settings(),
         ...(deps.proxy ? { proxy: deps.proxy() } : {}),
         projects: this.projects,
+        ...(this.mappedRoots.length > 0 ? { mappedRoots: this.mappedRoots } : {}),
         authCommands: this.authCommands,
       }),
       connectMessage: (windowId) => ({ type: 'terminal-host:connect', windowId }),
@@ -185,9 +188,14 @@ export class TerminalHost {
     this.host.post({ type: 'terminal-host:locale', locale: currentLocale() })
   }
 
-  setProjects(paths: string[]): void {
+  setProjects(paths: string[], mappedRoots?: MappedDriveRoot[]): void {
     this.projects = paths
-    this.host.post({ type: 'terminal-host:projects', paths })
+    this.mappedRoots = mappedRoots ?? []
+    this.host.post({
+      type: 'terminal-host:projects',
+      paths,
+      ...(this.mappedRoots.length > 0 ? { mappedRoots: this.mappedRoots } : {}),
+    })
   }
 
   projectsMoved(moves: ProjectFolderMove[]): void {

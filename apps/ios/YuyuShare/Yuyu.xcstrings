@@ -155,6 +155,23 @@
         }
       }
     },
+    "Unlock Yuyu Code to share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock Yuyu Code to share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁鱼鱼 Code 以分享"
+          }
+        }
+      }
+    },
     "Your Personal Assistant hands it to the right Bot or does it itself.": {
       "extractionState": "manual",
       "localizations": {
