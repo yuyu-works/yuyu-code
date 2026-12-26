@@ -111,7 +111,7 @@ export class AppLockWindow {
         child = await this.stage.createSubWindowWithOptions('YuyuAppLock', options);
       } catch (err) {
         // Application modality is only available in freeform mode.
-        if ((err as BusinessError).code !== 801 || generation !== this.generation) throw err as BusinessError;
+        if ((err as BusinessError).code !== 801 || generation !== this.generation) return;
         options.modalityType = window.ModalityType.WINDOW_MODALITY;
         child = await this.stage.createSubWindowWithOptions('YuyuAppLock', options);
       }

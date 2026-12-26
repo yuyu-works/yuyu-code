@@ -19,14 +19,19 @@ struct AppLock {
   }
 
   build() {
-    AppLockOverlay({
-      palette: resolveProtectedPalette(this.appearance.dark),
-      isDark: this.appearance.dark,
-      strings: stringsFor(this.appearance.language),
-      textSizeIndex: this.appearance.textSizeIndex,
-      topInset: this.topInset,
-      bottomInset: this.bottomInset,
-      reduceMotion: this.appearance.reduceMotion,
-    });
+    Stack() {
+      AppLockOverlay({
+        palette: resolveProtectedPalette(this.appearance.dark),
+        isDark: this.appearance.dark,
+        strings: stringsFor(this.appearance.language),
+        textSizeIndex: this.appearance.textSizeIndex,
+        topInset: this.topInset,
+        bottomInset: this.bottomInset,
+        reduceMotion: this.appearance.reduceMotion,
+      });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(resolveProtectedPalette(this.appearance.dark).desk);
   }
 }
