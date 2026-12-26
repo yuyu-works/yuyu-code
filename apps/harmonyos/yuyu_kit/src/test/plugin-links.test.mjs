@@ -221,3 +221,23 @@ test('the original declaration is rechecked on retry and old hosts keep the ordi
   assert.deepEqual(confirmations, [url]);
   assert.equal(calls.length, 2);
 });
+
+test('restricted cards explain the refusal and missing methods disable previews until reconnect', async () => {
+  const { store, answers } = linkedApp();
+  store.pluginRefsByHost = { h1: [source('one')] };
+  const { page, message, confirmations } = pluginPage(store);
+  page.openPluginLink(url);
+  answers[0](new HostCallError('restricted', 'restricted'));
+  await drain();
+  assert.match(words.pluginLinkError('zh-CN', page.pluginLinkResult.error), /权限/);
+  page.openPluginLink(url);
+  answers[1](new HostCallError('method_not_found', 'old'));
+  await drain();
+  assert.deepEqual(confirmations, []);
+  message.handleLinkTap({ url });
+  assert.deepEqual(confirmations, [url]);
+  store.notifyHostConnectionChanged('h1');
+  answers[2]([source('new')]);
+  await drain();
+  assert.equal(store.pluginLinkFor('h1/s', 'h1', url)?.pluginId, 'new');
+});

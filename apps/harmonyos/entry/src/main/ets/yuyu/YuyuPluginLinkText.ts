@@ -25,6 +25,7 @@ export function pluginLinkError(language: string, code: string): string {
     case 'timeout': return zh ? '读取卡片超时。' : 'The plugin took too long to respond.';
     case 'unavailable': return zh ? '无法连接电脑或插件。' : 'Could not reach the computer or plugin.';
     case 'unknown_method': return zh ? '这台电脑不支持链接卡片。' : 'This computer does not support link cards.';
+    case 'restricted':
     case 'denied':
     case 'forbidden':
     case 'permission_denied': return zh ? '没有权限读取卡片。' : 'No permission to read this card.';

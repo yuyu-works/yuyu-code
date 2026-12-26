@@ -4637,7 +4637,10 @@ export class AppStore implements BotGrantLabelStore {
     } catch (error) {
       if (!valid()) return { error: 'unavailable' };
       if (error instanceof HostCallError) {
-        if (error.code === 'unknown_method') this.pluginLinksUnsupported.add(hostId);
+        if (error.code === 'unknown_method' || error.code === 'method_not_found') {
+          this.pluginLinksUnsupported.add(hostId);
+          return { error: 'unknown_method' };
+        }
         return { error: error.code };
       }
       return { error: error instanceof Error && error.message === 'Request timed out' ? 'timeout' : 'unavailable' };
