@@ -11,6 +11,7 @@ import { UsageLimitsSection } from '../../components/UsageLimitsSection';
 import { UsageSubscriptionRow } from '../../components/UsageSubscriptionRow';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
+import { effectiveUsageRange } from '../../state/UsageFeed';
 import { usageLimitsFullestLine, usageLimitsReadAt, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
 import { usageLimitsHeading, usageLimitsSpendable } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsWindow } from '../../state/UsageLimitsModel';
@@ -293,7 +294,7 @@ export struct YuyuUsagePage {
   }
 
   private statsLine(): string {
-    if (this.board.month > 0) {
+    if (this.board.windowTotal !== null || this.board.month > 0) {
       return usageFilterStrings(this.language).today + ' · ' + UsageFormat.figure(this.board.today, this.language) +
         ' ' + usageFilterStrings(this.language).tokens;
     }
@@ -320,8 +321,9 @@ export struct YuyuUsagePage {
       }.width('100%');
       Text(stats ? this.statsLine() : this.quotaLine()).fontColor(this.palette.ink)
         .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
-      if (stats && this.board.month > 0) {
-        Text(this.words().month + ' · ' + UsageFormat.figure(this.board.month, this.language))
+      if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
+        Text((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ' +
+          UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.board.fullest?.card.readAt) {
         Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
@@ -481,7 +483,7 @@ export struct YuyuUsagePage {
   @Builder
   private StatsTools() {
     UsageFilters({ palette: this.palette, language: this.language, isDark: this.isDark,
-      textSizeIndex: this.textSizeIndex, range: this.usage!.range, scope: this.usage!.scope,
+      textSizeIndex: this.textSizeIndex, range: effectiveUsageRange(this.usage!.range, this.board.page), scope: this.usage!.scope,
       metric: this.metric, agentId: this.agent, hostId: this.hostId, hosts: this.board.hosts,
       agents: this.board.agents, firstUsage: this.board.page?.summary.first ?? null,
       firstWeekday: this.board.page?.calendar.firstWeekday ?? 0, usedDays: this.board.usedDays,

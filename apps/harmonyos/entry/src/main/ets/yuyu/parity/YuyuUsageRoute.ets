@@ -158,13 +158,19 @@ export struct YuyuUsageRoute {
     const hosts = this.store.hosts.map((h): UsageHost =>
       ({ id: h.id, name: h.name, online: this.store.hostOnline(h.id) }));
     const selected = hosts.filter(h => !this.selected || this.selected === h.id);
+    for (const old of this.hosts) {
+      if (!hosts.some(h => h.id === old.id)) {
+        this.feed?.forget(old.id);
+        this.limits?.forget(old.id);
+      }
+    }
+    const replaced = new Set<string>();
     let changed = false;
     this.connections.forEach((generation: number, id: string): void => {
       if (selected.some(h => h.id === id && h.online) && generation === this.store.hostConnectionGeneration(id)) return;
       this.connections.delete(id);
       this.pending.forEach((read: ActiveRead): void => { if (read.hostId === id) read.cancel(); });
-      this.feed?.forget(id);
-      this.limits?.forget(id);
+      if (selected.some(h => h.id === id && h.online)) replaced.add(id);
       this.unsupported.delete(id);
       this.failed.delete(id);
       this.missing.delete(id);
@@ -182,6 +188,13 @@ export struct YuyuUsageRoute {
       this.feed?.open(selected);
       this.limits?.open(selected);
     } else {
+      // A new connection can replace the old one without an intervening offline event.
+      if (replaced.size) {
+        const offline = selected.map((h): UsageHost =>
+          ({ id: h.id, name: h.name, online: h.online && !replaced.has(h.id) }));
+        this.feed?.updateHosts(offline);
+        this.limits?.updateHosts(offline);
+      }
       this.feed?.updateHosts(selected);
       this.limits?.updateHosts(selected);
     }

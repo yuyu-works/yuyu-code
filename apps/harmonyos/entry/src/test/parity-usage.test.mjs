@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
+import { UsageFeed, effectiveUsageRange } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 
@@ -124,10 +124,10 @@ test('custom order keeps hidden positions, uses opaque keys and does not change 
   assert.equal(cards[0].hostId, 'a');
 });
 
-function usagePage() {
+function usagePage(overrides = {}) {
   const parts = {
     ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
-    ...types, ...stats, ...numbers, ...filters, usageExport, partsWords,
+    ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
     scaledFont: (n, index) => n * (1 + index / 10), MONO_FONT_FAMILY: 'mono',
@@ -139,7 +139,7 @@ function usagePage() {
   for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  return load('yuyu/parity/YuyuUsagePage.ets', parts).YuyuUsagePage;
+  return load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
 }
 
 function storeFor(hosts, usage) {
@@ -238,4 +238,54 @@ test('a new reading replaces the tap target and a pending account never implies 
   store.usageLimitsFailedHosts = ['Studio'];
   assert.match(textOn(page), /Studio · Couldn't read/);
   assert.doesNotMatch(textOn(page), /No plan accounts/);
+});
+
+test('a plan window shows its own total and only the part of today inside it', async () => {
+  const clock = new Date(2026, 11, 24, 1).getTime();
+  const midnight = new Date(2026, 11, 24).getTime();
+  for (const [window, end] of [['seven_day', clock + 3600000], ['five_hour', clock + 3600000],
+    ['five_hour', clock + 4 * 3600000]]) {
+    const focus = { account: 'sub', places: [], window: { window, resetsAt: end } };
+    const calendar = model.usageCalendar((await reading([a])).page.calendar, focus);
+    let usage;
+    const feed = new UsageFeed(async (_, method, params) => {
+      if (method !== 'usage.summary') return null;
+      return { days: [{ day: 0, agentId: 'codex', input: 600 },
+        { day: Math.max(0, params.dayStarts.indexOf(midnight)), agentId: 'codex', input: 7 }],
+        models: [], projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, clock: [] };
+    }, state => { usage = state; }, () => calendar, () => clock);
+    try {
+      feed.open([a]);
+      await new Promise(resolve => setImmediate(resolve));
+      const board = model.usageBoard(input([a], usage), '', '', clock);
+      const today = board.page.range.from >= midnight ? 607 : 7;
+      assert.equal(board.today, today);
+      const page = open(usagePage(), { store: storeFor([a], usage), focus, palette: {}, language: 'zh-CN' });
+      assert.match(textOn(page), /本窗口 · 607/);
+      assert.match(textOn(page), new RegExp('今天 · ' + today + '(?![0-9])'));
+      assert.doesNotMatch(textOn(page), /30 天 · 607/);
+    } finally {
+      feed.close();
+    }
+  }
+});
+
+test('offline filters show the actual fallback range and the cached page still exports', async () => {
+  const usage = await reading([a]);
+  const offline = { ...a, online: false };
+  usage.hosts[0].online = false;
+  usage.page.cached = true;
+  usage.range = { kind: 'days', days: 1 };
+  const day = usage.page.calendar.day(Date.now());
+  usage.page.range = { from: usage.page.calendar.add(-6, day), to: usage.page.calendar.add(1, day) };
+  usage.page.starts = usage.page.calendar.dayStarts(usage.page.range);
+  usage.page.summary.days[0].day = 6;
+  let filters, file;
+  const page = open(usagePage({ UsageFilters: props => { filters = props; } }), {
+    store: storeFor([offline], usage), palette: {}, onExport: value => { file = value; } });
+  page.stats = true;
+  assert.match(textOn(page), /[Oo]ffline/);
+  assert.deepEqual(filters.range, { kind: 'days', days: 7 });
+  page.share('json');
+  assert.equal(JSON.parse(file.text).totals.tokens, 35);
 });

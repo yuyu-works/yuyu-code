@@ -188,3 +188,56 @@ test('an old owner cannot publish a pending reply before the account observer ru
   await settle();
   assert.equal(f.page.input, before);
 });
+
+test('disconnect keeps the same owner’s usage, even through date and host changes, until unpaired', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  await settle();
+  const original = f.store.hostOnline;
+  const gate = Promise.withResolvers();
+  f.gates.set('a', gate);
+  f.props().onRefresh('a');
+  await settle();
+  f.store.hostOnline = id => id !== 'a' && original(id);
+  f.reconnect('a');
+  gate.resolve(900);
+  await settle();
+  assert.equal(f.board().page?.cached, true);
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().issues[0].phase, 'offline');
+  assert.equal(f.board().records.length, 0);
+  f.props().onRangeChange({ kind: 'days', days: 7 });
+  assert.equal(f.board().page.range.from, f.board().page.calendar.add(-6, f.board().page.today));
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onSelectHost('a');
+  assert.equal(f.board().today, 32);
+  f.props().onSelectHost('');
+  await settle();
+  assert.equal(f.board().month, 40);
+  f.store.hosts = f.store.hosts.filter(h => h.id !== 'a');
+  f.page.syncHosts();
+  f.store.hosts.push({ id: 'a', name: 'New' });
+  f.page.syncHosts();
+  f.props().onSelectHost('a');
+  assert.equal(f.board().page, null);
+});
+
+test('cached readings cannot follow a signed-out owner or a replaced connection', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const gate = Promise.withResolvers();
+  f.gates.set('a', gate);
+  f.reconnect('a');
+  await settle();
+  assert.equal(f.board().today, 32);
+  gate.resolve(10);
+  await settle();
+  assert.equal(f.board().today, 10);
+  f.store.hostOnline = () => false;
+  f.reconnect('a');
+  assert.equal(f.board().today, 10);
+  f.accountSession.sessionGeneration++;
+  f.page.syncHosts();
+  assert.equal(f.board().page, null);
+});

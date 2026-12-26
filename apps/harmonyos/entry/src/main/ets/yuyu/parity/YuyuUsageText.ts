@@ -12,6 +12,7 @@ export class UsageWords {
   noPlan: string = 'No plan accounts';
   empty: string = 'No usage yet';
   emptyRange: string = 'No usage in this range';
+  thisWindow: string = 'This window';
   month: string = 'Last 30 days';
   risk: string = 'Most at risk';
   reset: string = 'Soonest reset';
@@ -58,6 +59,7 @@ zh.offline = '没有在线的电脑';
 zh.noPlan = '没有套餐账号';
 zh.empty = '还没有用量';
 zh.emptyRange = '这段时间没有用量';
+zh.thisWindow = '本窗口';
 zh.month = '最近 30 天';
 zh.risk = '风险最高';
 zh.reset = '最快恢复';

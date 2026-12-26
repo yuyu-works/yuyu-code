@@ -64,6 +64,7 @@ export interface UsageBoard {
   names: Map<string, string>;
   today: number;
   month: number;
+  windowTotal: number | null;
   usedDays: number[];
   never: boolean;
   online: boolean;
@@ -72,7 +73,7 @@ export interface UsageBoard {
 export function emptyUsageBoard(): UsageBoard {
   return { stats: 'reading', quota: 'reading', accounts: [], balances: [], external: [], unreported: [],
     fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], names: new Map<string, string>(),
-    today: 0, month: 0, usedDays: [], never: false, online: false };
+    today: 0, month: 0, windowTotal: null, usedDays: [], never: false, online: false };
 }
 
 // Account identity, the chosen reading and its places all come from the limits feed.
@@ -138,8 +139,16 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   board.agents = page.summary.agents.map((id: string): UsageFilterOption =>
     ({ id, name: board.names.get(id) ?? id, value: '' }));
   const days = usageDayTotals(page.summary.days, page.starts);
-  board.today = usageFigures(days, page.calendar.range({ kind: 'days', days: 1 }, page.today, null)).tokens;
-  board.month = usageFigures(days, page.calendar.range({ kind: 'days', days: 30 }, page.today, null)).tokens;
+  // PlanCalendar.range always returns the exact quota window. Its buckets still split at local midnight.
+  const tomorrow = page.calendar.add(1, page.today);
+  if (page.calendar instanceof PlanCalendar) {
+    board.windowTotal = usageFigures(days, page.range).tokens;
+    board.today = usageFigures(days, { from: Math.max(page.today, page.range.from),
+      to: Math.min(tomorrow, page.range.to) }).tokens;
+  } else {
+    board.today = usageFigures(days, { from: page.today, to: tomorrow }).tokens;
+    board.month = usageFigures(days, { from: page.calendar.add(-29, page.today), to: tomorrow }).tokens;
+  }
   board.usedDays = days.filter(day => day.agents.size > 0).map(day => day.day);
   board.never = usageNeverCounted(page, agent);
   const selected = agent ? usageDayTotals(page.summary.days, page.starts, agent) : days;
