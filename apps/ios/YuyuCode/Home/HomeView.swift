@@ -413,7 +413,7 @@ struct HomeView: View {
 
   private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
     motion.change(heading: shortened == nil ? nil : key, reduceMotion: reduceMotion) {
-      app.folds.set(key: key, open: open, shortened: shortened ?? false)
+      app.folds.set(key: key, open: open, shortened: shortened)
     }
   }
 

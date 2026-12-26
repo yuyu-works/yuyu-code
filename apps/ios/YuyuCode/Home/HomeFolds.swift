@@ -64,9 +64,9 @@ final class HomeFolds {
     return shortenedKeys.contains(key)
   }
 
-  /// Persists the user's fold choice for a parent identified by `key`.
-  func set(key: String, open: Bool, shortened: Bool = false) {
-    save([Choice(key: key, open: open, shortened: open && shortened)])
+  /// Only a length control supplies shortened. Folding a heading keeps its last length.
+  func set(key: String, open: Bool, shortened: Bool? = nil) {
+    save([Choice(key: key, open: open, shortened: shortened)])
   }
 
   /// 批量持久化多个父节点的折叠状态，避免一键折叠/展开全部时重复编码和多次刷新。
@@ -78,7 +78,10 @@ final class HomeFolds {
     guard !updates.isEmpty else { return }
     let keys = Set(updates.map(\.key))
     var next = choices.filter { !keys.contains($0.key) }
-    next.append(contentsOf: updates)
+    next.append(
+      contentsOf: updates.map { update in
+        Choice(key: update.key, open: update.open, shortened: update.shortened ?? shortenedKeys.contains(update.key))
+      })
     if next.count > Self.kept { next.removeFirst(next.count - Self.kept) }
     choices = next
     if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
