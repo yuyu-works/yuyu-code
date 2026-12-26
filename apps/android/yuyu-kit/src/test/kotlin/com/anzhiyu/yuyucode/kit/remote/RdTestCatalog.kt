@@ -5,6 +5,8 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -17,6 +19,7 @@ internal class RdTestCatalog(
     val nowMs: () -> Long = System::currentTimeMillis,
     file: File? = null,
     consent: RdNodeConsent? = null,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val seed = ByteArray(32) { it.toByte() }
     val main = "https://main.example"
@@ -51,6 +54,7 @@ internal class RdTestCatalog(
     var nodeFamily = "b".repeat(32)
     var nodeToken = ""
     var mainToken = ""
+    var grantFirst = true
     var includeGrant = true
     var includeSponsors = true
     var wrongContext = false
@@ -124,7 +128,7 @@ internal class RdTestCatalog(
         val first = jsonObj("token" to if (swapped) secondToken else nodeToken, "expiresAt" to expiry)
         val body = jsonObj(
             "token" to mainToken, "expiresAt" to expiry,
-            "nodeTokens" to jsonObj(id to first, secondId to second),
+            "nodeTokens" to jsonObj(id to first.takeIf { grantFirst }, secondId to second),
         )
         AccountHttpResponse(200, body.toString().toByteArray())
     })
@@ -136,6 +140,7 @@ internal class RdTestCatalog(
             "fallback"
         },
         exchangeRelayToken = { accountService.relayToken("account-access", rd = true) },
+        dispatcher = dispatcher,
         rdConsent = consent, rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { ping(it.origin) },
         fetcher = AccountHttpFetcher { request ->
             when (request.url) {

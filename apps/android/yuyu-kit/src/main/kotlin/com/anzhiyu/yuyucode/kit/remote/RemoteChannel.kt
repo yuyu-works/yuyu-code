@@ -2564,7 +2564,9 @@ class RemoteChannel private constructor(
         maxTier: Int? = null,
         exactTier: Int? = null,
         forFailback: Boolean = false,
+        ownOnly: Boolean = false,
         among: Set<String>? = null,
+        onlyPicked: String? = null,
         beating: Double? = null,
         trial: PathTrial? = null,
     ): (suspend () -> Pair<Transport, HostReach>)? {
@@ -2576,7 +2578,7 @@ class RemoteChannel private constructor(
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, access.main) }
         val ownList = hostRelay.ownEndpoints(access.main, isOfficial)
         val hasCloudConfigured = hostRelay.hasCloudRelays(access.main, isOfficial)
-        val hasOfficial = hasCloudConfigured && access.allowed()
+        val hasOfficial = !ownOnly && hasCloudConfigured && access.allowed()
         val allowedOwns = ownList.filter { it.url != excluding }
 
         val hostId = _host.id
@@ -2748,7 +2750,9 @@ class RemoteChannel private constructor(
                     }
                     resolved = sortFallback(regions?.authorized(fallback) ?: fallback)
                 }
-                var filtered = if (hasTierFilter) {
+                var filtered = if (onlyPicked != null) {
+                    resolved.filter { it.origin == onlyPicked && it.isPicked && !it.coolingDown }
+                } else if (hasTierFilter) {
                     resolved.filter { tierMatches(it.tier) }
                 } else {
                     resolved
@@ -2800,6 +2804,20 @@ class RemoteChannel private constructor(
                 autoStaggerMs = if (isPairing) 0L else access.staggerMs,
                 tierStaggerMs = timing.priorityTierStaggerMs,
                 isCoolingDown = { origin -> synchronized(lock) { times.isCoolingDown("relay $origin") } },
+                allowAfterToken = { endpoint ->
+                    // A comparison can start with expired grants. Only a live pick can
+                    // exclude its peers, after the dial's shared lookup or renewal.
+                    if (!hasTierFilter || routePref != HostRelayPreference.FOLLOW || regions == null ||
+                        regions.currentPreferenceNow() !is RelayPreference.Official
+                    ) return@dial true
+                    val pick = regions.preferredOrigin(hostId, hostRelay, access.canUseOfficial, comparing = excluding)
+                        ?: return@dial true
+                    synchronized(lock) {
+                        if (times.isCoolingDown("relay $pick")) return@synchronized true
+                        trial?.renewedPick = pick
+                        endpoint.origin == pick
+                    }
+                },
                 attempted = { origin, attempt, official -> relayDialed(origin, attempt, official, dialedMs) },
             )
             val endpoints = outcome.endpoints
@@ -3199,6 +3217,7 @@ class RemoteChannel private constructor(
         includeOfficial: Boolean,
         routePref: HostRelayPreference,
         main: String,
+        comparing: String? = null,
     ): String? {
         if (hostRelay == null) return null
         if (svc != null) {
@@ -3207,6 +3226,7 @@ class RemoteChannel private constructor(
                 hostRelay = hostRelay,
                 includeOfficial = includeOfficial,
                 routePreference = routePref,
+                comparing = comparing,
             )
         }
         return when (routePref) {
@@ -3411,6 +3431,7 @@ class RemoteChannel private constructor(
             )
         }
         val suspect = failing || snap.isEarlyCompare
+        val currentRelayOrigin = (snap.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
         val preferredOrigin = if (suspect) {
             null
         } else {
@@ -3421,9 +3442,9 @@ class RemoteChannel private constructor(
                 includeOfficial = snap.includeOfficial,
                 routePref = snap.routePref,
                 main = snap.main,
+                comparing = currentRelayOrigin,
             )
         }
-        val currentRelayOrigin = (snap.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
         val lockedOnPreferred = !suspect &&
             snap.reach is HostReach.Relay &&
             preferredOrigin != null &&
@@ -3490,7 +3511,15 @@ class RemoteChannel private constructor(
                 }
             }
             val keptStandby = standby?.takeIf { it.isStanding }
-            if (backlogMs > 0) {
+            val priorityPick = preferredOrigin?.takeIf {
+                currentTier != null && snap.routePref == HostRelayPreference.FOLLOW
+            }
+            if (priorityPick != null && !lockedOnPreferred) {
+                val open = buildRelayRouteLocked(
+                    excluding = currentRelayOrigin, dialTimeoutMs = timing.probeMs, onlyPicked = priorityPick, trial = trial,
+                )
+                if (open != null) candidates.add(Candidate(direct = null, open = open))
+            } else if (backlogMs > 0) {
                 if (effectivePolicy.mode != RelayRoutingMode.PRIORITY) {
                     for (origin in times.carriers(origins, currentReach.pathKey, keptStandby?.reach?.pathKey)) {
                         val open = buildRelayRouteLocked(
@@ -3500,8 +3529,8 @@ class RemoteChannel private constructor(
                     }
                 }
             } else if (currentReach is HostReach.Relay) {
-                if (!lockedOnPreferred) {
-                    if (!suspect && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null) {
+                if (!lockedOnPreferred || priorityPick != null) {
+                    if (currentTier != null) {
                         if (currentTier > 0 && snap.doubted == null) {
                             if (failbackReady) {
                                 attemptedHigherFailback = true
@@ -3511,21 +3540,24 @@ class RemoteChannel private constructor(
                                     dialTimeoutMs = timing.probeMs,
                                     maxTier = currentTier - 1,
                                     forFailback = true,
+                                    ownOnly = lockedOnPreferred,
                                 )
                                 if (higher != null) candidates.add(Candidate(direct = null, open = higher))
                             } else {
                                 scheduleFailbackCheckLocked()
                             }
                         }
-                        val sameTier = buildRelayRouteLocked(
-                            trial = trial,
-                            excluding = currentReach.origin,
-                            dialTimeoutMs = timing.probeMs,
-                            exactTier = currentTier,
-                            among = doubtedRelays,
-                            beating = toBeat,
-                        )
-                        if (sameTier != null) candidates.add(Candidate(direct = null, open = sameTier))
+                        if (!lockedOnPreferred) {
+                            val sameTier = buildRelayRouteLocked(
+                                trial = trial,
+                                excluding = currentReach.origin,
+                                dialTimeoutMs = timing.probeMs,
+                                exactTier = currentTier,
+                                among = doubtedRelays,
+                                beating = toBeat,
+                            )
+                            if (sameTier != null) candidates.add(Candidate(direct = null, open = sameTier))
+                        }
                     } else {
                         val alt = buildRelayRouteLocked(
                             trial = trial,
@@ -3595,7 +3627,7 @@ class RemoteChannel private constructor(
     private suspend fun compareOpened(
         prep: ComparePrep,
         snap: CompareSnapshot,
-        preferredOrigin: String?,
+        initialPreferredOrigin: String?,
         lockedOnPreferred: Boolean,
         failing: Boolean,
         picked: Boolean,
@@ -3607,6 +3639,7 @@ class RemoteChannel private constructor(
         val toClose = ArrayList<Transport>()
         try {
             val probed = probeCandidates(prep)
+            val preferredOrigin = initialPreferredOrigin ?: synchronized(lock) { trial.renewedPick }
             for (result in probed) if (result is ProbeResult.Opened) toClose.add(result.route.transport)
             val beside = if (prep.beside != null) (probed.last() as? ProbeResult.Opened)?.route else null
             val routes = prep.candidates.indices.mapNotNull { i -> (probed[i] as? ProbeResult.Opened)?.route }
@@ -3715,7 +3748,10 @@ class RemoteChannel private constructor(
                                 scheduleFailbackCheckLocked()
                             }
                         }
-                        if (priorityIdx < 0) {
+                        // A pick confirmed before or during renewal takes precedence over same-tier RTT.
+                        if (priorityIdx < 0 && snap.routePref == HostRelayPreference.FOLLOW && preferredOrigin != null) {
+                            priorityIdx = openedPreferredIdx.firstOrNull() ?: -1
+                        } else if (priorityIdx < 0) {
                             // Within the same priority tier, allow RTT improvement via MOVE_RATIO without downgrading tiers.
                             val sameTierIndices = opened.indices.filter { idx ->
                                 val r = opened[idx].reach as? HostReach.Relay ?: return@filter false
