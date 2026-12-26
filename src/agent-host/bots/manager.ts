@@ -306,6 +306,7 @@ import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { FROM_HANDOFF_MAX_FILES } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { startModeIn } from '../agent-options'
+import { BOT_DISPATCH_PERMISSIONS } from '../guide/bot-dispatch'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -514,7 +515,7 @@ import {
 } from './remote-resume'
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
-import { remoteToolEntryToSnapshot, parseRemoteToolDelivery } from './remote-work'
+import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
 import { ChatCards } from './chat-cards'
 import { MainTurns } from './main-turns'
 import {
@@ -522,7 +523,6 @@ import {
   webhookFields,
   withWebhookFields,
   type RoutedWebhookCall,
-  hostOutdated,
   isHostOutdated,
   inTurn,
   webhookRefusal,
@@ -1679,12 +1679,13 @@ export class BotManager {
     return this.writeRuntime(snapshot)
   }
 
-  private writeRuntime(snapshot: BotRuntimeState): Promise<void> {
+  private writeRuntime(snapshot: BotRuntimeState, strict = false): Promise<void> {
     const run = () => this.storage.saveRuntime(snapshot)
-    this.runtimeWrite = this.runtimeWrite.then(run, run).catch((error: unknown) => {
+    const write = this.runtimeWrite.then(run, run)
+    this.runtimeWrite = write.catch((error: unknown) => {
       this.deps.log('warn', `Could not save bot runtime state: ${String(error)}`)
     })
-    return this.runtimeWrite
+    return strict ? write : this.runtimeWrite
   }
 
   /** Re-syncs all channel adapters (e.g. after Kettu account sign-in/out). */
@@ -5573,6 +5574,9 @@ export class BotManager {
     }
     const { before: current, grantsChanged } = writeOutcome
     const next = writeOutcome.saved
+    if (grantsChanged || (next.paused && !current.paused)) {
+      await this.deps.sessions.recheckRoutineTurns?.(botId)
+    }
     if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
@@ -10595,8 +10599,8 @@ export class BotManager {
         ? 'When the owner explicitly asks you to push a message to a paired external channel (e.g. Telegram or Feishu), discover verified targets with list_bot_channel_targets and deliver with send_bot_channel_message(channelKey, chatId, body, title?). Never proactively push without the owner asking.'
         : '',
       `You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, ${PRODUCT_NAME} wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).`,
-      "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
-      'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules); include any task-specific executor constraints directly in start_session\'s prompt, and pass mode: "read-only" for read-only inspection tasks.',
+      `On this computer and paired computers, omit mode in start_session by default to inherit your effective permissions. Set mode only when the user explicitly specifies one. If they choose "read-only", pass it. ${BOT_DISPATCH_PERMISSIONS} For an ungranted project, folder or computer, use start_session or request_bot_target_access to request access.`,
+      'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules). Put task constraints in the prompt. For reviews or inspections, say "Review and verify. Do not edit files."',
       'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: ' +
         `${PRODUCT_NAME} shows its live status and opens it on a click.`,
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
@@ -15589,7 +15593,7 @@ export class BotManager {
   async sendToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean } = {},
+    options: { from?: FromSession; now?: boolean; webhookSend?: WebhookWaitingCall['send'] } = {},
   ): Promise<BotRequest> {
     const { request } = await this.deliverToWorkSession(requestId, text, options)
     return request
@@ -15598,7 +15602,12 @@ export class BotManager {
   private async deliverToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean; useToolChannel?: boolean } = {},
+    options: {
+      from?: FromSession
+      now?: boolean
+      useToolChannel?: boolean
+      webhookSend?: WebhookWaitingCall['send']
+    } = {},
   ): Promise<{ request: BotRequest; delivery: ToolDelivery }> {
     await this.load()
     await this.requests.recall([requestId])
@@ -15619,6 +15628,10 @@ export class BotManager {
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     let delivery: ToolDelivery
     try {
+      const sent = options.webhookSend
+      if (sent && (sent.hostId !== request.targetHostId || sent.sessionId !== request.sessionId)) {
+        throw new HostError('conflict', 'The webhook session changed.', { reason: 'host_offline' })
+      }
       if (request.targetHostId === null) {
         if ((options.useToolChannel || options.now) && this.deps.sessions.sendFromTool) {
           delivery = await this.deps.sessions.sendFromTool(
@@ -15637,22 +15650,13 @@ export class BotManager {
             : { delivered: 'queued' }
         }
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
+        delivery = await sendRemoteWork(
+          (call) => this.callRemote(call),
+          request.targetHostId,
+          request.sessionId,
           text,
-          ...(options.from ? { from: options.from } : {}),
-          ...(options.now ? { now: true } : {}),
-        })
-        if (!res.ok) {
-          // Not a conflict: trying again changes nothing until that computer is updated.
-          if (res.code === 'outdated') throw hostOutdated(res.message)
-          if (res.code === 'forbidden') throw new HostError('forbidden', res.message)
-          const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
-          throw new HostError('conflict', res.message, data)
-        }
-        delivery = parseRemoteToolDelivery(res.data, options.now === true)
+          options,
+        )
       }
     } catch (error) {
       if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
@@ -16351,8 +16355,12 @@ export class BotManager {
   }
 
   /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
-  routineGrantLevel(botId: string, projectPath: string | null): Promise<BotGrantLevel | null> {
-    return this.routineRuns.routineGrantLevel(botId, projectPath)
+  routineGrantLevel(
+    botId: string,
+    projectPath: string | null,
+    runFolder?: string,
+  ): Promise<BotGrantLevel | null> {
+    return this.routineRuns.routineGrantLevel(botId, projectPath, runFolder)
   }
 
   /** Which of its limits on work keeps the Bot from another Routine run now; null when none does. */
@@ -17045,6 +17053,12 @@ export class BotManager {
         ),
       open: (bot, hook, call, repeatId, options) =>
         this.openWebhookWork(bot, hook, call, repeatId, options),
+      checkSend: async ({ hostId, sessionId, requestId }) => {
+        const answer = await this.callRemote({ kind: 'check_send', hostId, sessionId, requestId })
+        if (!answer.ok) return null
+        const arrived = (answer.data as { arrived?: unknown } | null)?.arrived
+        return typeof arrived === 'boolean' ? arrived : null
+      },
       follow: async (bot, hook, request, call, repeatId, level) => {
         const { status } = request
         const rearmed = this.reworkRearmTokens.get(request)
@@ -17064,6 +17078,7 @@ export class BotManager {
           const data = webhookFollowUp({ ...hook, maxLevel: level }, call.data)
           await this.sendToWorkSession(request.id, data, {
             from: { ...from, webhookCall: call.deliveryId },
+            webhookSend: call.send,
           })
           settleOnce?.(false)
         } catch (error) {
@@ -17089,6 +17104,8 @@ export class BotManager {
           )
           throw error
         }
+      },
+      joined: async (request, repeatId) => {
         // Remember recent redeliveries on the request itself, not only a single key.
         // The session already has the call, so failing to save it must not undo delivery.
         if (repeatId !== null) {
@@ -17171,7 +17188,8 @@ export class BotManager {
         this.saveRuntimeSoon()
         if (this.loaded) this.armWaitExpiry()
       },
-      save: () => this.saveRuntimeNow(),
+      save: (beforeSend) =>
+        beforeSend ? this.writeRuntime(this.runtimeSnapshot(), true) : this.saveRuntimeNow(),
     }
   }
 
@@ -18073,6 +18091,23 @@ export class BotManager {
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
         ...(event.received !== undefined ? { received: event.received } : {}),
         ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
+      }
+      if (event.grantCheck && event.botRequestId) {
+        const { hostId, sessionId, grantCheck: id, botRequestId } = event
+        if (this.requests.isAway(botRequestId)) await this.requests.recall([botRequestId])
+        const req = this.requests.get(botRequestId)
+        if (req && !this.isIgnoredRemoteSession(req, sessionId)) {
+          await this.workOrigins.answerGrantCheck(
+            event,
+            req,
+            () =>
+              this.askedTurn(req) === null &&
+              this.workHasFullAccess(req.botId, hostId, sessionId, req.id),
+            (holds) => {
+              void this.callRemote({ kind: 'confirm_full_access', hostId, sessionId, id, holds })
+            },
+          )
+        }
       }
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)

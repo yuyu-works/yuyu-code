@@ -5,6 +5,7 @@ import {
   CONFIG_SYNC_OPTIONAL_KEYS,
   isConflictNoticeGroup,
   isConfiguredSyncBackendAvailable,
+  pluginIssue,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
   type SyncIssueReason,
@@ -24,6 +25,9 @@ const issueMessage: Record<SyncIssueReason, string> = {
   store_full: 'cloud storage is full',
   undecryptable: 'could not decrypt the notice',
   blob_missing: 'notice missing from the cloud',
+  plugin_app_too_old: 'requires a newer version of the app. Update it before installing the plugin',
+  plugin_review_failed:
+    'could not verify Marketplace approval for this version, so it was not installed',
   plugin_download_failed:
     'download failed. Sync will try again later. You can also install it from the Marketplace',
   install_by_hand:
@@ -111,7 +115,7 @@ export function syncStatusReport(state: ConfigSyncState): string {
         lines.push(`  Provider ${issue.title}: ${issueMessage[issue.reason]}.`)
         continue
       }
-      if (issue.reason === 'install_by_hand' || issue.reason === 'plugin_download_failed') {
+      if (pluginIssue(issue.reason)) {
         lines.push(`  Plugin ${issue.title}: ${issueMessage[issue.reason]}.`)
         continue
       }

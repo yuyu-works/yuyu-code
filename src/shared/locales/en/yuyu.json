@@ -2,6 +2,11 @@
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
+  "botGrantLevelUnknown": "Access level unknown. Check on that computer.",
+  "botGrantCard": {
+    "folderChanged": "The folder has changed. Review the path and ask for a new card.",
+    "limit": "This Bot has reached its limit of {{max}} grants. Remove one grant and try again."
+  },
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
   "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
@@ -226,6 +231,8 @@
         "store_full": "the cloud cannot take it right now; it will be tried again",
         "undecryptable": "the copy in the cloud cannot be opened; edit it on any computer to upload it again",
         "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync",
+        "plugin_app_too_old": "This plugin requires a newer version of the app. Update the app, then install the plugin from the Marketplace.",
+        "plugin_review_failed": "This version was not installed because its Marketplace approval could not be verified.",
         "plugin_download_failed": "the plugin could not be downloaded. Sync will try again later. You can also install it from the Marketplace.",
         "install_by_hand": "compared with your other computer, its current version may change what it does without asking, the servers it connects to, or the commands and programs it runs on this computer; install it yourself from the Marketplace"
       }

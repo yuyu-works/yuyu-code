@@ -1,9 +1,10 @@
 // The plugins of two computers. A list of plugins that one of them cannot read, or that lacks some
 // though nobody uninstalled them, takes no plugin away from the other.
 
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import {
   PLAN_KIT,
   platformPackage,
@@ -486,6 +487,66 @@ it('keeps the old id and download URL together after a settings edit', async () 
   expect(sent).toMatchObject({
     value: { id: `github:${MIXED}`, source: { url: MIXED }, values: { team: 'blue' } },
   })
+})
+
+// Run against the released sync engine with "node tools/testing/plugin-peer.mjs" before Vitest.
+// Shallow checkouts can still exercise the same lifecycle from a saved 0.2.13 item.
+const release = join(process.cwd(), 'out/plugin-0.2.13/src/main/sync')
+const withRelease = existsSync(join(release, 'test-plugins.ts'))
+
+it(`settles three computers with a 0.2.13 ${withRelease ? 'peer' : 'snapshot'}`, async () => {
+  const { a, b, gateway, repos, live } = await legacyPair(MIXED)
+  const peer: typeof import('./test-plugins') = withRelease
+    ? await import(/* @vite-ignore */ join(release, 'test-plugins.ts'))
+    : { pluginComputer }
+  if (withRelease) {
+    const devices: typeof import('./test-devices') = await import(
+      /* @vite-ignore */ join(release, 'test-devices.ts')
+    )
+    onTestFinished(devices.removeDevices)
+  }
+  const c = await peer.pluginComputer(gateway, repos, 'dev-c', a)
+  const computers = [a, b, c]
+  const round = async (first: Computer) => {
+    for (const each of [first, ...computers.filter((item) => item !== first)]) {
+      expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    }
+  }
+  const settled = async (first: Computer, expected: { team: string; enabled: boolean } | null) => {
+    await round(first)
+    const writes = gateway.writes('acc', 'plugins')
+    const downloads = repos.downloads
+    for (let i = 0; i < 3; i++) {
+      await round(first)
+      expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+      expect(repos.downloads).toBe(downloads)
+      expect(live()).toHaveLength(expected ? 1 : 0)
+      for (const each of computers) {
+        const plugins = await each.host().plugins.list()
+        expect(plugins).toHaveLength(expected ? 1 : 0)
+        if (expected) {
+          expect(plugins[0]!.contents.name).toBe('review-kit')
+          expect(plugins[0]!.enabled).toBe(expected.enabled)
+          expect(plugins[0]!.values).toEqual({ team: expected.team })
+        }
+      }
+    }
+  }
+  await round(a)
+  const id = async (each: Computer) => (await each.host().plugins.list())[0]!.id
+  const notes = await keepNotes(c, await id(c))
+  await b.host().plugins.setSetting(await id(b), 'team', 'blue')
+  await settled(b, { team: 'blue', enabled: true })
+  await c.host().plugins.setEnabled(await id(c), false)
+  await settled(c, { team: 'blue', enabled: false })
+  expect(await readFile(notes, 'utf8')).toBe(NOTES)
+  expect(live()).toEqual([encodeSyncItemId(`github:${MIXED}`)])
+  await a.host().plugins.uninstall(await id(a))
+  await settled(a, null)
+  await c.host().install(MIXED)
+  await settled(c, { team: '', enabled: true })
+  await c.host().plugins.uninstall(await id(c))
+  await settled(c, null)
 })
 
 it('keeps both old ids for a third computer that removes plugins by their exact id', async () => {

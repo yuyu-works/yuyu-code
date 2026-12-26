@@ -51,6 +51,17 @@ describe('hidden-permission 只读权限策略', () => {
     )
   })
 
+  it('checks decoded file URLs without a working directory', () => {
+    const ctx = { ...GENERIC_CTX, cwd: null }
+    const read = (uri: string) =>
+      resolveHiddenPermission({ kind: 'read', rawInput: { uri } }, OPTIONS, ctx).decision
+    expect(read('file:///work/notes%20today.txt')).toBe('allow_once')
+    expect(read('file:///work/bad%2Fpath')).toBe('reject_once')
+    expect(read('file://remote/work/file')).toBe('reject_once')
+    expect(read('FILE:///Users/dev/%2Essh/id_rsa')).toBe('reject_once')
+    expect(read('notes.txt')).toBe('reject_once')
+  })
+
   it('allows safe files and checks file URIs against explicit ask rules', () => {
     const rawInput = { files: ['notes.txt'], uri: `file://${CWD}/private%20notes/a.txt` }
     expect(isSafeHiddenReadOnlyTool({ kind: 'read', rawInput }, GENERIC_CTX)).toBe(true)

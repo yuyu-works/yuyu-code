@@ -81,28 +81,46 @@ function linkedApp() {
 }
 
 test('link-only refs follow the host, plugin changes and disconnects despite late replies', async () => {
-  const { store, answers } = linkedApp();
+  const { store, calls, answers } = linkedApp();
+  const takeReply = (host, method = 'plugins.refs') => {
+    const index = calls.findIndex(([id, name], i) => id === host && name === method && answers[i]);
+    assert.notEqual(index, -1, 'missing request for ' + host + ' ' + method);
+    const reply = answers[index];
+    answers[index] = undefined;
+    return reply;
+  };
   const first = store.refreshPluginRefs('h1');
   const second = store.refreshPluginRefs('h2');
-  answers[0]({ plugins: [source('one'), { pluginId: 'legacy', mentions: [{ name: 'search' }] }] });
-  answers[1]([source('two')]);
+  takeReply('h1')({ plugins: [source('one'), { pluginId: 'legacy', mentions: [{ name: 'search' }] }] });
+  takeReply('h2')([source('two')]);
   const refs = await first;
   assert.deepEqual(refs[0].links, source('one').links);
   assert.deepEqual(refs[0].mentions, []);
   assert.deepEqual(refs[1].links, []);
   assert.equal(refs[1].mentions[0].name, 'search');
   assert.equal((await second)[0].pluginId, 'two');
+  assert.equal(store.pluginLinkFor('h1/s', 'h1', url)?.pluginId, 'one');
+
   const old = store.refreshPluginRefs('h1');
+  const late = takeReply('h1');
   store.receiveUpdate('h1', { installedPlugins: [], pluginsChanged: true });
+  assert.equal(store.pluginLinkFor('h1/s', 'h1', url), undefined);
   assert.equal(store.pluginRefsByHost.h1, undefined);
-  answers[3]([]);
-  answers[2]([source('late')]);
+  takeReply('h1', 'commands.list')({ commands: [] });
+  await drain();
+  assert.equal(store.pluginRefsByHost.h1, undefined);
+  takeReply('h1')([]);
+  await drain();
+  assert.deepEqual(store.pluginRefsByHost.h1, []);
+  late([source('late')]);
   await old;
   assert.deepEqual(store.pluginRefsByHost.h1, []);
+
   const stale = store.refreshPluginRefs('h2');
   store.hosts[1].signal = 'offline';
   store.notifyHostConnectionChanged('h2');
-  answers[4]([source('late')]);
+  assert.equal(store.pluginRefsByHost.h2, undefined);
+  takeReply('h2')([source('late')]);
   assert.deepEqual(await stale, []);
   assert.equal(store.pluginRefsByHost.h2, undefined);
 });

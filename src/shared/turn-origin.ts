@@ -46,6 +46,10 @@ export const TURN_SOURCES = [
   'late_resume',
   /** The session's agent goes on by itself, as when a command it left running ended. */
   'agent',
+  /** The session's own background task woke its agent. */
+  'own_task',
+  /** The agent received a message that did not come through the app. */
+  'elsewhere',
   /** The user answered a card, whose words the session's agent wrote. */
   'answer',
   /** Kettu reports a Bot's work, having found in the ledger that all of it is the user's own. */

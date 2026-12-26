@@ -1,4 +1,4 @@
-import { INSTALL_BY_HAND, PLUGIN_DOWNLOAD_FAILED } from '@shared/config-sync-bridge'
+import { PLUGIN_DOWNLOAD_FAILED } from '@shared/config-sync'
 
 const PLUGIN_RETRY_MS = 60 * 60_000
 
@@ -42,10 +42,4 @@ export function notePendingApply(
 
 export function waitingForDownload(entry: PendingApply, now: number): boolean {
   return entry.pendingApplyReason === PLUGIN_DOWNLOAD_FAILED && (entry.retryPluginAt ?? 0) > now
-}
-
-export function pluginIssue(
-  reason?: string,
-): reason is typeof INSTALL_BY_HAND | typeof PLUGIN_DOWNLOAD_FAILED {
-  return reason === INSTALL_BY_HAND || reason === PLUGIN_DOWNLOAD_FAILED
 }
