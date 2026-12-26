@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +106,108 @@ class RequestAnswererTest {
         changed = { _, answers -> changed += answers },
         gone = { gone += it },
     )
+
+    @Test
+    fun batchKeepsFileDetailsAndSessionDecisionsOnTheirCards() = runBlocking {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val item = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.EDIT,
+            rawInput = """{"changes":["a.ts","b.ts"]}""",
+            locations = listOf(ToolEntry.Location("a.ts")),
+        ))
+        val session = PendingPermission.Option(KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS)
+        val sessionOnly = request.copy(permission = permission.copy(options = listOf(session)))
+        val targets = listOf(item, sessionOnly).map { BatchPermissionTarget(it.id, "s", it, answerer(channel)) }
+        val result = executeBatchPermissionAnswers(targets, allow = true, verifyBatchAllow = { true })
+        assertTrue(result.dispatchedIds.isEmpty())
+        assertTrue(channel.recorded.isEmpty())
+    }
+
+    @Test
+    fun sessionOptionFromNotificationStillNeedsVerification() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        var checks = 0
+        val host = HostModel(
+            knownHost = KnownHost(name = "Test", publicKey = ByteArray(32) { 1 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+            mayChooseFullAccessOverride = { checks++; false },
+        )
+        try {
+            host.answerFromNotification("s", "req", KETTU_ALLOW_SESSION_OPTION_ID, allow = true)
+            assertEquals(1, checks)
+            assertTrue(channel.recorded.isEmpty())
+            assertTrue(host.answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "t",
+                request = request,
+                decision = "allow_always",
+                payload = mapOf("optionId" to KETTU_ALLOW_SESSION_OPTION_ID),
+            ))
+            assertEquals(2, checks)
+            assertTrue(channel.recorded.isEmpty())
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun sessionOptionChecksFullAccessOnce() = runBlocking {
+        for (template in listOf("permission.allowSessionDescription", "permission.allowSessionMode")) {
+            val opt = PendingPermission.Option(
+                KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS,
+                nameTemplate = HostMessage("permission.allowSession"), descriptionTemplate = HostMessage(template),
+            )
+            val perm = permission.copy(options = options + opt)
+            val regular = request.copy(permission = perm)
+            val bot = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(id = "work", permission = perm))
+            for (approval in listOf(false, true)) for (full in listOf(false, true)) {
+                for (item in listOf(regular, bot)) {
+                    val channel = FixtureChannel().respondOk("permissions.respond")
+                    val prompts = mutableListOf<String>()
+                    var accept = false
+                    val answers = RequestAnswerer(
+                        client = HostClient(channel),
+                        scope = scope,
+                        mayAuthorize = { allow, grantsFull ->
+                            authorizeApprovalGate(allow, grantsFull, approval, full, verify = {
+                                prompts += it
+                                accept
+                            })
+                        },
+                        computerName = { "Test" },
+                    )
+                    val expected = when {
+                        full -> ApprovalGate.FULL_ACCESS
+                        approval -> ApprovalGate.ALLOW
+                        else -> ApprovalGate.NONE
+                    }
+                    val payload = mapOf("optionId" to opt.id)
+                    assertTrue(answers.answer("s", item, "allow_always", payload))
+                    assertEquals(listOfNotNull(approvalGatePromptTitle(expected)), prompts)
+                    if (expected != ApprovalGate.NONE) {
+                        assertTrue(channel.recorded.isEmpty())
+                        assertFalse(answers.of("s").hides(item))
+                        accept = true
+                        prompts.clear()
+                        assertTrue(answers.answer("s", item, "allow_always"))
+                        assertEquals(1, prompts.size)
+                    }
+                    assertEquals(opt.id, channel.recorded.single().params["optionId"]!!.jsonPrimitive.content)
+                    prompts.clear()
+                    accept = true
+                    answers.answer("other", item, "allow_once")
+                    assertEquals(if (approval) 1 else 0, prompts.size)
+                    assertEquals("allow-once", channel.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+                    prompts.clear()
+                    answers.answer("third", item, "reject_once")
+                    assertTrue(prompts.isEmpty())
+                    assertEquals("reject-once", channel.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+                }
+            }
+        }
+    }
 
     @Test
     fun `an answer hides its request at once and sends the request's own option`() = runBlocking {

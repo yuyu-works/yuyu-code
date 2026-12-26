@@ -3197,9 +3197,7 @@ internal fun PermissionRequestDetails(
         } else if (target != null && !shownInDiff) {
             RequestCodePreviewBox(text = target, maxLines = maxLines)
         }
-        if (diffPaths.isEmpty()) {
-            presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
-        }
+        presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
         if (presentation.inputCut) {
             Text(
                 text = allowUnseenMessage(presentation),
