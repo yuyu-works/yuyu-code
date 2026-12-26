@@ -1663,6 +1663,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   hostUpdateErrorByHost: Record<string, string> = {};
   fleetStrategy: FleetUpdateStrategy = 'whenIdle';
   fleetCheckingAll: boolean = false;
+  private hostUpdateCalls: Map<string, number> = new Map();
   private fleetInBatchHosts: Map<string, UpdateBatchItem> = new Map();
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
@@ -10592,6 +10593,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
     this.fleetInBatchHosts.clear();
+    this.hostUpdateCalls.clear();
     this.clearMcpInstalls();
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
@@ -10648,6 +10650,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.workflowsFallbackErrorByHost.clear();
     this.hostUpdateFallbackErrorByHost.clear();
     this.fleetInBatchHosts.clear();
+    this.hostUpdateCalls.clear();
     this.remoteAccessSettingsByHost = {};
     this.cloudEnabledByHost = {};
     this.promptSuggestionsByHost = {};
@@ -13875,6 +13878,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        if (this.hostUpdateBusy(id) || this.fleetInBatchHosts.has(id)) this.markHostUpdateDisconnected(id);
         this.forgetComposerLists(id);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
@@ -14730,6 +14734,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostUpdateSupportedByHost = recordDropKey(this.hostUpdateSupportedByHost, hostId);
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     this.fleetInBatchHosts.delete(hostId);
+    this.hostUpdateCalls.delete(hostId);
     this.fleetSkippedHosts = recordDropKey(this.fleetSkippedHosts, hostId);
     this.hostLoadByHost = recordDropKey(this.hostLoadByHost, hostId);
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
@@ -15376,6 +15381,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.followBatchUpdate(hostId, status);
   }
 
+  // Status events may arrive before the reply. Only the call that took this slot can release it.
+  hostUpdateBusy(hostId: string): boolean {
+    const _rev = this.hostUpdatesRevision;
+    void _rev;
+    return this.hostUpdateCalls.has(hostId);
+  }
+
+  private beginHostUpdate(hostId: string): (() => boolean) | undefined {
+    if (this.hostUpdateBusy(hostId)) return undefined;
+    const token = this.hostUpdatesRevision + 1;
+    this.hostUpdateCalls.set(hostId, token);
+    this.hostUpdatesRevision++;
+    return (): boolean => this.hostUpdateCalls.get(hostId) === token;
+  }
+
+  private endHostUpdate(hostId: string, active: () => boolean): void {
+    if (!active()) return;
+    this.hostUpdateCalls.delete(hostId);
+    this.hostUpdatesRevision++;
+    const status = this.hostUpdateTrackersByHost[hostId]?.status;
+    if (status) this.followBatchUpdate(hostId, status);
+  }
+
   private followBatchUpdate(hostId: string, status: HostUpdateStatus): void {
     const item = this.fleetInBatchHosts.get(hostId);
     if (!item?.requestId) return;
@@ -15383,7 +15411,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.fleetInBatchHosts.delete(hostId);
       return;
     }
-    if (!status.confirmation) return;
+    if (!status.confirmation || this.hostUpdateBusy(hostId)) return;
     // Consume this decision even when the user needs to answer it manually.
     this.fleetInBatchHosts.delete(hostId);
     const action = batchAnswer(item, status);
@@ -15391,6 +15419,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private markHostUpdateDisconnected(hostId: string): void {
+    if (this.hostUpdateCalls.delete(hostId)) {
+      this.clients.get(hostId)?.cancelCalls('updates.');
+      this.hostUpdatesRevision++;
+    }
     this.fleetInBatchHosts.delete(hostId);
     const prev = this.hostUpdateTrackersByHost[hostId];
     if (prev === undefined) return;
@@ -15446,7 +15478,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         batchSkipped: this.fleetSkippedHosts[h.id] === true,
       });
     }
-    return summarizeFleetUpdates(inputs, this.fleetCheckingAll, Date.now());
+    const summary = summarizeFleetUpdates(inputs, this.fleetCheckingAll, Date.now());
+    for (let i = 0; i < summary.primaryHosts.length; i++) {
+      const item = summary.primaryHosts[i];
+      if (item.canTrigger && this.hostUpdateBusy(item.id)) {
+        item.canTrigger = false;
+        summary.triggerableCount--;
+      }
+    }
+    return summary;
   }
 
   setFleetUpdateStrategy(strategy: FleetUpdateStrategy): void {
@@ -15492,6 +15532,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     batch?: UpdateBatchItem,
   ): Promise<void> {
     if (current && !current()) return;
+    const active = this.beginHostUpdate(hostId);
+    if (!active) return;
     if (batch) this.fleetInBatchHosts.set(hostId, batch);
     else this.fleetInBatchHosts.delete(hostId);
     this.clearHostUpdateError(hostId);
@@ -15500,7 +15542,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, pending));
       this.hostUpdatesRevision++;
-      const res = await client.call(request(client), undefined, current, current ? 'noReplay' : undefined);
+      const canSend = (): boolean => active() && (!current || current());
+      const res = await client.call(request(client), undefined, canSend, 'noReplay');
+      if (!active()) return;
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
         trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
@@ -15508,9 +15552,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (batch && this.fleetInBatchHosts.get(hostId) === batch) {
         batch.requestId = acceptedUpdate(batch, res.updateStatus);
         if (!batch.requestId || batch.requestId === prev.status?.requestId) this.fleetInBatchHosts.delete(hostId);
-        else if (res.updateStatus) this.followBatchUpdate(hostId, res.updateStatus);
       }
     } catch (caught) {
+      if (!active()) return;
       if (batch && this.fleetInBatchHosts.get(hostId) === batch) this.fleetInBatchHosts.delete(hostId);
       const err = caught as Error;
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
@@ -15521,18 +15565,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (expectedRestart && !(err instanceof HostCallError) && trackerIsRestarting(next)) return;
       this.failHostUpdate(hostId, err, kind);
       throw err;
+    } finally {
+      this.endHostUpdate(hostId, active);
     }
   }
 
   async checkHostUpdate(hostId: string): Promise<void> {
+    const active = this.beginHostUpdate(hostId);
+    if (!active) return;
     this.clearHostUpdateError(hostId);
     try {
       const client = this.requireHostClient(hostId);
-      const res = await client.call(client.wire.updatesCheck());
+      const res = await client.call(client.wire.updatesCheck(), undefined, active, 'noReplay');
+      if (!active()) return;
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
+      if (!active()) return;
       this.failHostUpdate(hostId, err as Error, 'check_update');
       throw err as Error;
+    } finally {
+      this.endHostUpdate(hostId, active);
     }
   }
 
@@ -15570,33 +15622,47 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async cancelHostUpdate(hostId: string): Promise<void> {
+    const active = this.beginHostUpdate(hostId);
+    if (!active) return;
     this.fleetInBatchHosts.delete(hostId);
     this.clearHostUpdateError(hostId);
     try {
       const client = this.requireHostClient(hostId);
-      const res = await client.call(client.wire.updatesCancel());
+      const res = await client.call(client.wire.updatesCancel(), undefined, active, 'noReplay');
+      if (!active()) return;
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
+      if (!active()) return;
       this.failHostUpdate(hostId, err as Error, 'request_failed');
       throw err as Error;
+    } finally {
+      this.endHostUpdate(hostId, active);
     }
   }
 
   async dismissHostUpdate(hostId: string): Promise<void> {
+    const active = this.beginHostUpdate(hostId);
+    if (!active) return;
     this.fleetInBatchHosts.delete(hostId);
-    const cur = this.hostUpdateTrackersByHost[hostId];
-    if (cur !== undefined && cur.completedUpdate !== undefined) {
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
-      this.hostUpdatesRevision++;
-      // The notice is this device's own, so it is gone whatever the computer answers.
-      const client = this.clients.get(hostId);
-      if (client !== undefined && this.hostOnline(hostId)) {
-        await client.call(client.wire.updatesDismiss()).catch((): void => {});
+    try {
+      const cur = this.hostUpdateTrackersByHost[hostId];
+      if (cur !== undefined && cur.completedUpdate !== undefined) {
+        this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
+        this.hostUpdatesRevision++;
+        // The notice is this device's own, so it is gone whatever the computer answers.
+        const client = this.clients.get(hostId);
+        if (client !== undefined && this.hostOnline(hostId)) {
+          await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay').catch((): void => {});
+        }
+        return;
       }
-      return;
+      const client = this.requireHostClient(hostId);
+      await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay');
+    } catch (err) {
+      if (active()) throw err as Error;
+    } finally {
+      this.endHostUpdate(hostId, active);
     }
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.updatesDismiss());
   }
 
   async fleetCheckAll(): Promise<void> {

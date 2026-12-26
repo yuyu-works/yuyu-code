@@ -145,6 +145,7 @@ export struct HostUpdatesPage {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.success).layoutWeight(1);
                   Text(hostAdminStrings(this.strings.language).updateDismiss)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.control)
+                    .enabled(!this.store.hostUpdateBusy(this.hostId))
                     .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
                 }
                 .padding(10).borderRadius(10).backgroundColor(this.palette.successTint).width('100%');
@@ -181,12 +182,14 @@ export struct HostUpdatesPage {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .enabled(!this.store.hostUpdateBusy(this.hostId))
                           .onClick(this.answer('whenIdle'));
                       }
                       if (this.status()!.confirmation!.choices.includes('now')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartNow)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+                          .enabled(!this.store.hostUpdateBusy(this.hostId))
                           .onClick(this.answer('now'));
                       }
                     }.width('100%');
@@ -207,10 +210,12 @@ export struct HostUpdatesPage {
                       Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick((): void => toastFailure(this.store.restartHostUpdate(this.hostId), this.strings.language));
                       Button(hostAdminStrings(this.strings.language).updateDismiss)
                         .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
@@ -222,6 +227,7 @@ export struct HostUpdatesPage {
                       Button(hostAdminStrings(this.strings.language).updateDownloadNow)
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick((): void => toastFailure(this.store.downloadHostUpdate(this.hostId), this.strings.language));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
@@ -240,6 +246,7 @@ export struct HostUpdatesPage {
                   Button(hostAdminStrings(this.strings.language).updateCancel)
                     .width('100%').height(38).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                    .enabled(!this.store.hostUpdateBusy(this.hostId))
                     .onClick((): void => toastFailure(this.store.cancelHostUpdate(this.hostId), this.strings.language));
                 }
               }
@@ -248,7 +255,7 @@ export struct HostUpdatesPage {
                 .width('100%').height(42).borderRadius(12)
                 .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                .enabled(!this.checking)
+                .enabled(!this.checking && !this.store.hostUpdateBusy(this.hostId))
                 .onClick((): void => { void this.runCheck(); });
             }
             .alignItems(HorizontalAlign.Start)

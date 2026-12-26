@@ -405,6 +405,74 @@ test('a batch stops at a new request, version, owner, pairing, cancellation or c
   }
 });
 
+test('update actions share one pending call per computer across both pages', async () => {
+  for (const [status, label, method] of [
+    [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],
+    [ASKING, copy.updateRestartNow, 'confirm'], [DOWNLOADING, copy.updateCancel, 'cancel'],
+    [READY, copy.updateCheckNow, 'check'], [READY, copy.updateDismiss, 'dismiss'],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const sheet = await show(FleetUpdateSheet, mac);
+    const button = controls(page).find(c => c.label === label);
+    const client = mac.store.clients.get('h1');
+    const original = client.send;
+    const gate = Promise.withResolvers();
+    const writes = [];
+    client.send = async (raw, ...args) => {
+      writes.push(JSON.parse(raw).method);
+      await gate.promise;
+      return original(raw, ...args);
+    };
+    try {
+      button.press();
+      statusEvent(mac, status);
+      button.press();
+      void mac.store.fleetUpdateAll();
+      await settled();
+      assert.deepEqual(writes, ['updates.' + method]);
+      assert.ok(!controls(page).some(c => c.label === label));
+      assert.ok(!controls(sheet).some(c => c.label === copy.fleetUpdateAll || c.label === copy.fleetCheckAll));
+    } finally {
+      gate.resolve();
+      await settled();
+    }
+    assert.ok(controls(page).some(c => c.label === label), method);
+  }
+});
+
+test('update actions on another computer proceed, and disconnect retires only the old call', async () => {
+  const mac = await paired(READY);
+  const { store } = mac;
+  const calls = [];
+  const other = new HostSessions('h2', 'Other', async raw => {
+    const req = JSON.parse(raw);
+    calls.push(req.method);
+    other.receive({ type: 'response', id: req.id, result: READY });
+  }, change => store.receiveUpdate('h2', change));
+  store.hosts.push({ ...store.hosts[0], id: 'h2' });
+  store.clients.set('h2', other);
+  await other.call(other.wire.updatesStatus());
+  const old = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  let started = 0;
+  client.call = () => ++started === 1 ? old.promise : next.promise;
+  const first = store.fleetUpdateAll();
+  await settled();
+  assert.deepEqual(calls, ['updates.status', 'updates.restart']);
+  store.markHostUpdateDisconnected('h1');
+  const second = store.restartHostUpdate('h1');
+  old.reject(new Error('offline'));
+  await first;
+  const duplicate = store.restartHostUpdate('h1');
+  assert.equal(started, 2);
+  assert.equal(store.hostUpdateErrorByHost.h1, undefined);
+  next.resolve({ updateStatus: store.hostUpdateTrackersByHost.h1.status });
+  await Promise.all([second, duplicate]);
+  assert.equal(store.hostUpdateBusy('h1'), false);
+});
+
 const updates = [
   [copy.updateRestartToInstall, 'restart', READY], [copy.updateDismiss, 'dismiss', READY],
   [copy.updateDownloadNow, 'download', AVAILABLE], [copy.updateCancel, 'cancel', DOWNLOADING],
