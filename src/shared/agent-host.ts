@@ -321,7 +321,11 @@ import type {
   ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
-import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type {
+  HostShortageAnswer,
+  HostShortageState,
+  ShortageStopResult,
+} from './yuyu/host-shortage' // yuyu: ours
 import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
@@ -4082,7 +4086,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
   // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
   // renews it. With `list` the news names what uses the most.
-  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageAnswer }
   'host.shortage.unwatch': { params: void; result: void }
   // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
   'host.shortage.stop': {

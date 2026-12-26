@@ -1,6 +1,7 @@
 // When a host's computer runs short of memory or disk space, and what uses the most there. Read
 // only while a client watches, sent only to the clients watching, and never kept.
 
+import type { HostAppIssue } from '../agent-host'
 import type { MemoryState } from '../idle-release'
 
 /** How long a `host.shortage.watch` lasts unless the client asks again. */
@@ -113,9 +114,14 @@ export interface HostShortage {
   unlisted?: true
 }
 
-/** `host.shortage.watch`'s answer, and `host.shortage`'s news: null while there is room. */
+/** Resource state shared by watch answers and `host.shortage` events. */
 export interface HostShortageState {
   shortage: HostShortage | null
+}
+
+export interface HostShortageAnswer extends HostShortageState {
+  /** Only for paired devices. Null clears a stall. Omission leaves its status unchanged. */
+  app?: HostAppIssue | null
 }
 
 export interface ShortageStopResult {
@@ -161,14 +167,14 @@ export function stillDismissed(
   return dismissed.filter((resource) => shortage?.[resource])
 }
 
-/** A host's answer to `host.shortage.watch`; an older one has no such request and is never short. */
+/** A host too old to know `host.shortage.watch` reports no shortage and no app status. */
 export async function shortageAnswer(
-  answer: Promise<HostShortageState>,
-): Promise<HostShortage | null> {
+  answer: Promise<HostShortageAnswer>,
+): Promise<HostShortageAnswer> {
   try {
-    return (await answer).shortage
+    return await answer
   } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'unknown_method') return null
+    if ((error as { code?: unknown } | null)?.code === 'unknown_method') return { shortage: null }
     throw error
   }
 }

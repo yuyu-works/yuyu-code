@@ -171,6 +171,17 @@ describe('the shortage monitor', () => {
     monitor.stop()
   })
 
+  it('answers only paired devices with the current app state, including recovery', async () => {
+    const { monitor } = setup(figures(100), 'darwin', true)
+    monitor.mainAnswered()
+    vi.advanceTimersByTime(60_000)
+    expect.soft(await monitor.watch('remote', false)).toEqual({ shortage: null, app: 'suspended' })
+    expect(await monitor.watch('local', false)).not.toHaveProperty('app')
+    monitor.mainAnswered()
+    expect(await monitor.watch('remote', false)).toEqual({ shortage: null, app: null })
+    monitor.stop()
+  })
+
   it('never reports resource relief for app changes, even after a watch expires', async () => {
     const { monitor, sent } = setup(figures(4), 'darwin')
     await monitor.watch('remote', true)
@@ -179,7 +190,10 @@ describe('the shortage monitor', () => {
     expect(sent.filter(({ ports }) => ports.includes('phone'))).toEqual([
       { ports: ['phone', 'remote'], event: { type: 'host.app', issue: 'unresponsive' } },
     ])
-    expect(await monitor.watch('remote', true)).toEqual({ shortage: monitor.state().shortage })
+    expect(await monitor.watch('remote', true)).toEqual({
+      shortage: monitor.state().shortage,
+      app: 'unresponsive',
+    })
     expect(monitor.state().shortage?.processes).toEqual([ROW])
     await vi.advanceTimersByTimeAsync(SHORTAGE_LEASE_MS + 1)
     sent.length = 0

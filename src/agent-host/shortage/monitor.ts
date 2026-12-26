@@ -9,6 +9,7 @@ import {
   memoryRoom,
   type DiskFigures,
   type HostShortage,
+  type HostShortageAnswer,
   type HostShortageState,
   type MemoryFigures,
   type Room,
@@ -142,14 +143,16 @@ export class ShortageMonitor {
   }
 
   /** Watches for a port, or renews its watch, and answers what is short now. */
-  async watch(portId: string, list: boolean): Promise<HostShortageState> {
+  async watch(portId: string, list: boolean): Promise<HostShortageAnswer> {
     if (this.stopped) throw new Error('The host is shutting down.')
     const now = this.now()
     this.watchers.set(portId, { until: now + SHORTAGE_LEASE_MS, list })
     if (now - this.readAt >= CONFIRM_MS) await this.read()
     this.listSoon()
     this.schedule()
-    return this.state()
+    const state = this.state()
+    if (!this.deps.main?.devices().includes(portId)) return state
+    return { ...state, app: this.issue ?? null }
   }
 
   unwatch(portId: string): void {

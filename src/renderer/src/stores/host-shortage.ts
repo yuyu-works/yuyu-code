@@ -64,9 +64,11 @@ function ask(key: string): void {
   const list = !short[key] || undismissed(short[key], dismissed[key]) !== null
   watch.list = list
   shortageAnswer(hostAt(watch.hostId, 'host.shortage.watch', { list })).then(
-    (shortage) => {
+    ({ shortage, app }) => {
       warned.delete(key)
-      if (watches.get(key) === watch) receive(key, shortage)
+      if (watches.get(key) !== watch) return
+      if (app !== undefined) receiveAppIssue(watch.hostId, app)
+      receive(key, shortage)
     },
     (error: unknown) => {
       if (warned.has(key)) return
