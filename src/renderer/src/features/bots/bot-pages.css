@@ -2168,28 +2168,6 @@
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
-.kbp-td-state[data-tone='bad'] {
-  color: var(--danger);
-}
-.kbp-td-state[data-tone='warn'] {
-  color: var(--warning);
-}
-.kbp-td-state[data-tone='ok'] {
-  color: var(--success);
-}
-.kbp-td-state[data-tone='attn'] {
-  color: var(--attention);
-}
-.kbp-td-state[data-tone='muted'] {
-  color: var(--text-secondary);
-}
-.kbp-td-dot {
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-  background: currentColor;
-}
 /* 异常 / 中断 / 审批 / 过期说明卡 */
 .kbp-err {
   margin-top: 12px;
@@ -2211,20 +2189,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-}
-.kbp-err__label {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--danger);
-}
-.kbp-err[data-tone='warn'] .kbp-err__label {
-  color: var(--warning);
-}
-.kbp-err[data-tone='muted'] .kbp-err__label {
-  color: var(--text-primary);
 }
 .kbp-err__copy {
   display: inline-flex;

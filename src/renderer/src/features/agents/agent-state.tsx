@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
@@ -8,7 +9,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 
 /**
- * A short status with its dot or icon: "Sign in to start", "Installing…". Ready asks nothing of
+ * A short status: "Sign in to start", "Installing…". Ready asks nothing of
  * the user, so it is the dot alone, named by its tooltip and its accessible name.
  */
 export function AgentStateLine({
@@ -39,8 +40,7 @@ export function AgentStateLine({
     case 'sign-in':
       return (
         <span className={base}>
-          <span aria-hidden className="k-dot" data-tone="warn" />
-          {t('state.signIn')}
+          <Badge variant="warning">{t('state.signIn')}</Badge>
         </span>
       )
     case 'installing':
