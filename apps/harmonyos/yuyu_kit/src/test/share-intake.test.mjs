@@ -159,6 +159,7 @@ function computers(records = [photo], disk = new Map()) {
   const state = { record, owner: 'first', lock, routes: [], writes: [], projects: [{ name: 'Same', path: '/p' }] };
   const app = openApp(disk, {
     securityLock: lock, shareOwner: () => state.owner,
+    stagedShareFileExists: (uri) => !state.missing && uri === photo.uri,
     pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
     removePendingShare: (id) => { state.removed = id; return true; },
   });
@@ -171,7 +172,7 @@ function computers(records = [photo], disk = new Map()) {
       wire: first.wire,
       async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
-        if (req.method === 'attachments.held') return { heldAttachments: req.params.ids };
+        if (req.method === 'attachments.held') return { heldAttachments: state.expired ? [] : req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params, mode]);
         if (req.method === 'sessions.create') return state.create ? state.create() : { summary: { id: 'created' } };
@@ -271,9 +272,74 @@ async function sendingShare() {
   const reply = Promise.withResolvers();
   app.create = () => reply.promise;
   const sent = page.start();
+  await tick();
   assert.equal(app.writes.at(-1)[1], 'sessions.create');
   return { app, page, sent, reply };
 }
+
+test('a shared session waits for storage and blocks a second page until the reply', async () => {
+  const app = computers([{ content: 'Quote' }]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  const writing = Promise.withResolvers();
+  const storage = app.store.draftStorage;
+  const write = storage.write.bind(storage);
+  storage.write = async (...args) => { await writing.promise; await write(...args); };
+  const reply = Promise.withResolvers();
+  app.create = () => reply.promise;
+  const sent = page.start();
+  assert.deepEqual(app.writes, []);
+  const second = app.editor();
+  await tick();
+  await second.start();
+  assert.deepEqual(app.writes, []);
+  writing.resolve();
+  await tick();
+  assert.equal(app.writes.length, 1);
+  assert.ok(app.writes[0][2].requestId);
+  assert.equal(app.disk.get(page.draftId()).shareSend.requestId, app.writes[0][2].requestId);
+  await second.start();
+  assert.equal(app.writes.length, 1);
+  reply.resolve({ summary: { id: 'created' } });
+  await sent;
+});
+
+test('a failed pending write cannot start a shared session', async () => {
+  const app = computers([{ content: 'Quote' }]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  app.store.draftStorage.write = async () => { throw new Error('Disk full'); };
+  await page.start();
+  assert.deepEqual(app.writes, []);
+  assert.equal(app.removed, undefined);
+  assert.equal(page.shareWriteFailed, true);
+  assert.equal(app.store.sharedSendUnconfirmed(page.shareId), false);
+});
+
+test('a shared session retry after a restart reuses the id until its content changes', async () => {
+  const { app, page, sent, reply } = await sendingShare();
+  const id = app.writes.at(-1)[2].requestId;
+  assert.ok(id);
+  const again = computers([photo, { content: 'first' }], structuredClone(app.disk));
+  await choose(again);
+  const reopened = again.editor();
+  await tick();
+  assert.equal(reopened.shareUnconfirmed, true);
+  again.create = () => { throw new Error('host_restarted'); };
+  await reopened.start();
+  assert.equal(again.writes.at(-1)[2].requestId, id);
+  again.store.setDraft(page.draftId(), 'New content');
+  reopened.prompt = 'New content';
+  again.create = undefined;
+  await reopened.start();
+  assert.ok(again.writes.at(-1)[2].requestId);
+  assert.notEqual(again.writes.at(-1)[2].requestId, id);
+  assert.equal(again.removed, page.shareId);
+  reply.resolve({ summary: { id: 'created' } });
+  await sent;
+});
 
 test('only the shared draft opts its imports, extra files and creation out of replay', async () => {
   const app = computers([photo]);
@@ -459,6 +525,57 @@ test('empty, missing, unavailable or failed project lists do not fall back, and 
   await choose(old);
   assert.equal(old.sheet.draftState(), 'unsupported');
   assert.deepEqual(old.writes, []);
+});
+
+test('an expired shared file survives restarts until reuploaded or removed', async () => {
+  const records = [photo, { content: 'Keep the photo' }];
+  const first = computers(records);
+  await choose(first);
+  const key = first.store.newDraftKey('share-one');
+  first.disk.get(key).attachments[0].id = first.disk.get(key).sharedFileIds[0] = 'original';
+  for (let i = 0; i < 3; i++) {
+    const app = computers(records, first.disk);
+    app.expired = i === 0;
+    await choose(app);
+    const page = app.editor();
+    await tick();
+    assert.equal(page.tiles()[0]?.error, 'attachment_expired');
+    await page.start();
+    assert.deepEqual(app.writes, []);
+    page.aboutToDisappear();
+    await tick();
+  }
+  for (const remove of [true, false]) {
+    const app = computers(records, structuredClone(first.disk));
+    await choose(app);
+    const page = app.editor();
+    await tick();
+    const tile = page.tiles()[0];
+    assert.equal(app.store.canReuploadShare(page.shareId, tile.key), true);
+    assert.equal(page.retryableFiles.length, 1);
+    if (remove) {
+      app.missing = true;
+      assert.equal(app.store.canReuploadShare(page.shareId, tile.key), false);
+      app.store.removeAttachment(key, tile.key);
+    } else {
+      await page.reuploadSharedFile(tile.key);
+      assert.equal(page.tiles()[0].error, undefined);
+      assert.equal(page.tiles()[0].record.name, photo.title);
+      assert.notEqual(page.tiles()[0].record.id, 'original');
+      assert.deepEqual(app.disk.get(key).sharedFileIds, [page.tiles()[0].record.id]);
+      assert.deepEqual(app.writes.map((w) => w[1]), ['attachments.add']);
+    }
+    page.aboutToDisappear();
+    await tick();
+    const next = computers(records, app.disk);
+    await choose(next);
+    const reopened = next.editor();
+    await tick();
+    assert.equal(reopened.tiles().length, remove ? 0 : 1);
+    await reopened.start();
+    assert.equal(next.created, 'h2/created');
+    assert.equal(next.writes[0][2].prompt.length, remove ? 1 : 2);
+  }
 });
 
 test('moving the edited share rechecks the host, uploads only retained originals and never sends', async () => {

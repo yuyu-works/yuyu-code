@@ -159,7 +159,10 @@ export interface YuyuPersonalAgentCopy {
   shareRetry: string;
   shareResume: string;
   shareDiscard: string;
+  shareDiscardEdited: string;
   shareImportFailed: string;
+  shareReupload: string;
+  shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
   shareExtraFiles: string;
@@ -385,6 +388,9 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareRetry: '重试',
   shareResume: '继续编辑分享',
   shareDiscard: '丢弃这次分享',
+  shareDiscardEdited: '要丢弃下面这份分享和你做的修改吗？丢弃后无法恢复。',
+  shareReupload: '重新上传 {name}',
+  shareReuploadFailed: '重新上传失败，原件已保留。请重试或重新选择文件。',
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
   shareSendUnconfirmed: '不知道电脑收到没有，先到会话列表看一眼，再决定要不要重发。',
@@ -611,6 +617,9 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareRetry: 'Retry',
   shareResume: 'Resume share',
   shareDiscard: 'Discard share',
+  shareDiscardEdited: 'Discard this share and your edits? This can’t be undone.',
+  shareReupload: 'Upload {name} again',
+  shareReuploadFailed: 'Couldn’t upload the file again. The original is still here. Retry or choose another file.',
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
   shareSendUnconfirmed: 'The computer may have received your message. Check the session list before deciding whether to send again.',

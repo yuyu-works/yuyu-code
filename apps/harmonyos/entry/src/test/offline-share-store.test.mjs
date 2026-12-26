@@ -92,7 +92,7 @@ function inbox(t) {
   };
   const restart = () => {
     const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
-      ' shareOwner, pendingShares, savePendingShare, removePendingShare, cleanupStagedShareFiles };')(...Object.values(deps));
+      ' shareOwner, pendingShares, savePendingShare, removePendingShare, stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
     store.initializeOfflineShares({ filesDir });
     return store;
   };
@@ -115,6 +115,7 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   assert.equal(store.savePendingShare({ ...record, note: '改过', hostId: 'h2', projectPath: '/p', newSession: true }), true);
   const second = restart();
   assert.equal(fs.readFileSync(new URL(file.stagedUri), 'utf8'), 'quote');
+  assert.equal(second.stagedShareFileExists(file.stagedUri), true);
   const [restored] = second.pendingShares();
   assert.deepEqual([restored.note, restored.hostId, restored.projectPath, restored.payload.combinedText],
     ['改过', 'h2', '/p', 'Hello\n\ncaption']);
@@ -128,6 +129,7 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   assert.deepEqual(restart().pendingShares(), []);
   accountSession.state = { status: 'signedOut' };
   assert.equal(second.removePendingShare('share-one', true), true);
+  assert.equal(second.stagedShareFileExists(file.stagedUri), false);
   assert.equal(fs.existsSync(new URL(file.stagedUri)), false);
   assert.deepEqual(restart().pendingShares(), []);
 });

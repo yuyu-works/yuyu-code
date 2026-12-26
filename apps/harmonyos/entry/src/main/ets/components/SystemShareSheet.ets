@@ -9,6 +9,7 @@ import {
   recentShareSessions,
 } from '@yuyu/kit';
 import type {
+  AttachmentRecord,
   BotView,
   HostSummary,
   IncomingShareItem,
@@ -248,10 +249,10 @@ export struct SystemShareSheet {
       ? this.store.sharedSessionState(this.shownPayloadId, this.selectedHostId, files) : 'ready';
     if (this.hasPersonalAgentMode()) {
       const bot = this.selectedBot();
-      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files);
+      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files, this.shownPayloadId);
     }
     const session = this.selectedSession();
-    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files);
+    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files, this.shownPayloadId);
   }
 
   /** Why the files cannot go into the draft now; empty when they can. */
@@ -360,6 +361,46 @@ export struct SystemShareSheet {
     this.onBusyChange(busy, id);
   }
 
+  private async discardShare(): Promise<void> {
+    const id = this.shownPayloadId;
+    const item = this.saved(id);
+    if (!this.active || this.submitting || !item || this.payload?.id !== id) return;
+    const draft = this.store.sharedDraftForDiscard(id);
+    const ids = draft.sharedFileIds;
+    const files = draft.attachments ?? [];
+    const note = this.noteText;
+    const edited = !!note.trim() || !!item.note.trim() || (ids !== undefined &&
+      (draft.text !== composeSharedPrompt(item.payload, '') || files.length !== item.payload.fileItems.length ||
+        files.some((file: AttachmentRecord, i: number): boolean => file.id !== ids[i])));
+    if (edited) {
+      const copy = this.copy();
+      const text = (draft.text || item.payload.combinedText).trim();
+      const names = this.fileNamesOf(item.payload);
+      for (const file of files) if (!names.includes(file.name)) names.push(file.name);
+      const details = [note && !text.startsWith(note) ? note : '', text, names.join(', ')]
+        .filter((part: string): boolean => !!part).map((part: string): string =>
+          part.length > 100 ? part.slice(0, 100) + '…' : part).join('\n');
+      this.submitting = true;
+      try {
+        const answer = await this.getUIContext().getPromptAction().showDialog({
+          title: copy.shareDiscard,
+          message: copy.shareDiscardEdited + '\n\n' + details,
+          buttons: [
+            { text: copy.shareCancel, color: this.palette.ink2 },
+            { text: copy.shareDiscard, color: this.palette.dangerStrong },
+          ],
+        });
+        if (answer.index !== 1 || !this.active || this.shownPayloadId !== id || this.saved(id) !== item ||
+          this.noteText !== note || this.store.sharedDraftForDiscard(id) !== draft) return;
+      } catch {
+        return;
+      } finally {
+        if (this.shownPayloadId === id) this.submitting = false;
+      }
+    }
+    this.onClose('discarded', id);
+  }
+
   private async submitHandToIt(): Promise<void> {
     const bot = this.selectedBot();
     const p = this.payload;
@@ -445,6 +486,7 @@ export struct SystemShareSheet {
         this.fileUrisOf(p),
         this.fileNamesOf(p),
         this.fileKindsOf(p),
+        p.id,
       );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
       this.onClose('drafted', p.id);
@@ -955,7 +997,7 @@ export struct SystemShareSheet {
                 .fontColor(this.palette.dangerStrong)
                 .padding(10)
                 .enabled(!this.submitting)
-                .onClick((): void => this.onClose('discarded', this.shownPayloadId));
+                .onClick((): void => { void this.discardShare(); });
             }
           }
           .width('100%')
