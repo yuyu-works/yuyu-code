@@ -19,7 +19,7 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
@@ -33,7 +33,6 @@ import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { missingProgram } from '@renderer/features/agents/harness-problem'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
-import { LoadingDots } from '@renderer/features/settings/loading'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -120,7 +119,7 @@ import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 
-const Thread = lazyPart(() => import('./thread').then((m) => ({ default: m.Thread })))
+const Thread = lazySoon(() => import('./thread').then((m) => ({ default: m.Thread })))
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -629,8 +628,8 @@ function SessionBody({
     body = (
       <PartBoundary
         fallback={
-          <ColumnScroller className="flex items-center justify-center">
-            <LoadingDots />
+          <ColumnScroller>
+            <ThreadSkeleton />
           </ColumnScroller>
         }
       >
