@@ -134,7 +134,31 @@ export interface UsageLimitsCard {
   provider: boolean;
 }
 
+export type ExternalQuotaState = 'ready' | 'reading' | 'needs_setup' | 'disabled' | 'error' | 'stale';
+export type ExternalQuotaFailure = 'denied' | 'timeout' | 'invalid' | 'unavailable' | 'offline';
+
+export interface UsageExternalCard {
+  key: string;
+  hostId: string;
+  hostName: string;
+  title: string;
+  sourceTitle: string;
+  tier: string | null;
+  pooled: number | null;
+  state: ExternalQuotaState;
+  failure?: ExternalQuotaFailure;
+  observedAt: number | null;
+  limits: UsageLimitsWindow[];
+  balances: UsageLimitsBalance[];
+}
+
+export interface ExternalReading {
+  card: UsageExternalCard;
+  identity: string | null;
+}
+
 export interface UsageLimitsCards {
+  external?: UsageExternalCard[];
   cards: UsageLimitsCard[];
   unreported: UsageLimitsAgent[];
 }
