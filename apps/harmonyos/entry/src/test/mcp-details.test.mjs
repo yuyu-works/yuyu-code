@@ -115,3 +115,61 @@ test('late MCP detail errors do not replace another computer', async () => {
   assert.equal(page.server?.id, 'test');
   assert.doesNotMatch(textOn(page), /Retry|timeout/);
 });
+
+test('registry MCP updates use fresh comparable versions and never report a failed catalog as current', async () => {
+  const { page, store, server, messages } = detail({ source: 'registry', version: '1.9.0' });
+  library(store, () => ({ marketplace: { mcp: [server.raw] } }));
+  const requests = [];
+  let catalog;
+  store.requestHost = async (_host, method, params) => {
+    if (method === 'settings.get') return { marketplace: { mcp: [server.raw] } };
+    requests.push([method, params]);
+    return catalog;
+  };
+  for (const [version, expected] of [
+    ['1.10.0', 'Update available: v1.10.0'], ['1.2.0', 'Already up to date'],
+    ['v1.9.0', 'Already up to date'], ['latest', 'No comparable version'], ['', 'No comparable version'],
+  ]) {
+    catalog = { sections: [{ items: [{ id: server.id, title: 'Example', version }] }] };
+    await page.handleCheckUpdates();
+    assert.ok(messages.at(-1).includes(expected), messages.at(-1));
+    assert.deepEqual(requests.at(-1), ['market.catalog', { refresh: true }]);
+  }
+  catalog.error = 'timeout';
+  await page.handleCheckUpdates();
+  assert.equal(messages.at(-1), 'Could not check for updates');
+});
+
+test('community MCP updates distinguish removal, failed reads and older versions', async () => {
+  const { page, store, server, messages } = detail({ id: 'kettu:example', source: 'kettu', version: '2.0.0' });
+  let standing = null;
+  store.requestHost = async (_host, method) => method === 'settings.get'
+    ? { marketplace: { mcp: [server.raw] } } : standing;
+  store.fetchMcpLibraryServers = async () => [server];
+  store.fetchCommunityListing = async () => ({ state: 'listed', id: 'example', version: '1.2.0' });
+  await page.handleCheckUpdates();
+  assert.equal(messages.at(-1), 'Already up to date');
+  store.fetchCommunityListing = async () => ({ state: 'taken-down' });
+  await page.handleCheckUpdates();
+  assert.match(messages.at(-1), /taken down/);
+  store.fetchCommunityListing = async () => { throw new Error('offline'); };
+  await page.handleCheckUpdates();
+  assert.equal(messages.at(-1), 'Could not check for updates');
+  standing = { standings: { example: { state: 'listed', current: '3.0.0' } } };
+  await page.handleCheckUpdates();
+  assert.equal(messages.at(-1), 'Update available: v3.0.0');
+});
+
+test('a late MCP update check cannot restore the previous target', async () => {
+  const { page, store, server, messages } = detail({ source: 'registry', version: '1.0.0' });
+  const late = Promise.withResolvers();
+  library(store, () => late.promise);
+  const check = page.handleCheckUpdates();
+  page.hostId = 'B';
+  page.server = null;
+  page.resetSignIn();
+  late.resolve({ marketplace: { mcp: [server.raw] } });
+  await check;
+  assert.equal(page.server, null);
+  assert.deepEqual(messages, []);
+});

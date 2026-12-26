@@ -318,7 +318,7 @@ export interface MarketplaceInstalledRawSources {
   themes?: Object | null;
 }
 
-interface StandingEntry {
+export interface StandingEntry {
   state: string;
   current: string | null;
 }
@@ -1365,7 +1365,7 @@ function extractKettuListingId(id: string): string | null {
   return rest.length > 0 ? rest : null;
 }
 
-function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
+export function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
   const result = new Map<string, StandingEntry>();
   const rec = asRecord(raw);
   if (rec === null) return result;

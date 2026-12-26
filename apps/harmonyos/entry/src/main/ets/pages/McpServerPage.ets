@@ -5,6 +5,9 @@
 import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   activeMcpTerminalNames,
+  compareMarketplaceVersions,
+  parseCommunityStandings,
+  parseMarketplaceMcpCatalog,
   formatMcpCommandLine,
   formatRelativeMcpCallTime,
   formatTerminalNameList,
@@ -17,6 +20,7 @@ import {
 } from '@yuyu/kit';
 import type {
   CommunityListingDetail,
+  MarketplaceDiscoverItem,
   McpAgentCost,
   McpCallRecord,
   McpCheck,
@@ -60,6 +64,28 @@ type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
 type CallsRange = '1h' | '24h' | '7d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
+
+interface McpUpdateSource {
+  listingId?: string;
+  marketplace?: McpUpdateSource;
+}
+
+interface McpVersionRead {
+  state: 'read' | 'gone' | 'failed';
+  version?: string | null;
+}
+
+interface McpCatalogReply {
+  error?: string;
+  stale?: boolean;
+  sections?: Object[];
+  items?: Object[];
+}
+
+function comparableVersion(raw: string | null | undefined): string {
+  const value = raw?.trim().replace(/^v/i, '').split('+')[0] ?? '';
+  return /^\d+\.\d+\.\d+(-[\da-zA-Z.-]+)?$/.test(value) ? value : '';
+}
 
 function copyTextToPasteboard(text: string): void {
   try {
@@ -263,6 +289,7 @@ export struct McpServerPage {
 
   private resetSignIn(): void {
     this.targetGeneration++;
+    this.checkingUpdates = false;
     this.confirmingFlow = false;
     this.detection = '';
     this.detectionKey = '';
@@ -891,64 +918,64 @@ export struct McpServerPage {
 
   @State private checkingUpdates: boolean = false;
 
-  private async handleCheckUpdates(): Promise<void> {
-    if (this.checkingUpdates || this.server === null) return;
-    this.checkingUpdates = true;
-    const srv = this.server;
-    try {
-      let latestVer = '';
-      if (srv.source === 'kettu') {
-        const rawObj = srv.raw as Record<string, Object | null | undefined> | undefined;
-        const mktObj = rawObj !== undefined && typeof rawObj['marketplace'] === 'object' && rawObj['marketplace'] !== null
-          ? (rawObj['marketplace'] as Record<string, Object | null | undefined>)
-          : undefined;
-        const kettuPrefixId = srv.id.startsWith('kettu:') ? srv.id.substring(6).trim() : '';
-        const listingId = (mktObj !== undefined && typeof mktObj['listingId'] === 'string' ? mktObj['listingId'] : '') ||
-          (rawObj !== undefined && typeof rawObj['listingId'] === 'string' ? rawObj['listingId'] : '') ||
-          kettuPrefixId ||
-          srv.id;
-        if (listingId.length > 0) {
-          const detail = await this.store.fetchCommunityListing(this.hostId, listingId)
-            .catch((): CommunityListingDetail | null => null);
-          if (detail !== null && detail.version !== null && detail.version.length > 0) {
-            latestVer = detail.version;
-          }
-        }
-        if (latestVer.length === 0) {
-          const rawInstalled = await this.store.requestHost(this.hostId, 'market.communityInstalled', null)
-            .catch((): Object | null => null);
-          const rootRec = rawInstalled !== null && typeof rawInstalled === 'object'
-            ? (rawInstalled as Record<string, Object | null | undefined>)
-            : undefined;
-          const standings = rootRec !== undefined && typeof rootRec['standings'] === 'object' && rootRec['standings'] !== null
-            ? (rootRec['standings'] as Record<string, Object | null | undefined>)
-            : undefined;
-          if (standings !== undefined) {
-            const entry = (standings[listingId] ?? standings[srv.id]) as Record<string, Object | null | undefined> | undefined;
-            if (entry !== undefined && typeof entry['current'] === 'string' && entry['current'].trim().length > 0) {
-              latestVer = entry['current'].trim();
-            }
-          }
-        }
+  private async readUpdateVersion(host: string, server: McpLibraryServer): Promise<McpVersionRead> {
+    const refresh: Record<string, boolean> = { refresh: true };
+    if (server.source === 'registry') {
+      const raw = await this.store.requestHost(host, 'market.catalog', refresh) as McpCatalogReply | null;
+      if (!raw || raw.error || raw.stale || (!Array.isArray(raw.sections) && !Array.isArray(raw.items))) {
+        return { state: 'failed' };
       }
-      const servers = await this.store.fetchMcpLibraryServers(this.hostId).catch((): McpLibraryServer[] => []);
-      const refreshed = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
-      if (refreshed !== null && this.alive) this.server = refreshed;
-      const currentVer = refreshed?.version ?? srv.version ?? '';
-      if (latestVer.length > 0 && currentVer.length > 0 && latestVer !== currentVer) {
-        this.store.showToast(
-          this.mks().installedUpdateFoundToast.replace('{version}', latestVer),
-          '',
-          undefined,
-          'sparkles',
-        );
+      const item = parseMarketplaceMcpCatalog(raw).find((row: MarketplaceDiscoverItem): boolean => row.id === server.id);
+      return { state: 'read', version: item?.version };
+    }
+    if (server.source !== 'kettu') return { state: 'read' };
+    const raw = server.raw as McpUpdateSource | undefined;
+    const listing = raw?.marketplace?.listingId || raw?.listingId || server.id.replace(/^kettu:/, '');
+    const detail = await this.store.fetchCommunityListing(host, listing).catch((): CommunityListingDetail | null => null);
+    if (detail?.state === 'gone' || detail?.state === 'taken-down') return { state: 'gone' };
+    if (detail && detail.id === listing && detail.version) return { state: 'read', version: detail.version };
+    const standings = parseCommunityStandings(await this.store.requestHost(host, 'market.communityInstalled', refresh));
+    const entry = standings.get(listing) ?? standings.get(server.id);
+    if (entry?.state === 'gone' || entry?.state === 'taken-down') return { state: 'gone' };
+    if (entry?.state === 'listed' || entry?.state === 'unlisted') return { state: 'read', version: entry.current };
+    return { state: 'failed' };
+  }
+
+  private async handleCheckUpdates(): Promise<void> {
+    if (this.checkingUpdates || !this.server || this.saving) return;
+    this.checkingUpdates = true;
+    const host = this.hostId;
+    const id = this.serverId;
+    const generation = this.targetGeneration;
+    const current = (): boolean => this.alive && generation === this.targetGeneration &&
+      host === this.hostId && id === this.serverId;
+    try {
+      const servers = await this.readLibrary(host);
+      if (!current()) return;
+      const installed = servers?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!installed) {
+        this.store.showToast(servers ? this.ms().serverRemoved : this.mks().installedUpdateCheckFailedToast);
+        return;
+      }
+      const result = await this.readUpdateVersion(host, installed);
+      if (!current()) return;
+      const latest = comparableVersion(result.version);
+      const version = comparableVersion(installed.version);
+      if (result.state === 'gone') {
+        this.store.showToast(this.mks().itemTakenDownBody);
+      } else if (result.state === 'failed') {
+        this.store.showToast(this.mks().installedUpdateCheckFailedToast);
+      } else if (!latest || !version) {
+        this.store.showToast(marketControls(this.strings.language).noComparableVersion);
+      } else if (compareMarketplaceVersions(latest, version) > 0) {
+        this.store.showToast(this.mks().installedUpdateFoundToast.replace('{version}', latest), '', undefined, 'sparkles');
       } else {
         this.store.showToast(this.mks().installedUpToDateToast, '', undefined, 'check');
       }
     } catch {
-      this.store.showToast(this.mks().installedUpdateCheckFailedToast, '', undefined, 'alert');
+      if (current()) this.store.showToast(this.mks().installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
-      if (this.alive) this.checkingUpdates = false;
+      if (current()) this.checkingUpdates = false;
     }
   }
 
