@@ -151,7 +151,7 @@ struct AgentsPage: View {
         Button("Move down", image: .arrowDown) { _ = move(group.id, to: groups[index + 1].id, in: groups) }
       }
       if host.canManageAccounts && host.canUseForSessions(group.current) && !host.isDefaultAgent(group.current) {
-        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) { setDefault(group.current.id) }
+        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) { setDefault(group.current) }
       }
     }
   }
@@ -178,7 +178,7 @@ struct AgentsPage: View {
         let chosen = host.sessionDefault
         return host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
           PopItem.row(agent.name, art: AgentMark(agent.id, size: 19), on: chosen == agent.id) {
-            setDefault(agent.id)
+            setDefault(agent)
           }
         } + [
           .line,
@@ -258,9 +258,11 @@ struct AgentsPage: View {
     }
   }
 
-  private func setDefault(_ id: String?) {
+  private func setDefault(_ agent: AgentStatus?) {
     Task {
-      do { try await host.changeAccount(.use(id)) } catch { failure = error.localizedDescription }
+      do {
+        try await host.changeAccount(.use(agent?.id), confirmed: agent.map { [$0] } ?? [])
+      } catch { failure = error.localizedDescription }
     }
   }
 

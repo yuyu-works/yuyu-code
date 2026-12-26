@@ -405,6 +405,7 @@ struct NewSessionView: View {
       }
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: explicitAgent) { if !isEmpty { keepDraft() } }
+      .onChange(of: draftProvider) { if !isEmpty { keepDraft() } }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
         guard !covered else { return }
@@ -923,7 +924,7 @@ struct NewSessionView: View {
   }
 
   private func effectiveProviderArg(for agent: String, on host: HostModel) -> SessionProviderArg? {
-    if let draftProvider {
+    if let draftProvider, explicitAgent == agent {
       if case .official = draftProvider, host.isOfficialDisabled(for: agent) {
         return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
       }
@@ -943,6 +944,7 @@ struct NewSessionView: View {
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, agent: String, host: HostModel) {
+    guard self.agent == agent, self.host === host else { return }
     if selection.provider == nil, host.isOfficialDisabled(for: agent) {
       return
     }
@@ -954,6 +956,7 @@ struct NewSessionView: View {
       } else {
         .official
       }
+    explicitAgent = agent
     draftProvider = nextArg
     if let provider = selection.provider {
       let agentCfg = host.agentProviderConfig(for: agent)
@@ -1231,7 +1234,8 @@ struct NewSessionView: View {
     guard let saved = app.draftStore.newSessionDraft() else { return }
     prompt = saved.draft.text
     if let id = saved.draft.newSessionAgent, let owner = saved.hostId.flatMap(app.host),
-      target.hostId == nil || target.hostId == owner.id {
+      target.hostId == nil || target.hostId == owner.id, target.agentId == nil || target.agentId == id {
+      draftProvider = saved.draft.newSessionProvider
       explicitAgent = id
       hostId = owner.id
     }
@@ -1257,6 +1261,7 @@ struct NewSessionView: View {
     let items = drafts?.saved.items ?? []
     var draft = SessionDraft(text: prompt, items: items)
     draft.newSessionAgent = explicitAgent
+    draft.newSessionProvider = draftProvider
     app.draftStore.saveNewSession(draft, on: items.isEmpty && explicitAgent == nil ? nil : hostId)
   }
 
@@ -1285,7 +1290,7 @@ struct NewSessionView: View {
     let config = options
     let waiting = setting
     let picked = SessionStart.Picks(
-      options: picks, provider: draftProvider,
+      options: picks, provider: explicitAgent == agent ? draftProvider : nil,
       base: projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) })
     let worktree = projectPath.flatMap { path in
       gitStatus == nil || worktreePlace != nil

@@ -6,7 +6,8 @@ extension AgentStatus {
 
   public var eligibleForDefault: Bool {
     registered != false && disabled != true && hidden != true && uninstalled != true && canStart
-      && (state == "ready" || state == "available") && cli?.installed?.problem?.kind != "too-old"
+      && (state == "ready" || state == "available" || state == "starting") && cli?.installed?.problem?.kind != "too-old"
+      && (officialDisabled != true || hasUsableProvider == true)
       && signIn != "required" && signIn != "expired" && credentialExpired != true && subscription?.stopped == nil
   }
 }
@@ -49,6 +50,14 @@ public enum AccountChange: Sendable {
   case remove(String)
   case disableGroup([String])
 
+  public func accepts(_ targets: [AgentStatus], in agents: [AgentStatus]) -> Bool {
+    if case .use(let id) = self, let id {
+      guard targets.count == 1, targets.first?.id == id,
+        agents.contains(where: { $0.id == id && $0.eligibleForDefault }) else { return false }
+    }
+    return targets.allSatisfy { target in agents.contains { target.sameRegistration(as: $0) } }
+  }
+
   public func matches(_ settings: HostSettings) -> Bool {
     switch self {
     case .disableGroup(let ids): ids.allSatisfy(settings.disabledAgents.contains)
@@ -83,5 +92,47 @@ extension HostClient {
       throw HostRequestError(code: "invalid_response", message: ShownLanguage.localized("Try again"))
     }
     return next
+  }
+}
+
+/// A clean resume skips the full list reload. Its settings read must yield to pushes and newer connections.
+public struct SessionAccountSettings: Sendable {
+  public private(set) var revision = 0
+  public private(set) var waiting = true
+  public private(set) var value: HostSettings?
+
+  public init() {}
+
+  public mutating func disconnected() {
+    revision += 1
+    value = nil
+    waiting = true
+  }
+
+  @discardableResult
+  public mutating func accept(_ settings: HostSettings?, askedAt: Int? = nil) -> Bool {
+    guard askedAt == nil || revision == askedAt else { return false }
+    waiting = false
+    if let settings {
+      revision += 1
+      value = settings
+    }
+    return true
+  }
+
+  public struct Resume: Sendable {
+    fileprivate let revision: Int
+    fileprivate let connection: Int
+    fileprivate let settings: HostSettings?
+  }
+
+  public func readAfterResume(on client: HostClient, connection: Int) async -> Resume? {
+    guard waiting else { return nil }
+    return Resume(revision: revision, connection: connection, settings: try? await client.hostSettings())
+  }
+
+  public mutating func finish(_ read: Resume, connection: Int) -> Bool {
+    guard connection == read.connection else { return false }
+    return accept(read.settings, askedAt: read.revision)
   }
 }

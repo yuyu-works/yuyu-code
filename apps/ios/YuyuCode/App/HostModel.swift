@@ -37,9 +37,11 @@ final class HostModel: Identifiable {
   /// current by `settings.changed`; defaults to `true` until a host reports otherwise.
   private(set) var cloudEnabled = true
   private(set) var agentOrder: [String] = []
-  @ObservationIgnored private(set) var settingsRevision = 0
-  private(set) var hostSettings: HostSettings?
-  private(set) var waitingForSettings = true
+  private var accountSettings = SessionAccountSettings()
+  @ObservationIgnored private var resumedSettingsTask: Task<Void, Never>?
+  var settingsRevision: Int { accountSettings.revision }
+  var hostSettings: HostSettings? { accountSettings.value }
+  var waitingForSettings: Bool { accountSettings.waiting }
   private(set) var changingAccount = false
   @ObservationIgnored private var accountRevision = 0
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
@@ -1046,6 +1048,7 @@ final class HostModel: Identifiable {
     readAhead = nil
     screens.disconnected()
     connectionRecovery.stop()
+    resumedSettingsTask?.cancel()
     reloadTask?.cancel()
     reloadTask = nil
     cancelSessionsRefresh()
@@ -2223,9 +2226,8 @@ final class HostModel: Identifiable {
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
       if state != .connected {
-        settingsRevision += 1
-        hostSettings = nil
-        waitingForSettings = true
+        resumedSettingsTask?.cancel()
+        accountSettings.disconnected()
         reloadTask?.cancel()
         reloadTask = nil
         cancelSessionsRefresh()
@@ -2295,6 +2297,7 @@ final class HostModel: Identifiable {
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
         } else {
+          readResumedSettings()
           scheduleSessionsRefresh(forceFull: false)
           if botOrderUnsent { settleBotOrder() }
         }
@@ -2329,6 +2332,7 @@ final class HostModel: Identifiable {
       welcomeGeneration += 1
       self.features = features
       if state.isConnected {
+        if !connectionRecovery.needsReload { readResumedSettings() }
         screens.resumed()
         scheduleSessionsRefresh(forceFull: false)
       }
@@ -2507,11 +2511,25 @@ final class HostModel: Identifiable {
     if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
   }
 
+  private func readResumedSettings() {
+    guard waitingForSettings else { return }
+    resumedSettingsTask?.cancel()
+    let connection = welcomeGeneration
+    resumedSettingsTask = Task { [weak self, accountSettings, client] in
+      guard !Task.isCancelled, let read = await accountSettings.readAfterResume(on: client, connection: connection),
+        let self, !Task.isCancelled, self.state.isConnected, !self.wasRemoved,
+        self.accountSettings.finish(read, connection: self.welcomeGeneration)
+      else { return }
+      if let settings = self.hostSettings { self.applySettingsMetadata(settings) }
+    }
+  }
+
   func acceptSettings(_ settings: HostSettings, askedAt: Int? = nil) {
-    guard state.isConnected, askedAt == nil || askedAt == settingsRevision else { return }
-    settingsRevision += 1
-    hostSettings = settings
-    waitingForSettings = false
+    guard state.isConnected, accountSettings.accept(settings, askedAt: askedAt) else { return }
+    applySettingsMetadata(settings)
+  }
+
+  private func applySettingsMetadata(_ settings: HostSettings) {
     setCloudEnabled(settings.cloudEnabled)
     agentOrder = settings.agentOrder ?? []
   }
@@ -2540,18 +2558,11 @@ final class HostModel: Identifiable {
     }
     if !confirmed.isEmpty {
       let fresh = try await client.agents()
-      if case .use(let id) = change, let id, !fresh.contains(where: { $0.id == id && $0.eligibleForDefault }) {
-        throw failed
-      }
-      guard current(), confirmed.allSatisfy({ account in
-        fresh.contains { account.sameRegistration(as: $0) } && agents.contains { account.sameRegistration(as: $0) }
-      }) else { throw failed }
+      guard current(), change.accepts(confirmed, in: fresh) else { throw failed }
     }
     let revision = settingsRevision
     let latest = try await client.hostSettings()
-    guard current(), revision == settingsRevision, confirmed.allSatisfy({ account in
-      agents.contains { account.sameRegistration(as: $0) }
-    }) else { throw failed }
+    guard current(), revision == settingsRevision, change.accepts(confirmed, in: agents) else { throw failed }
     acceptSettings(latest)
     switch change {
     case .use(let id):
@@ -2975,12 +2986,14 @@ final class HostModel: Identifiable {
     }
     if let targets { botTargets = targets }
     if settingsAskedAt == settingsRevision {
-      waitingForSettings = false
       if let full = settings?.settings {
         acceptSettings(full)
-      } else if let settings {
-        setCloudEnabled(settings.cloudEnabled)
-        agentOrder = settings.agentOrder
+      } else {
+        accountSettings.accept(nil)
+        if let settings {
+          setCloudEnabled(settings.cloudEnabled)
+          agentOrder = settings.agentOrder
+        }
       }
     }
     if let noProject { cache.load(noProject: noProject) }

@@ -828,6 +828,9 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var authMethods: [AuthMethod]?
   /// The account's sign-in was refused and has to be made again.
   public var credentialExpired: Bool?
+  /// Only reported when the computer knows about custom model sources.
+  public var officialDisabled: Bool?
+  public var hasUsableProvider: Bool?
   /// When the account's subscription renews or ends, and whether it has stopped; nil for an agent
   /// on no such account and from older hosts. A host that sends it takes `agents.setSubscription`.
   public var subscription: Subscription?

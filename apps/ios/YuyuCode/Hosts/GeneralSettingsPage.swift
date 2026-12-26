@@ -153,7 +153,7 @@ struct GeneralSettingsPage: View {
   private func agentItems(_ chosen: String?) -> [PopItem] {
     [.row(String(localized: "Ask each time"), on: chosen == nil) { setDefaultAgent(nil) }]
       + host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
-        .row(agent.name, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) { setDefaultAgent(agent.id) }
+        .row(agent.name, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) { setDefaultAgent(agent) }
       }
   }
 
@@ -170,9 +170,11 @@ struct GeneralSettingsPage: View {
     }
   }
 
-  private func setDefaultAgent(_ agentId: String?) {
+  private func setDefaultAgent(_ agent: AgentStatus?) {
     Task {
-      do { try await host.changeAccount(.use(agentId)) } catch {
+      do {
+        try await host.changeAccount(.use(agent?.id), confirmed: agent.map { [$0] } ?? [])
+      } catch {
         failure = error.localizedDescription
       }
     }
