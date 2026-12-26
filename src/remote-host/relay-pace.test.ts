@@ -481,6 +481,33 @@ describe('reopening a paced lane', () => {
     expect(sent).toBeLessThanOrEqual(expected + piece)
   })
 
+  it('starts at 128 kB/s after closing while falling above 4 MB/s', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const options = { relayUrl: 'wss://falling.test', peer: 'fast' }
+    const pace = new RelayPace({
+      route: ['host', options.relayUrl, options.peer],
+      ping: () => {},
+    })
+    const sending = (async () => {
+      while (await pace.acquire(PART)) {
+        // Keep the sender busy until the lane closes.
+      }
+    })()
+    // Ten timely answers grow the pace. Six missing answers bring it down
+    // to the recent throughput times 0.9, still well above the reuse threshold.
+    for (let i = 0; i < 16; i++) {
+      pace.pinged()
+      await run(100)
+      if (i < 10) pace.answered()
+    }
+    pace.close()
+    await sending
+
+    const next = transfer(new Relay(100), 'pull', options)
+    await run(85)
+    expect(next.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+  })
+
   for (const mbps of [5, 34]) {
     it(`leaves a tap room when twelve senders return together at ${mbps} Mbps`, async () => {
       vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
