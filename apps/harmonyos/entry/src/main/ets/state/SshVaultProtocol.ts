@@ -322,7 +322,9 @@ export function encodeSshCredentialUpsertInput(input: SshCredentialUpsertInput):
 }
 
 export async function fetchSshVault(rpc: SshVaultRpcCaller): Promise<SshVaultFullSnapshot> {
-  return parseSshVaultSnapshot(await rpc('sshVault.get', null));
+  const result = obj(await rpc('sshVault.get', null));
+  if (!result || !Array.isArray((obj(result.vault) ?? result).servers)) throw new Error('Invalid SSH server list');
+  return parseSshVaultSnapshot(result);
 }
 
 // Keep the original discovery objects. The host rechecks configFile and resolves jumpAlias.
