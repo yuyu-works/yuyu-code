@@ -10,6 +10,7 @@ import {
   SPONSOR_NODES,
   WORKBENCH_MIGRATION,
 } from '@shared/yuyu/features'
+import { SUBSCRIPTION_NOTICES } from './subscription-expiry'
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
@@ -1588,6 +1589,18 @@ const ENTRIES = {
     access: 'change',
     on: (ctx) => ctx.desktop,
     ...flag('notifications', 'planLimits', (file) => file.notifications.planLimits),
+  },
+  'notifications.subscription-expiry': {
+    section: 'notifications',
+    row: 'subscription-expiry',
+    group: 'notifications.groups.when',
+    name: 'notifications.subscriptionExpiry.name',
+    description: 'notifications.subscriptionExpiry.description',
+    keywords: 'notifications.subscriptionExpiry.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => SUBSCRIPTION_NOTICES && ctx.desktop,
+    ...flag('notifications', 'subscriptionExpiry', (file) => file.notifications.subscriptionExpiry),
   },
   'notifications.plugins': {
     section: 'notifications',

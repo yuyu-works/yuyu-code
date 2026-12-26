@@ -1,3 +1,4 @@
+import type { ExpiryAttention } from './subscription-expiry'
 import type { AttentionReminder } from './attention'
 import type { AttentionParts } from './attention-parts'
 import type { MessageTemplate } from './message-templates'
@@ -793,6 +794,7 @@ export type HostToMain =
       title: string
       body: string
     }
+  | ({ type: 'host:attention' } & ExpiryAttention)
   // A plan limit window of an agent's account reached 90%, was used up, or reset after that.
   | {
       type: 'host:attention'

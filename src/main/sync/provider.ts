@@ -238,6 +238,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
+  'notifications.subscriptionExpiry',
   'notifications.plugins',
   'notifications.pluginKinds',
   'notifications.sound',

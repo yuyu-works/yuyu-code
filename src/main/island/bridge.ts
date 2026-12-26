@@ -309,7 +309,12 @@ export class IslandBridge {
    * and a reminder, whose notification can put it off.
    */
   shows(message: HostAttention): boolean {
-    return this.showing() && !('taskId' in message) && !attentionReminder(message)
+    return (
+      message.kind !== 'subscription-expiry' &&
+      this.showing() &&
+      !('taskId' in message) &&
+      !attentionReminder(message)
+    )
   }
 
   state(): IslandState {
@@ -442,6 +447,7 @@ export class IslandBridge {
    * that session already, so a session that ends behind another one in Kettu still says so.
    */
   attention(message: HostAttention, hostKey = LOCAL): void {
+    if (message.kind === 'subscription-expiry') return
     if (this.phase !== 'running' || !attentionTarget(message)) return
     if (!this.deps.allowed(message.kind)) return
     if (message.kind !== 'plan-limit' && 'taskId' in message) return

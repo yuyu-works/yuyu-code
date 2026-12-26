@@ -144,3 +144,26 @@ describe('attentionNotice and workflow task navigation (#6204)', () => {
     expect(notice!.body.endsWith('…')).toBe(true)
   })
 })
+
+it('routes expiry notices without a session and rejects unsafe markers', () => {
+  const key = 'b'.repeat(32)
+  const one = {
+    kind: 'subscription-expiry',
+    level: 'soon',
+    key,
+    agentId: 'codex',
+    title: '',
+    body: '',
+  } as HostAttention
+  expect(ATTENTION_SETTING[one.kind]).toBe('subscriptionExpiry')
+  expect(attentionTarget(one)?.command).toEqual({ kind: 'open-subscription', agentId: 'codex' })
+  expect(attentionTarget({ ...one, key: 'test@example.invalid' } as HostAttention)).toBeNull()
+  const many = {
+    ...one,
+    agentId: undefined,
+    level: 'stopped',
+    keys: [key, 'a'.repeat(32)],
+  } as HostAttention
+  expect(attentionTarget(many)?.command).toEqual({ kind: 'open-subscription' })
+  expect(attentionSoundScenario(many)).toBe('error')
+})

@@ -50,6 +50,7 @@ function sinceRefusal(began: number, seenAt: number): boolean {
 }
 
 export class Subscriptions {
+  onRefused?: (agentId: AgentId) => void
   private use: ReadonlyMap<AgentId, SubscriptionUse> | null = null
   /** The latest read of each agent's sign-in, whose answer alone counts. */
   private readonly reads = new WeakMap<Slot, object>()
@@ -84,6 +85,7 @@ export class Subscriptions {
     const now = Date.now()
     this.keep(slot, { stopped: { at: this.kept(slot)?.stopped?.at ?? now, seenAt: now } })
     this.host.emit(slot)
+    this.onRefused?.(agentId)
   }
 
   /**
