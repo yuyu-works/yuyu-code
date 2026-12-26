@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
+import { createFrameDelivery } from '@shared/plugin-frame/delivery'
 import type { PluginViewDecl } from '@shared/plugin-views'
 import { PluginFrames, type PluginFramesDeps } from './frames'
 
@@ -7,7 +8,7 @@ const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
 const own = (id: string): PluginViewDecl => ({ id, kind: 'custom', title: {}, fallback: 'list' })
 
-function setup() {
+function setup(timeoutMs?: number) {
   const views: Record<string, PluginViewDecl[]> = {
     p1: [own('desk'), { id: 'list', kind: 'list', title: {} }],
     p2: [own('desk')],
@@ -28,6 +29,7 @@ function setup() {
     locale: () => 'en',
     open: (portId) => ports.has(portId),
     send: (to, event) => void sent.push({ to, event }),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   })
   const open = (id: string, pluginId: string, portId = 'window', view = 'desk') =>
     frames.open({ id, portId, pluginId, view, params: { id: '1' }, place: {} })
@@ -150,4 +152,235 @@ it('forgets the pages of a plugin that was turned off, not of one whose script s
   frames.stopped('p1')
   views.p1 = [own('desk')]
   expect(await frames.say(A, 'window', '1')).toMatchObject({ error: { code: 'not_found' } })
+})
+
+it('waits for one ui.message to finish before delivering the next on the same page', async () => {
+  const { frames, open, ask } = setup()
+  open(A, 'p1')
+  const order: string[] = []
+  let releaseFirst: (() => void) | null = null
+  ask.mockImplementationOnce(
+    (_pluginId, _trigger, _event, payload) =>
+      new Promise((resolve) => {
+        const msg = (payload as { message: number }).message
+        order.push(`start:${msg}`)
+        releaseFirst = () => {
+          order.push(`end:${msg}`)
+          resolve({ ok: true, reply: { answers: [null], errors: [] } })
+        }
+      }),
+  )
+  ask.mockImplementationOnce(async (_pluginId, _trigger, _event, payload) => {
+    const msg = (payload as { message: number }).message
+    order.push(`start:${msg}`)
+    order.push(`end:${msg}`)
+    return { ok: true, reply: { answers: [null], errors: [] } }
+  })
+
+  const first = frames.say(A, 'window', '1')
+  const second = frames.say(A, 'window', '2')
+  await vi.waitFor(() => expect(releaseFirst).not.toBeNull())
+  // Flush microtasks so an unserialized second call would already have reached ask().
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(order).toEqual(['start:1'])
+
+  releaseFirst!()
+  expect(await Promise.all([first, second])).toEqual([{ ok: true }, { ok: true }])
+  expect(order).toEqual(['start:1', 'end:1', 'start:2', 'end:2'])
+})
+
+it('does not block another page while one page is waiting on its script', async () => {
+  const { frames, open, ask } = setup()
+  open(A, 'p1')
+  open(B, 'p1')
+  let releaseA: (() => void) | null = null
+  ask.mockImplementation((_pluginId, _trigger, _event, payload) => {
+    const { frame } = payload as { frame: string }
+    if (frame === A) {
+      return new Promise((resolve) => {
+        releaseA = () => resolve({ ok: true, reply: { answers: [null], errors: [] } })
+      })
+    }
+    return Promise.resolve({ ok: true, reply: { answers: [null], errors: [] } })
+  })
+
+  const firstA = frames.say(A, 'window', '1')
+  await vi.waitFor(() => expect(releaseA).not.toBeNull())
+  expect(await frames.say(B, 'window', '2')).toEqual({ ok: true })
+  releaseA!()
+  expect(await firstA).toEqual({ ok: true })
+})
+
+it('continues delivering later messages after an error, rejection, or timeout', async () => {
+  const views: Record<string, PluginViewDecl[]> = { p1: [own('desk')] }
+  const ask = vi.fn<PluginFramesDeps['ask']>()
+  const subject = vi.fn<PluginFramesDeps['subject']>(async () => ({}))
+  const frames = new PluginFrames({
+    views: (pluginId) => views[pluginId] ?? [],
+    ask,
+    context: async () => null,
+    subject,
+    locale: () => 'en',
+    open: () => true,
+    send: () => {},
+    timeoutMs: 30,
+  })
+  frames.open({ id: A, portId: 'window', pluginId: 'p1', view: 'desk', params: {}, place: {} })
+
+  // A hung first message times out and unblocks the second; a rejection does not block the third.
+  ask.mockReturnValueOnce(new Promise(() => {}))
+  ask.mockRejectedValueOnce(new Error('boom'))
+  ask.mockResolvedValueOnce({ ok: true, reply: { answers: [null], errors: [] } })
+
+  const [r1, r2, r3] = await Promise.allSettled([
+    frames.say(A, 'window', '1'),
+    frames.say(A, 'window', '2'),
+    frames.say(A, 'window', '3'),
+  ])
+
+  expect(r1).toEqual({ status: 'fulfilled', value: { ok: false, error: { code: 'timeout' } } })
+  expect(r2.status).toBe('rejected')
+  expect((r2 as PromiseRejectedResult).reason).toMatchObject({ message: 'boom' })
+  expect(r3).toEqual({ status: 'fulfilled', value: { ok: true } })
+  expect(ask.mock.calls.map(([, , , payload]) => (payload as { message: number }).message)).toEqual(
+    [1, 2, 3],
+  )
+})
+
+it('clears a stalled subject lookup on timeout so later messages can recover', async () => {
+  const views: Record<string, PluginViewDecl[]> = { p1: [own('desk')] }
+  const ask = vi.fn<PluginFramesDeps['ask']>(async () => ({
+    ok: true,
+    reply: { answers: [null], errors: [] },
+  }))
+  const subject = vi.fn<PluginFramesDeps['subject']>()
+  subject.mockReturnValueOnce(new Promise(() => {}))
+  subject.mockResolvedValueOnce({})
+  const frames = new PluginFrames({
+    views: (pluginId) => views[pluginId] ?? [],
+    ask,
+    context: async () => null,
+    subject,
+    locale: () => 'en',
+    open: () => true,
+    send: () => {},
+    timeoutMs: 30,
+  })
+  frames.open({ id: A, portId: 'window', pluginId: 'p1', view: 'desk', params: {}, place: {} })
+
+  const [r1, r2] = await Promise.all([frames.say(A, 'window', '1'), frames.say(A, 'window', '2')])
+  expect(r1).toEqual({ ok: false, error: { code: 'timeout' } })
+  expect(r2).toEqual({ ok: true })
+  expect(subject).toHaveBeenCalledTimes(2)
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+
+it('skips queued messages if the page closes before their turn', async () => {
+  const { frames, open, ask } = setup()
+  open(A, 'p1')
+  let releaseFirst: (() => void) | null = null
+  ask.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseFirst = () => resolve({ ok: true, reply: { answers: [null], errors: [] } })
+      }),
+  )
+
+  const first = frames.say(A, 'window', '1')
+  const second = frames.say(A, 'window', '2')
+  await vi.waitFor(() => expect(releaseFirst).not.toBeNull())
+  frames.close(A, 'window')
+  releaseFirst!()
+
+  expect(await first).toEqual({ ok: true })
+  expect(await second).toEqual({ ok: false, error: { code: 'not_found' } })
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+
+it('drops a timed-out message when its context arrives after the next delivery', async () => {
+  vi.useFakeTimers()
+  try {
+    const { frames, open, ask, context } = setup(30)
+    open(A, 'p1')
+    let resume!: () => void
+    context.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resume = () => resolve(null)
+      }),
+    )
+    const first = frames.say(A, 'window', '1')
+    const second = frames.say(A, 'window', '2')
+    await vi.advanceTimersByTimeAsync(30)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(await first).toEqual({ ok: false, error: { code: 'timeout' } })
+    expect(await second).toEqual({ ok: true })
+    resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ask.mock.calls.map((call) => call[3])).toMatchObject([{ message: 2 }])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not reopen or resend a queued page message after the window closes the frame', async () => {
+  const { frames, open, ask } = setup()
+  const register = vi.fn(async () => open(A, 'p1'))
+  const send = vi.fn((message: string) => frames.say(A, 'window', message))
+  const page = createFrameDelivery({
+    open: register,
+    say: send,
+    close: () => frames.close(A, 'window'),
+  })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  ask.mockImplementationOnce(async () => {
+    started.resolve()
+    await release.promise
+    return { ok: true, reply: { answers: [null], errors: [] } }
+  })
+  page.open()
+  const first = page.say('1', false)
+  const queued = page.say('2', true)
+  await started.promise
+  expect(send).toHaveBeenCalledTimes(2)
+  page.close()
+  release.resolve()
+  await Promise.all([first, queued])
+  expect(register).toHaveBeenCalledTimes(1)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(frames.pluginOf(A, 'window')).toBeNull()
+})
+
+it('retries a forgotten page without renewing its click', async () => {
+  const { frames, open } = setup()
+  const clicks: boolean[] = []
+  const page = createFrameDelivery({
+    open: async () => open(A, 'p1'),
+    say: (message, clicked) => {
+      clicks.push(clicked)
+      return frames.say(A, 'window', message)
+    },
+    close: () => frames.close(A, 'window'),
+  })
+  page.open()
+  frames.close(A, 'window')
+  expect(await page.say('1', true)).toEqual({ ok: true })
+  expect(clicks).toEqual([true, false])
+})
+
+it('stops waiting page messages when a failed registration outlives the frame', async () => {
+  const pending = Promise.withResolvers<void>()
+  const open = vi.fn(async () => {}).mockReturnValueOnce(pending.promise)
+  const send = vi.fn(async () => ({ ok: true as const }))
+  const page = createFrameDelivery({ open, say: send, close: () => {} })
+  page.open()
+  const waiting = page.say('1', true)
+  page.close()
+  pending.reject(new Error('disconnected'))
+  await waiting
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(send).not.toHaveBeenCalled()
 })

@@ -247,6 +247,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       effort: strMap(har.effort),
     },
     addedAgents,
+    agentOrder: Array.isArray(o.agentOrder) ? strArray(o.agentOrder) : undefined,
     disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
       mode: str(proxy.mode) || 'system',

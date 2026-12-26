@@ -3,15 +3,15 @@
 
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
 import {
+  installedToolSource,
   itemText,
-  listingIdOf,
   pluginContentsLocales,
   workflowLocalesToMarket,
   type CommunityItem,
   type ItemFilesText,
   type ItemText,
 } from '@shared/market-community'
-import { skillTitle, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledYuyuPlugin, PluginContents } from '@shared/plugins'
 import type { InstalledTheme, Theme } from '@shared/themes'
 import type { WireWorkflowEntry, Workflow } from '@shared/workflow'
@@ -90,16 +90,6 @@ export const themeSource = (theme: InstalledTheme): InstalledSource => ({
   files: themeFiles(theme.theme),
 })
 
-export const serverSource = (server: MarketServer): InstalledSource => ({
-  listingId: server.source === 'kettu' ? listingIdOf(server.id) : null,
-  files: { name: server.title },
-})
-
-export const skillSource = (skill: MarketSkill): InstalledSource => ({
-  listingId: skill.source === 'kettu' ? listingIdOf(skill.id) : null,
-  files: { name: skillTitle(skill), description: skill.description },
-})
-
 export interface InstalledText {
   workflow: (entry: WireWorkflowEntry) => ItemText
   plugin: (plugin: Pick<InstalledYuyuPlugin, 'source' | 'contents'>) => ItemText
@@ -125,8 +115,8 @@ export function installedText(states: readonly ListedState[], locale: string): I
     workflow: (entry) => read(workflowSource(entry)),
     plugin: (plugin) => read(pluginSource(plugin)),
     theme: (theme) => read(themeSource(theme)),
-    server: (server) => read(serverSource(server)),
-    skill: (skill) => read(skillSource(skill)),
+    server: (server) => read(installedToolSource(server)),
+    skill: (skill) => read(installedToolSource(skill)),
     avatarPack: (pack) =>
       read({
         listingId: pack.source.kind === 'marketplace' ? pack.source.listingId : null,

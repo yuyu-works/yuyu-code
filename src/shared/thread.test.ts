@@ -1282,6 +1282,14 @@ describe('isThreadEntry', () => {
       false,
     )
     expect(isThreadEntry({ ...settings, items: [{ ...row, from: { value: 1 } }] })).toBe(false)
+    const workflowStep = { workflowId: 'delivery', stepId: 'review', hash: 'a'.repeat(64) }
+    expect(isThreadEntry({ ...settings, items: [{ ...row, workflowStep }] })).toBe(true)
+    expect(
+      isThreadEntry({
+        ...settings,
+        items: [{ ...row, workflowStep: { ...workflowStep, stepId: 1 } }],
+      }),
+    ).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, warning: 1 }] })).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, item: undefined }] })).toBe(false)
     expect(isThreadEntry({ ...settings, items: [{ ...row, row: null }] })).toBe(false)

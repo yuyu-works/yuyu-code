@@ -545,7 +545,12 @@ export function botsValidators(
     }),
     'bots.moveHome': (params) => {
       const o = fields(params)
-      return { botId: string(o, 'botId', ID_CHARS), hostId: string(o, 'hostId', ID_CHARS) }
+      const skipUnread = optionalString(o, 'skipUnread', 64)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        hostId: string(o, 'hostId', ID_CHARS),
+        ...(skipUnread ? { skipUnread } : {}),
+      }
     },
     'bots.moveIn': (params) => botMoveBundle(params),
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
