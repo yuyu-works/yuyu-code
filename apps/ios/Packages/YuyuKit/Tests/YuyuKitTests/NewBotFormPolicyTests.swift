@@ -13,6 +13,25 @@ struct NewBotFormPolicyTests {
     try String(contentsOf: Self.iosRoot.appendingPathComponent(relativePath), encoding: .utf8)
   }
 
+  @Test func creationFreezesGrantChangesUntilCompletion() throws {
+    let page = try read("YuyuCode/Bots/NewBotPage.swift")
+    let form = try #require(page.range(of: "Form {"))
+    let toolbar = try #require(page.range(of: ".toolbar {"))
+    #expect(page[form.upperBound..<toolbar.lowerBound].contains(".disabled(creating)"))
+    for operation in [
+      "grants.removeAll", "grants[index] = grant.withLevel", "grants = BotGrant.merging",
+      "NewBotFormPolicy.applyFullGrantConfirmation(", "home = nextId",
+    ] {
+      let action = try #require(page.range(of: operation))
+      let preceding = page[..<action.lowerBound].suffix(470)
+      #expect(preceding.contains("!creating"), "Missing creation guard for \(operation)")
+    }
+    #expect(page.contains("guard !creating, let host"))
+    #expect(page.contains("guard self.host === host, grants == draft.grants"))
+    let cleanup = try #require(page.range(of: "defer {"))
+    #expect(page[cleanup.upperBound...].hasPrefix("\n        creating = false"))
+  }
+
   @Test func homeSelectionStaysPutWhenOtherComputersJoinOrLeaveAndOnlySwitchesWithNoticeWhenGone() {
     let hostA = NewBotHostChoice(id: "host-a", name: "Office Mac", online: true)
     let hostB = NewBotHostChoice(id: "host-b", name: "Linux Box", online: true)
