@@ -125,7 +125,7 @@ struct HomeFamilyCard: View {
       return nil
     }
     return HomeCardTag(title: title, expanded: expanded) {
-      withAnimation(reduceMotion ? nil : .spring(response: 0.29, dampingFraction: 0.96)) { expanded.toggle() }
+      withAnimation(reduceMotion ? nil : .homeFold) { expanded.toggle() }
     }
   }
 
