@@ -38,6 +38,15 @@ account service of your own instead of the access key (`KETTU_RELAY_TOKEN_KEYS`,
 
 Sponsor nodes can set `KETTU_RELAY_RD_UDP=on` to [forward desktop video](./PROTOCOL.md#desktop-video-over-udp) on the approved `KETTU_RELAY_STUN_LISTEN` port. This is off by default.
 
+If the account service has provisioned a separate TCP proxy endpoint for the node, set
+`KETTU_RELAY_NODE_PROXY_IPS` to the trusted proxy source IPs, separated by commas. This is off by
+default. Once enabled, the instance accepts TCP connections only from those addresses. Each
+connection must start with PROXY v1 or v2 (TCP4 or TCP6, without TLVs) before TLS so the node
+can apply limits per client IP. Trust only proxies that guarantee the source address, restrict
+inbound traffic at the firewall and route the account service's callback through the proxy too.
+This setting leaves the registered node address unchanged. Keep a separate instance for direct
+connections. The proxied instance supports neither STUN nor remote desktop.
+
 ## Quick start
 
 On a Linux server with systemd, point a domain at it, open ports 80 and 443, and run:
