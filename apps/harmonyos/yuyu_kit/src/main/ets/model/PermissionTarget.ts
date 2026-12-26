@@ -13,8 +13,8 @@ export interface PermissionTarget {
   kind: PermissionTargetKind;
   /** The whole command, the files a line each, the address, or the tool's name. Empty when `missing`. */
   text: string;
-  /** Display only. Keep text for comparisons, copy, and all approval limits. */
-  toolLabel?: ApprovalToolLabel;
+  /** A translation or the original spelling of a legacy title. Only original text counts toward approval limits. */
+  toolLabel?: ApprovalToolLabel | string;
   /** The rest of what the computer sent with the call, such as a tool's input. */
   detail: string;
   /** An input identical to the original title is still needed beside a translated name. */
@@ -417,7 +417,7 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
     // The legacy parser also accepts paths and flat names. Keep that spelling visible.
     if (ref === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
-      target.toolLabel = { en: permission.title, zh: permission.title };
+      target.toolLabel = permission.title;
     }
     target.inputMissing = raw.trim().length === 0 && permission.rawInputDigest !== undefined;
     return target;
@@ -552,6 +552,7 @@ export function missingTargetText(target: PermissionTarget, zh: boolean): string
 }
 
 export function shownTargetName(target: PermissionTarget, zh: boolean): string {
+  if (typeof target.toolLabel === 'string') return target.toolLabel;
   return (zh ? target.toolLabel?.zh : target.toolLabel?.en) ?? target.text;
 }
 
@@ -686,7 +687,12 @@ export function permissionFitsLine(permission: PermissionRequest, folder: string
   if (target.missing || target.inputMissing) return false;
   if (target.kind === 'command' && (filledLines(target.text, true).comments > 0 || target.detail.length > 0)) return false;
   if ((target.kind === 'url' || target.kind === 'path') && target.detail.length > 0) return false;
-  return widthUnits(permissionTargetLine(target, true, 'raw')) <= TARGET_LINE_UNITS;
+  if (widthUnits(permissionTargetLine(target, true, 'raw')) > TARGET_LINE_UNITS) return false;
+  if (typeof target.toolLabel !== 'string') return true;
+  // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
+  // then the actual line including its input and any line-count prefix (longer in English).
+  return widthUnits(visibleText(target.toolLabel)) <= TARGET_LINE_UNITS &&
+    widthUnits(permissionTargetLine(target, false)) <= TARGET_LINE_UNITS;
 }
 
 /** Where a request stands beside its buttons: on a line, in a box that may be cut, or in an opened box. */

@@ -389,6 +389,28 @@ test('approval names never replace matching input or shorten the original for a 
   assert.match(permissionNotice(command, '', false).expanded, /kettu: terminal_read/);
 });
 
+test('an escaped tool title must fit with its input before a one-line approval', () => {
+  const prefix = 'kettu:' + ' \u00a0'.repeat(46);
+  for (const tool of ['terminal_run', 'terminal_stop']) {
+    const title = prefix + tool;
+    const entry = entryOf({ title, toolKind: 'other', rawInput: '{}' }, { risky: false });
+    const perm = entry.permission;
+    const target = permissionTarget(perm);
+    assert.equal(permissionTargetLine(target, false, 'raw'), `kettu: ${tool} · {}`);
+    assert.equal(permissionTargetText(target, false, 'display'), `${title}\n{}`);
+    assert.ok(visibleText(title).includes('[U+00A0]'));
+    assert.equal(permissionFitsLine(perm), false);
+    assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), false);
+    assert.equal(dockAllowStep(perm, 'line', false, false), 'open');
+    assert.equal(dockAllowStep(perm, 'line', true, false), 'now');
+  }
+  // A fully visible name may fit alone, yet exceed the line limit together with the input.
+  const title = 'kettu:' + ' \u00a0'.repeat(11) + 'terminal_run';
+  assert.equal(visibleText(title).length, 117);
+  assert.equal(permissionFitsLine(permissionOf({ title, toolKind: 'other' })), true);
+  assert.equal(permissionFitsLine(permissionOf({ title, toolKind: 'other', rawInput: '{}' })), false);
+});
+
 test('an Edit bot_work_request keeps rawInput with new_string as detail and blocks one-line/notice allow', () => {
   const payload = JSON.stringify({
     file_path: '/Users/me/.zshrc',
