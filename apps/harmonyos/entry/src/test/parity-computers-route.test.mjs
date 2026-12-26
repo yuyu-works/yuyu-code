@@ -76,7 +76,8 @@ function mount(t, hostId = '') {
     ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...rename,
     YuyuComputersPage: props => { child = props; },
   });
-  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'), palette: { ink2: '#606064' },
+  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'),
+    palette: { ink2: '#606064', faint: '#88888C' },
     getUIContext: () => ({ showAlertDialog: options => dialogs.push(options) }),
     onOpen: link => opened.push(link), onHost: (...args) => opened.push(args) });
   t.after(() => page.aboutToDisappear());
@@ -292,7 +293,7 @@ test('host rename uses the host sheet, guards its send and retains input on fail
     f.props().onHost('a', 'rename');
     assert.equal(f.opened.length, 0);
     const field = all(f.page, 'TextInput')[0];
-    assert.deepEqual(field.placeholderColor, [f.page.palette.ink2]);
+    assert.deepEqual(field.placeholderColor, [f.page.palette.faint]);
     field.onChange[0]('  New name  ');
     const save = controls(f.page).find(c => c.label === 'Save').press;
     if (outcome === 'offline') f.store.hostOnline = () => false;

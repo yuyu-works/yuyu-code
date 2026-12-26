@@ -1,3 +1,4 @@
+import { UsageFormat } from '../components/UsageFormat';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
 import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
 
@@ -221,6 +222,9 @@ export function usageLimitsBalanceUnit(unit: string, language: string): string {
 }
 
 export function usageLimitsMoney(balance: UsageLimitsBalance, language: string): string {
+  if (balance.qualifiedSymbol !== undefined) {
+    return UsageFormat.money(balance.amount, balance.qualifiedSymbol, language);
+  }
   const code = balance.currency.trim();
   const locale = isChineseLanguage(language) ? 'zh-CN' : 'en-US';
   if (/^[A-Z]{3}$/.test(code)) {
@@ -240,7 +244,8 @@ export function usageLimitsBalanceTotals(balances: UsageLimitsBalance[]): UsageL
   for (const balance of balances) {
     const total = totals.find(item => item.currency === balance.currency);
     if (total) total.amount += balance.amount;
-    else totals.push({ label: balance.label, currency: balance.currency, amount: balance.amount });
+    else totals.push({ label: balance.label, currency: balance.currency, amount: balance.amount,
+      qualifiedSymbol: balance.qualifiedSymbol });
   }
   return totals;
 }

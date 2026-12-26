@@ -77,13 +77,16 @@ export interface ChannelCompression {
   inflate(body: Uint8Array, limit: number): Promise<Uint8Array | null>;
 }
 
+/** True at the transport handoff, false when the message leaves the queue. */
+export type ChannelSendCheck = (writing: boolean) => boolean;
+
 export interface ChannelSendOptions {
   priority?: 'high' | 'normal';
-  canSend?: () => boolean;
+  canSend?: ChannelSendCheck;
 }
 
 interface PendingSend {
-  canSend?: () => boolean;
+  canSend?: ChannelSendCheck;
   kind: number;
   body: Uint8Array;
   resolve: () => void;
@@ -206,7 +209,7 @@ export class EncryptedChannel {
     }
   }
 
-  private async transmit(kind: number, body: Uint8Array, canSend?: () => boolean): Promise<void> {
+  private async transmit(kind: number, body: Uint8Array, canSend?: ChannelSendCheck): Promise<void> {
     let actualKind = kind;
     let payloadBody = body;
     if (
@@ -217,7 +220,7 @@ export class EncryptedChannel {
       payloadBody = await this.compression.deflate(payloadBody);
       actualKind = DEFLATED_JSON_KIND;
     }
-    if (canSend?.() === false) throw new Error('Send cancelled');
+    if (canSend?.(false) === false) throw new Error('Send cancelled');
     let offset = 0;
     do {
       const chunk = payloadBody.subarray(offset, offset + MAX_PAYLOAD);
@@ -227,7 +230,7 @@ export class EncryptedChannel {
     } while (offset < payloadBody.length);
   }
 
-  private async writeFrame(flags: number, payload: Uint8Array, canSend?: () => boolean): Promise<void> {
+  private async writeFrame(flags: number, payload: Uint8Array, canSend?: ChannelSendCheck): Promise<void> {
     if (this.error !== null) {
       throw this.error;
     }
@@ -250,7 +253,7 @@ export class EncryptedChannel {
         throw this.error;
       }
       // Once sealed, dropping a frame must also end the channel to keep its counters in sync.
-      if (canSend?.() === false) throw new Error('Send cancelled');
+      if (canSend?.(true) === false) throw new Error('Send cancelled');
       await this.handlers.write(sealed);
     } catch (err) {
       throw this.fail(err);
