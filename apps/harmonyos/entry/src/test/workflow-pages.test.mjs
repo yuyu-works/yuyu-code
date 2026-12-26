@@ -8,13 +8,21 @@ import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
 const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
 
-function deliveryFiles() {
+function deliveryFiles(write = async () => {}) {
   const reads = [];
   const copies = [];
+  const notices = [];
+  const pasteboard = {
+    createData: (_, text) => text,
+    getSystemPasteboard: () => ({
+      setDataSync() { throw new Error('busy'); },
+      setData(path) { copies.push(path); return write(); },
+    }),
+  };
   const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', { ...parts, ...load('theme/Typography.ets') });
   const cards = load('components/TaskDeliverables.ets', {
     ...parts, LocalFilePreviewSheet, ...load('theme/ArtifactStrings.ets'),
-    copyArtifactText: path => { copies.push(path); return true; },
+    pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
   });
   const { TaskTimeline } = load('components/TaskTimeline.ets', { ...parts, ...cards });
   const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards, TaskTimeline });
@@ -26,7 +34,7 @@ function deliveryFiles() {
   const store = {
     tasks: [{ ...summary, hostId: 'other', worktreePath: '/wrong' }],
     taskViewFor: (host, id) => host === 'mac' && id === 'release' ? view : undefined,
-    isHostConnected: () => true, showToast() {}, textSizeIndex: 2,
+    isHostConnected: () => true, showToast(message) { notices.push(message); }, textSizeIndex: 2,
     readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
   };
   const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
@@ -42,7 +50,7 @@ function deliveryFiles() {
     controls(rows).find(c => c.label.includes('Report')).press();
     textOn(rows);
   }
-  return { reads, copies, file, store, summary, task, chat, tap };
+  return { reads, copies, notices, file, store, summary, task, chat, tap };
 }
 
 test('the task timeline, delivery menu and chat open files from the task computer and worktree', () => {
@@ -69,6 +77,23 @@ test('delivery files use the matching task project or offer Copy path without gu
   f.tap(f.chat);
   assert.deepEqual(f.copies, ['out/report.md', '/repo-other/out/report.md']);
   assert.equal(f.reads.length, 1);
+});
+
+test('Copy path reports the result of the clipboard write for a delivery outside the project', async () => {
+  for (const succeeds of [true, false]) {
+    const pending = Promise.withResolvers();
+    const f = deliveryFiles(() => pending.promise);
+    f.file.path = '/elsewhere/out/report.md';
+    f.tap(f.chat);
+    assert.deepEqual(f.copies, [f.file.path]);
+    assert.deepEqual(f.notices, []);
+    if (succeeds) pending.resolve();
+    else pending.reject(new Error('busy'));
+    await settle();
+    assert.equal(f.notices.length, 1);
+    assert.match(f.notices[0], succeeds ? /copied path/i : /could not copy/i);
+    assert.deepEqual(f.reads, []);
+  }
 });
 
 test('a task with no view distinguishes offline from a failed read and retries the same task', async () => {
