@@ -220,6 +220,57 @@ function diffPage() {
   return { screen, page, payload, openFile, gaps };
 }
 
+test('a late commit or file read cannot replace the last selection in Changes', async () => {
+  const { page, payload, openFile } = diffPage();
+  await tick();
+  const first = Promise.withResolvers();
+  page.store.gitFileDiff = async (_host, _project, path) =>
+    path === 'a' ? first.promise : { path, ...payload };
+  const reading = openFile(0, 'older');
+  await openFile(1, 'newer');
+  first.resolve({ path: 'a', ...payload });
+  await reading;
+  assert.equal(page.selectedDiff.path, 'b');
+  assert.equal(page.selectedDiffRef, 'newer');
+  assert.equal(page.selectedDiffIndex, 1);
+  page.setSelectedDiff(null);
+
+  const commit = Promise.withResolvers();
+  page.store.gitCommitDetails = () => commit.promise;
+  const opening = page.openCommit({ oid: 'older' });
+  await openFile(1, 'newer');
+  commit.resolve({ oid: 'older', files: [] });
+  await opening;
+  assert.equal(page.selectedCommit, null);
+  assert.equal(page.busy, false);
+});
+
+test('back from a diff cancels a pending next file even if its reply arrives later', async () => {
+  const { page, payload, openFile } = diffPage();
+  await tick();
+  await openFile(0);
+  const next = Promise.withResolvers();
+  page.store.gitFileDiff = () => next.promise;
+  controls(page).find(c => c.label === '›').press();
+  all(page, 'Row').find(row => row.onClick).onClick[0]();
+  assert.equal(page.selectedDiff, null);
+  next.resolve({ path: 'b', ...payload, oldText: 'before', newText: 'after' });
+  await tick();
+  assert.equal(page.selectedDiff, null);
+  assert.equal(page.busy, false);
+});
+
+test('a failed next file read keeps the current diff and explains the failure there', async () => {
+  const { page, openFile } = diffPage();
+  await tick();
+  await openFile(0);
+  page.store.gitFileDiff = async () => { throw new Error('private path'); };
+  await openFile(1);
+  assert.equal(page.selectedDiff.path, 'a');
+  assert.match(textOn(page), /Could not load changes/);
+  assert.doesNotMatch(textOn(page), /private path/);
+});
+
 test('unchanged stretches reveal from the change in batches and survive navigation and refresh per file and ref', async () => {
   const { screen, page, openFile, gaps } = diffPage();
   await tick();

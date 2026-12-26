@@ -56,6 +56,11 @@ interface BranchRow {
   last?: boolean;
 }
 
+interface DetailRead {
+  hostId: string;
+  projectPath: string;
+}
+
 const INITIAL_LOCAL = 3;
 const INITIAL_PUSHED = 1;
 const COMMIT_BATCH = 5;
@@ -76,6 +81,7 @@ export struct ChangesPage {
   @State private files: GitChangedFileItem[] = [];
   @State private unticked: string[] = [];
   @State private selectedDiff: GitFileDiffResult | null = null;
+  private detailRead?: DetailRead;
   @State private selectedDiffView: GitFileDiffView | null = null;
   private diffRows?: GitDiffRows;
   private revealedLines: Map<string, number> = new Map();
@@ -198,42 +204,71 @@ export struct ChangesPage {
     }
   }
 
+  // Files and commits share one detail pane. A later selection or Back supersedes the read.
+  private beginDetail(): DetailRead | undefined {
+    if (this.busy && !this.detailRead) return undefined;
+    this.errorText = '';
+    this.busy = true;
+    this.detailRead = { hostId: this.hostId, projectPath: this.projectPath };
+    return this.detailRead;
+  }
+
+  private currentDetail(read: DetailRead): boolean {
+    return this.detailRead === read && this.hostId === read.hostId && this.projectPath === read.projectPath;
+  }
+
+  private finishDetail(read: DetailRead): void {
+    if (this.detailRead !== read) return;
+    this.detailRead = undefined;
+    this.busy = false;
+  }
+
+  private leaveDetail(diff: boolean): void {
+    if (this.detailRead) this.finishDetail(this.detailRead);
+    this.errorText = '';
+    if (diff) this.setSelectedDiff(null);
+    else this.selectedCommit = null;
+  }
+
   private async openDiffAt(index: number, ref: string | null = null, listOverride?: GitChangedFileItem[]): Promise<void> {
     const list = listOverride !== undefined
       ? listOverride
       : (this.selectedCommit !== null ? this.selectedCommit.files : this.files);
     if (index < 0 || index >= list.length) return;
     const f = list[index];
-    this.busy = true;
+    const read = this.beginDetail();
+    if (!read) return;
     try {
-      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref), ref);
+      const diff = await this.store.gitFileDiff(read.hostId, read.projectPath, f.path, f.oldPath ?? null, ref);
+      if (!this.currentDetail(read)) return;
+      this.setSelectedDiff(diff, ref);
       this.selectedDiffIndex = index;
       this.selectedDiffList = list;
       this.selectedDiffRef = ref;
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      if (this.currentDetail(read)) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
     } finally {
-      this.busy = false;
+      this.finishDetail(read);
     }
   }
 
   private async openCommit(commit: GitCommitSummary): Promise<void> {
-    const cached = this.commitDetailsByOid[commit.oid];
-    if (cached !== undefined) {
-      this.selectedCommit = cached;
-      return;
-    }
-    this.busy = true;
+    const read = this.beginDetail();
+    if (!read) return;
     try {
-      const details = await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
-      if (details !== null) {
-        this.putCommitDetails(commit.oid, details);
+      const cached = this.commitDetailsByOid[commit.oid];
+      const details = cached ?? await this.store.gitCommitDetails(read.hostId, read.projectPath, commit.oid);
+      if (!this.currentDetail(read)) return;
+      if (details === null) {
+        this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
+        return;
       }
+      if (!cached) this.putCommitDetails(commit.oid, details);
       this.selectedCommit = details;
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      if (this.currentDetail(read)) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
     } finally {
-      this.busy = false;
+      this.finishDetail(read);
     }
   }
 
@@ -799,10 +834,10 @@ export struct ChangesPage {
       } else if (this.selectedDiff !== null) {
         Column({ space: 0 }) {
           Row({ space: 8 }) {
-            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.setSelectedDiff(null); } }); }
+            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => this.leaveDetail(true) }); }
               .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
-              .onClick((): void => { this.setSelectedDiff(null); });
+              .onClick((): void => this.leaveDetail(true));
             Text(this.selectedDiff.path)
               .fontSize(13.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
@@ -820,6 +855,9 @@ export struct ChangesPage {
             }
           }
           .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          if (this.errorText) {
+            Text(this.errorText).fontSize(13).fontColor(this.palette.danger).padding(8);
+          }
           if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
             if (this.selectedDiffKind() === 'patch') {
               Text(yuyuUiCopy(this.language).diffPartialPatchNotice)
@@ -846,10 +884,10 @@ export struct ChangesPage {
       } else if (this.selectedCommit !== null) {
         Column({ space: 0 }) {
           Row({ space: 8 }) {
-            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.selectedCommit = null; } }); }
+            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => this.leaveDetail(false) }); }
               .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
-              .onClick((): void => { this.selectedCommit = null; });
+              .onClick((): void => this.leaveDetail(false));
             Column({ space: 2 }) {
               Text(this.selectedCommit.subject).fontSize(14.5).fontWeight(600).fontColor(this.palette.ink)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -858,6 +896,9 @@ export struct ChangesPage {
             }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           }
           .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          if (this.errorText) {
+            Text(this.errorText).fontSize(13).fontColor(this.palette.danger).padding(8);
+          }
           Scroll() {
             Column({ space: 6 }) {
               if (this.selectedCommit.body.trim().length > 0) {
