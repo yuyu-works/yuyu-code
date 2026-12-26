@@ -176,7 +176,6 @@ export interface HostSettingsGeneral {
   locale: string;
   theme: string;
   themeId: string;
-  shellPath: string;
   defaultAgent: string;
   sessionSort: string;
   showAgentInList: boolean;
@@ -216,6 +215,7 @@ export interface HostSettingsProxy {
 
 export interface HostSettingsTerminal {
   shell: string;
+  shellPath: string;
   fontSize: number;
 }
 
@@ -228,8 +228,7 @@ export interface HostSettingsGit {
   autoFixMaxFailures?: number;
   commitStyle: string;
   prStyle: string;
-  worktreeDirectory: string;
-  defaultBranch: string;
+  worktreeRoot: string;
 }
 
 export interface HostSettingsMcp {
@@ -389,7 +388,6 @@ export interface HostSettingsGeneralPatch {
   locale?: string;
   theme?: string;
   themeId?: string;
-  shellPath?: string;
   defaultAgent?: string;
   sessionSort?: string;
   showAgentInList?: boolean;
@@ -403,13 +401,16 @@ export interface HostSettingsProxyPatch {
   url?: string;
 }
 
+export interface HostSettingsTerminalPatch {
+  shellPath?: null;
+}
+
 export interface HostSettingsGitPatch {
   backgroundFetch?: boolean;
   autoFixMaxFailures?: number;
   commitStyle?: string;
   prStyle?: string;
-  worktreeDirectory?: string;
-  defaultBranch?: string;
+  worktreeRoot?: string | null;
 }
 
 export interface HostSettingsMcpPatch {
@@ -476,6 +477,7 @@ export interface HostSettingsPatch {
   /** Replaces the host's whole list. */
   disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
+  terminal?: HostSettingsTerminalPatch;
   git?: HostSettingsGitPatch;
   mcp?: HostSettingsMcpPatch;
   updates?: HostSettingsUpdatesPatch;

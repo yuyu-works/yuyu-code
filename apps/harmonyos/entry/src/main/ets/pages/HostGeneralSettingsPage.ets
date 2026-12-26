@@ -1,9 +1,9 @@
 // Host General Settings Page (1:1 port of GeneralSettingsPage.swift):
 // - Prompt suggestions toggle
 // - Default agent & lightweight model info
-// - Shell PATH override (`settings.setShellPath`)
+// - Shell executable (`settings.setShellPath`)
 // - Idle session release toggle & minutes (`sessions.idleRelease`)
-// - Git default branch & worktree directory
+// - Git worktree directory
 // - Usage alerts, Cloud features, Workflows toggles
 
 import type { HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
@@ -35,8 +35,9 @@ export struct HostGeneralSettingsPage {
   onBack: () => void = () => {};
 
   @State shellPathDraft: string = '';
-  @State defaultBranchDraft: string = '';
   @State worktreeDirDraft: string = '';
+  @State shellEdited: boolean = false;
+  @State worktreeEdited: boolean = false;
   @State idleState: IdleReleaseState | null = null;
   @State lightAgents: LightAgentChoice[] = [];
   @State saving: boolean = false;
@@ -61,8 +62,9 @@ export struct HostGeneralSettingsPage {
 
   private switchHost(): void {
     this.shellPathDraft = '';
-    this.defaultBranchDraft = '';
     this.worktreeDirDraft = '';
+    this.shellEdited = false;
+    this.worktreeEdited = false;
     void this.load(true);
   }
 
@@ -71,17 +73,14 @@ export struct HostGeneralSettingsPage {
     const id = this.hostId;
     this.fresh = false;
     const before = this.settings();
+    if (before !== undefined) this.syncPaths(before);
     if (initial) await this.store.loadHostAdminCore(id);
     else await this.store.refreshHostSettings(id);
     if (visit !== this.visit || id !== this.hostId) return;
     const st = this.settings();
     this.fresh = st !== undefined && st !== before;
+    if (st !== undefined) this.syncPaths(st);
     if (!initial) return;
-    if (st !== undefined) {
-      this.shellPathDraft = st.general.shellPath;
-      this.defaultBranchDraft = st.git.defaultBranch;
-      this.worktreeDirDraft = st.git.worktreeDirectory;
-    }
     void this.store.fetchIdleRelease(this.hostId).then((idle?: IdleReleaseState): void => {
       if (idle !== undefined) this.idleState = idle;
     }).catch((): void => {});
@@ -158,23 +157,66 @@ export struct HostGeneralSettingsPage {
     toastFailure(request.then((): void => {}), this.strings.language);
   }
 
+  private syncPaths(st: HostSettings): void {
+    if (!this.shellEdited) this.shellPathDraft = st.terminal.shellPath;
+    if (!this.worktreeEdited) this.worktreeDirDraft = st.git.worktreeRoot;
+  }
+
+  private canSavePaths(): boolean {
+    const st = this.settings();
+    return st !== undefined && this.fresh && !this.saving && this.store.hostOnline(this.hostId) &&
+      ((this.shellEdited && this.shellPathDraft.trim() !== st.terminal.shellPath) ||
+        (this.worktreeEdited && this.worktreeDirDraft.trim() !== st.git.worktreeRoot));
+  }
+
   private async saveTextFields(): Promise<void> {
-    if (this.saving) return;
+    const st = this.settings();
+    if (st === undefined || !this.canSavePaths()) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    const shell = this.shellPathDraft.trim();
+    const folder = this.worktreeDirDraft.trim();
+    const changeShell = this.shellEdited && shell !== st.terminal.shellPath;
+    const changeFolder = this.worktreeEdited && folder !== st.git.worktreeRoot;
+    const active = (): boolean => visit === this.visit && id === this.hostId;
+    const zh = this.strings.language === 'zh-CN';
+    let failure: string = yuyuUiCopy(this.strings.language).saveFailed;
     this.saving = true;
     try {
-      const st = this.settings();
-      if (st !== undefined && this.shellPathDraft.trim() !== st.general.shellPath) {
-        await this.store.setHostShellPath(this.hostId, this.shellPathDraft.trim());
+      if (changeShell) {
+        try {
+          if (shell) await this.store.setHostShellPath(id, shell);
+          else await this.store.updateHostSettingsPatch(id, { terminal: { shellPath: null } });
+        } catch (err) {
+          failure = rpcFailureWords(err, this.strings.language, failure);
+        }
       }
-      await this.store.updateHostSettingsPatch(this.hostId, {
-        git: {
-          defaultBranch: this.defaultBranchDraft.trim(),
-          worktreeDirectory: this.worktreeDirDraft.trim(),
-        },
-      });
-      showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-    } catch (err) {
-      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
+      if (!active()) return;
+      if (changeFolder) {
+        try {
+          await this.store.updateHostSettingsPatch(id, { git: { worktreeRoot: folder || null } });
+        } catch (err) {
+          failure = rpcFailureWords(err, this.strings.language, failure);
+        }
+      }
+      if (!active()) return;
+      if ((changeShell && this.settings()?.terminal.shellPath !== shell) ||
+        (changeFolder && this.settings()?.git.worktreeRoot !== folder)) {
+        await this.store.refreshHostSettings(id);
+      }
+      if (!active()) return;
+      const shellSaved = this.settings()?.terminal.shellPath === shell;
+      const folderSaved = this.settings()?.git.worktreeRoot === folder;
+      if (changeShell && shellSaved && this.shellPathDraft.trim() === shell) this.shellEdited = false;
+      if (changeFolder && folderSaved && this.worktreeDirDraft.trim() === folder) this.worktreeEdited = false;
+      if ((!changeShell || shellSaved) && (!changeFolder || folderSaved)) {
+        showAppToast(zh ? '已保存' : 'Saved', '', undefined, 'check-circle');
+      } else if (changeShell && changeFolder && shellSaved !== folderSaved) {
+        if (shellSaved) showAppToast(zh ? 'Shell 已保存，工作树目录未保存' : 'Shell saved. Worktree folder not saved.');
+        else showAppToast(zh ? '工作树目录已保存，Shell 未保存' : 'Worktree folder saved. Shell not saved.');
+      } else {
+        showAppToast(failure);
+      }
     } finally {
       this.saving = false;
     }
@@ -481,43 +523,33 @@ export struct HostGeneralSettingsPage {
               }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
             }
 
-            // Shell PATH & Git fields
+            // Shell and Git paths
             Column({ space: 12 }) {
               Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).generalShellPath)
+                Text(this.strings.language === 'zh-CN' ? 'Shell 程序路径' : 'Shell executable')
                   .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.shellPathDraft, placeholder: '/opt/homebrew/bin:/usr/local/bin' })
+                TextInput({ text: this.shellPathDraft, placeholder: '/bin/zsh' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.shellPathDraft = v; });
-              }.alignItems(HorizontalAlign.Start).width('100%');
-
-              Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).generalDefaultBranch)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.defaultBranchDraft, placeholder: 'main' })
-                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.defaultBranchDraft = v; });
+                  .onChange((v: string): void => { this.shellEdited = true; this.shellPathDraft = v; });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Column({ space: 4 }) {
                 Text(hostAdminStrings(this.strings.language).generalWorktreeDir)
                   .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.worktreeDirDraft, placeholder: '~/Projects/worktrees' })
+                TextInput({ text: this.worktreeDirDraft, placeholder: '/Users/me/worktrees' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.worktreeDirDraft = v; });
+                  .onChange((v: string): void => { this.worktreeEdited = true; this.worktreeDirDraft = v; });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
                 .width('100%').height(42).borderRadius(12)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                .enabled(!this.saving)
+                .enabled(this.canSavePaths())
                 .onClick((): void => { void this.saveTextFields(); });
             }
             .padding(14).borderRadius(14).backgroundColor(this.palette.card)

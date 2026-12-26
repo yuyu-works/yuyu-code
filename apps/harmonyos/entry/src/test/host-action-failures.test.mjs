@@ -5,7 +5,7 @@ import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
@@ -329,19 +329,28 @@ async function computerSettings() {
   const account = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
   const { store } = openApp(new Map(), { securityLock: lock, accountSession: account });
   const settings = { general: { strictPermissions: true, agentPasswords: false },
-    git: { defaultBranch: 'main', backgroundFetch: false, autoFixMaxFailures: 4 } };
+    terminal: { shellPath: '/bin/zsh' },
+    git: { worktreeRoot: '/trees', backgroundFetch: false, autoFixMaxFailures: 4 } };
   const sent = [];
   const mac = { store, lock, auth, account, settings, sent };
   const client = new HostSessions('h1', 'Mac', async (raw, _bytes, _receive, canSend) => {
     const { id, method, params } = JSON.parse(raw);
+    if (method === 'settings.setShellPath') {
+      sent.push(params);
+      if (mac.failShell) throw new Error('Invalid shell');
+      settings.terminal.shellPath = params.path;
+    }
     if (method === 'settings.update') {
       if (mac.queue) await mac.queue.promise;
-      if (mac.unsent || !canSend?.()) throw new Error('offline');
+      const guarded = ['strictPermissions', 'agentPasswords'].some(key => key in (params.patch.general ?? {})) ||
+        ['backgroundFetch', 'autoFixMaxFailures'].some(key => key in (params.patch.git ?? {}));
+      if (mac.unsent || (guarded && !canSend?.())) throw new Error('offline');
       if (mac.refuse) {
         client.receive({ type: 'error', id, error: { code: 'restricted', message: 'Denied' } });
         return;
       }
       sent.push(params);
+      if (mac.failFolder && params.patch.git) throw new Error('Invalid folder');
       for (const [group, fields] of Object.entries(params.patch)) Object.assign(settings[group], fields);
       if (mac.disconnect) {
         store.hosts[0].signal = 'offline';
@@ -367,9 +376,45 @@ async function computerSettings() {
   store.fetchIdleRelease = async () => undefined;
   store.fetchHostLightAgents = async () => [];
   mac.page = await show(HostGeneralSettingsPage, mac);
-  mac.page.defaultBranchDraft = 'unsaved';
   return mac;
 }
+
+test('computer paths read the host fields, save only edits and clear with null', async () => {
+  const { page, sent, settings } = await computerSettings();
+  assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft], ['/bin/zsh', '/trees']);
+  assert.equal(all(page, 'TextInput').length, 2);
+  await page.saveTextFields();
+  assert.deepEqual(sent, []);
+  all(page, 'TextInput')[0].onChange[0](' /bin/sh ');
+  await press(page, copy.save);
+  assert.deepEqual(sent.splice(0), [{ path: '/bin/sh' }]);
+  all(page, 'TextInput')[1].onChange[0]('/new');
+  await press(page, copy.save);
+  assert.deepEqual(sent.splice(0), [{ patch: { git: { worktreeRoot: '/new' } } }]);
+  for (const input of all(page, 'TextInput')) input.onChange[0]('');
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ patch: { terminal: { shellPath: null } } }, { patch: { git: { worktreeRoot: null } } }]);
+  assert.deepEqual([settings.terminal.shellPath, settings.git.worktreeRoot], [null, null]);
+});
+
+test('computer paths report partial saves, keep unsaved edits and retry just that field', async () => {
+  for (const failShell of [false, true]) {
+    const mac = await computerSettings();
+    const { page, sent } = mac;
+    all(page, 'TextInput')[0].onChange[0]('/bin/sh');
+    all(page, 'TextInput').at(-1).onChange[0]('/new');
+    mac.failShell = failShell;
+    mac.failFolder = !failShell;
+    await page.saveTextFields();
+    assert.match(told.at(-1), failShell ? /Worktree folder saved.*Shell/i : /Shell saved.*Worktree folder/i);
+    assert.equal(sent.splice(0).length, 2);
+    await page.load(false);
+    assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft], ['/bin/sh', '/new']);
+    mac.failShell = mac.failFolder = false;
+    await page.saveTextFields();
+    assert.deepEqual(sent, [failShell ? { path: '/bin/sh' } : { patch: { git: { worktreeRoot: '/new' } } }]);
+  }
+});
 
 for (const [field, loose] of [['strictPermissions', false], ['agentPasswords', true]]) {
   test(`verify before relaxing ${field}, then send just the chosen permission once`, async () => {
@@ -421,12 +466,13 @@ for (const [field, loose] of [['strictPermissions', false], ['agentPasswords', t
 
 test('Git changes leave drafts alone and read back after a lost response', async () => {
   const mac = await computerSettings();
+  all(mac.page, 'TextInput').at(-1).onChange[0]('unsaved');
   mac.drop = true;
   await mac.page.changeSetting('backgroundFetch', true);
   await mac.page.changeSetting('autoFixMaxFailures', 5);
   assert.equal(mac.reads, 3);
   assert.equal(mac.lock.attempts, 0);
-  assert.equal(mac.page.defaultBranchDraft, 'unsaved');
+  assert.equal(mac.page.worktreeDirDraft, 'unsaved');
   assert.deepEqual(mac.sent, [{ patch: { git: { backgroundFetch: true } } },
     { patch: { git: { autoFixMaxFailures: 5 } } }]);
 });

@@ -229,7 +229,6 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       locale: str(gen.locale),
       theme: str(gen.theme) || 'system',
       themeId: str(gen.themeId),
-      shellPath: str(gen.shellPath),
       defaultAgent: str(gen.defaultAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
@@ -263,15 +262,15 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     },
     terminal: {
       shell: str(term.shell),
+      shellPath: str(term.shellPath),
       fontSize: num(term.fontSize, 13),
     },
     git: {
       commitStyle: str(git.commitStyle),
       prStyle: str(git.prStyle),
-      worktreeDirectory: str(git.worktreeDirectory),
+      worktreeRoot: str(git.worktreeRoot),
       backgroundFetch: optBool(git.backgroundFetch),
       autoFixMaxFailures: validAutoFixLimit(limit) ? limit : undefined,
-      defaultBranch: str(git.defaultBranch),
     },
     mcp: {
       enabled: bool(mcp.enabled, true),
@@ -339,7 +338,6 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.locale !== undefined) g.locale = patch.general.locale;
     if (patch.general.theme !== undefined) g.theme = patch.general.theme;
     if (patch.general.themeId !== undefined) g.themeId = patch.general.themeId;
-    if (patch.general.shellPath !== undefined) g.shellPath = patch.general.shellPath;
     if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent;
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
@@ -371,14 +369,14 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.proxy.url !== undefined) p.url = patch.proxy.url;
     out.proxy = p;
   }
+  if (patch.terminal?.shellPath === null) out.terminal = { shellPath: null };
   if (patch.git !== undefined) {
     const g: WireObject = {};
     if (patch.git.commitStyle !== undefined) g.commitStyle = patch.git.commitStyle;
     if (patch.git.prStyle !== undefined) g.prStyle = patch.git.prStyle;
-    if (patch.git.worktreeDirectory !== undefined) g.worktreeDirectory = patch.git.worktreeDirectory;
+    if (patch.git.worktreeRoot !== undefined) g.worktreeRoot = patch.git.worktreeRoot;
     if (patch.git.backgroundFetch !== undefined) g.backgroundFetch = patch.git.backgroundFetch;
     if (validAutoFixLimit(patch.git.autoFixMaxFailures)) g.autoFixMaxFailures = patch.git.autoFixMaxFailures;
-    if (patch.git.defaultBranch !== undefined) g.defaultBranch = patch.git.defaultBranch;
     out.git = g;
   }
   if (patch.mcp !== undefined) {
