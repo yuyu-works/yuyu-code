@@ -237,7 +237,8 @@ export struct ComposerBar {
   /** The text area changed. It also does when the page shown changes, so this is not always typing. */
   onTyped: (text: string) => void = () => {};
   onRefs: (refs: ContentRefItem[]) => void = () => {};
-  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
+  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean,
+    compact?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
   onToggleSwitchSummarize: () => void = () => {};
@@ -257,7 +258,6 @@ export struct ComposerBar {
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
   @State private summarizeBeforeColdSend: boolean = false;
-  onCompactBeforeSend: () => Promise<void> = async () => {};
   onGeometry: (geometry: ComposerGeometry) => void = () => {};
 
   private suggestionState: PromptSuggestionState = new PromptSuggestionState();
@@ -688,19 +688,15 @@ export struct ComposerBar {
   }
 
   private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
+    const text = this.draft.text;
     const refsToSend = this.draft.refs.slice();
     await this.pending.run(
       'primary',
       async (): Promise<void> => {
-        if (compact) {
-          this.summarizeBeforeColdSend = false;
-          try {
-            await this.onCompactBeforeSend();
-          } catch { /* Continue sending the prompt if compaction fails. */ }
-        }
+        if (compact) this.summarizeBeforeColdSend = false;
         const ok = action === 'switch'
-          ? await this.onSwitchAgentSend(this.draft.text, refsToSend)
-          : await this.onSend(this.draft.text, action, refsToSend, true);
+          ? await this.onSwitchAgentSend(text, refsToSend)
+          : await this.onSend(text, action, refsToSend, true, compact);
         if (!ok) {
           throw new Error('action_failed');
         }

@@ -2989,8 +2989,9 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
             onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
+              compact: boolean = false): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft, compact),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
@@ -3020,9 +3021,6 @@ export struct SessionDetailPage {
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
-            onCompactBeforeSend: async (): Promise<void> => {
-              await this.store.sendMessage(this.sessionId, '/compact', 'send');
-            },
             onGeometry: (geometry: ComposerGeometry): void => {
               this.geometry = geometry;
             },

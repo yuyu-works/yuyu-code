@@ -8685,6 +8685,7 @@ export class AppStore implements BotGrantLabelStore {
     action: 'send' | 'now' | 'deny' = 'send',
     refs: ContentRefItem[] = [],
     fromDraft: boolean = false,
+    compactBeforeSend: boolean = false,
   ): Promise<boolean> {
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
@@ -8696,6 +8697,7 @@ export class AppStore implements BotGrantLabelStore {
       refs,
       action,
       fromDraft,
+      compactBeforeSend,
       onTaken: (): void => {
         tiles = box?.take() ?? [];
         if (refs.length > 0) this.setDraftRefs(sessionId, []);

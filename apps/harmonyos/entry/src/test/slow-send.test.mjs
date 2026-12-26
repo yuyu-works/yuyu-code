@@ -1123,7 +1123,7 @@ test('ComposerBar/SessionDetailPage prompt suggestion Send now passes fromDraft=
   assert.match(suggestionFn[0], /this\.onSend\(accepted,\s*'send',\s*\[\],\s*false\)/, 'sendSuggestionNow must pass fromDraft=false');
   assert.match(
     pageSource,
-    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true\):\s*Promise<boolean>\s*=>\s*\r?\n\s*this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft\)/,
+    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true,\s*compact:\s*boolean\s*=\s*false\):\s*Promise<boolean>\s*=>\s*\r?\n\s*this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft,\s*compact\)/,
     'SessionDetailPage must forward fromDraft to store.sendMessage',
   );
 
@@ -1206,3 +1206,77 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     assert.equal(h.persisted.get(otherSessionId), undefined);
   }
 });
+
+for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discarded', 'summary unavailable']) {
+  test('Keep the submitted message together through compaction: ' + outcome, async (t) => {
+    const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+    const { PendingActionTracker } = await import('../main/ets/yuyu/YuyuPendingActions.ts');
+    const { ComposerBar } = load('components/ComposerBar.ets', { ...kit, PendingActionTracker });
+    const h = createAppStoreHarness();
+    const { store, fullSessionId } = h;
+    t.after(() => store.closeConnections());
+    await store.openSession(fullSessionId);
+    const box = store.attachmentBox(fullSessionId, h.hostId);
+    const image = { id: 'a', type: 'image', name: 'a.png', mimeType: 'image/png', size: 10 };
+    const page = { kind: 'page', id: 'a', name: 'A', token: '@page:A' };
+    box.addRecord(image);
+    store.setDraft(fullSessionId, 'First');
+    store.setDraftRefs(fullSessionId, [page]);
+    const gate = deferred();
+    const requests = [];
+    h.setRpcHandler(async (req, client) => {
+      if (req.method !== 'sessions.queue') return false;
+      requests.push(req.params);
+      if (requests.length === 1) await gate.promise;
+      if ((requests.length === 1 && outcome === 'summary unavailable') ||
+          (requests.length === 2 && outcome === 'refused')) {
+        client.receive({ type: 'error', id: req.id, error: { code: 'busy', message: 'Busy' } });
+        return true;
+      }
+      return false;
+    });
+    let active = fullSessionId;
+    const composer = Object.assign(new ComposerBar.struct(), {
+      draft: store.activeDraft, session: store.activeSummary, strings: { language: 'en' },
+      onCompactBeforeSend: () => store.sendMessage(active, '/compact'),
+      onSend: (...args) => store.sendMessage(active, ...args),
+    });
+    const sending = composer.sendTrackedDraft('send', true);
+    await flushMicrotasks();
+    assert.equal(requests.length, 1);
+    const waiting = store.loadDraft(fullSessionId).held;
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].text, 'First');
+    assert.equal(waiting[0].sent, undefined);
+    const later = outcome === 'same text' ? 'First' : 'Second';
+    store.setDraft(fullSessionId, later);
+    store.setDraftRefs(fullSessionId, [{ ...page, id: 'b', name: 'B', token: '@page:B' }]);
+    box.addRecord({ ...image, id: 'b', name: 'b.png' });
+    if (outcome === 'other session') {
+      active = 'h1/other';
+      store.sessions.push({ ...store.activeSummary, id: active });
+      store.setDraft(active, 'Other');
+      h.setSnapshot(makeSnapshot('other'));
+      await store.openSession(active);
+    }
+    if (outcome === 'discarded') store.discardSessionDraft(fullSessionId);
+    if (outcome === 'sent') store.setDesktopLocked(true);
+    gate.resolve();
+    await sending;
+    if (outcome === 'discarded') {
+      assert.equal(requests.length, 1);
+      assert.equal(store.loadDraft(fullSessionId).text, '');
+      return;
+    }
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].sessionId, h.rawSessionId);
+    assert.deepEqual(requests[1].content, messageContent('First', [image], [page]));
+    assert.deepEqual(requests[0].content, messageContent('/compact'));
+    const draft = store.loadDraft(fullSessionId);
+    const refused = outcome === 'refused';
+    assert.equal(draft.text, refused ? 'First\n\nSecond' : later);
+    assert.deepEqual(draft.refs.map((ref) => ref.id), refused ? ['a', 'b'] : ['b']);
+    assert.deepEqual(box.records().map((record) => record.id), refused ? ['a', 'b'] : ['b']);
+    if (outcome === 'other session') assert.equal(store.activeDraft.text, 'Other');
+  });
+}
