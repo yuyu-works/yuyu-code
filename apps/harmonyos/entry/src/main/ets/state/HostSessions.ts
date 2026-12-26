@@ -250,7 +250,13 @@ export class HostSessions {
       }
       this.calls.set(request.id, call);
       const needsUnlock = needsUnlockedApp(request.method);
-      if (this.isAppLocked() && needsUnlock) {
+      const locked = (): boolean => {
+        if (!needsUnlock || !this.isAppLocked()) return false;
+        // Let the share remember a local pause without marking its message as dispatched.
+        if (uploadGate) current?.(false, false);
+        return true;
+      };
+      if (locked()) {
         this.fail(request.id, new HostRequestNotStarted(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }
@@ -262,7 +268,7 @@ export class HostSessions {
         return;
       }
       const canSend = (resending?: boolean, writing: boolean = true): boolean => {
-        if (needsUnlock && (this.isAppLocked() || (allowed && !allowed()))) return false;
+        if (locked() || (allowed && !allowed())) return false;
         if (this.calls.get(request.id) !== call || (current && !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
         if (writing) call.started = true;

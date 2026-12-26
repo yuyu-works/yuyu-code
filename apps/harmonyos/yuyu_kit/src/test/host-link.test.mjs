@@ -2871,20 +2871,17 @@ test('prefix cancellation removes waiting writes and leaves sent outcomes unconf
   assert.deepEqual(await Promise.all([sent, waiting]), ['Request cancelled', 'offline']);
 });
 
-for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'attachments.add']) {
+for (const boundary of ['message', 'file message', 'account change', 'disconnect', 'bytes', 'attachments.add']) {
   test('a share behind a heartbeat checks access at the channel before ' + boundary, async t => {
-    const { link, rounds: [peer] } = await fixture(t, () => ({ features: ['bytes'] }));
-    const channel = link.connection.channel;
-    const securityLock = { isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: true }) };
     const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
-    const { store } = openApp(new Map(), {
-      accountSession, securityLock, mayHaveArrived, shareFailureText, SharedFileError: class extends Error {},
+    const { link, peer, store, connection, securityLock } = await linkedApp(t, {
+      accountSession, mayHaveArrived, shareFailureText, SharedFileError: class extends Error {},
     });
-    const client = new HostSessions('h1', 'Mac', (...args) => link.send(...args), () => {});
-    t.after(() => client.close());
-    link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
-    store.clients.set('h1', client);
-    store.connections.get('h1').setDesktopLocked = () => {};
+    const channel = link.connection.channel;
+    securityLock.canProcessShares = true;
+    securityLock.snapshot = () => ({ enabled: true });
+    connection.carriesBytes = true;
+    connection.setDesktopLocked = () => {};
     const bot = { id: 'bot-pa', name: 'Assistant', handle: 'me', agentId: 'claude-code', targets: [],
       scope: { level: 'commands', web: false }, status: 'idle', createdAt: 1, updatedAt: 1 };
     store.bots = [parseBotView(bot, 'h1')];
@@ -2894,15 +2891,16 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
       peer.blockWrites = blocked.promise;
       return channel.send({ kind: 'json', value: { type: 'ping' } }, { priority: 'high' });
     };
-    const file = boundary === 'bytes' || boundary === 'attachments.add';
-    const after = boundary === 'bytes' ? 'stream.open' : 'stream.end';
+    const file = ['bytes', 'attachments.add', 'file message'].includes(boundary);
+    const after = boundary === 'bytes' ? 'stream.open' :
+      boundary === 'file message' ? 'attachments.add' : 'stream.end';
     const observed = [];
     let ping;
     peer.onMessage = frame => {
       const m = frame.value;
       if (m?.type === 'ping') return;
       observed.push(m?.method ?? m?.type ?? frame.kind);
-      if (m?.type === after && !ping) ping = block();
+      if ((m?.method ?? m?.type) === after && !ping) ping = block();
       if (m?.type === 'request') return peer.send({ type: 'response', id: m.id,
         result: m.method === 'attachments.add' ? { id: 'file', type: 'file', name: 'a.txt' } : { bot, sessionId: 's' } });
     };
@@ -2911,7 +2909,7 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
       file ? ['a.txt'] : [], file ? ['file'] : [], 'original');
     await until(() => ping && channel.normalQueue.length > 0);
     const before = [...observed];
-    assert.deepEqual(peer.requests, []);
+    assert.deepEqual(peer.requests.map(r => r.method), boundary === 'file message' ? ['attachments.add'] : []);
     if (boundary === 'disconnect') {
       peer.drop();
       blocked.resolve();
@@ -2937,6 +2935,7 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
     store.setDesktopLocked(false);
     await until(() => store.botShareQueue().running.size === 0);
     assert.deepEqual(store.offlineBotShares, []);
+    await store.flushOfflineBotShares('h1');
     assert.deepEqual(observed, boundary === 'account change' ? [] :
       file ? ['stream.open', 'bytes', 'stream.end', 'attachments.add', 'bots.sendMain'] : ['bots.sendMain']);
   });
