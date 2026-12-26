@@ -8,7 +8,7 @@ import {
   providerQuotaSourceKey,
   type ExternalQuotaCard,
 } from '@shared/external-quotas'
-import { createRedactor } from '@shared/log/redact'
+import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import {
   resolveProviderQuotaUrl,
   type ModelProvider,
@@ -21,6 +21,7 @@ import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { providerErrorRedactor } from './headers'
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
   const target = name.toLowerCase()
@@ -120,7 +121,8 @@ export async function readProviderQuotas(
     }
   }
   const headers = buildQuotaHeaders(provider.headers, provider.authKind, apiKey)
-  const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
+  const redact = providerErrorRedactor(apiKey, { ...provider, baseUrl: fallbackBaseUrl }, true)
+  const { url } = sanitizeUrlSecrets(safeUrl)
   const startedAt = Date.now()
 
   try {
@@ -135,7 +137,7 @@ export async function readProviderQuotas(
       void response.body?.cancel()
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: `Quota request failed (HTTP ${response.status}).`,
         latencyMs,
       }
@@ -144,7 +146,7 @@ export async function readProviderQuotas(
     if (text === null) {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: 'Quota response exceeded the 128 KiB limit.',
         latencyMs,
       }
@@ -156,7 +158,7 @@ export async function readProviderQuotas(
     } catch {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: 'Quota response was not valid JSON.',
         latencyMs,
       }
@@ -175,7 +177,7 @@ export async function readProviderQuotas(
     if (!parsed.ok) {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: redact(parsed.error).slice(0, EXTERNAL_QUOTA_LIMITS.maxErrorChars),
         latencyMs,
       }
@@ -183,7 +185,7 @@ export async function readProviderQuotas(
 
     return {
       ok: true,
-      url: safeUrl,
+      url,
       cards: parsed.value.cards,
       ...(parsed.value.nextRefreshSeconds !== undefined
         ? { nextRefreshSeconds: parsed.value.nextRefreshSeconds }
@@ -196,7 +198,7 @@ export async function readProviderQuotas(
     const message = error instanceof Error ? error.message : String(error)
     return {
       ok: false,
-      url: safeUrl,
+      url,
       error: redact(message).slice(0, EXTERNAL_QUOTA_LIMITS.maxErrorChars),
       latencyMs,
     }

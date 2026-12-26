@@ -94,6 +94,7 @@ async function fetchBalanceJson(
   const response = await fetchFn(url, {
     method: 'GET',
     headers,
+    redirect: 'error',
     signal: typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout,
   })
   if (!response.ok) {
@@ -811,7 +812,7 @@ async function readProviderBalanceWithTimeout(
   }
 
   const headers = buildBalanceHeaders(provider.headers, authKind, apiKey)
-  const redact = providerErrorRedactor(apiKey, provider)
+  const redact = providerErrorRedactor(apiKey, provider, true)
   const endpoints = provider.endpoints ?? {}
 
   if (spec.reader === 'new-api') {
