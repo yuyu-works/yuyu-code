@@ -356,7 +356,7 @@ function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): bo
   const base = normalize(folder ?? '');
   const known = new Set<string>(paths.map(normalize));
   const unlisted = (path: string): boolean => {
-    if (path.trim().length === 0) return false;
+    if (path.length === 0) return false;
     const name = normalize(path);
     return !known.has(name) && !known.has(relativePath(name, base));
   };
