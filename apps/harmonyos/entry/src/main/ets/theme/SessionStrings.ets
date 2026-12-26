@@ -69,7 +69,6 @@ interface SessionStrings {
   emptyReplyTitle: string;
   emptyReplyHostTooOld: string;
   draftFailed: string;
-  draftInvalid: string;
   deliveryUnknown: string;
   sendUnsure: string;
   maybeArrived: string;
@@ -411,7 +410,6 @@ const EN: SessionStrings = {
   emptyReplyTitle: 'The agent returned nothing.',
   emptyReplyHostTooOld: 'Yuyu Code on that computer is too old to send it again. Update it there.',
   actionFailed: 'The computer couldn’t complete this action.', draftFailed: 'Couldn’t save the draft on this device.',
-  draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
   deliveryUnknown: 'A previous send could not be confirmed. Check the conversation before sending the restored draft.',
   sendUnsure: '{host} didn’t answer, so this message may have arrived. It stays here for now.',
   maybeArrived: '{host} didn’t answer, so the message may have arrived.',
@@ -687,7 +685,6 @@ const ZH: SessionStrings = {
   emptyReplyTitle: '智能体没有返回内容。',
   emptyReplyHostTooOld: '那台电脑上的鱼鱼 Code 版本太旧，无法重新发送，请先在那边更新。',
   actionFailed: '电脑未能完成此操作。', draftFailed: '无法在此设备上保存草稿。',
-  draftInvalid: '原来的草稿打不开了，可以重新编辑。',
   deliveryUnknown: '上次发送的结果尚未确认，请核对会话后再发送已恢复的草稿。',
   sendUnsure: '{host} 没有回应，这条消息可能已经送到，先留在这里。',
   maybeArrived: '{host} 没有回应，消息可能已经送到。',

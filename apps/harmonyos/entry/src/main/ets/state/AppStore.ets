@@ -1773,7 +1773,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => {
       if (problem === 'invalid') {
-        this.showToast(sessionStrings(this.effectiveAppLanguage()).draftInvalid);
+        this.showToast(this.shareCopy().draftInvalid);
         return;
       }
       this.issue(id, problem);

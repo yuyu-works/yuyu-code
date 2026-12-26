@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '@yuyu/kit';
 import { load, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
@@ -329,7 +330,7 @@ test('unread draft: the new session editor shows the recovered text for subseque
 test('unread draft: a new session reports invalid JSON once even when typing starts immediately', async () => {
   const notices = [];
   const { store, disk } = openApp(new Map(), {
-    sessionStrings: parts.sessionStrings, showAppToast: message => notices.push(message),
+    showAppToast: message => notices.push(message),
   });
   const id = store.newSessionDraftId;
   disk.set(id, '{');
@@ -341,7 +342,7 @@ test('unread draft: a new session reports invalid JSON once even when typing sta
     assert.equal(disk.get(id).text, text);
   }
   assert.equal(disk.get(id + '.unreadable'), '{');
-  assert.deepEqual(notices, [parts.sessionStrings('en').draftInvalid]);
+  assert.deepEqual(notices, [personalAgentCopy('en').draftInvalid]);
 });
 
 test('ordinary new-session drafts restore per server and account, including pending edits', async () => {
