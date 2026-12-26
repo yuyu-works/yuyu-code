@@ -209,8 +209,10 @@ export struct YuyuSessionList {
           bottomLeft: this.folded(this.sections[index + 1]) ? 0 : 18,
           bottomRight: this.folded(this.sections[index + 1]) ? 0 : 18,
         });
-    } else {
-      this.HeadingRow(section);
+    } else if (section.title) {
+      Row() {
+        this.HeadingRow(section);
+      }.width('100%').padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
     }
   }
 
@@ -280,7 +282,7 @@ export struct YuyuSessionList {
 
   @Builder
   private Swipe(row: ListRow, start: boolean) {
-    Row({ space: 6 }) {
+    Row({ space: 10 }) {
       ForEach(this.buttons(row, start), (action: ListAction) => {
         Column({ space: 2 }) {
           YuyuIcon({ icon: swipeIcon(action), iconSize: 18,
@@ -293,7 +295,7 @@ export struct YuyuSessionList {
           .accessibilityText(listActionLabel(action, this.language)).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.perform(row, action));
       }, (action: ListAction): string => action)
-    }.padding({ left: 6, right: 6 });
+    }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
 
   private perform(row: ListRow, action: ListAction): void {
@@ -451,18 +453,21 @@ export struct YuyuSessionList {
             this.Notice();
           }
         }.width('100%');
-      }
+      }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
       ForEach(this.sections, (section: ListSection, index: number) => {
         if (this.folded(section)) {
           ListItem() {
             this.Heading(section, index);
-          }
+          }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
         } else {
           ListItemGroup({ header: this.Heading(section, index) }) {
             LazyForEach(section.rows, (row: ListRow) => {
               ListItem() {
-                this.Card({ row: row });
-              }.swipeAction(this.swipe(row)).margin({ bottom: 8 });
+                Column() {
+                  this.Card({ row: row });
+                }.width('100%').padding({ left: 12, right: 12 });
+              }.width('100%').padding({ bottom: 8 }).backgroundColor(this.palette.desk)
+                .swipeAction(this.swipe(row));
             }, (row: ListRow): string => JSON.stringify([this.identity, row]))
           }
         }
@@ -471,10 +476,10 @@ export struct YuyuSessionList {
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
           this.Archived();
-        }
+        }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
       }
     }.sticky(StickyStyle.Header).cachedCount(4).scrollBar(BarState.Auto)
-      .width('100%').height('100%').padding({ left: 12, right: 12, bottom: 8 });
+      .width('100%').height('100%').padding({ bottom: 8 });
   }
 }
 

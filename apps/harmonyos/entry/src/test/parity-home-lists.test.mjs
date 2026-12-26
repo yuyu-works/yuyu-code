@@ -147,6 +147,10 @@ test('project renders in both languages and large text, opens older groups in pl
     press(page, zh ? '已归档' : 'Archived');
     press(page, zh ? '新建会话' : 'New session');
     const swipe = all(page, 'ListItem').find(item => item.swipeAction?.[0].end);
+    assert.deepEqual(all(page, 'List')[0].padding[0], { bottom: 8 });
+    assert.deepEqual(swipe.padding[0], { bottom: 8 });
+    assert.equal(swipe.backgroundColor[0], display.palette.desk);
+    assert.equal(swipe.margin, undefined);
     swipe.swipeAction[0].end.onAction();
     assert.deepEqual(seen, [['a'], ['a', 'a/Earlier'], ['a', '/work', 'files'], ['a', 'bot', '/work'],
       ['a', '/work'], ['a', '/work'], ['a/Waiting', 'archive']]);
