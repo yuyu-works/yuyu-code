@@ -3218,6 +3218,42 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps the subscription of an account, and drops only the parts that do not read (#1484)', () => {
+    const owner = { id: 'acct-1', email: 'a1'.repeat(32) }
+    const began = Date.UTC(2026, 0, 1)
+    const checkedAt = began + 1_000
+    const at = began + 2_000
+    const until = began + 4_000
+    const kept = {
+      owner,
+      exact: { until, checkedAt },
+      began,
+      user: { day: '2028-02-29', at },
+      renews: false,
+      stopped: { at, seenAt: at + 1_000 },
+    }
+    const read = (subscription: unknown): unknown => {
+      const file = parseAgentsFile({
+        agents: { codex: { account: null, limits: [], subscription } },
+      })
+      return typeof file === 'string' ? file : file.agents.codex?.subscription
+    }
+    expect(read({ ...kept, token: 'made up' })).toEqual(kept)
+    // What was found out about the account outlives a day or an address that is no such thing.
+    expect(
+      read({
+        owner: { email: 'a@example.com' },
+        exact: { until: '2028-02-29', checkedAt },
+        began: -1,
+        user: { day: '2027-02-29', at },
+        renews: 'yes',
+        stopped: { at, seenAt: 'later' },
+      }),
+    ).toEqual({ stopped: { at, seenAt: at } })
+    expect(read({ exact: { until, checkedAt: null } })).toEqual({ exact: { until } })
+    for (const nothing of [{ owner }, 'stopped', null, []]) expect(read(nothing)).toBeUndefined()
+  })
+
   it('drops the time the archived Codex report threads were removed, which nothing runs anymore', () => {
     expect(parseAgentsFile({ agents: {}, codexReportThreadsRemovedAt: 7 })).toEqual({
       version: 1,

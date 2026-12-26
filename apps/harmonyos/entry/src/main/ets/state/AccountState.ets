@@ -1,3 +1,4 @@
+import { securityLock } from './SecurityLockStore';
 import { common } from '@kit.AbilityKit';
 import { UIContext } from '@kit.ArkUI';
 import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
@@ -299,7 +300,7 @@ function showSignOutAlertDialog(
         return;
       }
       settled = true;
-      resolve(confirmed);
+      resolve(confirmed && !securityLock.snapshot().locked);
     };
     try {
       context.showAlertDialog({
@@ -355,7 +356,7 @@ export async function confirmAccountSignOut(
           { text: confirmText, color: resolvedConfirmColor },
         ],
       });
-      return result.index === 1;
+      return result.index === 1 && !securityLock.snapshot().locked;
     } catch (error) {
       if (isDialogCancelError(error as Object)) {
         return false;
