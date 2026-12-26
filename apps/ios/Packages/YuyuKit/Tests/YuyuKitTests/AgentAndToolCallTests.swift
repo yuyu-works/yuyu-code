@@ -104,6 +104,40 @@ private let deepseek: JSONValue = [
     #expect(status.balances?.first?.amount == 4.5)
   }
 
+  /// #1484
+  @Test func readsWhenASubscriptionEndsAndThatItStopped() throws {
+    func subscription(_ sent: JSONValue) throws -> AgentStatus.Subscription? {
+      var json = try #require(codex.objectValue)
+      json["subscription"] = sent
+      return try JSONValue.object(json).decode(as: AgentStatus.self).subscription
+    }
+    // A host before it, and an agent on an API key.
+    #expect(try codex.decode(as: AgentStatus.self).subscription == nil)
+    let whole = try #require(
+      try subscription([
+        "date": [
+          "day": "2027-01-24", "source": "exact", "checkedAt": 1_797_000_000_000, "asOf": "2026-12-11",
+        ],
+        "renews": false, "renewsSet": true, "stopped": ["at": 1_798_000_000_000], "routines": 2, "bots": 1,
+      ]))
+    #expect(whole.date?.day == "2027-01-24")
+    #expect(whole.date?.source == "exact")
+    #expect(whole.date?.checkedAt == 1_797_000_000_000)
+    #expect(whole.date?.asOf == "2026-12-11")
+    #expect(whole.renewsSet == true)
+    #expect(whole.stopped?.at == 1_798_000_000_000)
+    #expect(whole.routines == 2)
+    #expect(whole.bots == 1)
+    // Nothing tells the day, and nothing is counted yet.
+    let bare = try #require(try subscription(["renews": true]))
+    #expect(bare.renews && bare.renewsSet == nil)
+    #expect(bare.date == nil && bare.stopped == nil && bare.routines == nil && bare.bots == nil)
+    // What a newer host adds does not hide the agent.
+    let later = try #require(
+      try subscription(["date": ["day": "2027-01-24", "source": "invoice"], "renews": true, "price": ["amount": 20]]))
+    #expect(later.date?.source == "invoice")
+  }
+
   /// OpenCode as a computer sends it when its program is there and does not run.
   private func openCode(_ changes: JSONObject = [:], cli: JSONObject = [:]) throws -> AgentStatus {
     let program: JSONObject = [

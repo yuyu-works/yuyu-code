@@ -173,6 +173,8 @@ export interface LiveAgentStatus {
   hidden?: boolean;
   signIn?: string;
   credentialExpired?: boolean;
+  /** The vendor refuses its requests, as the plan ended or a payment is due. */
+  subscriptionStopped?: boolean;
   cliInstalled: boolean;
   cliTooOld?: boolean;
   packageInstalled?: boolean;
@@ -5604,6 +5606,7 @@ export class LiveSessions {
         const accountObj = optionalObject(agent.account);
         const taskObj = optionalObject(agent.task);
         const capabilities = optionalObject(agent.capabilities);
+        const subscription = optionalObject(agent.subscription);
         const stateStr = text(agent.state);
         const accountEmail = text(accountObj?.email) || undefined;
         const cliInstalledObj = optionalObject(cli?.installed);
@@ -5621,6 +5624,7 @@ export class LiveSessions {
           hidden: agent.hidden === true ? true : undefined,
           signIn: text(agent.signIn) || undefined,
           credentialExpired: agent.credentialExpired === true ? true : undefined,
+          subscriptionStopped: optionalObject(subscription?.stopped) !== undefined ? true : undefined,
           cliInstalled:
             cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
           cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,

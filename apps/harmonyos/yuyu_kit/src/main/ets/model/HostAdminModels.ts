@@ -831,6 +831,32 @@ export interface AgentAuthMethod {
   command?: string;
 }
 
+/** The day a subscription renews or ends. */
+export interface AgentSubscriptionDate {
+  /** `YYYY-MM-DD` where the agent runs. */
+  day: string;
+  /** `exact` from the vendor's sign-in, `estimated` from when it began, `user` as the user set it. */
+  source: string;
+  /** When the vendor last checked an exact day, or when the user set theirs, in ms. */
+  checkedAt?: number;
+  /** The day the vendor last checked, set once that is too long ago to show the day without it. */
+  asOf?: string;
+}
+
+export interface AgentSubscriptionInfo {
+  /** Absent while nothing tells the day and the user set none. */
+  date?: AgentSubscriptionDate;
+  /** Whether it renews by itself on that day. */
+  renews: boolean;
+  /** `renews` is what the user chose. */
+  renewsSet: boolean;
+  /** Since when the vendor refuses requests, as the plan ended or a payment is due, in ms. */
+  stoppedAt?: number;
+  /** The agent's routines that are on and its Bots, which stop with it. Absent until counted. */
+  routines?: number;
+  bots?: number;
+}
+
 export interface RichAgentStatus {
   id: string;
   name: string;
@@ -858,6 +884,11 @@ export interface RichAgentStatus {
   account?: AgentAccountInfo;
   signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
   credentialExpired?: boolean;
+  /**
+   * Absent for an agent on an account without a subscription, and on older hosts. A host that sends
+   * it takes `agents.setSubscription`.
+   */
+  subscription?: AgentSubscriptionInfo;
   officialDisabled?: boolean;
   /** At least one bound model provider can be used. Absent when none can, and on older hosts. */
   hasUsableProvider?: boolean;

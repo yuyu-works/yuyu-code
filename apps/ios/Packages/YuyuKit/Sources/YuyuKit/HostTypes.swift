@@ -802,6 +802,39 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var authMethods: [AuthMethod]?
   /// The account's sign-in was refused and has to be made again.
   public var credentialExpired: Bool?
+  /// When the account's subscription renews or ends, and whether it has stopped; nil for an agent
+  /// on no such account and from older hosts. A host that sends it takes `agents.setSubscription`.
+  public var subscription: Subscription?
+
+  public struct Subscription: Codable, Hashable, Sendable {
+    public struct Day: Codable, Hashable, Sendable {
+      /// `YYYY-MM-DD` where the agent runs.
+      public var day: String
+      /// `exact` from the vendor's sign-in, `estimated` from when it began, `user` as the user set it.
+      public var source: String
+      /// When the vendor last checked an exact day, or when the user set theirs, in ms.
+      public var checkedAt: Double?
+      /// The day the vendor last checked, set once that is too long ago to show the day without it.
+      public var asOf: String?
+    }
+
+    public struct Stopped: Codable, Hashable, Sendable {
+      /// When the vendor began to refuse requests, in ms.
+      public var at: Double
+    }
+
+    /// Nil while nothing tells the day and the user set none.
+    public var date: Day?
+    /// Whether it renews by itself on that day.
+    public var renews: Bool
+    /// `renews` is what the user chose.
+    public var renewsSet: Bool?
+    /// The vendor refuses requests since the plan ended or a payment is due.
+    public var stopped: Stopped?
+    /// The agent's routines that are on and its Bots, which stop with it; nil until counted.
+    public var routines: Int?
+    public var bots: Int?
+  }
 
   public struct AuthMethod: Codable, Hashable, Sendable, Identifiable {
     public var id: String
@@ -902,14 +935,15 @@ extension AgentStatus {
   /// An agent the owner added and did not turn off; the desktop's pages and menus show no other.
   public var isListed: Bool { registered != false && disabled != true }
 
-  /// An immediate retry cannot wait for a sign-in, installation or CLI update. A usable
+  /// An immediate retry cannot wait for a sign-in, payment, installation or CLI update. A usable
   /// custom provider is independent of the agent's official account.
   public func botWorkRetryProvider(custom: SessionProviderView?, officialDisabled: Bool) -> SessionProviderArg? {
     guard isListed, canStart, hidden != true, uninstalled != true, cli?.installed?.problem?.kind != "too-old",
       state == "ready" || state == "available"
     else { return nil }
     if let custom { return .provider(custom) }
-    guard signIn != "required", credentialExpired != true, !officialDisabled else { return nil }
+    guard signIn != "required", credentialExpired != true, subscription?.stopped == nil, !officialDisabled
+    else { return nil }
     return .official
   }
 }
