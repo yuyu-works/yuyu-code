@@ -1,10 +1,10 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What waits and what goes on across every computer, on a page: beside a split layout's sidebar
 /// each request on a card of its own, answered in place; on a phone, where the drawer over Home
-/// answers them, one row that opens it. Under them is what agents posted to look at, what runs
-/// now, and what was answered.
+/// answers them, one row that opens it. Under them is what runs now, what agents posted to look
+/// at, and what was answered.
 struct NeedPage: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
@@ -44,29 +44,29 @@ struct NeedPage: View {
         } else if !items.isEmpty {
           waitingRow(items)
         }
-        if !messages.isEmpty {
-          section(Text("To look at")) {
-            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-              OverviewMessageRow(scoped: message) { open(message) }.ruled(index > 0)
-            }
-          }
-        }
         if !running.isEmpty {
-          section(Text("Running now")) {
+          section(Text("Running now"), count: running.count) {
             ForEach(Array(running.enumerated()), id: \.element.id) { index, item in
               RunningRow(item: item).ruled(index > 0)
             }
           }
         }
+        if !messages.isEmpty {
+          section(Text("To look at"), count: messages.count) {
+            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+              OverviewMessageRow(scoped: message) { open(message) }.ruled(index > 0)
+            }
+          }
+        }
         if !paused.isEmpty {
-          section(Text("Paused")) {
+          section(Text("Paused"), count: paused.count) {
             ForEach(Array(paused.enumerated()), id: \.element.id) { index, item in
               RunningRow(item: item).ruled(index > 0)
             }
           }
         }
         ForEach(done) { day in
-          section(Text(verbatim: InboxCopy.dayBucketTitle(day.bucket))) {
+          section(Text(verbatim: InboxCopy.dayBucketTitle(day.bucket)), count: day.items.count) {
             ForEach(Array(day.items.enumerated()), id: \.element.id) { index, entry in
               DoneRow(entry: entry) { open(entry) }.ruled(index > 0)
             }
@@ -187,11 +187,17 @@ struct NeedPage: View {
     .background(Palette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
   }
 
-  private func section<Rows: View>(_ title: Text, @ViewBuilder rows: () -> Rows) -> some View {
+  private func section<Rows: View>(_ title: Text, count: Int, @ViewBuilder rows: () -> Rows) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-        .padding(.horizontal, 14)
-        .accessibilityAddTraits(.isHeader)
+      HStack(alignment: .firstTextBaseline, spacing: 7) {
+        title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+        Text(count, format: .number)
+          .font(Typography.scaled(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Palette.ink)
+          .monospacedDigit()
+      }
+      .padding(.horizontal, 14)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
       VStack(spacing: 0) { rows() }
         .background(Palette.card)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -454,7 +460,8 @@ extension AppModel {
         : permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { !$0.kind.allows }
       guard let option else { return nil }
       let record = doneRecord(
-        item, sessionId: batch.sessionId, allow: allow, context: AskedSubject(batch.tool, folder: item.folder).primaryReason)
+        item, sessionId: batch.sessionId, allow: allow,
+        context: AskedSubject(batch.tool, folder: item.folder).primaryReason)
       let sessionId = batch.sessionId
       let entryId = batch.entryId
       let requestId = permission.requestId
@@ -478,7 +485,9 @@ extension AppModel {
     if gone > 0 { sayRequestsGone(gone) }
   }
 
-  private func doneRecord(_ item: NeedItem, sessionId: String, allow: Bool, context: String? = nil) -> DoneBlockingRecord {
+  private func doneRecord(_ item: NeedItem, sessionId: String, allow: Bool, context: String? = nil)
+    -> DoneBlockingRecord
+  {
     let asks = requests.asks
     let tag = InboxCopy.blockingTag(for: item, asks: asks)
     let bot = item.bot(in: self)
