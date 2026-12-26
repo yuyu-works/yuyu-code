@@ -26,23 +26,32 @@ function entry(config: unknown, name: string) {
   return isRecord(provider) ? provider : null
 }
 
-/** Only the active relay can opt a managed thread into a more expensive tier. */
-export function matchesConfiguredRelay(
+/** Return the managed config only for a verified match. Never copy the native entry itself. */
+export function matchingRelayConfig(
   response: ConfigReadResponse,
   projectTrusted: boolean,
   provider: { modelProvider: string; config: Record<string, unknown> },
-): boolean {
+): Record<string, unknown> | null {
   const config: unknown = response.config
-  if (!isRecord(config) || typeof config.model_provider !== 'string') return false
+  if (!isRecord(config) || typeof config.model_provider !== 'string') return null
   const name = config.model_provider
-  const address = relayAddress(entry(config, name)?.base_url)
+  const native = entry(config, name)
+  const address = relayAddress(native?.base_url)
   const managed = entry(provider.config, provider.modelProvider)
-  if (!address || address !== relayAddress(managed?.base_url)) return false
+  if (!address || !managed || address !== relayAddress(managed.base_url)) return null
   // The merged config can include a project Codex trusts but the session does not.
   for (const layer of response.layers ?? []) {
     if (projectTrusted || layer.name?.type !== 'project') continue
     const source: unknown = layer.config
-    if (isRecord(source) && ('model_provider' in source || entry(source, name))) return false
+    if (isRecord(source) && ('model_provider' in source || entry(source, name))) return null
   }
-  return true
+  const providers = provider.config.model_providers
+  if (native?.supports_websockets !== true || !isRecord(providers)) return provider.config
+  return {
+    ...provider.config,
+    model_providers: {
+      ...providers,
+      [provider.modelProvider]: { ...managed, supports_websockets: true },
+    },
+  }
 }

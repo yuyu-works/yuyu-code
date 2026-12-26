@@ -6461,6 +6461,45 @@ describe('managed Codex relay', () => {
     await side
   })
 
+  it('uses only the active relay WebSocket flag without changing the shared launch', async () => {
+    const { server, connection } = await connect()
+    const options = { providerLaunch: launch() }
+    const managed = options.providerLaunch.codexThreadConfig.config.model_providers.managed
+    const config = native('https://RELAY.example:443/')
+    Object.assign(config.model_providers.current, {
+      supports_websockets: true,
+      request_max_retries: 99,
+      query_params: { route: 'native' },
+    })
+    server.on('config/read', () => ({ config }))
+    const opened = await connection.newSession('/project', options)
+    const path = 'model_providers.managed.supports_websockets'
+    const start = server.sent('thread/start')[0]?.config
+    expect.soft(start).toHaveProperty(path, true)
+    expect(start).not.toHaveProperty('model_providers.managed.query_params')
+    expect(start).not.toHaveProperty('model_providers.managed.request_max_retries')
+    expect(managed).not.toHaveProperty('supports_websockets')
+    await connection.resumeSession(opened.sessionId, '/project', options)
+    expect.soft(server.sent('thread/resume')[0]?.config).toHaveProperty(path, true)
+    await connection.forkSession(opened.sessionId, '/project', options)
+    expect.soft(server.sent('thread/fork')[0]?.config).toHaveProperty(path, true)
+    server.on('config/read', () => ({ config: native() }))
+    await connection.newSession('/project', options)
+    expect(server.sent('thread/start')[1]?.config).not.toHaveProperty(path)
+  })
+
+  it.each([false, 'true', 1])('requires a literal WebSocket opt-in (%s)', async (value) => {
+    const { server, connection } = await connect()
+    const config = native()
+    Object.assign(config.model_providers.current, { supports_websockets: value })
+    Object.assign(config.model_providers.other, { supports_websockets: true })
+    server.on('config/read', () => ({ config }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.config).not.toHaveProperty(
+      'model_providers.managed.supports_websockets',
+    )
+  })
+
   it.each([
     'https://other.example/v1',
     'https://relay.example:8443/v1',
@@ -6469,10 +6508,15 @@ describe('managed Codex relay', () => {
     'invalid',
   ])('ignores a different or ambiguous active relay (%s)', async (address) => {
     const { server, connection } = await connect()
-    server.on('config/read', () => ({ config: native(address) }))
+    const config = native(address)
+    Object.assign(config.model_providers.current, { supports_websockets: true })
+    server.on('config/read', () => ({ config }))
     const opened = await connection.newSession('/project', { providerLaunch: launch() })
     expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
     expect(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    expect(server.sent('thread/start')[0]?.config).not.toHaveProperty(
+      'model_providers.managed.supports_websockets',
+    )
   })
 
   it('uses only trusted tiers and reuses the MCP config read', async () => {
@@ -6499,6 +6543,22 @@ describe('managed Codex relay', () => {
     }))
     await connection.newSession('/project', { providerLaunch: launch() })
     expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+  })
+
+  it('ignores an untrusted WebSocket opt-in and a loopback protocol bridge', async () => {
+    const { server, connection } = await connect()
+    const config = native()
+    Object.assign(config.model_providers.current, { supports_websockets: true })
+    server.on('config/read', () => ({ config, layers: [{ name: { type: 'project' }, config }] }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    await connection.newSession('/project', {
+      providerLaunch: launch('gpt-6.1-sol', 'http://127.0.0.1:9876/v1'),
+      projectTrusted: true,
+    })
+    for (const start of server.sent('thread/start')) {
+      expect(start.serviceTier).toBe('default')
+      expect(start.config).not.toHaveProperty('model_providers.managed.supports_websockets')
+    }
   })
 
   it('keeps unsupported models and hidden work on standard', async () => {
@@ -6582,7 +6642,7 @@ describe('managed Codex relay', () => {
     const providerLaunch = launch()
     Object.assign(providerLaunch.codexThreadConfig.config.model_providers.managed, credentials)
     const config = native()
-    Object.assign(config.model_providers.current, credentials)
+    Object.assign(config.model_providers.current, { ...credentials, supports_websockets: true })
     let exposed = false
     value.traffic = (_, message) => {
       exposed ||= JSON.stringify(message).includes(marker)

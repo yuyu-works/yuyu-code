@@ -144,7 +144,7 @@ import {
   isRecord,
   type ConfiguredMcpServers,
 } from './configured-mcp'
-import { matchesConfiguredRelay } from './configured-provider'
+import { matchingRelayConfig } from './configured-provider'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
 import { codexBrowserCallback } from './callback'
@@ -1837,12 +1837,16 @@ export class CodexConnection implements AgentConnection {
       const window = provider.window
         ? await this.windows.prepare(provider.model, provider.window)
         : undefined
-      const providerConfig = provider.config as Record<string, JsonValue>
+      const matched =
+        configured.response &&
+        matchingRelayConfig(configured.response, options.projectTrusted === true, provider)
+      const providerConfig = (matched ?? provider.config) as Record<string, JsonValue>
       return {
         config: { ...built.config, ...providerConfig, ...window?.config },
         window,
         dynamicMcpServers: built.dynamicMcpServers,
-        configResponse: configured.response,
+        // Only this relay can opt the managed thread into a more expensive native tier.
+        configResponse: matched ? configured.response : null,
       }
     }
     const explicitProvider = explicitCodexModelProvider(options)
@@ -2019,12 +2023,7 @@ export class CodexConnection implements AgentConnection {
     let serviceTier = STANDARD_SERVICE_TIER
     const native = builtConfig.configResponse
     const trusted = options.projectTrusted === true
-    if (
-      codexProvider &&
-      !hidden &&
-      native &&
-      matchesConfiguredRelay(native, trusted, codexProvider)
-    ) {
+    if (codexProvider && !hidden && native) {
       const choice = options.initialServiceTier ?? extractConfiguredServiceTier(native, trusted)
       if (choice) {
         const model = findModel(await this.listModels(), codexProvider.model)
