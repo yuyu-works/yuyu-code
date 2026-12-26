@@ -90,7 +90,9 @@ function createMemoryThreadStore() {
       const existing = stored.get(sessionId)
       const byPos = new Map<number, StoredThread['entries'][number]>()
       if (existing && !change.replace) {
-        for (const item of existing.entries) byPos.set(item.pos, item)
+        for (const item of existing.entries) {
+          if (change.cut === undefined || item.pos < change.cut) byPos.set(item.pos, item)
+        }
       }
       for (const item of change.entries) byPos.set(item.pos, item)
       const entries = [...byPos.values()].sort((a, b) => a.pos - b.pos)
@@ -469,6 +471,91 @@ describe('manual history reload', () => {
     return { kind: 'user', id, agentRef, content: [{ type: 'text', text }] }
   }
 
+  function internals(sessions: SessionManager) {
+    return sessions as unknown as {
+      revive(id: string): Promise<Live>
+      checkpoint(live: Live, options?: { final: boolean }): void
+      live: Map<string, Live>
+    }
+  }
+
+  it('keeps a failed cut at its original positions until the retry succeeds', async () => {
+    const [a,b] = makeTurnEntries(1, 'First', 'One')
+    const c = prompt('c','turn-c','Third')
+    const x = prompt('x','turn-x','Second')
+    const saved = [a!, b!, c]
+    const check = original(saved)
+    const { sessions, threads, id } = await cached('codex', saved, replay([a!, x, b!, c]))
+    const host = internals(sessions)
+    const live = await host.revive(id)
+    const store = threads.stored.get(id)!
+    store.entries.pop()
+    live.cutAt = 2
+    live.dirty.add(c.id)
+    live.setAsideDirty = true
+    const write = vi.spyOn(threads.store, 'write').mockRejectedValueOnce(new Error('disk full'))
+    host.checkpoint(live)
+    expect(await live.lastWrite).toBe(false)
+    expect(live.cutAt).toBe(2)
+    const attempt = await sessions.rereadHistory(id).catch((error: unknown) => error)
+    host.checkpoint(live, { final:true })
+    expect(await live.lastWrite).toBe(true)
+    const stored = () => threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(stored())
+    expect(attempt).toMatchObject({code:'busy'})
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    expect(stored()).toEqual([a,x,b,c])
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each([true,false])('saves a concurrent report after a history commit (success %s)', async (success) => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const check = original(saved)
+    const missing = prompt('e:30', 'turn-x','Second')
+    const {sessions,threads,id} = await cached('codex', saved,replay([saved[0]!,missing,saved[1]!]))
+    const host = internals(sessions)
+    const live = await host.revive(id)
+    const gate = deferred<void>()
+    const started = deferred<void>()
+    const save = threads.store.write.bind(threads.store)
+    const write = vi.spyOn(threads.store,'write').mockImplementation(async (sid,change)=>{
+      if(change.insertOnly){
+        started.resolve()
+        await gate.promise
+        if(!success) throw new Error('disk full')
+      }
+      await save(sid,change)
+    })
+    const reload = sessions.rereadHistory(id)
+    await started.promise
+    const from = {sessionId:'bot',title:'Report'}
+    let during = 0
+    try {
+      await sessions.showBotReport(id, 'Done', from)
+      host.checkpoint(live,{final:true})
+      during = write.mock.calls.length
+    } finally {
+      gate.resolve()
+      if(success) expect(await reload).toBe(true)
+      else await expect(reload).rejects.toMatchObject({code:'unavailable'})
+    }
+    await live.lastWrite
+    const entries = (await sessions.open(id)).entries
+    check(entries)
+    expect(entries.at(-1)).toMatchObject({kind:'user',shown:true,from,content:[{type:'text',text:'Done'}]})
+    expect(entries.slice(0,-1)).toEqual(success?[saved[0],missing,saved[1]]:saved)
+    expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry,pos)=>({entry,pos})))
+    expect(during).toBe(1)
+    expect(write).toHaveBeenCalledTimes(2)
+    if(!success) expect(await sessions.rereadHistory(id)).toBe(true)
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it.each(['codex', 'claude-code', 'pi'] as const)(
     'fills %s gaps around the second identical prompt without moving its card',
     async (agentId) => {
@@ -502,6 +589,100 @@ describe('manual history reload', () => {
     },
   )
 
+  it('matches live Pi timestamps and file ids without changing either saved prompt', async () => {
+    const saved = [prompt('e:1','ts:123'), makeTurnEntries(1,'','One')[1]!, prompt('e:2','p2')]
+    const check = original(saved)
+    const native = [prompt('pi:p1:1','p1'),saved[1]!,prompt('pi:p2:1','p2')]
+    const { sessions,id,threads,fake } = await cached('pi',saved,replay(native))
+    fake.connection.replayHistory = async (_id,_cwd,target,options) => {
+      options.promptAlias?.('p1','ts:123')
+      options.promptAlias?.('p2','ts:124')
+      await replay(native)(target)
+    }
+    const write = vi.spyOn(threads.store,'write')
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    native.push(prompt('pi:p3:1','p3','New'))
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(entries)
+    expect(entries).toEqual([...saved,native.at(-1)])
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('leaves a reply between ambiguous prompts out on both reads', async () => {
+    const saved: ThreadEntry[] = [
+      prompt('start','start','Start'),
+      {kind:'user',id:'local',content:[{type:'text',text:'Continue'},{type:'ref',ref:{kind:'link',name:'Notes',uri:'file:///notes'}}]},
+      {kind:'session_started',id:'card',sessionId:'other',after:'local'},
+      prompt('end','end','End'),
+    ]
+    const check = original(saved)
+    const safe = makeTurnEntries(3,'Next','Three')
+    const native = [saved[0]!, prompt('u1','one'), makeTurnEntries(1,'','One')[1]!, prompt('u2','two'),saved[3]!, ...safe]
+    const {sessions,id,threads} = await cached('codex',saved,replay(native))
+    const write = vi.spyOn(threads.store,'write')
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    write.mockClear()
+    const second = await sessions.rereadHistory(id)
+    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(entries)
+    expect(entries).toEqual([...saved,...safe])
+    expect(second).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each([true,false])('reserves exact origins and skips uncertain assignments (known %s)',async(known)=>{
+    const saved: ThreadEntry[] = [{kind:'user',id:'local',agentRef:'approval',approval:true,content:[{type:'text',text:'Yes'}]}]
+    const check = original(saved)
+    const device = {id:'phone',name:'Phone'}
+    const missing = prompt('new','device','Yes')
+    const more = known ? [] : [prompt('other','unknown','Yes')]
+    const {sessions,id,threads} = await cached('codex',saved,replay([missing,...more,saved[0]!]))
+    threads.store.origins = async()=>[{text:'Yes',origin:{device}},{text:'Yes',origin:{approval:true}}]
+    const write = vi.spyOn(threads.store,'write')
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(entries)
+    expect(entries).toEqual([known?{...missing,device}:missing,...more,...saved])
+    write.mockClear()
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['failure','unchanged','gap'])('keeps unopened tools and links untouched on %s',async(mode)=>{
+    const first = prompt('start','start','Start')
+    const tool = {kind:'tool',id:'tool',status:'pending',title:'Read',toolKind:'read',permission:null,permissionResult:null,content:[],locations:[],artifact:{id:'doc',title:'Doc',action:'create',version:1}} as const
+    const saved: ThreadEntry[] = [first,{...tool,content:[],locations:[]}]
+    const check = original(saved)
+    const extra = mode==='gap' ? makeTurnEntries(2,'Next','Two') : []
+    const {sessions,id,threads} = await cached('codex',[first],async(target)=>{
+      if(mode==='failure') throw new Error('read failed')
+      await replay([first,...extra])(target)
+    })
+    const host = internals(sessions)
+    expect(host.live.has(id)).toBe(false)
+    threads.stored.get(id)!.entries.push({pos:1,entry:saved[1]!})
+    const write = vi.spyOn(threads.store,'write')
+    for (let i=0;i<2;i++){
+      if(mode==='failure') await expect(sessions.rereadHistory(id)).rejects.toMatchObject({code:'unavailable'})
+      else expect(await sessions.rereadHistory(id)).toBe(mode==='gap' && i===0)
+      const live = host.live.get(id)
+      if(live){
+        host.checkpoint(live,{final:true})
+        await live.lastWrite
+      }
+      const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+      check(entries)
+      expect(entries).toEqual([...saved,...extra])
+      expect(host.live.has(id)).toBe(false)
+      expect(write).toHaveBeenCalledTimes(mode==='gap' && i===0?1:0)
+      write.mockClear()
+    }
+  })
+
   it('does not import a previous segment after switching back to an agent', async () => {
     const saved: ThreadEntry[] = [
       prompt('local-old', 'old', 'First'),
@@ -531,12 +712,15 @@ describe('manual history reload', () => {
     const { sessions, threads, id } = await cached(
       'claude-code',
       saved,
-      replay([prompt('m:old', 'old', 'First'), prompt('m:new', 'new', 'Last'), ...missing]),
+      replay([prompt('m:old', 'old', 'First'),makeTurnEntries(9,'','Old reply')[1]!,prompt('m:new', 'new', 'Last'), ...missing]),
     )
     await sessions.rereadHistory(id)
     const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
     expect(entries).toEqual([...saved, ...missing])
+    const write = vi.spyOn(threads.store,'write')
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
   })
 
   it('does not insert a plan again when replay allocates a fresh local id', async () => {
