@@ -55,7 +55,7 @@ internal fun BotListRoute(
         else BotPageScreen(app, host, botId, onNavigate, onBack)
         return
     }
-    CardBotChatsPage(app, host, botId, onNavigate, onBack, dispatched)
+    CardBotChatsPage(app, host, botId, onNavigate, onBack, dispatched, index = rememberDispatchedRows(app))
 }
 
 @Composable
@@ -66,6 +66,7 @@ internal fun CardBotChatsPage(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     dispatched: Boolean,
+    index: CardWorkIndex,
     batch: HomeProject? = null,
 ) {
     val language = LocalLanguageVersion.current
@@ -97,7 +98,7 @@ internal fun CardBotChatsPage(
             null -> {
                 var creating by remember { mutableStateOf(false) }
                 BotLists(
-                    app, HomeBotItem(host, state, bot), onNavigate, onBack, dispatched, batch,
+                    app, HomeBotItem(host, state, bot), onNavigate, onBack, dispatched, index, batch,
                     onDetails = { detail = it }, creating = creating,
                     onCreate = {
                         if (online && !creating) {
@@ -126,6 +127,7 @@ private fun BotLists(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     dispatched: Boolean,
+    index: CardWorkIndex,
     batch: HomeProject?,
     onDetails: (BotDetail) -> Unit,
     creating: Boolean,
@@ -137,7 +139,6 @@ private fun BotLists(
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
     val now = listClock()
     val language = LocalLanguageVersion.current
-    val index = rememberDispatchedRows(app)
     val work = remember(index, owner.key, batch?.id) {
         val rows = if (batch != null) index.byProject[batch.id].orEmpty().filter { it.bot?.key == owner.key }
         else index.byBot[owner.key].orEmpty() + index.byProject.values.flatten().filter { it.bot?.key == owner.key }
@@ -147,7 +148,7 @@ private fun BotLists(
         if (batch == null) emptyList() else {
             val snapshots = buildBotHomeHostSnapshots(index.hostStates)
             batch.hostState.archivedSessions.filter { session ->
-                session.isBotWork && !session.scratch && session.projectPath == batch.project?.path &&
+                session.isBotWorkListedInProject(bot) && session.projectPath == batch.project?.path &&
                     session.bot?.botId == bot.id && resolveBotHomeHost(batch.host.id, session.bot, snapshots) == host.id
             }
         }

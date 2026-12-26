@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
@@ -14,6 +16,8 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.kit.model.BotSessionChildren
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
@@ -33,6 +37,7 @@ internal class CardWorkIndex(
     private val source: CardHomeDispatch,
     val questions: Questions,
     val hostStates: Map<String, HostUiState>,
+    val projects: Map<String, HomeProject>,
 ) {
     private val children = mutableMapOf<String, BotSessionChildren>()
     private fun enrich(row: CardHomeRow): CardHomeRow {
@@ -54,10 +59,10 @@ internal class CardWorkIndex(
 
 /** Use the same owner resolution, archive filtering and session keys as Home. */
 @Composable
-internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
+internal fun rememberDispatchedRows(app: AppModel, activeProjectId: String? = null): CardWorkIndex {
     val hosts by app.state.collectSliceAsState { it.hosts }
     val (entries, states) = rememberGlobalWaitingEntries(app)
-    return remember(hosts, states, entries) {
+    return remember(hosts, states, entries, activeProjectId) {
         val pairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
         val questions = Questions(entries)
         val snapshot = HomeProjectsSnapshot.build(
@@ -68,7 +73,38 @@ internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
             if (!host.isPairedBotHomeHost || !state.isPairedBotHomeHost) emptyList()
             else state.bots.map { HomeBotItem(host, state, it) }
         }
-        CardWorkIndex(CardHomeDispatch(snapshot, bots, questions), questions, states)
+        val projects = snapshot.allFlatEditableItems.filter { it.project != null }.associateBy { it.id }
+        val source = CardHomeDispatch(snapshot, bots, questions)
+        // Only the project page also shows work that is active here but absent from Home.
+        // Extend this page's private index before grouping, leaving Home and Bot counts untouched.
+        val project = activeProjectId?.let { projects[it] }
+        if (project != null) {
+            val state = project.hostState
+            val rows = source.byProject.getOrPut(project.id) { mutableListOf() }
+            val listed = rows.mapTo(mutableSetOf()) { it.node.parentId }
+            val privateWork = source.byBot.values.asSequence().flatten()
+                .filter { it.node.host.id == project.host.id }.associateBy { it.node.parentId }
+            for (session in state.sessions) {
+                if (!session.isBotWork || session.scratch || session.projectPath != project.project?.path ||
+                    session.prepared != null || state.isSessionArchived(session.id) ||
+                    !(session.isWorking || session.isWaitingUser) || !listed.add(session.id)
+                ) continue
+                val known = privateWork[session.id]
+                if (known != null) {
+                    rows.add(known.copy(project = project))
+                } else {
+                    // The owning Bot can be unavailable while its execution computer still has the session.
+                    val node = HomeNode(project.host, state, session)
+                    val asks = questions.forNode(node)
+                    rows.add(CardHomeRow(
+                        key = node.stableListKey, title = node.title, agent = session.agentId,
+                        route = AppRoute.Session(SessionRef(project.host.id, session.id)),
+                        node = node, project = project, waiting = asks.size, request = asks.firstHeadline(),
+                    ))
+                }
+            }
+        }
+        CardWorkIndex(source, questions, states, projects)
     }
 }
 

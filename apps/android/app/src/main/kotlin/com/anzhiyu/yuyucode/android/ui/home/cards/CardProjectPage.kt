@@ -48,10 +48,10 @@ internal fun ProjectListRoute(
     }
     var path by rememberSaveable(host.id, initialPath) { mutableStateOf(initialPath) }
     key(host.id, path) {
-        val dispatch = rememberDispatchedRows(app)
+        val projectId = "${host.id}/$path"
+        val dispatch = rememberDispatchedRows(app, activeProjectId = projectId)
         var batchKey by rememberSaveable { mutableStateOf<String?>(null) }
         val keep = rememberSaveableStateHolder()
-        val projectId = "${host.id}/$path"
         val work = dispatch.byProject[projectId].orEmpty()
         val close = { batchKey = null }
         BackHandler(batchKey != null, onBack = close)
@@ -76,7 +76,7 @@ internal fun ProjectListRoute(
                         LaunchedEffect(key) { close() }
                     } else {
                         CardBotChatsPage(
-                            app, owner.host, owner.bot.id, onNavigate, close, dispatched = true, batch = row.project,
+                            app, owner.host, owner.bot.id, onNavigate, close, dispatched = true, index = dispatch, batch = row.project,
                         )
                     }
                 }
