@@ -481,6 +481,23 @@ function startServer(page) {
   page.srvHost = SSH_ADDED.host;
 }
 
+test('SSH server edits clear the saved credential when None is selected', async () => {
+  let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_LIST, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      if (input.credentialId !== undefined) record.credentialId = input.credentialId || undefined;
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.activeServers()[0]);
+  assert.equal(page.srvCredentialId, SSH_LOGIN.id);
+  await press(page, parts.providersThemesStrings('en').sshNoCredential);
+  await page.saveServer();
+  assert.equal(page.activeServers()[0].credentialId, undefined);
+});
+
 test('SSH server edits keep every group and only replace the first group when requested', async () => {
   const groups = ['team', 'prod', 'east'];
   let record = { ...SSH_DB, groups };
