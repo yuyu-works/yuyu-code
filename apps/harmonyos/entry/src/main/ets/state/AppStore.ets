@@ -52,6 +52,7 @@ import {
   resolveArtifactLinkOnHosts,
   BoundModelProvider,
   boundProvidersFor,
+  CancelSignal,
   classifyProviderSwitch,
   CodexDeviceSignInTransport,
   CodexSignInTransportError,
@@ -11628,6 +11629,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     this.closePairingSheet();
     const generation = this.pairingGeneration;
+    const sessionGeneration = accountSession.sessionGeneration;
     const target: AccountHost = computer.state.host;
     const isOwn: boolean = isOwnRelayDiscoveredHost(target);
     const ownRelayLabel: string = isOwn
@@ -11650,17 +11652,24 @@ export class AppStore implements BotGrantLabelStore {
         getAppVersionName(), deviceInfo.osFullName || 'HarmonyOS',
         { name: this.chosenDeviceName || model, model },
         signedInAccountId,
-      ), async () => {
+      ), async (signal: CancelSignal) => {
         const dialer = new HarmonyTransportDialer();
         if (isOwn) {
-          return dialOwnRelayHost(target, dialer);
+          return dialOwnRelayHost(target, dialer, { signal });
         }
         dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
+        const pairingToken = async (refused: string, mainOnly: boolean): Promise<string | null> => {
+          if (accountSession.sessionGeneration !== sessionGeneration) return null;
+          const token = mainOnly ? await relayRegions.mainCredential(refused)
+            : (await accountSession.relayToken(refused))?.token ?? null;
+          return accountSession.sessionGeneration === sessionGeneration ? token : null;
+        };
         return dialAccountHost(target, dialer, {
-          getRelayToken: async (refused: string): Promise<string | null> =>
-            (await accountSession.relayToken(refused))?.token ?? null,
-          getMainRelayToken: (refused: string): Promise<string | null> =>
-            relayRegions.mainCredential(refused),
+          signal,
+          isSignedIn: (): boolean => accountSession.state.status === 'signedIn',
+          relayCredentialCheck: (token: string) => relayRegions.relayCredentialCheck(token),
+          getRelayToken: (refused: string): Promise<string | null> => pairingToken(refused, false),
+          getMainRelayToken: (refused: string): Promise<string | null> => pairingToken(refused, true),
           getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
           onRelayAttempted: (origin: string, attempt: RelayAttempt): void =>
             relayRegions.dialed(origin, attempt),
@@ -12456,6 +12465,7 @@ export class AppStore implements BotGrantLabelStore {
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
         (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
+      relayCredentialCheck: (token: string) => relayRegions.relayCredentialCheck(token),
       prepareRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.token(refused ?? ''),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
