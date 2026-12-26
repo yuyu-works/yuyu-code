@@ -1,3 +1,4 @@
+import type { PunchTrace, ViewerTrace } from './ViewerTrace';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { CancelSignal, FrameTransport } from '../transport/Transport';
@@ -74,6 +75,7 @@ class PeerAttempt {
   private answered = false;
   private failure?: P2pPunchError;
   private connected = false;
+  private trace?: PunchTrace;
 
   constructor(options: PeerOfferOptions) {
     this.options = options;
@@ -101,7 +103,8 @@ class PeerAttempt {
     return new P2pPunchError(diagnoseNatFromCandidates(this.candidates, this.hadStun, fallback));
   }
 
-  async start(label: P2pChannelLabel, signal?: CancelSignal): Promise<FrameTransport> {
+  async start(label: P2pChannelLabel, signal?: CancelSignal, trace?: ViewerTrace): Promise<FrameTransport> {
+    this.trace = trace?.punch();
     try {
       this.pc.setCallbacks({
         onLocalOffer: (sdp: string): void => this.localOffer(sdp),
@@ -124,10 +127,13 @@ class PeerAttempt {
       if (!this.connected || this.closed || this.pc.isClosed || channel.isClosed || signal?.aborted) {
         throw new P2pPunchError('closed');
       }
+      this.trace?.finish('open');
+      this.trace = undefined;
       return transport;
     } catch (error) {
       let failure = error instanceof P2pPunchError ? error : new P2pPunchError('ice_failed');
       if (failure.reason === 'timeout' || failure.reason === 'ice_failed') failure = this.diagnose(failure.reason);
+      if (signal?.aborted) this.trace?.finish('canceled');
       this.close(failure);
       throw this.failure ?? failure;
     }
@@ -164,16 +170,20 @@ class PeerAttempt {
   receive(message: P2pMessage): void {
     if (message.id !== this.id || !this.offerSent || this.closed || this.connected) return;
     if (message.type === 'p2p.close') {
+      this.trace?.finish('host', message.reason ?? 'closed');
       const reason = this.peerReason(message.reason ?? 'closed');
       const local = reason === 'ice_failed' ? this.diagnose(reason).reason : undefined;
       this.close(new P2pPunchError(reason, undefined, local === reason ? undefined : local), false);
     } else if (message.type === 'p2p.candidate' && this.remoteCount < MAX_P2P_CANDIDATES) {
+      this.trace?.found(false, message.candidate);
       this.remoteCount++;
       if (this.answered) this.addCandidate(message);
       else this.remoteQueue.push(message);
     } else if (message.type === 'p2p.answer' && !this.answered) {
       this.answered = true;
-      this.remoteCount = embeddedCandidates(message.sdp).length;
+      const embedded = embeddedCandidates(message.sdp);
+      this.trace?.described(false, embedded);
+      this.remoteCount = embedded.length;
       try {
         this.pc.setRemoteAnswer(message.sdp);
         for (const candidate of this.remoteQueue) {
@@ -215,7 +225,9 @@ class PeerAttempt {
       return;
     }
     this.candidates.length = 0;
-    for (const line of embeddedCandidates(sdp)) this.candidates.push(line);
+    const embedded = embeddedCandidates(sdp);
+    this.trace?.described(true, embedded);
+    for (const line of embedded) this.candidates.push(line);
     this.offerSent = true;
     this.send({ type: 'p2p.offer', id: this.id, sdp });
     for (const message of this.localQueue) {
@@ -232,6 +244,7 @@ class PeerAttempt {
     if (this.closed || this.connected || this.candidates.length >= MAX_P2P_CANDIDATES) return;
     const message = parseP2p({ type: 'p2p.candidate', id: this.id, candidate, mid: mid || '0' });
     if (message?.type !== 'p2p.candidate') return;
+    this.trace?.found(true, message.candidate);
     this.candidates.push(message.candidate);
     if (this.offerSent) this.send(message);
     else this.localQueue.push(message);
@@ -239,6 +252,8 @@ class PeerAttempt {
 
   close(error: P2pPunchError = new P2pPunchError('closed'), notify = true): void {
     if (this.closed) return;
+    this.trace?.finish('phone', error.reason);
+    this.trace = undefined;
     this.failure = error;
     if (notify && this.offerSent && !this.connected) {
       try {
@@ -263,15 +278,16 @@ export class PeerOffer {
     this.backoff = options.backoff ?? new P2pBackoff();
   }
 
-  openData(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
-    return this.open(P2P_DATA_LABEL, signal, bypassBackoff);
+  openData(signal?: CancelSignal, bypassBackoff = false, trace?: ViewerTrace): Promise<FrameTransport> {
+    return this.open(P2P_DATA_LABEL, signal, bypassBackoff, trace);
   }
 
   openControl(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
     return this.open(P2P_LABEL, signal, bypassBackoff);
   }
 
-  private async open(label: P2pChannelLabel, signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
+  private async open(label: P2pChannelLabel, signal?: CancelSignal, bypassBackoff = false,
+    trace?: ViewerTrace): Promise<FrameTransport> {
     if (this.closed || signal?.aborted) throw new P2pPunchError('closed');
     if (this.attempt && !this.attempt.closed) return this.attempt.openChannel(label, signal);
     const wait = this.backoff.retryAfterMs();
@@ -284,7 +300,7 @@ export class PeerOffer {
     }
     this.attempt = attempt;
     try {
-      const transport = await attempt.start(label, signal);
+      const transport = await attempt.start(label, signal, trace);
       this.backoff.recordSuccess();
       return transport;
     } catch (error) {

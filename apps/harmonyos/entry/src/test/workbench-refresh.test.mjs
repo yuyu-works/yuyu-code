@@ -7,9 +7,9 @@ import { stripTypeScriptTypes } from 'node:module';
 
 const source = readFileSync(new URL('../main/ets/components/SessionWorkbenchSheet.ets', import.meta.url), 'utf8');
 
-/** The grid's methods from `followOnline` up to `aboutToDisappear`, on a plain object. */
+/** The grid's methods from `followOnline` up to `copy`, on a plain object. */
 function grid(store) {
-  const body = source.slice(source.indexOf('  followOnline(): void {'), source.indexOf('  aboutToDisappear(): void {'));
+  const body = source.slice(source.indexOf('  followOnline(): void {'), source.indexOf('  private copy(): WorkbenchSwarmCopy {'));
   const Grid = new Function(`${stripTypeScriptTypes(`class Grid {\n${body}\n}`)}\nreturn Grid;`)();
   return Object.assign(new Grid(), {
     store, changesRead: 0, changesOf: '', online: true, changedFiles: undefined, statusSeen: undefined,

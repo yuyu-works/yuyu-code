@@ -185,11 +185,19 @@ class RemoteDesktopClientTest {
         val (openMethod, openParams) = channel.calls[1]
         assertEquals("remoteDesktop.open", openMethod)
         assertEquals("control", openParams.str("mode"))
-        assertEquals(false, openParams.bool("takeOver"))
+        assertFalse("takeOver" in openParams)
         assertEquals("crisp", openParams.str("quality"))
         assertEquals("h264", openParams.str("codec"))
         assertEquals(0, openParams.int("displayIndex"))
         assertEquals(false, openParams.bool("mapPrimaryModifier"))
+
+        client.open(mode = RemoteDesktopMode.VIEW)
+        assertFalse("takeOver" in channel.calls.last().second)
+        client.open(takeOver = true)
+        assertEquals(true, channel.calls.last().second.bool("takeOver"))
+        client.open(replaces = "v-42", takeOver = true)
+        assertEquals("v-42", channel.calls.last().second.str("replaces"))
+        assertFalse("takeOver" in channel.calls.last().second)
     }
 
     @Test

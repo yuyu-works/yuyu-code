@@ -1123,7 +1123,7 @@ test('ComposerBar/SessionDetailPage prompt suggestion Send now passes fromDraft=
   assert.match(suggestionFn[0], /this\.onSend\(accepted,\s*'send',\s*\[\],\s*false\)/, 'sendSuggestionNow must pass fromDraft=false');
   assert.match(
     pageSource,
-    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true,\s*compact:\s*boolean\s*=\s*false\):\s*Promise<boolean>\s*=>\s*\r?\n\s*this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft,\s*compact\)/,
+    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true,\s*compact:\s*boolean\s*=\s*false\):\s*Promise<boolean>\s*=>\s*\{\s*this\.followToEnd\(\);\s*return this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft,\s*compact\)/,
     'SessionDetailPage must forward fromDraft to store.sendMessage',
   );
 

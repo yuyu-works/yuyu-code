@@ -76,6 +76,7 @@
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
+    "ownModeNotBack": "这个智能体没能换回你选的模式，所以你的消息没有发出。可以再发一次，或重新选一次模式。",
     "readNotHeld": "{{agent}} 没法保证只读，所以这项工作没有开始。给 Bot 换成其中一个就可以：{{agents}}。",
     "runNotHeld": "{{agent}} 没法保证只读，所以这次运行没有开始。给定时任务换成其中一个就可以：{{agents}}。",
     "messageDropped": {
@@ -279,6 +280,10 @@
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
+    },
+    "levelAfterTurn": {
+      "title": "更严的级别在这一轮结束后才生效",
+      "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
     },
     "signInNeeded": "{{agent}} 需要你登录",
     "signedIn": {
@@ -1024,6 +1029,7 @@
       "both": "{{changes}} 有尚未提交的改动，{{commits}} 里有尚未推送的提交，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
       "unknown": "无法确定 {{path}} 里有没有未保存的改动。请先检查这个文件夹，再到装了最新版 Kettu 的电脑上删除工作树。"
     },
+    "gitTooOldToRemove": "这台的 Git 太旧，要 2.31 以上才能删工作树",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
     "commitsOnNoBranch": "{{path}} 里有提交不在任何分支上，请先为它们新建分支，再移除工作树",
     "stoppedMidway": "{{path}} 里的变基或二分查找还没结束，请先在那里完成或中止，再重试",
@@ -2007,6 +2013,7 @@
     "heldUnapproved": "「{{name}}」和来源写入的内容不一样，所以留给用户自己批准",
     "editedChoose": "你可能改过「{{name}}」，所以没有用市场里的版本替换它。打开这个工作流，选择要用哪一版。",
     "invalid": "这个 工作流 有问题，要先改好",
+    "pinsWriteFailed": "无法保存工作流步骤的选择，请检查工作流库能否读写。",
     "noSuchStep": "这个工作流里没有这一步，或者这一步不是智能体做的",
     "notGithub": "请给出 GitHub 上一个文件的地址",
     "notFromGithub": "只有从 GitHub 加的 工作流 才能更新",

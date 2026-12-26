@@ -2,12 +2,17 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -29,6 +34,10 @@ import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRelayPolicy
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
 import com.anzhiyu.yuyucode.kit.remote.RdRelayRequest
+import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
+import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
+import com.anzhiyu.yuyucode.kit.remote.RdWay
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.LaneTarget
@@ -884,7 +893,12 @@ data class RemoteDesktopBinaryOpenParams(
     val clipboard: Boolean = false,
     val bypassP2pBackoff: Boolean = false,
     val languageTag: String = java.util.Locale.getDefault().toLanguageTag(),
-    val confirmRdRelay: suspend (String) -> Boolean = { false },
+    val replaces: String? = null,
+    val lastRoute: RemoteDesktopRouteKind? = null,
+    val lastNode: RdNodeRef? = null,
+    val trace: RdDesktopTrace? = null,
+    /** Null skips the node altogether, including previously approved nodes. */
+    val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
 )
 
 /** Inbound lifecycle, control, and binary video events emitted by [RemoteDesktopBinarySession]. */
@@ -895,6 +909,7 @@ sealed class RemoteDesktopBinaryInbound {
         LIVE,
     }
 
+    data object Asking : RemoteDesktopBinaryInbound()
     data class PhaseChanged(
         val phase: Phase,
         val routeKind: RemoteDesktopRouteKind?,
@@ -903,7 +918,7 @@ sealed class RemoteDesktopBinaryInbound {
     data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
     data class Video(val packet: RemoteDesktopVideoPacket) : RemoteDesktopBinaryInbound()
     /** Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC. */
-    data class FallbackRpc(val routeKind: RemoteDesktopRouteKind) : RemoteDesktopBinaryInbound()
+    data class FallbackRpc(val routeKind: RemoteDesktopRouteKind, val replaces: String? = null) : RemoteDesktopBinaryInbound()
     data class Error(val error: HostRpcException) : RemoteDesktopBinaryInbound()
     data class Closed(
         val reason: String?,
@@ -916,12 +931,24 @@ sealed class RemoteDesktopBinaryInbound {
  * Manages one binary Remote Desktop viewer session (`rd/control` + `rd/video`) over an encrypted
  * [ClientDataLane], using direct, P2P, self-hosted or viewer-bound dedicated transport.
  */
-class RemoteDesktopBinarySession private constructor(
-    val viewerId: String,
+class RemoteDesktopBinarySession internal constructor(
+    viewerId: String,
+    private var readsReplaces: Boolean = false,
 ) {
+    @Volatile var viewerId: String = viewerId
+        private set
     private val lock = Any()
     private var _closed: Boolean = false
-    private var receivedServerClose: Boolean = false
+    private var deciding = false
+    private var controlReader: Job? = null
+    private var hostAnswers: (suspend () -> Boolean)? = null
+    @Volatile var viewerToReplace: String? = null
+        private set
+    @Volatile var replacing = false
+        private set
+    @Volatile var node: RdNodeRef? = null
+        private set
+    private val early = mutableListOf<RemoteDesktopViewerToHostControl>()
     private var _routeKind: RemoteDesktopRouteKind? = null
     private var lane: ClientDataLane? = null
     private var ownsLane: Boolean = false
@@ -930,7 +957,12 @@ class RemoteDesktopBinarySession private constructor(
     private val jobs = ArrayList<Job>()
 
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
-    private val outboundChannel = Channel<RemoteDesktopViewerToHostControl>(Channel.UNLIMITED)
+    private var outbound: Channel<RemoteDesktopViewerToHostControl>? = null
+    // Kept across close so the page can recover decisions still waiting in its event queue.
+    @Volatile var pendingMode: RemoteDesktopMode? = null
+        private set
+    @Volatile var closeReason: String? = null
+        private set
 
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
         get() = eventChannel
@@ -943,8 +975,21 @@ class RemoteDesktopBinarySession private constructor(
 
     /** Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. */
     fun send(message: RemoteDesktopViewerToHostControl) {
-        if (isClosed) return
-        outboundChannel.trySend(message)
+        synchronized(lock) {
+            if (_closed) return
+            if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
+            if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
+            if (videoStream == null) {
+                when (message) {
+                    is RemoteDesktopViewerToHostControl.SessionSetQuality,
+                    is RemoteDesktopViewerToHostControl.SessionSetLocalCursor,
+                    is RemoteDesktopViewerToHostControl.SessionSelectDisplay,
+                    is RemoteDesktopViewerToHostControl.VideoPause -> early.add(message)
+                    else -> Unit
+                }
+            }
+            outbound?.trySend(message)
+        }
     }
 
     /** Closes both streams, cancels pending jobs, and tears down the owned Data Lane. */
@@ -956,6 +1001,13 @@ class RemoteDesktopBinarySession private constructor(
         val teardown = synchronized(lock) {
             if (_closed) return@synchronized null
             _closed = true
+            closeReason = when (event) {
+                is RemoteDesktopBinaryInbound.Control ->
+                    (event.message as? RemoteDesktopHostToViewerControl.SessionClosed)?.reason
+                is RemoteDesktopBinaryInbound.Closed -> event.reason
+                is RemoteDesktopBinaryInbound.Error -> event.error.desktopReason()
+                else -> null
+            } ?: closeReason ?: controlStream?.finalError?.desktopReason()
             captureTeardownLocked()
         } ?: return
 
@@ -965,28 +1017,35 @@ class RemoteDesktopBinarySession private constructor(
         teardownResources(teardown)
     }
 
-    private fun closeOnStreamClosed(error: HostRpcException?, routeKind: RemoteDesktopRouteKind) {
-        val (teardown, terminalEvent) = synchronized(lock) {
-            if (_closed) return@synchronized null
-            _closed = true
-            val event = if (receivedServerClose) {
-                null
-            } else if (error != null && error.isOfficialRelayRestricted) {
-                RemoteDesktopBinaryInbound.Error(error)
-            } else {
-                RemoteDesktopBinaryInbound.Closed(
-                    reason = null,
-                    transportDropped = true,
-                    routeKind = routeKind,
-                )
-            }
-            captureTeardownLocked() to event
+    private suspend fun closeOnStreamClosed(
+        error: HostRpcException?, routeKind: RemoteDesktopRouteKind, video: Boolean = false,
+    ) {
+        // Drain any final session.closed before a simultaneous video close wins.
+        if (video && controlStream?.isClosed == true) controlReader?.join()
+        val path = synchronized(lock) {
+            if (_closed || deciding) return
+            deciding = true
+            lane
         } ?: return
+        val cause = listOfNotNull(error, controlStream?.finalError, videoStream?.finalError)
+            .firstOrNull { it.desktopReason() != null } ?: error
+        if (cause?.isOfficialRelayRestricted == true) return closeWithEvent(RemoteDesktopBinaryInbound.Error(cause))
+        val end = fate(path, cause, live = true)
+        closeWithEvent(end.copy(routeKind = routeKind))
+    }
 
-        if (terminalEvent != null) {
-            eventChannel.trySend(terminalEvent)
+    private suspend fun fate(path: ClientDataLane, error: HostRpcException?, live: Boolean): RemoteDesktopBinaryInbound.Closed {
+        error?.desktopReason()?.let { return RemoteDesktopBinaryInbound.Closed(it, false, null) }
+        if (path.rdWithdrawn || path.closingReason?.let { !it.reconnects || it == ClosingReason.REMOTE_OFF } == true) {
+            return RemoteDesktopBinaryInbound.Closed(null, false, null)
         }
-        teardownResources(teardown)
+        val hasLine = (live && !path.isClosed || path.rdStreamEnded) &&
+            error?.hostMessage?.startsWith("Failed writing to stream ") != true
+        return desktopStreamEnd(error, path.rdCloseCode, hasLine, readsReplaces) {
+            val probe = hostAnswers ?: return@desktopStreamEnd false
+            emit(RemoteDesktopBinaryInbound.Asking)
+            probe()
+        }
     }
 
     private fun captureTeardownLocked(): Teardown {
@@ -1000,7 +1059,7 @@ class RemoteDesktopBinarySession private constructor(
     }
 
     private fun teardownResources(teardown: Teardown) {
-        outboundChannel.close()
+        outbound?.close()
         for (job in teardown.jobs) job.cancel()
         teardown.video?.cancel()
         teardown.control?.cancel()
@@ -1014,9 +1073,13 @@ class RemoteDesktopBinarySession private constructor(
         val ctx = remote.dataLaneContext()
         if (isClosed) return
 
+        readsReplaces = "remote-desktop-replaces" in ctx.hostFeatures
+        fun fallback() = RemoteDesktopBinaryInbound.FallbackRpc(
+            allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay), params.forHost(readsReplaces).replaces,
+        )
         // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
         if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
-            closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
+            closeWithEvent(fallback())
             return
         }
 
@@ -1027,16 +1090,28 @@ class RemoteDesktopBinarySession private constructor(
         }
         emit(RemoteDesktopBinaryInbound.PhaseChanged(initialPhase, routeKind = null))
 
-        val dialedLane = try {
+        hostAnswers = { remote.desktopAnswers(ctx.rdSession) }
+        viewerToReplace = params.replaces
+        val request = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) {}
+        request.trace = params.trace
+        request.lastNode = params.lastNode
+        request.lastWay = when (params.lastRoute) {
+            RemoteDesktopRouteKind.P2P -> RdWay.PUNCH
+            RemoteDesktopRouteKind.RD_RELAY -> RdWay.NODE
+            RemoteDesktopRouteKind.OWN_RELAY, RemoteDesktopRouteKind.OFFICIAL_RELAY, RemoteDesktopRouteKind.RELAY -> RdWay.RELAY
+            null -> null
+            else -> RdWay.DIRECT
+        }
+        request.accept = { path -> openPair(path, params.forHost(readsReplaces), owns = true, dialing = true) }
+        var triedRoute = false
+        try {
             ClientDataLane.dial(
-                via = remote,
+                via = remote, ctx = ctx,
                 policy = DataLaneRelayPolicy.NO_COMMUNITY,
                 bypassP2pBackoff = params.bypassP2pBackoff,
-                rd = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) { error ->
-                    emit(RemoteDesktopBinaryInbound.Error(error))
-                    close()
-                },
+                rd = request,
                 onStage = { stage ->
+                    triedRoute = true
                     when (stage) {
                         ClientDataLane.DialStage.DIALING_DIRECT,
                         ClientDataLane.DialStage.DIALING_RELAY,
@@ -1051,11 +1126,16 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !e.isOfficialRelayRestricted && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay()) {
-                closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
-                return
+            when {
+                e.reason == "host_disconnected" || e.reason == "rd_owner_disconnected" ->
+                    closeWithEvent(RemoteDesktopBinaryInbound.Closed(e.reason, false, null))
+                e.mayHaveLostSession() && (!remote.rdCurrent(ctx) || (triedRoute && !remote.desktopAnswers(ctx.rdSession))) ->
+                    closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, null))
+                e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
+                    remote.rdCurrent(ctx) && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay() ->
+                    closeWithEvent(fallback())
+                else -> closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             }
-            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             return
         } catch (e: Throwable) {
             closeWithEvent(
@@ -1069,149 +1149,145 @@ class RemoteDesktopBinarySession private constructor(
             )
             return
         }
-
-        runAttached(dialedLane, params, ownsLane = true, dialedForViewer = true)
     }
 
     private suspend fun runAttached(
-        attachedLane: ClientDataLane,
-        params: RemoteDesktopBinaryOpenParams,
-        ownsLane: Boolean,
-        dialedForViewer: Boolean = false,
+        attachedLane: ClientDataLane, params: RemoteDesktopBinaryOpenParams, ownsLane: Boolean,
     ) {
-        if (isClosed) {
-            if (ownsLane) attachedLane.close()
-            return
+        if (!openPair(attachedLane, params.forHost(false), ownsLane, dialing = false)) {
+            closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, routeKind))
         }
-
-        // Defense-in-depth fail-closed check: only a dedicated RD relay dialed for this viewer,
-        // direct, P2P, or a self-hosted relay may stream Remote Desktop video.
-        val dedicated = dialedForViewer && ownsLane && attachedLane.routeKind == DataLaneRouteKind.RD_RELAY
-        if (!dedicated && !attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)) {
-            if (ownsLane) attachedLane.close()
-            closeWithEvent(
-                RemoteDesktopBinaryInbound.Error(
-                    ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
-                ),
-            )
-            return
-        }
-
-        val viewerRoute = RemoteDesktopRouteKind.fromDataLaneRoute(attachedLane.routeKind)
-        val laneClosed = synchronized(lock) {
-            if (_closed) {
-                true
-            } else {
-                lane = attachedLane
-                this.ownsLane = ownsLane
-                _routeKind = viewerRoute
-                false
-            }
-        }
-        if (laneClosed) {
-            if (ownsLane) attachedLane.close()
-            return
-        }
-
-        val controlMeta = buildControlMeta(viewerId, params)
-
-        // 1. Open `rd/control` FIRST (`initWindow = 262_144`).
-        val openedControl = try {
-            attachedLane.openStream(
-                target = LaneTarget.Plugin(
-                    pluginId = RemoteDesktopBinaryConstants.PLUGIN_ID,
-                    channel = RemoteDesktopBinaryConstants.CONTROL_CHANNEL,
-                ),
-                initWindow = RemoteDesktopBinaryConstants.CONTROL_INIT_WINDOW,
-                meta = controlMeta,
-            )
-        } catch (_: CancellationException) {
-            close()
-            return
-        } catch (e: HostRpcException) {
-            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
-            return
-        } catch (e: Throwable) {
-            closeWithEvent(
-                RemoteDesktopBinaryInbound.Error(
-                    HostRpcException(
-                        "unavailable",
-                        e.message ?: "Failed to open rd/control",
-                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
-                    ),
-                ),
-            )
-            return
-        }
-
-        val controlClosed = synchronized(lock) {
-            if (_closed) {
-                true
-            } else {
-                controlStream = openedControl
-                false
-            }
-        }
-        if (controlClosed) {
-            openedControl.cancel()
-            return
-        }
-
-        // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
-        registerJob(rdBinaryScope.launch { readControlLoop(openedControl, viewerRoute) })
-        registerJob(rdBinaryScope.launch { writeControlLoop(openedControl) })
-
-        if (isClosed) return
-
-        // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow = 1_048_576`).
-        val openedVideo = try {
-            attachedLane.openStream(
-                target = LaneTarget.Plugin(
-                    pluginId = RemoteDesktopBinaryConstants.PLUGIN_ID,
-                    channel = RemoteDesktopBinaryConstants.VIDEO_CHANNEL,
-                ),
-                initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
-                meta = buildJsonObject { put("viewerId", viewerId) },
-            )
-        } catch (_: CancellationException) {
-            close()
-            return
-        } catch (e: HostRpcException) {
-            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
-            return
-        } catch (e: Throwable) {
-            closeWithEvent(
-                RemoteDesktopBinaryInbound.Error(
-                    HostRpcException(
-                        "unavailable",
-                        e.message ?: "Failed to open rd/video",
-                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
-                    ),
-                ),
-            )
-            return
-        }
-
-        val videoClosed = synchronized(lock) {
-            if (_closed) {
-                true
-            } else {
-                videoStream = openedVideo
-                false
-            }
-        }
-        if (videoClosed) {
-            openedVideo.cancel()
-            return
-        }
-        emit(RemoteDesktopBinaryInbound.PhaseChanged(
-            RemoteDesktopBinaryInbound.Phase.LIVE, viewerRoute, attachedLane.rdNodeName,
-        ))
-
-        registerJob(rdBinaryScope.launch { readVideoLoop(openedVideo, viewerRoute) })
     }
 
-    private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind) {
+    /** Keep the other candidates until both streams have opened. No input crosses viewer boundaries. */
+    internal suspend fun openPair(
+        path: ClientDataLane, params: RemoteDesktopBinaryOpenParams, owns: Boolean, dialing: Boolean,
+    ): Boolean {
+        val dedicated = dialing && owns && path.rdViewerId != null
+        if (!dedicated && !path.routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)) {
+            if (owns) path.close()
+            closeWithEvent(RemoteDesktopBinaryInbound.Error(ClientDataLane.officialRelayRestrictedError()))
+            return true
+        }
+        val route = RemoteDesktopRouteKind.fromDataLaneRoute(path.routeKind)
+        val opening = synchronized(lock) {
+            if (_closed) return@synchronized null
+            if (dialing) viewerId = path.rdViewerId ?: generateViewerId()
+            val previous = viewerToReplace.takeIf { readsReplaces }
+            replacing = previous != null
+            if (viewerToReplace == null) viewerToReplace = viewerId
+            lane = path
+            ownsLane = owns
+            _routeKind = route
+            val mode = pendingMode ?: params.mode
+            params.copy(replaces = previous, mode = mode, takeOver = params.takeOver && mode == RemoteDesktopMode.CONTROL)
+        }
+        if (opening == null) {
+            if (owns) path.close()
+            return true
+        }
+        var control: MuxStream? = null
+        try {
+            val first = path.openStream(
+                target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CONTROL_CHANNEL),
+                initWindow = RemoteDesktopBinaryConstants.CONTROL_INIT_WINDOW,
+                meta = buildControlMeta(viewerId, opening),
+            )
+            control = first
+            params.trace?.step(RdDesktopTrace.Stage.CONTROL)
+            val messages = Channel<RemoteDesktopViewerToHostControl>(Channel.UNLIMITED)
+            synchronized(lock) {
+                if (_closed) {
+                    first.cancel()
+                    return true
+                }
+                controlStream = first
+                outbound = messages
+                pendingMode?.takeIf { it != opening.mode }?.let {
+                    messages.trySend(RemoteDesktopViewerToHostControl.SessionSetMode(it))
+                }
+                for (message in early) messages.trySend(message)
+            }
+            // Keep cancellation local to the video open. The lane may be shared, and a
+            // transport loss can still leave another candidate for this dial.
+            val video = supervisorScope {
+                val waiting = async(start = CoroutineStart.LAZY) {
+                    path.openStream(
+                        target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
+                        initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
+                        meta = buildJsonObject { put("viewerId", viewerId) },
+                    )
+                }
+                controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    readControlLoop(first, route, waiting)
+                }.also(::registerJob)
+                registerJob(rdBinaryScope.launch { writeControlLoop(first, messages) })
+                try {
+                    waiting.await()
+                } catch (cancel: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
+                }
+            }
+            params.trace?.step(RdDesktopTrace.Stage.VIDEO)
+            val live = synchronized(lock) {
+                if (_closed || first.isClosed) return@synchronized false
+                videoStream = video
+                node = path.rdNode
+                viewerToReplace = viewerId
+                early.clear()
+                true
+            }
+            if (!live) {
+                video.cancel()
+                if (isClosed) return true
+                throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
+            }
+            emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, route, path.rdNodeName))
+            registerJob(rdBinaryScope.launch { readVideoLoop(video, route) })
+            return true
+        } catch (cancel: CancellationException) {
+            control?.cancel()
+            throw cancel
+        } catch (failure: Exception) {
+            val ended = control?.isClosed == true
+            // Seal this candidate, then let its sole reader finish the messages already received.
+            control?.cancel()
+            controlReader?.join()
+            synchronized(lock) {
+                if (_closed) return true
+                outbound?.close()
+                outbound = null
+                controlReader = null
+                controlStream = null
+            }
+            val rejection = failure as? HostRpcException
+            val error = control?.finalError?.takeIf { it.desktopReason() != null }
+                ?: rejection?.takeIf { it.desktopAccessDenied() || it.desktopReason() != null }
+                ?: control?.finalError ?: rejection ?:
+                HostRpcException("unavailable", "Could not open desktop streams")
+            val end = fate(path, error, live = ended)
+            if (!end.transportDropped) {
+                if (end.reason != null || path.rdWithdrawn || !error.desktopAccessDenied()) closeWithEvent(end)
+                else closeWithEvent(RemoteDesktopBinaryInbound.Error(error))
+                return true
+            }
+            if (!dialing || error.isOfficialRelayRestricted ||
+                (!path.isClosed && error.code != "timeout" && !ended &&
+                    error.reason != HostRpcException.REASON_DATA_LANE_UNAVAILABLE)
+            ) {
+                closeWithEvent(RemoteDesktopBinaryInbound.Error(error))
+                return true
+            }
+            synchronized(lock) {
+                lane = null
+                ownsLane = false
+            }
+            return false
+        }
+    }
+
+    private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job) {
         val decoder = RemoteDesktopControlDecoder()
         for (event in stream.events) {
             if (isClosed) return
@@ -1236,23 +1312,36 @@ class RemoteDesktopBinarySession private constructor(
                     stream.consume(event.data.size)
                     for (json in messages) {
                         val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
-                        if (msg is RemoteDesktopHostToViewerControl.SessionClosed) {
-                            synchronized(lock) { receivedServerClose = true }
+                        val event = RemoteDesktopBinaryInbound.Control(msg)
+                        if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
+                        synchronized(lock) {
+                            if (_closed || controlStream !== stream) return
+                            if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
+                            // An older host may still list our previous viewer as the controller.
+                            if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
+                                msg.activeController?.viewerId != viewerToReplace
+                            ) pendingMode = RemoteDesktopMode.VIEW
+                            emit(event)
                         }
-                        emit(RemoteDesktopBinaryInbound.Control(msg))
                     }
                 }
                 MuxStreamEvent.End -> continue
                 is MuxStreamEvent.Closed -> {
-                    closeOnStreamClosed(event.error, routeKind)
+                    val live = synchronized(lock) {
+                        if (_closed || controlStream !== stream) return
+                        closeReason = event.error?.desktopReason()
+                        videoStream != null
+                    }
+                    // openPair classifies the recorded error after its reader has drained.
+                    if (live) closeOnStreamClosed(event.error, routeKind) else waiting.cancel()
                     return
                 }
             }
         }
     }
 
-    private suspend fun writeControlLoop(stream: MuxStream) {
-        for (message in outboundChannel) {
+    private suspend fun writeControlLoop(stream: MuxStream, messages: ReceiveChannel<RemoteDesktopViewerToHostControl>) {
+        for (message in messages) {
             if (isClosed || stream.isClosed) return
             val encoded = runCatching { RemoteDesktopBinaryCodec.encodeControlMessage(message.toJson()) }.getOrNull()
                 ?: continue
@@ -1293,7 +1382,7 @@ class RemoteDesktopBinarySession private constructor(
                 }
                 MuxStreamEvent.End -> continue
                 is MuxStreamEvent.Closed -> {
-                    closeOnStreamClosed(event.error, routeKind)
+                    closeOnStreamClosed(event.error, routeKind, video = true)
                     return
                 }
             }
@@ -1353,7 +1442,8 @@ class RemoteDesktopBinarySession private constructor(
             val map = LinkedHashMap<String, JsonElement>(8)
             map["viewerId"] = JsonPrimitive(viewerId)
             map["mode"] = JsonPrimitive(params.mode.rawValue)
-            if (params.takeOver) map["takeOver"] = JsonPrimitive(true)
+            if (params.replaces != null) map["replaces"] = JsonPrimitive(params.replaces)
+            else if (params.takeOver) map["takeOver"] = JsonPrimitive(true)
             params.quality?.let { map["quality"] = JsonPrimitive(it.rawValue) }
             params.codec?.let { map["codec"] = JsonPrimitive(it.rawValue) }
             params.displayIndex?.let { map["displayIndex"] = JsonPrimitive(it) }

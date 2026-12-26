@@ -172,6 +172,8 @@ export class HostSessions {
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
+    // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {

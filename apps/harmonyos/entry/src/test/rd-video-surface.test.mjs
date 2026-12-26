@@ -162,3 +162,22 @@ test('display changes wait for a rendered frame and discard old native and JPEG 
   assert.equal(visible, 2);
   video.close();
 });
+
+test('a reconnect holds the last picture, drops late decodes and replaces it on presentation', async () => {
+  const { video, events } = harness();
+  video.onSurfaceCreated('7');
+  video.submit(packet('jpeg', 1));
+  await setImmediate();
+  video.submit(packet('jpeg', 2));
+  video.holdPicture();
+  video.resetDisplay(() => events.push('back'));
+  await setImmediate();
+  assert.ok(events.includes('frame 1'));
+  assert.ok(!events.includes('release 1'));
+  assert.ok(!events.includes('frame 2'));
+  assert.ok(!events.includes('back'));
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.ok(events.includes('frame 3') && events.includes('release 1') && events.includes('back'));
+  video.close();
+});

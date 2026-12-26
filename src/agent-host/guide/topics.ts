@@ -409,6 +409,7 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
   - The comparison needs a project in Git, and for a step on another \`host\` a Kettu there that is new enough to report the files; without either the step goes on unchecked. It does not cover files outside the project folder or files Git ignores.
   - Without a worktree, every change in the project folder during the step counts, also the user's own and those of a parallel step without \`allowed_paths\`. Run the task in a worktree to keep them apart.
 - Inspect workflow definitions and task state read-only with \`get_workflow\` (step roles, permission caps/pins, \`allowed_paths\`, routing), \`list_tasks\` (running, queued, completed, dropped, and cancelled tasks plus duplicate active/queued task counts), and \`get_task\` (full task permission policy, per-step role/effective permission, queued/waiting rounds, and related active tasks).
+- When the user asks to save step assignments, use \`assign_workflow_steps\` with one batch of \`changes\`. Each has \`workflow_id\`, \`step_id\` and \`pin\` (agent, model and effort from \`list_agents\`, or null for Auto). Use \`get_workflow\` to check IDs and read back the saved choices. This changes personal pins only, including for unstarted steps of running tasks. It never starts a task.
 - Every step must be reachable from the first, and every path must be able to reach \`done\` or \`dropped\`. Never name an agent, harness or model. (\`format: 1\` files remain 100% supported for backward compatibility.)
 
 \`\`\`yaml

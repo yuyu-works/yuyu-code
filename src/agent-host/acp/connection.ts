@@ -7138,6 +7138,11 @@ export class AcpConnection implements AgentConnection {
     })
   }
 
+  nextModeOf(sessionId: string): string | null {
+    const access = this.agyAccess.get(sessionId)
+    return access?.switching ?? access?.pending ?? null
+  }
+
   /** 计算当前会话在完全访问切换上的挂起/重启状态。 */
   private pendingState(sessionId: string, access: AgyAccess): PendingConfig | null {
     if (access.switching !== null) return { value: access.switching, wait: 'restarting' }

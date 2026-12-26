@@ -108,6 +108,7 @@ internal data class RemoteDesktopPanelState(
     val touchMode: RemoteDesktopTouchMode,
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
+    val showsLatency: Boolean,
     val zoomed: Boolean,
 )
 
@@ -123,6 +124,7 @@ internal class RemoteDesktopPanelActions(
     val onTouchMode: (RemoteDesktopTouchMode) -> Unit,
     val onPointerSpeed: (Float) -> Unit,
     val onMouseKeysShown: (Boolean) -> Unit,
+    val onShowsLatency: (Boolean) -> Unit,
     val onShortcut: (RemoteDesktopShortcut) -> Unit,
     val onQuality: (RemoteDesktopQuality) -> Unit,
     val onLocalCursor: (Boolean) -> Unit,
@@ -380,6 +382,7 @@ private fun PanelContent(
             on = state.mouseKeysShown,
             onChange = actions.onMouseKeysShown,
         )
+        ToggleRow(YuyuStrings.t("Show latency"), state.showsLatency, actions.onShowsLatency)
     }
 
     val shortcuts = listOf(
@@ -620,9 +623,9 @@ private fun StatusRow(
 ) {
     val watching = session.isActiveSession && session.mode == RemoteDesktopMode.VIEW
     val controller = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
-    val dot = when (session.phase) {
+    val tone = when (session.phase) {
         is RemoteDesktopSessionUiState.Phase.Live ->
-            if (watching) DarkYuyuColors.warning else DarkYuyuColors.online
+            if (watching || session.poorNetwork || session.reconnecting) DarkYuyuColors.warning else DarkYuyuColors.online
         is RemoteDesktopSessionUiState.Phase.Closed,
         is RemoteDesktopSessionUiState.Phase.Failed,
         -> DarkYuyuColors.dangerStrong
@@ -639,13 +642,13 @@ private fun StatusRow(
                 .weight(1f)
                 .heightIn(min = RemoteDesktopMetrics.PANEL_ROW.dp)
                 .clip(PanelShape)
+                .background(tone.copy(alpha = 0.13f))
                 .clickable(role = Role.Button, onClick = onToggle)
                 .semantics { stateDescription = state }
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Box(Modifier.size(8.dp).background(dot, CircleShape))
             Text(
                 text = when {
                     watching && controller != null -> YuyuStrings.tf("%@ is controlling", controller)
@@ -690,11 +693,12 @@ private fun StatusRow(
 
 /** The route, the delay and the frame rate, as far as each is known, or why there is no picture. */
 internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
+    if (session.reconnecting) return YuyuStrings.t("Reconnecting…")
     when (session.phase) {
         is RemoteDesktopSessionUiState.Phase.Live -> Unit
         is RemoteDesktopSessionUiState.Phase.Connecting,
         is RemoteDesktopSessionUiState.Phase.ConnectingP2p,
-        is RemoteDesktopSessionUiState.Phase.ReconnectingP2p,
+        is RemoteDesktopSessionUiState.Phase.Reconnecting,
         -> return YuyuStrings.t("Connecting…")
         is RemoteDesktopSessionUiState.Phase.Paused -> return YuyuStrings.t("Stream paused")
         is RemoteDesktopSessionUiState.Phase.Closed -> return YuyuStrings.t("Remote desktop disconnected")
