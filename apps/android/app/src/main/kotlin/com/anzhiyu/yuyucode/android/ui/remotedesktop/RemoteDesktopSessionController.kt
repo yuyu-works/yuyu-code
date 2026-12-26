@@ -48,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopLatency
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
@@ -99,6 +100,7 @@ internal data class RemoteDesktopSessionUiState(
     val rdNodeName: String? = null,
     val isBinaryDataLane: Boolean = false,
     val hardwareEncoded: Boolean = false,
+    val poorNetwork: Boolean = false,
     val e2eRttMs: Double? = null,
     val decodeMs: Double? = null,
     val localFps: Double? = null,
@@ -318,6 +320,7 @@ internal class RemoteDesktopSessionController(
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var briefNoticeJob: Job? = null
+    private var latency = RemoteDesktopLatency()
     private var nextPingId: Int = 1
 
     private val ackScheduler = RemoteDesktopReceiveAckScheduler()
@@ -457,6 +460,8 @@ internal class RemoteDesktopSessionController(
         pausedByLifecycle = paused
         if (paused) {
             cancelFirstFrameWatchdog()
+            latency = RemoteDesktopLatency()
+            publishLatency()
             val currentState = _uiState.value
             val currentPhase = currentState.phase
             val isActiveOrConnecting = generation > 0 && currentPhase.isActiveOrConnecting()
@@ -763,6 +768,7 @@ internal class RemoteDesktopSessionController(
                 routeKind = lastRoute.takeIf { automatic },
                 rdNodeName = cur.rdNodeName.takeIf { automatic },
                 isBinaryDataLane = false,
+                poorNetwork = false,
                 e2eRttMs = null,
                 decodeMs = null,
                 localFps = null,
@@ -1042,13 +1048,8 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.SessionPong -> {
-                val nowMs = elapsedRealtimeMs()
-                val sampleMs = (nowMs - message.sentAtMs).coerceAtLeast(0L).toDouble()
-                _uiState.update { cur ->
-                    val prev = cur.e2eRttMs
-                    val smoothed = if (prev == null) sampleMs else prev * 0.7 + sampleMs * 0.3
-                    cur.copy(e2eRttMs = smoothed)
-                }
+                latency.answered(message.id, elapsedRealtimeMs())
+                publishLatency()
             }
 
             is RemoteDesktopHostToViewerControl.Clipboard -> clipboard?.receive(message.part)
@@ -1343,16 +1344,33 @@ internal class RemoteDesktopSessionController(
         return true
     }
 
+    private fun publishLatency() {
+        val shown = latency.shownMs
+        _uiState.update {
+            if (it.e2eRttMs == shown && it.poorNetwork == latency.isPoor) it
+            else it.copy(e2eRttMs = shown, poorNetwork = latency.isPoor)
+        }
+    }
+
     private fun startPingLoop(gen: Int, session: RemoteDesktopBinarySessionHandle) {
         pingJob?.cancel()
+        latency = RemoteDesktopLatency()
         pingJob = scope.launch {
+            var send = true
             while (!stopped && generation == gen && !session.isClosed) {
                 if (!pausedByLifecycle) {
-                    val id = nextPingId++
-                    val sentAtMs = elapsedRealtimeMs()
-                    session.send(RemoteDesktopViewerToHostControl.SessionPing(id = id, sentAtMs = sentAtMs))
+                    val now = elapsedRealtimeMs()
+                    if (send) {
+                        val id = nextPingId++
+                        latency.sent(id, now)
+                        session.send(RemoteDesktopViewerToHostControl.SessionPing(id = id, sentAtMs = now))
+                    } else {
+                        latency.look(now)
+                    }
+                    publishLatency()
+                    send = !send
                 }
-                delay(PING_INTERVAL_MS)
+                delay(PING_INTERVAL_MS / 2)
             }
         }
     }

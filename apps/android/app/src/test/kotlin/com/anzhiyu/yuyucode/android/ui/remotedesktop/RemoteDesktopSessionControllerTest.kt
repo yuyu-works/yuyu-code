@@ -279,6 +279,34 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `only an outstanding heartbeat number measures latency from the local clock`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val first = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            val ping = first.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionPing>().single()
+            fun answer(id: Int) = first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.SessionPong(id, sentAtMs = -999, hostTimeMs = 0),
+            ))
+            advanceTimeBy(40)
+            answer(ping.id + 1)
+            runCurrent()
+            assertNull(h.controller.uiState.value.displayRttMs)
+            answer(ping.id)
+            runCurrent()
+            assertEquals(40.0, h.controller.uiState.value.displayRttMs)
+            advanceTimeBy(5960)
+            runCurrent()
+            assertTrue(h.controller.uiState.value.poorNetwork)
+            assertEquals(4000.0, h.controller.uiState.value.displayRttMs)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a host status clears the controlling device once that device has left`() = runTest {
         val h = createHarness()
         try {

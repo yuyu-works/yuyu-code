@@ -201,6 +201,7 @@ fun RemoteDesktopScreen(
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
     var localTouchLocked by remember(host.id) { mutableStateOf(false) }
+    var showsLatency by remember(host.id) { mutableStateOf(prefs.showsLatency) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
@@ -545,6 +546,31 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
+            val delayText = when {
+                session.reconnecting -> YuyuStrings.t("Reconnecting…")
+                showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
+                    session.displayRttMs?.let { value ->
+                        val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
+                        YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
+                    }
+                else -> null
+            }
+            if (delayText != null && !panelOpen) {
+                val poor = session.poorNetwork && !session.reconnecting
+                Text(
+                    text = delayText,
+                    color = if (poor) Color(0xFF4B3200) else HudInk,
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                    modifier = Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
+                        .widthIn(max = 212.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
+                        .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
             Banners(
                 session = session,
                 hintsShown = !toastShown,
@@ -563,7 +589,8 @@ fun RemoteDesktopScreen(
                 onDismissNotice = { controller.dismissNotice() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = besideToolbar.dp),
+                    .padding(horizontal = besideToolbar.dp)
+                    .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
             )
 
             // 4. Connecting / P2P / Paused / Restricted / Error / Closed overlays, beside the toolbar.
@@ -620,6 +647,7 @@ fun RemoteDesktopScreen(
                     touchMode = touchMode,
                     pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
+                    showsLatency = showsLatency,
                     zoomed = zoomed,
                 ),
                 actions = RemoteDesktopPanelActions(
@@ -667,6 +695,11 @@ fun RemoteDesktopScreen(
                         haptics.toggle(shown)
                         mouseKeysShown = shown
                         prefs.setMouseKeysShown(touchMode, shown)
+                    },
+                    onShowsLatency = { shown ->
+                        haptics.toggle(shown)
+                        showsLatency = shown
+                        prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
                         if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
@@ -814,6 +847,10 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
             val name = if (value == RemoteDesktopTouchMode.DIRECT) "touch" else "pointer"
             prefs.edit { putString("mode", name) }
         }
+
+    var showsLatency: Boolean
+        get() = prefs.getBoolean("latency", true)
+        set(value) = prefs.edit { putBoolean("latency", value) }
 
     var pointerSpeed: Float
         get() = prefs.getFloat("pointer-speed", 1f).takeIf { it in PointerSpeeds } ?: 1f
@@ -1010,13 +1047,10 @@ private fun PhaseOverlay(
                     text = YuyuStrings.tf("Establishing direct P2P connection to %@…", hostName),
                 )
 
-            is RemoteDesktopSessionUiState.Phase.Reconnecting ->
-                ConnectingOverlayCard(
-                    text = YuyuStrings.t("Reconnecting…"),
-                )
+            is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (!session.hasRenderedVideo) {
+                if (!session.hasRenderedVideo && !session.reconnecting) {
                     ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…"))
                 }
 

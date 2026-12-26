@@ -1,4 +1,6 @@
 {
+  "Poor network, %@ ms": "网络较差，%@ 毫秒",
+  "Show latency": "显示延迟",
   "%@ is locked. Unlock it at the computer itself.": "%@ 已锁屏，请到那台电脑前解锁。",
   "1 commit is only on this computer.": "1 个提交只在这台电脑上。",
   "1 more local commit": "还有 1 个本地提交",
