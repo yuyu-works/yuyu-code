@@ -77,6 +77,7 @@ export interface SearchOptions {
 }
 
 export interface SearchRow {
+  revision?: number;
   kind: 'session' | 'bot' | 'project' | 'artifact' | 'routine' | 'setting';
   hostId: string;
   id: string;
@@ -242,6 +243,7 @@ export function searchPage(index: SearchIndex, options: SearchOptions): SearchDi
   const library: SearchRow[] = [];
   for (const a of found.artifacts) {
     library.push({ kind: 'artifact', hostId: a.hostId, id: a.id, title: a.title,
+      revision: input.reads.find(read => read.hostId === a.hostId)?.revision,
       time: a.updatedAt, detail: a.scratch ? '' : a.project });
   }
   for (const r of found.routines) library.push({ kind: 'routine', hostId: r.hostId, id: r.id, title: r.name });
