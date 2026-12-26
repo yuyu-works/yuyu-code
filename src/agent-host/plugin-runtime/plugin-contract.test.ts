@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   checkContract,
   isDocumented,
@@ -425,4 +427,149 @@ describe('checkContract documentation coverage and breaking exemptions', () => {
     ) as Contract
     expect(checkContract({ before: current, now: current, docs }).refused).toEqual([])
   })
+})
+
+describe('plugin release versions', () => {
+  const trial = { since: 'unreleased', stability: 'trial' }
+  const file = 'packages/plugin-api/contract.json'
+  const command = resolve('tools/yuyu/plugin-contract.mjs')
+
+  function repository() {
+    const cwd = mkdtempSync(join(tmpdir(), 'plugin-contract-'))
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }))
+    function put(path: string, source: string) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true })
+      writeFileSync(join(cwd, path), source)
+    }
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+    git('init', '-q')
+    function commit(contract: Contract) {
+      put(file, JSON.stringify(contract, null, 2) + '\n')
+      git('add', '.')
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
+      return git('rev-parse', 'HEAD')
+    }
+    function run(mode: string, sha: string, tag = 'v0.2.1', version = '0.2.2') {
+      return spawnSync(process.execPath, [command, mode, tag, sha, version], {
+        cwd,
+        encoding: 'utf8',
+      })
+    }
+    function platform(planned: string[]) {
+      put(
+        'src/shared/plugin-platform.ts',
+        `
+        export const PLANNED_PERMISSIONS = ${JSON.stringify(planned)}
+        export const PLUGIN_CAPABILITIES = []
+        export const PLATFORM_LIMITS = { bytes: 10 }
+        export const PLATFORM_PERMISSIONS = ['planned', 'later']
+      `,
+      )
+    }
+    platform(['planned', 'later'])
+    put('src/shared/plugin-views.ts', 'export const PLUGIN_VIEW_KINDS = []')
+    put('src/shared/permissions.json', '{"names":["same"]}')
+    put('src/shared/plugins.ts', "export { names as PLUGIN_PERMISSIONS } from './permissions.json'")
+    put('src/shared/plugin-events.ts', 'export const PLUGIN_EVENT_PERMISSIONS = { ready: null }')
+    put('src/agent-host/plugin-runtime/yuyu-api.ts', 'export const ALL_PLUGIN_EVENTS = ["ready"]')
+    put('src/agent-host/plugins/platform.ts', 'export const PERMISSION_CAPABILITY = {}')
+    put(
+      'src/agent-host/host/plugin-domains.ts',
+      'export const createPluginDomains = () => ({ calls: {} })',
+    )
+    put(
+      'src/agent-host/plugin-runtime/functions.ts',
+      `
+      export const createPluginApi = () => ({ same: { permission: null, run() {} } })
+    `,
+    )
+    put(
+      'src/agent-host/plugins/manifest.ts',
+      `
+      export const MANIFEST_SURFACE = {
+        fields: { settings: ['name'], views: ['name'] }, settingTypes: ['color']
+      }
+    `,
+    )
+    const before = makeContract({
+      permissions: { planned: trial, later: trial, same: trial },
+      fields: { settings: { name: trial } },
+      values: { 'setting.type': { color: 'unreleased' } },
+    })
+    commit(before)
+    git('tag', 'v0.2.0')
+    platform(['later'])
+    commit(before)
+    git('tag', 'v0.2.1')
+    platform([])
+    const now = makeContract({
+      ...before,
+      calls: { ...before.calls, same: { ...trial, permission: null } },
+      events: { ready: { ...trial, permission: null } },
+      fields: { ...before.fields, views: { name: trial }, 'yuyu.tools': { name: trial } },
+      limits: { platform: { ...trial, values: { bytes: 10 } } },
+    })
+    put('docs/plugins.md', 'The only mention of `documented` is here.')
+    return { commit, now, run, read: () => readFileSync(join(cwd, file), 'utf8') }
+  }
+
+  it('checks the pinned commit, dates each full path once and keeps unopened fields', () => {
+    const { commit, run, now, read } = repository()
+    const sha = commit(now)
+    const original = read()
+    const preview = run('--preview', sha)
+    expect(preview.status, preview.stderr).toBe(0)
+    expect(preview.stdout).toContain('fields/yuyu.tools/name')
+    expect(preview.stdout).toContain('yuyu.tools@1')
+    const check = run('--check', sha)
+    expect(check.status).toBe(1)
+    expect(check.stdout).toContain('calls/same')
+    expect(read()).toBe(original)
+
+    const written = run('--write', sha)
+    expect(written.status, written.stderr).toBe(0)
+    const changed = read()
+    const dated = JSON.parse(changed) as Contract
+    expect(dated.permissions.same?.since).toBe('0.2.0')
+    expect(dated.permissions.planned?.since).toBe('0.2.1')
+    expect(dated.permissions.later?.since).toBe('0.2.2')
+    expect(dated.calls.same?.since).toBe('0.2.2')
+    expect(dated.calls['app.locale']?.since).toBe('0.1.0')
+    expect(dated.events.ready?.since).toBe('0.2.2')
+    expect(dated.fields.settings?.name?.since).toBe('0.2.0')
+    expect(dated.fields.views?.name?.since).toBe('0.2.2')
+    expect(dated.fields['yuyu.tools']?.name?.since).toBe('unreleased')
+    expect(dated.values['setting.type']?.color).toBe('0.2.0')
+    expect(dated.limits.platform?.since).toBe('0.2.2')
+    expect(run('--write', sha).status).toBe(0)
+    expect(read()).toBe(changed)
+    const fixed = commit(dated)
+    commit({ ...dated, calls: { ...dated.calls, future: trial } })
+    expect(run('--check', fixed).status).toBe(0)
+    expect(run('--check', sha).status).toBe(1)
+    expect(run('--write', sha).status).toBe(1)
+    expect(read()).toContain('future')
+  }, 30000)
+
+  it('blocks the entire write for unknown evidence, a missing tag or an invalid version', () => {
+    const { commit, run, now, read } = repository()
+    const sha = commit(now)
+    const original = read()
+    expect(run('--write', sha, 'v0.1.9').status).toBe(1)
+    expect(run('--write', sha, 'v0.2.1', 'next').status).toBe(1)
+    expect(read()).toBe(original)
+    const incomplete = commit({
+      ...now,
+      calls: { ...now.calls, documented: trial },
+      limits: { ...now.limits, unknown: { ...trial, values: { count: 1 } } },
+      values: { ...now.values, other: { item: 'unreleased' } },
+    })
+    const before = read()
+    const blocked = run('--write', incomplete)
+    expect(blocked.status).toBe(1)
+    expect(blocked.stdout).toContain('calls/documented')
+    expect(blocked.stdout).toContain('limits/unknown')
+    expect(blocked.stdout).toContain('values/other/item')
+    expect(read()).toBe(before)
+  }, 30000)
 })

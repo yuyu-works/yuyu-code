@@ -57,3 +57,19 @@ export declare function isPermissionCompatible(before: unknown, after: unknown):
 export declare function isDocumented(docs: readonly string[], short: string): boolean
 export declare function readPluginDocs(rootDir: string): string[]
 export declare function checkContract(options: CheckContractOptions): CheckContractResult
+
+export interface ReleaseOptions {
+  rootDir: string
+  mode: 'preview' | 'write' | 'check'
+  previous: string
+  commit: string
+  version: string
+}
+
+export interface ReleaseResult {
+  available: { path: string; since: string }[]
+  reserved: { path: string; reason: string }[]
+  unknown: { path: string; reason: string }[]
+}
+
+export declare function releaseContract(options: ReleaseOptions): Promise<ReleaseResult>

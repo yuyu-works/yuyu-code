@@ -1,13 +1,14 @@
 // @ts-check
 // Refuses a change that takes something stable away from plugins, or tightens it.
 //   node tools/yuyu/plugin-contract.mjs [base]
+//   node tools/yuyu/plugin-contract.mjs --preview|--write|--check <tag> <commit> <version>
 // Compares packages/plugin-api with the base, the first parent by default: a pull request's merge
 // commit has its target branch there. contract.test.ts compares the contract with the code.
 // To break plugins on purpose, name the entry under `breaking` in contract.json with the reason,
 // as docs/plugins.md describes.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -316,7 +317,147 @@ export function checkContract(options) {
   return { problems, added, excused, refused }
 }
 
-if (import.meta.main) {
+/** @param {Contract} contract */
+function releaseEntries(contract) {
+  const all = entries(contract)
+  for (const [name, limit] of Object.entries(contract.limits)) {
+    if (limit.since !== undefined) all.set(`limits/${name}`, { ...limit, since: limit.since })
+  }
+  for (const [group, values] of Object.entries(contract.values)) {
+    for (const [name, since] of Object.entries(values)) {
+      all.set(`values/${group}/${name}`, { since, stability: 'trial' })
+    }
+  }
+  return all
+}
+
+/**
+ * Only read committed snapshots. A write applies the resulting edits to a matching checkout.
+ * @param {import('./plugin-contract.d.mts').ReleaseOptions} options
+ * @returns {Promise<import('./plugin-contract.d.mts').ReleaseResult>}
+ */
+export async function releaseContract({ rootDir, mode, previous, commit, version }) {
+  const { releaseEvidence } = await import('./plugin-contract-source.mjs')
+  const { default: semver } = await import('semver')
+  if (!['preview', 'write', 'check'].includes(mode)) throw new Error('Invalid release mode')
+  if (!/^v\d+\.\d+\.\d+$/.test(previous) || !semver.valid(previous)) {
+    throw new Error('Expected a public tag such as v0.2.14')
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !semver.valid(version) || !semver.gt(version, previous)) {
+    throw new Error('Expected a newer release version without a v prefix')
+  }
+  /** @param {string[]} args */
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: rootDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const file = `${FOLDER}/contract.json`
+  /** @param {string} ref */
+  function snapshot(ref) {
+    const sha = git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim()
+    const source = git('show', `${sha}:${file}`)
+    const entries = releaseEntries(JSON.parse(source))
+    /** @type {ReturnType<typeof releaseEvidence> | undefined} */
+    let evidence
+    return {
+      source,
+      sha,
+      entries,
+      /** @param {string} path @param {Entry} entry */
+      async lookup(path, entry) {
+        evidence ??= releaseEvidence(git, sha)
+        return (await evidence)(path, entry)
+      },
+    }
+  }
+  const target = snapshot(commit)
+  const tags = git('tag', '--list', 'v*')
+    .trim()
+    .split('\n')
+    .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag) && semver.valid(tag) && semver.lte(tag, previous))
+    .sort(semver.rcompare)
+  if (tags[0] !== previous) throw new Error(`Missing tag ${previous}`)
+  const history = [snapshot('refs/tags/' + previous)]
+  /** @type {import('./plugin-contract.d.mts').ReleaseResult} */
+  const result = { available: [], reserved: [], unknown: [] }
+  for (const [path, entry] of target.entries) {
+    if (entry.since !== 'unreleased') continue
+    try {
+      const status = await target.lookup(path, entry)
+      if (status.reserved) {
+        result.reserved.push({ path, reason: status.reserved })
+        continue
+      }
+      if (status.unknown) throw new Error(status.unknown)
+      let since = version
+      for (const [index, tag] of tags.entries()) {
+        const past = (history[index] ??= snapshot('refs/tags/' + tag))
+        const old = past.entries.get(path)
+        if (!old) break
+        if (old.since !== 'unreleased') {
+          if (semver.valid(old.since) !== old.since || semver.gt(old.since, tag)) {
+            throw new Error(`Invalid first version in ${tag}`)
+          }
+          since = old.since
+          break
+        }
+        const prior = await past.lookup(path, old)
+        if (prior.unknown) throw new Error(`${tag}: ${prior.unknown}`)
+        if (!prior.reserved) since = tag.slice(1)
+        const patch = semver.patch(tag)
+        if (patch > 0) {
+          const earlier = tag.slice(0, tag.lastIndexOf('.') + 1) + (patch - 1)
+          if (tags[index + 1] !== earlier) throw new Error(`Missing historical tag ${earlier}`)
+        }
+      }
+      result.available.push({ path, since })
+    } catch (error) {
+      result.unknown.push({ path, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  if (mode === 'write' && !result.unknown.length && result.available.length) {
+    const { parseTree, findNodeAtLocation, applyEdits } = await import('jsonc-parser')
+    const tree = parseTree(target.source)
+    if (!tree) throw new Error('Invalid contract')
+    const edits = result.available.map(({ path, since }) => {
+      const keys = path.split('/')
+      if (keys[0] !== 'values') keys.push('since')
+      const node = findNodeAtLocation(tree, keys)
+      if (node?.value !== 'unreleased') throw new Error(`Cannot locate ${path}`)
+      return { offset: node.offset, length: node.length, content: JSON.stringify(since) }
+    })
+    const updated = applyEdits(target.source, edits)
+    const contract = join(rootDir, file)
+    const actual = readFileSync(contract, 'utf8')
+    if (
+      git('rev-parse', 'HEAD').trim() !== target.sha ||
+      (actual !== target.source && actual !== updated)
+    ) {
+      throw new Error('Checkout or contract differs from the specified commit')
+    }
+    if (actual !== updated) writeFileSync(contract, updated)
+  }
+  return result
+}
+
+if (import.meta.main && process.argv[2]?.startsWith('--')) {
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  const [, , flag, previous, commit, version] = process.argv
+  const mode = flag.slice(2)
+  if ((mode !== 'preview' && mode !== 'check' && mode !== 'write') || process.argv.length !== 6) {
+    console.error(
+      'Usage: node tools/yuyu/plugin-contract.mjs --preview|--write|--check <tag> <commit> <version>',
+    )
+    process.exit(1)
+  }
+  try {
+    const result = await releaseContract({ rootDir: root, mode, previous, commit, version })
+    console.log(JSON.stringify(result, null, 2))
+    process.exitCode =
+      result.unknown.length || (mode === 'check' && result.available.length) ? 1 : 0
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  }
+} else if (import.meta.main) {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
   const base = process.argv[2] ?? 'HEAD^1'
   /** @param {string[]} args */
