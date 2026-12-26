@@ -779,18 +779,19 @@ Kettu keeps one library of MCP servers on each computer and runs every server in
 
 ## Looking and checking
 
-These never ask:
+These read the library without starting a server:
 
 - \`list_mcp_servers\` lists every server with its name and id, whether it is on, how it runs, which agents and projects get it, how many tools it has and how many are off, its state, its last check and the keys the user has not filled in yet. Look before you add one: a server already there is turned on with \`switch_mcp_servers\`, not added again.
 - \`read_mcp_server\` gives one server's command or address, its environment variables and headers by name (only references show; a key never does), its tools with which are off, its failed calls and the last lines it wrote to stderr, keys masked. Read it first when the user says a server does not work.
-- \`check_mcp_server\` starts or connects to one server as an agent would and lists its tools: connected, needs the user to sign in, or why it failed. A second call while it runs joins the same check. A server that needs a sign-in is signed in to by the user on its page in the Marketplace.
+
+\`check_mcp_server\` runs a fresh check. It can start a local command or connect with saved credentials and lists the server's tools. A second call while it runs joins the same check. In a read-only or planning turn, use \`read_mcp_server\` or \`list_mcp_servers\` for the last result. If sign-in is needed, the user signs in on the server's page in the Marketplace.
 
 ## Adding one
 
 1. Say what you will add before you call the tool: the server, the command it runs or the address it connects to, and which agents get it.
 2. \`add_mcp_server\` with either \`catalog\`, the registry id of a server in the Marketplace's catalog, or \`config\`: a URL, a command such as \`npx -y @modelcontextprotocol/server-memory\`, a \`claude mcp add ...\` or \`codex mcp add ...\` line, or an \`{"mcpServers": {...}}\` JSON of one server. \`name\` sets the name agents call it by; \`agents\` limits it to some agents, every agent without it.
 3. Keys never pass through you. Give each environment variable or header as a reference to the environment, such as \`"\${GITHUB_TOKEN}"\` or \`"Bearer \${API_TOKEN}"\`, or as \`""\` for one the user fills in on the server's page in the Marketplace once it is added. A call with a value, or an address or arguments that carry what looks like a key, is refused and nothing is added. Never ask the user to paste a key into this conversation; tell them where to enter it.
-4. Once added, Kettu checks the server; \`check_mcp_server\` gives the outcome. Agents get it in the sessions they start from then on.
+4. Once added, Kettu checks the server. \`read_mcp_server\` gives the outcome. Agents get it in the sessions they start from then on.
 5. In a Bot's session the server goes to that Bot alone, from its next message on. Pass \`everyone: true\` only when the user asked for every session to get it.
 
 ## Turning servers on and off
