@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.*
@@ -33,12 +34,14 @@ private val slide = Easing { fraction ->
 internal class CardReveal(val key: String, val lengthOnly: Boolean, opening: Boolean) {
     val fraction = Animatable(if (opening) 0f else 1f)
 
+    fun rowHeight(fullHeight: Int, index: Int, count: Int): Int =
+        (fullHeight * (fraction.value * count - index).coerceIn(0f, 1f)).roundToInt()
+
     /** Clip the moving edge only. The content keeps its full measured size and never scales. */
     fun row(index: Int, count: Int, tail: Boolean = false): Modifier =
         Modifier.clipToBounds().layout { measurable, constraints ->
             val child = measurable.measure(constraints)
-            val visible = (fraction.value * count - index).coerceIn(0f, 1f)
-            val height = (child.height * visible).roundToInt()
+            val height = rowHeight(child.height, index, count)
             layout(child.width, height) { child.place(0, if (tail) height - child.height else 0) }
         }
 }
@@ -51,7 +54,8 @@ internal class CardHomeMotion(
 ) {
     var reveal by mutableStateOf<CardReveal?>(null)
         private set
-    private var transition: Job? = null
+    private var transition by mutableStateOf<Job?>(null)
+    val placementEnabled: Boolean get() = enabled && transition == null
 
     fun change(
         key: String,
@@ -59,8 +63,8 @@ internal class CardHomeMotion(
         visibleCount: Int? = null,
         apply: () -> Unit,
     ) {
-        transition?.cancel()
-        transition = scope.launch {
+        val previous = transition
+        val next = scope.launch(start = CoroutineStart.LAZY) {
             val info = list.layoutInfo.visibleItemsInfo
             val heading = info.firstOrNull { it.key == key }
             val tail = info.firstOrNull { it.key == "tail:$key" }
@@ -77,8 +81,16 @@ internal class CardHomeMotion(
                 } finally {
                     if (reveal === change) reveal = null
                 }
+                // Let the list remove zero-height rows and measure the new indices before
+                // animateItem can interpret that index change as movement from offscreen.
+                repeat(2) { withFrameNanos { } }
             }
         }
+        // Install the new owner before cancellation can run the previous completion handler.
+        transition = next
+        previous?.cancel()
+        next.invokeOnCompletion { if (transition === next) transition = null }
+        next.start()
     }
 }
 
@@ -92,6 +104,6 @@ internal fun rememberCardMotion(list: LazyListState): CardHomeMotion {
 
 internal fun LazyItemScope.cardPlacement(state: CardHomeState): Modifier {
     // The changing visible height already moves following rows together during a disclosure.
-    if (!state.motion.enabled || state.motion.reveal != null || state.reorder.draggingItemKey != null) return Modifier
+    if (!state.motion.placementEnabled || state.reorder.draggingItemKey != null) return Modifier
     return Modifier.animateItem(fadeInSpec = null, placementSpec = tween(DURATION, easing = slide), fadeOutSpec = null)
 }
