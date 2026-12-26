@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
 import com.anzhiyu.yuyucode.kit.remote.AccountHosts
 import com.anzhiyu.yuyucode.kit.remote.Discovery
@@ -138,9 +139,7 @@ object OfflineRelayAutoHeal {
 internal suspend fun listAccountHosts(
     serverInUse: () -> InstanceScope,
     channelFor: (hostId: String) -> OfflineRelayAutoHeal.ChannelHandle?,
-    discover: suspend (endpoints: List<RelayEndpoint>, token: String?) -> AccountHosts = { endpoints, token ->
-        Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
-    },
+    discover: (suspend (endpoints: List<RelayEndpoint>, token: String?) -> AccountHosts)? = null,
 ): AccountHosts {
     val server = serverInUse()
     if (!server.policyProvider().allowOfficialRelay) return AccountHosts.Unavailable
@@ -154,7 +153,12 @@ internal suspend fun listAccountHosts(
     val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
     val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
     if (serverInUse() !== server) return AccountHosts.Unavailable
-    val result = discover(endpoints, token)
+    val result = discover?.invoke(endpoints, token) ?: Discovery.accountHosts(
+        endpoints = endpoints,
+        token = token,
+        pairedPublicKeys = emptySet(),
+        signedIn = server.account.status.value is AccountStatus.SignedIn,
+    )
     if (serverInUse() !== server) return AccountHosts.Unavailable
     if (result is AccountHosts.Listed) {
         OfflineRelayAutoHeal.heal(
