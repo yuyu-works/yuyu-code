@@ -6,7 +6,7 @@ import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts'
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
@@ -245,6 +245,20 @@ function returning(t, firstFrame = true) {
   };
   return f;
 }
+
+test('a declined node on reconnect shows the reason and Retry', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { stage, output } = desktop({}, false);
+  stage.reconnect = new DesktopReconnect(assert.fail, assert.fail, active => { stage.reconnecting = active; }, () => 0);
+  stage.reconnect.pictureCame();
+  let retries = 0;
+  stage.onRetry = () => { retries++; };
+  output.update({ ...new DesktopViewState(), phase: 'stopped', issue: 'restricted',
+    failure: new kit.DataLaneFailure('unreachable', { kind: 'unsupported' }, 'declined') });
+  assert.match(textOn(stage), /You declined the sponsor route/);
+  controls(stage).find(action => action.label === 'Retry').press();
+  assert.equal(retries, 1);
+});
 
 test('a switch interrupted in the background cannot resume on a different route', t => {
   const f = returning(t, false);

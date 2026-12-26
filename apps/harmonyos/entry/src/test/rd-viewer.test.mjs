@@ -1068,6 +1068,75 @@ test('an old host that answers after closing a stream ended it, on any route', a
   }
 });
 
+test('a direct stream lost before presentation keeps the last displayed node for the next attempt', async t => {
+  const node = { id: 'a' };
+  const first = await binary(t, undefined, true, undefined, 'rdRelay', node);
+  first.ready();
+  first.presented();
+  first.viewer.lose();
+  const direct = await binary(t, first.choices, true, undefined, 'direct');
+  direct.ready();
+  direct.video(1);
+  direct.viewer.lose();
+  direct.presented();
+  const retry = await binary(t, direct.choices, true, undefined, 'direct');
+  assert.equal(retry.request.preferred, node, 'keep A until a different picture is presented');
+  assert.equal(retry.choices.lastRoute, 'rdRelay');
+  retry.ready();
+  retry.presented();
+  assert.equal(retry.choices.lastRoute, 'direct');
+  assert.equal(retry.choices.node, undefined);
+});
+
+test('declining a node with no other route ends automatic retries until the user retries', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const choices = new DesktopChoices();
+  const start = () => {
+    const f = fixture(t, 'cloud', undefined, choices);
+    f.binding.link.features = [DATA_LANE_FEATURE];
+    f.binding.options.rd = {};
+    return f;
+  };
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    if (options.rd) await request.consent('South');
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, options.rd ? 'declined' : 'unavailable');
+  });
+  const first = start();
+  const waiting = first.start(true);
+  await setImmediate();
+  assert.equal(first.state.approval, 'South');
+  first.viewer.answer(false);
+  await waiting;
+  assert.equal(first.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(first.state, false), false, 'cancel must stop the reconnect loop');
+  r.wait(30000);
+  assert.equal(r.opened, 0);
+  choices.openedByUser();
+  const retry = start();
+  const again = retry.start(true);
+  await setImmediate();
+  assert.equal(retry.state.approval, 'South');
+  retry.viewer.answer(false);
+  await again;
+});
+
+test('a prior decline is still explained when the remaining routes fail on reconnect', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const f = fixture(t, 'cloud');
+  f.choices.declined = true;
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.binding.options.rd = {};
+  t.mock.method(ClientDataLane, 'dial', async options => {
+    assert.equal(options.rd, undefined);
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, 'unavailable');
+  });
+  await f.start(true);
+  assert.equal(f.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(f.state, false), false);
+});
+
 test('a switch preserves the display, quality and control claim and commits only on presentation', async t => {
   for (const mode of ['view', 'control']) {
     const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });

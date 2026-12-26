@@ -399,8 +399,7 @@ export class RemoteDesktopViewer {
         this.binary = session;
         this.id = session.viewerId;
         choices.replaces = this.id;
-        if (!this.change) choices.node = session.node;
-        else if (this.ready && !this.presentation) {
+        if (this.ready && !this.presentation) {
           this.live();
           if (this.closed) return;
         }
@@ -459,7 +458,8 @@ export class RemoteDesktopViewer {
       if (error.nodeEnd) hasLine = false;
       if (!attached || (!left && error.nodeEnd !== 'lost' && error.relay !== 'node-failed') ||
         error.nodeEnd === 'refused') {
-        this.state.failure = error;
+        this.state.failure = this.choices.declined && (error.relay === 'unavailable' || error.relay === 'failed')
+          ? new DataLaneFailure(error.direct, error.peer, 'declined') : error;
         this.close('restricted');
         return;
       }
@@ -681,18 +681,12 @@ export class RemoteDesktopViewer {
   }
 
   private live(): void {
-    if (this.change) {
-      // Presentation may arrive while the binary session is still returning from open().
-      if (!this.binary) return;
-      const node = this.binary.node;
-      if (!node || !sameRdNode(this.change.target.node, node) || !this.binding?.allowed()) {
-        this.close('disconnected');
-        return;
-      }
-      this.choices.node = node;
-      const change = this.change;
-      this.change = undefined;
-      change.save();
+    // Presentation may arrive while the binary session is still returning from open().
+    if (!this.legacy && !this.binary) return;
+    const node = this.binary?.node;
+    if (this.change && (!node || !sameRdNode(this.change.target.node, node) || !this.binding?.allowed())) {
+      this.close('disconnected');
+      return;
     }
     clearTimeout(this.timeout);
     this.clearStartupRecovery();
@@ -700,7 +694,11 @@ export class RemoteDesktopViewer {
     this.trace = undefined;
     this.state.phase = 'live';
     this.choices.lastRoute = this.state.route;
+    this.choices.node = node;
     this.choices.allowed = this.binding?.allowed;
+    const change = this.change;
+    this.change = undefined;
+    change?.save();
     this.measuredAt = this.output.nowMs();
     this.publish();
   }
@@ -1027,7 +1025,7 @@ function ending(state: DesktopViewState): Ending {
   if (state.failure?.nodeEnd === 'refused' && state.failure.relay !== 'account-limit') return 'over';
   switch (state.failure?.relay) {
     case 'account-limit': return 'full';
-    case 'busy': case 'approval-timeout': case 'host-signed-out': case 'signed-out':
+    case 'busy': case 'declined': case 'approval-timeout': case 'host-signed-out': case 'signed-out':
     case 'forbidden': case 'host-policy': case 'policy': case 'unsupported': return 'over';
     default: return 'missed';
   }
