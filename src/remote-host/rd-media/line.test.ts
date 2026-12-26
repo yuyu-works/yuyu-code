@@ -1,0 +1,196 @@
+import { expect, it } from 'vitest'
+import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { MediaSender } from './sender'
+import { MediaReceiver } from './receiver'
+
+// Five seconds of warm-up, twenty of measurement, a five-second outage,
+// then twelve seconds to observe the first fresh picture. All times are ms.
+const START = 1000
+const FROM = 6000
+const CUT = 26_000
+const BACK = 31_000
+const END = 43_000
+const HALF_RTT = 115
+
+interface Path {
+  mbps: number
+  loss: number
+  burst?: number
+  queue?: number
+  dip?: number
+  jitter?: number
+  sway?: number
+}
+
+function random(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let word = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    word ^= word + Math.imul(word ^ (word >>> 7), 61 | word)
+    return ((word ^ (word >>> 14)) >>> 0) / 2 ** 32
+  }
+}
+
+function normal(draw: () => number, floor: number): number {
+  return Math.sqrt(-2 * Math.log(Math.max(floor, draw()))) * Math.cos(2 * Math.PI * draw())
+}
+
+function direction(path: Path, seed: number, now: () => number) {
+  const loss = path.loss / 100
+  const draw = random(seed)
+  const variation = random(seed + 7)
+  let bad = false
+  let updated = START
+  let delay = 0
+  let capacity = 0
+  let available = 0
+  let arrival = 0
+  const queue: { at: number; packet: Uint8Array }[] = []
+
+  function drop(t: number): boolean {
+    if (t >= CUT && t < BACK) return true
+    if (!path.burst) return draw() < loss
+    bad = bad ? draw() >= 1 / path.burst : draw() < loss / path.burst / (1 - loss)
+    return bad
+  }
+
+  function send(packet: Uint8Array): void {
+    const t = now()
+    let width = path.dip && t >= 12_000 && t < 17_000 ? path.dip : path.mbps
+    let extra = 0
+    if (path.jitter || path.sway) {
+      const step = (previous: number, decay: number) => {
+        const weight = Math.exp((updated - t) / decay)
+        return weight * previous + Math.sqrt(1 - weight * weight) * normal(variation, 1e-9)
+      }
+      delay = step(delay, 80)
+      capacity = step(capacity, 1000)
+      updated = t
+      extra = Math.max(0, (path.jitter ?? 0) * (1 + 0.7 * delay))
+      width *= Math.max(0.2, 1 + (path.sway ?? 0) * Math.max(-2, Math.min(2, capacity)))
+    }
+    const duration = ((packet.length + 64) * 8) / (width * 1000)
+    const limit = Math.ceil((((HALF_RTT + 100) / 1000) * width * 1e6) / 8 / 1200)
+    if (drop(t) || queue.length >= limit || (path.queue && available - t > path.queue * duration))
+      return
+    available = Math.max(t, available) + duration
+    arrival = Math.max(arrival, available + HALF_RTT + extra)
+    queue.push({ at: arrival, packet })
+  }
+
+  return { send, next: () => queue[0]?.at ?? Infinity, take: () => queue.shift()!.packet }
+}
+
+function simulate(path: Path, seed: number) {
+  let time = START
+  const now = () => time
+  const out = direction(path, seed * 31 + 1, now)
+  const back = direction(path, seed * 31 + 2, now)
+  const draw = random(seed)
+  const sender = new MediaSender({ now, random: random(seed), send: out.send })
+  let bytes = 0
+  let gap = 0
+  let last = FROM
+  const delays: number[] = []
+  let fresh = Infinity
+  const originals = new Map<number, Uint8Array>()
+  const receiver = new MediaReceiver({
+    now,
+    send: back.send,
+    show(frame, captured) {
+      const original = originals.get(captured)
+      if (!original || Buffer.compare(frame, original) !== 0) throw new Error('Frame mismatch')
+      if (time >= FROM && time < CUT) {
+        delays.push(time - captured)
+        bytes += frame.length
+        gap = Math.max(gap, time - last)
+        last = time
+      }
+      if (time >= BACK && captured >= BACK) fresh = Math.min(fresh, time - BACK)
+    },
+  })
+  let seq = 0
+  let capture = START
+  let tx = START
+  let rx = START
+  while (time < END) {
+    time = Math.min(tx, rx, out.next(), back.next())
+    if (time === out.next()) receiver.receive(out.take())
+    else if (time === back.next()) sender.receive(back.take())
+    else if (time === tx) {
+      if (time >= capture) {
+        const { bps, fps, key, ready } = sender.target
+        capture = Math.max(time, capture + 1000 / fps)
+        if (ready) {
+          const mean = (bps / 8) * (1 / fps)
+          const length = Math.round(
+            key
+              ? Math.max(60_000, mean * 8)
+              : Math.max(200, mean * Math.exp(0.25 * normal(draw, 1e-6) - 0.03125)),
+          )
+          const frame = encodeRemoteDesktopVideoFrame({
+            kind: key ? 'key' : 'delta',
+            seq: ++seq,
+            timestampUs: time * 1000,
+            width: 1920,
+            height: 1080,
+            cursorIncluded: false,
+            hardwareEncoded: true,
+            displayIndex: 0,
+            payload: new Uint8Array(length - 24).fill(seq),
+          })
+          originals.set(time, frame)
+          if (originals.size > 128) originals.delete(originals.keys().next().value!)
+          if (!sender.enqueue(frame, time)) throw new Error('Rejected an admitted frame')
+        }
+      }
+      sender.tick()
+      tx += 3
+    } else {
+      receiver.tick()
+      rx += 8
+    }
+  }
+  return {
+    mbps: (bytes * 8) / (CUT - FROM) / 1000,
+    delay: delays.sort((a, b) => a - b)[Math.floor(delays.length / 2)] ?? Infinity,
+    gap: Math.max(gap, CUT - last),
+    fresh,
+  }
+}
+
+interface Scenario extends Path {
+  name: string
+  minimum: number
+  maximumGap: number
+}
+
+const scenarios: Scenario[] = [
+  { name: 'wide', mbps: 20, loss: 3, minimum: 7, maximumGap: 300 },
+  { name: 'high loss', mbps: 20, loss: 17, minimum: 6.5, maximumGap: 400 },
+  { name: 'narrow', mbps: 2, loss: 0, minimum: 1.1, maximumGap: 300 },
+  { name: 'moderate', mbps: 5, loss: 3, minimum: 3, maximumGap: 300 },
+  { name: 'shallow', mbps: 5, loss: 3, queue: 10, minimum: 2.8, maximumGap: 500 },
+  { name: 'bursts', mbps: 20, loss: 3, burst: 5, minimum: 6.5, maximumGap: 500 },
+  { name: 'capacity drop', mbps: 20, loss: 3, dip: 3, minimum: 4.5, maximumGap: 800 },
+  { name: 'variable', mbps: 5, loss: 3, jitter: 20, sway: 0.3, minimum: 2.2, maximumGap: 700 },
+]
+
+for (const path of scenarios) {
+  it('delivers fresh pictures over a 230 ms path: ' + path.name, () => {
+    const results = [1, 2, 3].map((seed) => simulate(path, seed))
+    const median = (key: keyof (typeof results)[number]) =>
+      results.map((row) => row[key]).sort((a, b) => a - b)[1]
+    const summary = [
+      median('mbps').toFixed(2) + ' Mbps',
+      Math.round(median('delay')) + ' ms median delay',
+      Math.round(median('gap')) + ' ms longest gap',
+      Math.round(median('fresh')) + ' ms recovery',
+    ]
+    console.info(path.name, summary.join(', '))
+    expect(median('mbps')).toBeGreaterThanOrEqual(path.minimum)
+    expect(median('delay')).toBeLessThanOrEqual(200)
+    expect(median('gap')).toBeLessThanOrEqual(path.maximumGap)
+    for (const result of results) expect(result.fresh).toBeLessThan(1000)
+  })
+}
