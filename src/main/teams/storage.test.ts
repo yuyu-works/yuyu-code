@@ -289,6 +289,57 @@ describe('main team vault storage isolation and keyring guard', () => {
     )
   })
 
+  it('keeps the safety code requirement for an older damaged state', async () => {
+    await save({ '1': 'old' })
+    const file = join(folder(), 'state.json')
+    const lockState = { level: 'locked', reasonCode: 'state_damaged' }
+    writeFileSync(file, JSON.stringify({ version: 1, lockState }))
+    const state = await readTeamState(tmpDir, storageKeyA, accountId, team1)
+    expect(state).toMatchObject({ lockState, safetyCodeOnly: true })
+    expect(JSON.parse(readFileSync(file, 'utf8')).safetyCodeOnly).toBe(true)
+    expect(contents()).toHaveLength(1)
+  })
+
+  it.each([true, 0, null, 'false'])(
+    'finishes clearing keys with only the marker %j',
+    async (clearingKeys) => {
+      await save({ '1': 'old' })
+      const file = join(folder(), 'state.json')
+      writeFileSync(file, JSON.stringify({ version: 1, clearingKeys }))
+      const state = await readTeamState(tmpDir, storageKeyA, accountId, team1)
+      expect(contents()).toEqual([])
+      expect(state.safetyCodeOnly).toBe(true)
+      const saved = JSON.parse(readFileSync(file, 'utf8'))
+      expect(saved.safetyCodeOnly).toBe(true)
+      expect(saved).not.toHaveProperty('clearingKeys')
+    },
+  )
+
+  it('keeps the keys when the cleanup marker is explicitly false', async () => {
+    await save({ '1': 'old' })
+    const file = join(folder(), 'state.json')
+    writeFileSync(file, JSON.stringify({ version: 1, clearingKeys: false }))
+    const state = await readTeamState(tmpDir, storageKeyA, accountId, team1)
+    expect(state.safetyCodeOnly).toBeFalsy()
+    expect(contents()).toHaveLength(1)
+  })
+
+  it('retries clearing keys after a second interruption', async () => {
+    await save({ '1': 'old' })
+    const file = join(folder(), 'state.json')
+    const blocked = join(folder(), 'secrets.enc.copy')
+    mkdirSync(blocked)
+    writeFileSync(file, JSON.stringify({ version: 1, clearingKeys: true, safetyCodeOnly: false }))
+    const read = () => readTeamState(tmpDir, storageKeyA, accountId, team1)
+    await expect(read()).rejects.toThrow()
+    expect(JSON.parse(readFileSync(file, 'utf8')).clearingKeys).toBe(true)
+    rmSync(blocked, { recursive: true })
+    writeFileSync(blocked, 'old')
+    expect((await read()).safetyCodeOnly).toBe(true)
+    expect(contents()).toEqual([])
+    expect((await read()).safetyCodeOnly).toBe(true)
+  })
+
   it('pauses a team whose record is damaged until it is read again', async () => {
     await save({ '1': 'key' })
     writeFileSync(join(folder(), 'state.json'), '{"version":1,"teamChain":[{')

@@ -454,9 +454,14 @@ export async function readTeamState(
   }
   const { clearingKeys, ...saved } = value
   const state = { ...emptyTeamState(), ...(saved as Partial<StoredTeamState>) }
-  if (clearingKeys === true && state.safetyCodeOnly) {
-    // Finish an interrupted wipe before the manager can use any of the previous keys.
+  const unfinished = 'clearingKeys' in value && clearingKeys !== false
+  if (unfinished) {
+    // Keep the marker on disk until every copy is gone, even if cleanup is interrupted again.
     await clearTeamFiles(secretsPath(userDataPath, instanceStorageKey, accountId, teamId))
+  }
+  const damaged = state.lockState?.reasonCode === 'state_damaged'
+  if (unfinished || (damaged && state.safetyCodeOnly !== true)) {
+    state.safetyCodeOnly = true
     await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, state)
   }
   return state
