@@ -150,14 +150,17 @@ struct NewSessionView: View {
       effective[option.id] = .string(choice.value)
       shown = resolve()
     }
-    if provider == nil && !place.isOfficialDisabled(for: agent) {
-      // A settled effort has left values. Keep it above the suggested model's cached default.
-      if roleModel != nil, roleEffort == nil, let level = shown.first(where: { $0.category == .thoughtLevel }),
-        picks[level.id] == level.value
-      {
-        effective[level.id] = level.value
-      }
+    if let roleModel, provider == nil && !place.isOfficialDisabled(for: agent) {
+      let original = shown.first { $0.category == .thoughtLevel }
       suggest(roleModel, in: shown.first { $0.category == .model })
+      // The target model's last observed effort is not a pick. Keep a compatible live level,
+      // leaving pending manual picks and a matching role hint to take precedence.
+      if let original, let level = shown.first(where: { $0.category == .thoughtLevel }),
+        effective[level.id] == nil, level.takes(original.value)
+      {
+        effective[level.id] = original.value
+        shown = resolve()
+      }
     }
     suggest(roleEffort, in: shown.first { $0.category == .thoughtLevel })
     return (shown, effective)
@@ -976,6 +979,11 @@ struct NewSessionView: View {
         .official
       }
     roleModel = nil
+    if selection.provider != nil, let id = draftEffortId {
+      values[id] = nil
+      picks[id] = nil
+      draftEffortId = nil
+    }
     draftProvider = nextArg
     if let provider = selection.provider {
       let agentCfg = host.agentProviderConfig(for: agent)
@@ -1169,7 +1177,8 @@ struct NewSessionView: View {
     if category == .thoughtLevel {
       if let previous = draftEffortId, previous != id { values[previous] = nil }
       roleEffort = nil
-      draftEffortId = roleModel != nil && workflow == nil ? id : nil
+      let provider = place.flatMap { effectiveProviderArg(for: agentId, on: $0)?.view }
+      draftEffortId = roleModel != nil && workflow == nil && provider == nil ? id : nil
     }
     values[id] = value
     if isModel,
