@@ -77,6 +77,7 @@ export interface ChannelInboundHost {
   withChat(bot: Bot, chat: BotChat): Bot
   persistBot(botId: string): Promise<void>
   persistRequests(): Promise<void>
+  senderRestored(request: BotRequest, previous: BotRequestSource): Promise<void>
   changed(botId: string): Promise<void>
   /** Opens the chat's session when it has none, and holds it until its message is in. */
   openChat(
@@ -652,7 +653,7 @@ export class ChannelInbound {
     const before = { source: request.source, level: request.level, scope: request.scope }
     const source = { ...request.source, ...turn.source }
     const undoSource = () => {
-      if (request.source !== source) return false
+      if (host.requests.get(request.id) !== request || request.source !== source) return false
       request.source = before.source
       request.scope = before.scope
       if (before.level === undefined) delete request.level
@@ -661,8 +662,8 @@ export class ChannelInbound {
     }
     request.source = source
     host.setLevel(request, turn.level)
-    await host.persistRequests()
     try {
+      await host.persistRequests()
       const { role, access } = message
       const from = {
         ...host.workFrom(bot, request, turn.level),
@@ -678,7 +679,7 @@ export class ChannelInbound {
       return { accepted: true }
     } catch (error) {
       // The send normally restores the sender before publishing. It can also fail before rearm.
-      if (undoSource()) await host.persistRequests()
+      if (undoSource()) await host.senderRestored(request, source)
       if (isHostError(error) && error.code === 'forbidden') {
         return 'new'
       }

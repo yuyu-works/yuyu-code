@@ -8375,6 +8375,102 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(await storedRequests(tmpDir)).toMatchObject([final])
   })
 
+  async function workCopies(botId: string, requestId: string) {
+    const byId = await manager.pages.requests({ botId, requestId })
+    return [
+      published.findLast((r) => r.id === requestId),
+      structuredClone(byId.requests[0]),
+      structuredClone((await manager.list()).requests.find((r) => r.id === requestId)),
+      (await storedRequests(tmpDir)).find((r) => r.id === requestId),
+    ]
+  }
+
+  it.each(['marked', 'unmarked', 'queried'])(
+    'publishes an unchanged worker starting a turn during a failed send (%s)',
+    async (kind) => {
+      const { id, botId, session } = await remoteWork()
+      const count = published.length
+      failRemoteSend(async () => {
+        clock = 150
+        if (kind === 'queried') {
+          const page = await manager.pages.requests({ botId, requestId: id })
+          expect(page.requests[0]).toMatchObject({ id, status: 'running', updatedAt: 200 })
+        }
+        const update = {
+          ...session,
+          status: 'running',
+          ...(kind === 'unmarked' ? {} : { resumedAt: clock }),
+        }
+        await manager.onRemoteEvent(update)
+        await manager.onRemoteEvent(update)
+      })
+      await expect(manager.sendToWorkSession(id, 'Old send')).rejects.toThrow('Send failed')
+      const running = { id, status: 'running', updatedAt: 200, summary: null, endedAt: null }
+      expect.soft(published.slice(count)).toMatchObject([running])
+      for (const record of await workCopies(botId, id)) expect.soft(record).toMatchObject(running)
+    },
+  )
+
+  it('settles a resumed turn when only its rolled-back completion arrives', async () => {
+    const { id, botId, session } = await remoteWork()
+    const previous = remoteHandler
+    remoteHandler = async (call) =>
+      call.kind === 'read_session_reply' ? { ok: true, data: 'Second reply' } : previous(call)
+    failRemoteSend(async () => {
+      clock = 90
+      await manager.onRemoteEvent({
+        ...session,
+        status: 'ready',
+        resumedAt: 80,
+        lastTurnEndedAt: clock,
+      })
+    })
+    await expect(manager.sendToWorkSession(id, 'Old send')).rejects.toThrow('Send failed')
+    for (const record of await workCopies(botId, id)) {
+      expect.soft(record).toMatchObject({
+        id,
+        status: 'delivered',
+        updatedAt: 200,
+        endedAt: 90,
+        remoteResumedAt: 80,
+        summary: 'Second reply',
+      })
+    }
+  })
+
+  it.each(['id', 'page', 'bot'])('keeps a send private during a %s lookup', async (query) => {
+    const { id, botId } = await remoteWork()
+    clock = 210
+    const other = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Other work',
+      prompt: 'Another task',
+    })
+    const count = published.length
+    clock = 200
+    let reply: BotRequest[] = []
+    failRemoteSend(async () => {
+      if (query === 'bot') {
+        const { bots } = await manager.list({ includeRequests: false })
+        expect(bots.map((bot) => bot.id)).toContain(botId)
+        return
+      }
+      const items =
+        query === 'id'
+          ? await manager.workOf(botId, ` ${other.id} `)
+          : await manager.workOf(botId, undefined, 1)
+      reply = structuredClone(items)
+    })
+    await expect(manager.sendToWorkSession(id, 'Private send')).rejects.toThrow('Send failed')
+    if (query !== 'bot') expect.soft(reply).toMatchObject([{ id: other.id }])
+    expect.soft(published.slice(count).filter((r) => r.id === id)).toEqual([])
+    for (const record of await workCopies(botId, id)) {
+      expect.soft(record).toMatchObject({ id, status: 'delivered', updatedAt: 100, endedAt: 100 })
+    }
+  })
+
   it.each(['list', 'requests'])('corrects a pending send exposed by bots.%s', async (query) => {
     const { id, botId } = await remoteWork()
     const count = published.length
@@ -8472,6 +8568,35 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     }
   })
 
+  it('restores a held delivery copied during a cancelled continue', async () => {
+    const { id, botId } = await remoteWork(true)
+    const held = structuredClone((await manager.deliveryAction(id, 'hold')).delivery!)
+    expect(held).toMatchObject({ held: true, passedAt: 200 })
+    const synced: BotDelivery[] = []
+    const previous = remoteHandler
+    remoteHandler = async (call) => {
+      if (call.kind === 'work_delivery' && call.op === 'sync') {
+        synced.push(structuredClone(call.delivery))
+      }
+      return previous(call)
+    }
+    clock = 300
+    let cancelled: BotRequest | undefined
+    failRemoteSend(async () => {
+      clock = 250
+      cancelled = structuredClone(await manager.cancelRequest(id))
+    })
+    await expect(manager.deliveryAction(id, 'continue')).rejects.toThrow('Send failed')
+    const final = { id, status: 'cancelled', endedAt: 250, updatedAt: 300 }
+    expect(cancelled).toMatchObject({ ...final, delivery: { passedAt: 300 } })
+    expect(cancelled?.delivery?.held).toBeUndefined()
+    expect.soft(synced.map((d) => d.held)).toEqual([undefined, true])
+    expect.soft(synced.at(-1)).toEqual(held)
+    for (const record of await workCopies(botId, id)) {
+      expect.soft(record).toMatchObject({ ...final, delivery: held })
+    }
+  })
+
   it('keeps a newer delivery choice when the older send fails', async () => {
     const { id } = await remoteWork(true)
     const previous = remoteHandler
@@ -8485,10 +8610,11 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(await storedRequests(tmpDir)).toMatchObject([newer])
   })
 
-  it.each(['archive', 'cancel'])(
+  it.each(['archive', 'cancel', 'archive before send', 'archive during failed save'])(
     'restores the original channel sender after a concurrent %s',
     async (action) => {
       clock = 1
+      const beforeSend = action !== 'archive' && action !== 'cancel'
       const channelKey = 'plugin:p111111111111:chat'
       const bot = await manager.create({
         name: 'Channel',
@@ -8508,7 +8634,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           chatId: 'team/app',
           threadId: '42',
           key: 'issue:42',
-          scope: 'team/app',
+          scope: beforeSend ? 'team/other' : 'team/app',
           messageId: name,
           deliveryId: name,
           dedupId: name,
@@ -8538,19 +8664,33 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         workPending: false,
         lastTurnEndedAt: 100,
       })
-      vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
-        clock = 250
-        if (action === 'cancel') await manager.cancelRequest(id)
-        else
-          await manager.onLocalSessionUpdate({
-            sessionId: sessionId!,
-            status: 'closed',
-            permissionCount: 0,
-            archivedAt: clock,
-          })
-        clock = 150
-        throw new Error('Session closed')
-      })
+      let archived: BotRequest | undefined
+      if (beforeSend) {
+        vi.spyOn(manager.channels, 'roleLevel').mockReturnValue('commands')
+        const inside = manager as unknown as { persistRequests(): Promise<void> }
+        const save = inside.persistRequests.bind(manager)
+        vi.spyOn(inside, 'persistRequests').mockImplementationOnce(async () => {
+          await save()
+          clock = 250
+          archived = structuredClone((await manager.archiveRequests([id])).requests[0])
+          clock = 150
+          if (action === 'archive during failed save') throw new Error('Could not save sender')
+        })
+      } else {
+        vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
+          clock = 250
+          if (action === 'cancel') await manager.cancelRequest(id)
+          else
+            await manager.onLocalSessionUpdate({
+              sessionId: sessionId!,
+              status: 'closed',
+              permissionCount: 0,
+              archivedAt: clock,
+            })
+          clock = 150
+          throw new Error('Session closed')
+        })
+      }
       clock = 200
       expect(await send('Bob', 'Another question')).toMatchObject({ accepted: false })
       const restored = {
@@ -8562,6 +8702,25 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         source: first.source,
         level: first.level,
         scope: first.scope,
+      }
+      if (beforeSend) {
+        const bob = {
+          id,
+          status: 'delivered',
+          endedAt: 100,
+          archivedAt: 250,
+          updatedAt: 250,
+          level: 'commands',
+          scope: { level: 'commands' },
+          source: { senderLabel: 'Bob', access: 'act' },
+        }
+        expect(first.level).toBe('read')
+        expect(archived).toMatchObject(bob)
+        expect.soft(published.at(-2)).toMatchObject(bob)
+        for (const record of await workCopies(bot.id, id)) {
+          expect.soft(record).toMatchObject({ ...restored, endedAt: 100 })
+        }
+        return
       }
       expect(published.at(-2)).toMatchObject({
         id,

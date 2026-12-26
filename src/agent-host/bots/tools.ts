@@ -1136,7 +1136,7 @@ export interface BotToolsDeps {
   applyTargetAccessGrant?: BotTargets['applyTargetAccessGrant']
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
-  workOf(botId: string, requestId?: unknown): Promise<BotRequest[]>
+  workOf(botId: string, requestId?: string, limit?: number): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   /** `sentBy` is the session that answers and the turn it is in, when that is known. */
   answerWorkRequest?(params: {
@@ -2773,7 +2773,6 @@ export class BotTools {
       throw new Refusal('requestId is required when using reply_offset or reply_limit.')
     }
 
-    const items = await this.deps.workOf(botId, o.requestId)
     if (hasRequestId) {
       if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
         throw new Refusal('requestId must be a non-empty string.')
@@ -2788,6 +2787,7 @@ export class BotTools {
           ? undefined
           : this.parseWholeNumber(o, 'reply_limit', 1, MAX_REPLY_LIMIT)
       // Scope strictly to this Bot's own dispatch ledger so cross-bot requestIds are never exposed.
+      const items = await this.deps.workOf(botId, requestId)
       const req = items.find((r) => r.id === requestId)
       if (!req) {
         throw new Refusal(`Work request ${requestId} was not found for this Bot.`)
@@ -2845,8 +2845,10 @@ export class BotTools {
       })
     }
 
+    const limit = 30
+    const items = (await this.deps.workOf(botId, undefined, limit)).slice(0, limit)
     if (items.length === 0) return okResult('This Bot has no work items yet.', { requests: [] })
-    const lines = items.slice(0, 30).map((r) => {
+    const lines = items.map((r) => {
       const tail = r.error
         ? ` — error: ${r.error}`
         : r.summary
@@ -2861,7 +2863,7 @@ export class BotTools {
       ].join(', ')
       return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
-    return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
+    return okResult(lines.join('\n'), { requests: items })
   }
 
   private async answerWorkRequest(

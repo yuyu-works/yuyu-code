@@ -916,7 +916,7 @@ export class AgentHost {
   readonly syncedChanges: SyncedChanges
   private readonly subscriptionUses = new SubscriptionUses({
     routines: () => this.routines.list(),
-    bots: async () => (await this.bots.list()).bots,
+    bots: async () => (await this.bots.list({ includeRequests: false })).bots,
     resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
     counted: (use) => {
       this.agents.subscriptions.setUse(use)
@@ -2071,7 +2071,7 @@ export class AgentHost {
         return this.sessions.isExternalBotSession(sessionId) ? null : botId
       },
       listBots: async () =>
-        (await this.bots.list()).bots.map((bot) => ({
+        (await this.bots.list({ includeRequests: false })).bots.map((bot) => ({
           id: bot.id,
           handle: bot.handle,
           name: bot.name,
@@ -2285,7 +2285,7 @@ export class AgentHost {
       personalAgentV1: () => this.personalAgentV1,
       library: () => this.settings.marketplace,
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      list: () => this.bots.list(),
+      list: () => this.bots.list({ includeRequests: false }),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
         const found = this.bots.findByHandle(handle)
@@ -2305,7 +2305,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
-      workOf: (botId, requestId) => this.bots.workOf(botId, requestId),
+      workOf: (botId, requestId, limit) => this.bots.workOf(botId, requestId, limit),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
@@ -5426,7 +5426,7 @@ export class AgentHost {
       findImportedSession: (lookup) => this.sessions.findImportedSession(lookup),
       importSession: (params) => this.sessions.importSession(params),
       readSessionTurns: (source) => this.importDiscovery.extractTurns(source),
-      listBots: async () => (await this.bots.list()).bots,
+      listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
       saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),

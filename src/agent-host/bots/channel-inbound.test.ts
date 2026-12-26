@@ -145,6 +145,7 @@ function makeHarness(options: { later?: boolean; sendError?: Error } = {}) {
     withChat: (b) => b,
     persistBot: async () => {},
     persistRequests: async () => {},
+    senderRestored: async () => {},
     changed: async () => {},
     openChat: async () => ({ sessionId: 'chat-1', release: () => {} }),
     noteLatest: () => {},

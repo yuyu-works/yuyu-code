@@ -614,7 +614,7 @@ interface WorkSendOptions {
   now?: boolean
   webhookSend?: WebhookWaitingCall['send']
   /** Undo only fields this send still owns, before saving or showing the result. */
-  undoSend?: (restored: boolean) => void
+  undoSend?: (restored: boolean, snapshot: BotRequestReworkSnapshot) => void
 }
 
 export class BotManager {
@@ -756,7 +756,7 @@ export class BotManager {
   /** Only the latest rearm can roll back. A concurrent action can show it before the send ends. */
   private readonly reworkRearmTokens = new WeakMap<
     BotRequest,
-    { token: symbol; published: boolean }
+    { token: symbol; published: boolean; pushed: boolean }
   >()
   /** A query can see a choice or sender before rearm, or alongside a concurrent cancellation. */
   private readonly exposedDetails = new WeakSet<
@@ -1019,7 +1019,9 @@ export class BotManager {
       callRemote: (call) => this.callRemote(call),
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       sendDeliveryAction: async (requestId, text, undoDelivery) => {
-        await this.deliverToWorkSession(requestId, text, { undoSend: undoDelivery })
+        await this.deliverToWorkSession(requestId, text, {
+          undoSend: (_, snapshot) => undoDelivery(snapshot),
+        })
       },
       syncDeliveryCard: (bot, request) => this.syncDeliveryCard(bot, request),
       requestHasWorktree: (request) => this.requestHasWorktree(request),
@@ -4874,9 +4876,12 @@ export class BotManager {
   }
 
   /** A query can expose a pending send just like an event. Mark the ledger row before projection. */
-  private exposeRequest(request: BotRequest): BotRequest {
+  private exposeRequest(request: BotRequest, pushed = false): BotRequest {
     const rearm = this.reworkRearmTokens.get(request)
-    if (rearm && request.status === 'running') rearm.published = true
+    if (rearm && request.status === 'running') {
+      rearm.published = true
+      rearm.pushed ||= pushed
+    }
     if (request.delivery) this.exposedDetails.add(request.delivery)
     if (request.source.kind === 'channel' || request.source.kind === 'webhook') {
       this.exposedDetails.add(request.source)
@@ -4889,7 +4894,7 @@ export class BotManager {
     this.workStall.syncWorkStallMonitor(request)
     this.deps.emit({
       type: 'bot.request',
-      request: projectRequestForClient(this.exposeRequest(request)),
+      request: projectRequestForClient(this.exposeRequest(request, true)),
     })
   }
 
@@ -5109,13 +5114,15 @@ export class BotManager {
   }
 
   /** Lists all Bots, recent dispatch requests, and installed plugin Bot channels. */
-  async list(): Promise<BotList> {
+  async list({ includeRequests = true } = {}): Promise<BotList> {
     await this.load()
     await this.reconcileLocalActiveWork({ treatMissingAsFailed: false })
     const bots = await Promise.all(
       [...this.bots.values()].map((bot) => this.toView(bot, { refreshRole: true })),
     )
-    const { requests, older } = this.requests.listed(this.now())
+    const { requests, older } = includeRequests
+      ? this.requests.listed(this.now())
+      : { requests: [], older: {} }
     const botSettings = this.deps.settings().bots
     const configuredPersonal = botPersonalBotId(botSettings)
     const personalBotId =
@@ -15417,7 +15424,7 @@ export class BotManager {
     this.touchRequest(request, rearmedAt)
     snapshot.rearmedUpdatedAt = request.updatedAt
     snapshot.rearmedDelivery = request.delivery
-    this.reworkRearmTokens.set(request, { token, published: false })
+    this.reworkRearmTokens.set(request, { token, published: false, pushed: false })
     this.clearWorkStallMonitor(request.id)
     if (!wasRunningUnarchived) {
       this.pendingRework.set(request.id, {
@@ -15573,13 +15580,13 @@ export class BotManager {
           await this.syncRemoteDelivery(request).catch(() => {})
         }
         const restoredBot = await this.restoreChatTitleFromTask(titleRollback)
-        await this.showReworkRollback(request, restoredBot)
+        await this.showRework(request, restoredBot)
       },
     }
   }
 
   /** Refresh the cards without settling work or reporting the previous result again. */
-  private async showReworkRollback(request: BotRequest, restoredBot?: Bot | null): Promise<void> {
+  private async showRework(request: BotRequest, restoredBot?: Bot | null): Promise<void> {
     if (this.disposed || this.requests.get(request.id) !== request) return
     const bot = this.bots.get(request.botId) ?? restoredBot
     if (bot) this.syncMainDispatchCard(bot, request)
@@ -15708,18 +15715,8 @@ export class BotManager {
         try {
           // The choice or sender may need undoing even when a concurrent result must stand.
           const { delivery, source } = request
-          options.undoSend?.(restore)
-          const changedDelivery = delivery !== request.delivery
-          const show =
-            published ||
-            (changedDelivery && delivery && this.exposedDetails.has(delivery)) ||
-            (source !== request.source && this.exposedDetails.has(source))
-          const restoredDelivery = request.delivery
-          if (published || saving) await this.persistRequests()
-          if (changedDelivery && request.delivery === restoredDelivery) {
-            await this.syncRemoteDelivery(request)
-          }
-          if (show) await this.showReworkRollback(request)
+          options.undoSend?.(restore, snapshot)
+          if (published || saving) await this.saveSendRollback(request, source, delivery, published)
         } catch (rollbackError) {
           this.deps.log(
             'warn',
@@ -15736,6 +15733,24 @@ export class BotManager {
     }
     await this.recordWorkMessage(request, snapshot, note).catch(note)
     return { request, delivery }
+  }
+
+  /** A choice or sender can be seen before the send even starts. Correct only what was seen. */
+  private async saveSendRollback(
+    request: BotRequest,
+    source: BotRequestSource,
+    delivery = request.delivery,
+    published = false,
+  ): Promise<void> {
+    const restored = request.delivery
+    const changed = delivery !== restored
+    const show =
+      published ||
+      (changed && delivery && this.exposedDetails.has(delivery)) ||
+      (source !== request.source && this.exposedDetails.has(source))
+    await this.persistRequests()
+    if (changed && request.delivery === restored) await this.syncRemoteDelivery(request)
+    if (show) await this.showRework(request)
   }
 
   private async recordWorkMessage(
@@ -15767,17 +15782,17 @@ export class BotManager {
    * Returns the dispatch ledger for a single Bot (used by MCP read_bot_work), with what runs the
    * work now also asked of other computers: for `requestId` alone when given, else the newest.
    */
-  async workOf(botId: string, requestId?: unknown): Promise<BotRequest[]> {
+  async workOf(botId: string, requestId?: string, limit?: number): Promise<BotRequest[]> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
+    const id = requestId?.trim()
     const list = () =>
       [...this.requests.values()]
-        .filter((r) => r.botId === botId)
+        .filter((r) => r.botId === botId && (id === undefined || r.id === id))
         .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
-    const asking = this.workers.catchUpRemote(
-      typeof requestId === 'string' ? list().filter((r) => r.id === requestId.trim()) : list(),
-    )
+        .slice(0, limit)
+    const asking = this.workers.catchUpRemote(list())
     if (asking) await asking
     return list().map((request) => this.exposeRequest(request))
   }
@@ -17647,6 +17662,7 @@ export class BotManager {
       withChat: (bot, chat) => this.withChat(bot, chat),
       persistBot: (botId) => this.persistBot(botId),
       persistRequests: () => this.persistRequests(),
+      senderRestored: (request, source) => this.saveSendRollback(request, source),
       changed: async (botId) => {
         const bot = this.bots.get(botId)
         if (bot) await this.emitBotChanged(bot)
@@ -18262,17 +18278,20 @@ export class BotManager {
     const { resumedAt, lastTurnEndedAt } = event
     if (resumedAt === undefined || resumedAt <= (request.remoteResumedAt ?? 0)) return
     // The remote turn owns the request before the first await, even on a clock rollback.
+    const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
     request.remoteResumedAt = resumedAt
+    // A single remote summary can carry both the resume and the end of the new turn.
+    const finished = typeof lastTurnEndedAt === 'number' && lastTurnEndedAt >= resumedAt
     if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+      if (finished) this.pendingRework.delete(request.id)
+      if (publishStart) this.touchRequest(request)
       await this.persistRequests()
+      if (publishStart && request.status === 'running') await this.showRework(request)
       return
     }
     await this.rearmForRework(request.targetHostId, event.sessionId, { byUser: true })
-    // Its turn may have ended before this computer heard of it.
-    if (typeof lastTurnEndedAt === 'number' && lastTurnEndedAt >= resumedAt) {
-      this.pendingRework.delete(request.id)
-    }
+    if (finished) this.pendingRework.delete(request.id)
   }
 
   /** The computer slept or woke: work running here is cut off until it is seen again. */
@@ -20210,6 +20229,7 @@ export class BotManager {
     // Re-read after any await above so concurrent updates never finish the same request twice.
     const prevStatus = request.status
     const prevAgent = request.agentId
+    let publishStart = false
     let cardDropped = false
     let assistantAsked: Bot | null = null
     const terminalOrArchived = BOT_TERMINAL_STATUSES.has(prevStatus) || request.archivedAt !== null
@@ -20253,6 +20273,8 @@ export class BotManager {
         }
       }
       if (enteredActiveTurn) {
+        // A send sets running before the session starts. The first real update can look identical.
+        publishStart = this.reworkRearmTokens.get(request)?.pushed === false
         this.reworkRearmTokens.delete(request)
         this.remoteRetries.delete(request.id)
         if (isAgentId(update.agentId) && request.agentId !== update.agentId) {
@@ -20496,6 +20518,7 @@ export class BotManager {
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
       request.cutAt === cutBefore &&
+      !publishStart &&
       !cardDropped
     ) {
       return

@@ -282,7 +282,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
         permission: PERMISSION,
         run: async (_, [input]) => {
           checks.all(input)
-          const { bots } = await parts().bots.list()
+          const { bots } = await parts().bots.list({ includeRequests: false })
           return {
             bots: bots.map((bot) => ({
               id: bot.id,

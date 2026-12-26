@@ -73,7 +73,7 @@ export function agentToolsDomain(parts: () => PluginHostParts): PluginDomain {
       },
       bot: async (ref) => {
         const manager = parts().bots
-        const { bots } = await manager.list()
+        const { bots } = await manager.list({ includeRequests: false })
         const name = ref.trim().replace(/^@/, '')
         const bot =
           bots.find(({ handle }) => handle === name.toLowerCase()) ??

@@ -30,7 +30,11 @@ import {
 } from './delivery'
 import type { RequestLedger } from './request-ledger'
 import { HeldCleanups } from './held-cleanups'
-import type { WatchedMap, BotRequestReworkBoundary } from './manager-state'
+import type {
+  WatchedMap,
+  BotRequestReworkBoundary,
+  BotRequestReworkSnapshot,
+} from './manager-state'
 import type { BotManagerDeps } from './manager-deps'
 import {
   DELIVERY_SWEEP_EVERY_MS,
@@ -77,7 +81,11 @@ export interface DeliveryActionsHost {
   persistRequests(): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
   isStoppingSession(hostId: string | null, sessionId: string): boolean
-  sendDeliveryAction(requestId: string, text: string, undoDelivery: () => boolean): Promise<void>
+  sendDeliveryAction(
+    requestId: string,
+    text: string,
+    undoDelivery: (snapshot?: BotRequestReworkSnapshot) => boolean,
+  ): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
   requestHasWorktree(request: BotRequest): boolean
   removeWorkWorktree(
@@ -352,9 +360,12 @@ export class DeliveryActions {
       await this.host.syncRemoteDelivery(request)
       if (text) {
         // Undo the choice before a visible send rollback is saved and shown.
-        const undoDelivery = () => {
-          if (this.host.requests.get(request.id) !== request || request.delivery !== next)
-            return false
+        const undoDelivery = (snapshot?: BotRequestReworkSnapshot) => {
+          if (this.host.requests.get(request.id) !== request) return false
+          // Rearm may have marked this choice passed, making a copy that cancellation kept.
+          const copied =
+            snapshot?.delivery === next && request.delivery === snapshot.rearmedDelivery
+          if (request.delivery !== next && !copied) return false
           request.delivery = delivery
           return true
         }
