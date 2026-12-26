@@ -198,6 +198,8 @@ export class HostLink {
   private moving: boolean = false;
   private comparing: boolean = false;
   private trial: CancelController | null = null;
+  /** A failing path can use these handshakes without waiting for any trial. */
+  private openingTrial: CancelController | null = null;
   private joining: boolean = false;
   private comparePending: boolean = false;
   private pathGeneration: number = 0;
@@ -1121,8 +1123,9 @@ export class HostLink {
   relayDrained(origin: string): void {
     const path = `relay ${origin}`;
     this.times.failed(path);
-    if (this.connection?.pathKey === path || this.standby?.pathKey === path ||
-      Array.from(this.candidates).some((link: HostConnection): boolean => link.pathKey === path)) {
+    const keepOpening = this.connection?.pathKey === path && this.openingTrial?.signal.aborted === false;
+    if (!keepOpening && (this.connection?.pathKey === path || this.standby?.pathKey === path ||
+      Array.from(this.candidates).some((link: HostConnection): boolean => link.pathKey === path))) {
       this.trial?.abort();
     }
     if (this.standby?.pathKey === path) {
@@ -1139,7 +1142,7 @@ export class HostLink {
       return;
     }
     this.drainingPath = path;
-    this.compareSoon();
+    if (!keepOpening) this.compareSoon();
   }
 
   private belongsElsewhere(): boolean {
@@ -1407,8 +1410,9 @@ export class HostLink {
 
   /** Compares the paths as a ping on `link` is late, without waiting for the check it may be. */
   private compareEarly(link: HostConnection): void {
-    this.trial?.abort();
     this.earlyCompareLink = link;
+    if (this.openingTrial?.signal.aborted === false) return;
+    this.trial?.abort();
     this.compareSoon(0);
   }
 
@@ -1586,8 +1590,7 @@ export class HostLink {
       ? (!(officialBlocked && !current.isOwnRelay) && host.relay !== undefined &&
         currentOrigin !== undefined && this.isRelayOriginAllowed(currentOrigin, host.relay))
       : directRoutes.some((route: HostRoute): boolean => route.key === current.pathKey);
-    const failing = draining || !allowed;
-    const suspect = failing || isEarlyCompare;
+    const suspect = draining || !allowed || isEarlyCompare;
     // One off a failing path takes the best there is, whatever was picked.
     let picked = false;
     if (!suspect) {
@@ -1630,7 +1633,7 @@ export class HostLink {
       preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
     const locked = !suspect && preferred(current);
     const automatic = !suspect && !hasScopedPreference && currentTier === null;
-    const backlogMs = automatic && !picked && !again ? current.backlogMs : 0;
+    let backlogMs = automatic && !picked && !again ? current.backlogMs : 0;
     const mayTry = automatic && current.supportsPathTrial && !picked;
     const officialAvailable = this.hasOfficialRelay(host);
     const onUnwantedOwn = host.route === 'relay' && !suspect &&
@@ -1744,12 +1747,16 @@ export class HostLink {
         measuringCurrent = true;
       }
     }
+    if (mayTry) this.openingTrial = trial;
     const probed = await Promise.all(probes);
+    if (this.openingTrial === trial) this.openingTrial = null;
+    const skip = current.pathKey === this.drainingPath || this.earlyCompareLink === current;
+    if (skip) backlogMs = 0;
     const beside = measuringCurrent ? probed.pop() ?? null : null;
     const opened: HostConnection[] = [];
     for (const link of probed) { if (link !== null) opened.push(link); }
     try {
-      if (mayTry && !superseded() && !this.inUse) {
+      if (mayTry && !skip && !superseded() && !this.inUse) {
         await this.measurePaths(current, opened, beside, backlogMs > 0, cut);
       }
     } finally {
@@ -1768,7 +1775,9 @@ export class HostLink {
     for (let i = opened.length - 1; i >= 0; i--) {
       if (!this.canUse(opened[i], mayTry)) this.discard(opened.splice(i, 1)[0]);
     }
-    const effectiveFailing = failing || (isEarlyCompare && current.isPingPending);
+    const failing = !allowed || current.pathKey === this.drainingPath;
+    const effectiveFailing = failing || ((isEarlyCompare || skip) && current.isPingPending);
+    if (this.earlyCompareLink === current) this.earlyCompareLink = null;
     const paths = [current].concat(opened);
     if (this.standby?.isStandby && this.canUse(this.standby, mayTry)) paths.push(this.standby);
     const linkByKey: Map<string, HostConnection> = new Map();
@@ -1843,14 +1852,14 @@ export class HostLink {
       this.times.settled(current.pathKey);
     }
     const moved = target !== undefined && await this.move(current, target, target === this.standby);
-    if (moved && automatic && target) this.times.moved(current.pathKey, target.pathKey, backlogMs > 0);
+    if (moved && automatic && !skip && target) this.times.moved(current.pathKey, target.pathKey, backlogMs > 0);
     if (this.connection && this.times.awayFrom(this.connection.pathKey)) this.compareSoon(AWAY_COMPARE_MS);
     if (moved && !failing && effectiveFailing) {
       this.recordPathFailure(current.pathKey, currentOrigin, current.answeredAt);
     }
     if (!moved && failing && this.connection === current) {
       this.localDisconnect = current;
-      current.disconnect(new Error(draining ? 'Relay region is draining' : 'Path is no longer allowed'));
+      current.disconnect(new Error(current.pathKey === this.drainingPath ? 'Relay region is draining' : 'Path is no longer allowed'));
     }
     this.joinSoon(0);
     if (this.comparePending || this.asked) this.compareSoon();
@@ -2019,6 +2028,7 @@ export class HostLink {
   private cancelPaths(): void {
     this.trial?.abort();
     this.trial = null;
+    this.openingTrial = null;
     this.pathGeneration++;
     this.drainingPath = undefined;
     this.earlyCompareLink = null;
