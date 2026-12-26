@@ -69,6 +69,7 @@ import {
   remoteOnComputerNote,
 } from '../yuyu/YuyuRemoteAccess';
 import {
+  accountUnreachableText,
   remoteActiveTunnelsLabel,
   remoteInboxActiveTransfersText,
   remoteInboxCustomBadge,
@@ -661,7 +662,7 @@ export struct RemoteAccessPage {
     if (entry.connected) return c.ownConnected;
     if (entry.connecting) return c.ownConnecting;
     if (entry.kind === 'own' && !entry.ownReport?.state) return '—';
-    if (entry.failed) return c.ownDisconnected;
+    if (entry.failed) return entry.kind === 'own' ? c.ownDisconnected : this.officialFailureLabel(c.ownDisconnected);
     const status = this.status();
     if (status === undefined) return '—';
     if (entry.kind === 'community' && !status.communityRelays?.length && !entry.regions.length) return '—';
@@ -1127,7 +1128,14 @@ export struct RemoteAccessPage {
     return this.strings.raNoRelayWarnBody.replace('{count}', String(warning.deviceCount));
   }
 
-  private relayStateLabel(enabled: boolean, state: string | undefined, hasError: boolean = false): string {
+  private officialFailureLabel(fallback: string): string {
+    const host = this.host();
+    return host?.signal === 'unreachable' && host.connectionReason === 'account_unreachable'
+      ? accountUnreachableText(this.strings.language) : fallback;
+  }
+
+  private relayStateLabel(enabled: boolean, state: string | undefined, hasError: boolean = false,
+    official: boolean = false): string {
     const c = relayComboStrings(this.strings.language);
     if (!state) return '—';
     if (!enabled) return c.ownDisconnected;
@@ -1136,7 +1144,7 @@ export struct RemoteAccessPage {
     }
     if (hasError || state === 'error' || state === 'unreachable' || state === 'failed' ||
       state === 'refused' || state === 'retrying') {
-      return this.strings.connStatusUnreachable;
+      return official ? this.officialFailureLabel(this.strings.connStatusUnreachable) : this.strings.connStatusUnreachable;
     }
     if (state === 'connecting' || state === 'starting' || state === 'conflict') {
       return this.strings.connReconnecting;
@@ -1145,7 +1153,7 @@ export struct RemoteAccessPage {
   }
 
   private officialStatusLabel(): string {
-    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState);
+    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState, false, true);
   }
 
   private officialStatusInk(): string {
@@ -1234,7 +1242,7 @@ export struct RemoteAccessPage {
       base = this.strings.connReconnecting;
     } else if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
-      base = this.strings.connStatusUnreachable;
+      base = this.officialFailureLabel(this.strings.connStatusUnreachable);
     }
     return region.rtt !== null ? `${base} · ${region.rtt} ms` : base;
   }
@@ -1569,7 +1577,7 @@ export struct RemoteAccessPage {
                           }
                           .width('100%')
                           .padding({ left: 34, right: 14, top: 6, bottom: 6 });
-                        }, (region: RemoteOfficialRegionItem) => `${region.id}/${region.label}/${region.state}/${region.rtt ?? ''}`);
+                        }, (region: RemoteOfficialRegionItem) => `${region.id}/${region.label}/${region.state}/${this.regionStatusLabel(region)}`);
                       }
                     }
                     .width('100%')
@@ -2743,7 +2751,7 @@ export struct RemoteAccessPage {
             }
             .width('100%')
             .padding({ left: 36, right: 4, top: 4, bottom: 4 });
-          }, (region: RemoteOfficialRegionItem) => `${entry.slot}/${region.id}/${region.state}/${region.rtt ?? ''}`);
+          }, (region: RemoteOfficialRegionItem) => `${entry.slot}/${region.id}/${region.state}/${this.regionStatusLabel(region)}`);
         }
         .width('100%');
       }
