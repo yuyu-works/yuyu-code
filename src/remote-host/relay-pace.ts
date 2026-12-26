@@ -59,6 +59,8 @@ const PING_MS = 1_000
 const SPEED_MS = 500
 const SPEED_MEMORY_MS = 1_500
 
+// On a slow relay, a dozen returning senders can keep taps waiting even with small first pieces.
+const MIN_REUSE_PACE = 4_000
 const REUSE_MS = 10 * 60_000
 const recent = new Map<string, { at: number; pace: number; network: string }>()
 
@@ -174,7 +176,7 @@ export class RelayPace implements StreamRateLimiter {
       if (
         this.network &&
         this.network === networkPrint() &&
-        this.pace > START_PACE &&
+        this.pace >= MIN_REUSE_PACE &&
         !this.falling
       ) {
         recent.set(this.key, { at: Date.now(), pace: this.pace, network: this.network })

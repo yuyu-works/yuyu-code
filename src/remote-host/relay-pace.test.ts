@@ -4,7 +4,12 @@
 
 import os from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/remote/channel'
+import {
+  STREAM_READ_BYTES,
+  streamBytesWithin,
+  type Channel,
+  type ChannelMessage,
+} from '@shared/remote/channel'
 import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import type { DeviceChannel } from '@shared/remote/device-channel'
@@ -399,25 +404,73 @@ describe('reopening a paced lane', () => {
     expect(await took).toBeLessThan(500)
   })
 
-  it('leaves a tap room when twelve senders return together', async () => {
-    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
-    const people = both(12).map((way, i) => ({
-      way,
-      options: { relayUrl: 'https://shared.test', peer: `peer-${i}` },
-    }))
-    const alone = people.map(({ way, options }) => transfer(new Relay(5), way, options))
-    await run(3_000)
-    for (const { connection } of alone) {
-      connection.host.end()
-      connection.client.close()
+  // Four answers 100 ms apart double the pace from 128 to 2048 kB/s. With the
+  // last answer 95 or 96 ms later the closing pace is just under or over 4000.
+  async function remember(
+    way: 'pull' | 'push',
+    relayUrl: string,
+    peer: string,
+    lastMs: number,
+  ): Promise<void> {
+    const pace = new RelayPace({
+      route: [way === 'pull' ? 'host' : 'client', relayUrl, peer],
+      ping: () => {},
+    })
+    const sending = Promise.all(Array.from({ length: 20 }, () => pace.acquire(PART)))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    for (const ms of [100, 100, 100, 100, lastMs]) {
+      pace.pinged()
+      await run(ms)
+      pace.answered()
     }
-    await run(1_000)
-    const relay = new Relay(5)
-    for (const { way, options } of people) transfer(relay, way, options)
-    const waits = taps(relay)
-    await run(12_000)
-    expect(median(waits)).toBeLessThan(150)
+    pace.close()
+    await sending
+  }
+
+  it('starts at 128 kB/s below 4 MB/s and reuses a pace just above it', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const relayUrl = 'https://threshold.test'
+    await remember('pull', relayUrl, 'slow', 95)
+    await remember('pull', relayUrl, 'fast', 96)
+    const slow = transfer(new Relay(34), 'pull', { relayUrl, peer: 'slow' })
+    const fast = transfer(new Relay(34), 'pull', { relayUrl, peer: 'fast' })
+    await run(85)
+    expect(slow.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+    expect(fast.connection.handed.host.bytes).toBeGreaterThan(64_000)
   })
+
+  for (const mbps of [5, 34]) {
+    it(`leaves a tap room when twelve senders return together at ${mbps} Mbps`, async () => {
+      vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+      const people = both(12).map((way, i) => ({
+        way,
+        options: { relayUrl: `https://shared-${mbps}.test`, peer: `peer-${i}` },
+      }))
+      if (mbps === 5) {
+        const alone = people.map(({ way, options }) => transfer(new Relay(mbps), way, options))
+        await run(3_000)
+        for (const { connection } of alone) {
+          connection.host.end()
+          connection.client.close()
+        }
+      } else {
+        for (const { way, options } of people) {
+          await remember(way, options.relayUrl, options.peer, 96)
+        }
+      }
+      await run(1_000)
+      const relay = new Relay(mbps)
+      const files = people.map(({ way, options }) => transfer(relay, way, options))
+      const waits = taps(relay)
+      await run(115)
+      for (const { connection } of files) {
+        const { host, client } = connection.handed
+        expect(host.bytes + client.bytes > 64_000).toBe(mbps === 34)
+      }
+      await run(11_885)
+      expect(median(waits)).toBeLessThan(150)
+    })
+  }
 })
 
 it('queues the desktop control ack and bytes together ahead of video', async () => {
