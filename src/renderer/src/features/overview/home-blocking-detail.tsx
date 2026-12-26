@@ -2,6 +2,7 @@
 // native Permission / Plan confirmations (wrapped in ProtectedSurface, zero card-in-card),
 // Bot worktree pending deliveries, and safe-permission batch approval.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import {
   Alert02Icon,
@@ -1237,16 +1238,13 @@ export function NativeBotDeliveryDetail({
             {delivery.checks.length > 0 && (
               <div className="k-ov-checks-strip">
                 {delivery.checks.map((check) => (
-                  <span key={check.name} className="k-ov-check-item">
-                    <span
-                      className="k-ov-dot"
-                      data-tone={check.ok ? 'ok' : 'danger'}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {check.count !== undefined ? `${check.name} (${check.count})` : check.name}
-                    </span>
-                  </span>
+                  <Badge
+                    key={check.name}
+                    variant={check.ok ? 'success' : 'error'}
+                    className="h-auto max-w-full whitespace-normal wrap-anywhere"
+                  >
+                    {check.count !== undefined ? `${check.name} (${check.count})` : check.name}
+                  </Badge>
                 ))}
                 {(delivery.checksMs ?? 0) > 0 && (
                   <span className="k-ov-check-item k-ov-mono">

@@ -29,6 +29,7 @@ import type {
   WorkflowEntry,
   WorkflowPace,
   WorkflowStep,
+  YuyuRole,
 } from '@yuyu/kit';
 import {
   insertMentionSign,
@@ -48,9 +49,15 @@ import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
 import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { NEW_SESSION_DRAFT } from '../state/AppStore';
-import type { AppStore } from '../state/AppStore';
+import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
+import {
+  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, withManualOption,
+} from '../state/SessionRoles';
+import { roleText } from '../yuyu/YuyuRoleText';
 import type {
   AgentStartOptions,
+  HostWireEvent,
   LiveAgent,
   LiveProject,
   PluginRefSource,
@@ -144,6 +151,11 @@ export struct NewSessionPage {
   @State showComputerSheet: boolean = false;
   @State showProjectSheet: boolean = false;
   @State showAgentSheet: boolean = false;
+  @State roles: YuyuRole[] = [];
+  @State selectedRole: SessionRole | null = null;
+  @State roleFailed: boolean = false;
+  private roleRequest: number = 0;
+  private roleEvents: HostEventUnsubscribe | null = null;
   @State showImportSheet: boolean = false;
   @State showWorktreeSheet: boolean = false;
   @State worktreeSettingsOpen: boolean = false;
@@ -221,6 +233,9 @@ export struct NewSessionPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.roleRequest++;
+    this.roleEvents?.();
+    this.roleEvents = null;
     this.keepOptions();
     this.store.flushDraft(NEW_SESSION_DRAFT);
     this.generation++;
@@ -433,8 +448,9 @@ export struct NewSessionPage {
   }
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
+    if (provider === null && this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
+    if (this.selectedRole !== null) this.selectedRole = withManualOption(this.selectedRole, 'model');
     if (provider === null) {
-      if (this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
       const switchingSource = this.effectiveProvider() !== null;
       this.draftProviderSet = true;
       this.draftProvider = null;
@@ -540,6 +556,13 @@ export struct NewSessionPage {
     const generation = this.generation;
     this.optionsReady = false;
     this.browsingFolders = false;
+    this.roleRequest++;
+    if (previousHost !== id) {
+      this.roles = [];
+      this.selectedRole = null;
+      this.roleFailed = false;
+      this.showAgentSheet = false;
+    }
     this.hostId = id;
     this.hostOnline = this.host() !== undefined;
     if (isRealSwitch) {
@@ -568,6 +591,12 @@ export struct NewSessionPage {
     this.loading = this.hostOnline;
     if (!this.hostOnline) return;
 
+    if (this.roleEvents === null) {
+      this.roleEvents = this.store.onHostEvent((hostId: string, event: HostWireEvent): void => {
+        if (hostId === this.hostId && event.type === 'plugins.changed') void this.loadRoles();
+      });
+    }
+    void this.loadRoles();
     void this.store.refreshWorkflows(id);
     void this.store.refreshAgentOptions(id);
     void this.store.refreshPluginRefs(id);
@@ -680,10 +709,51 @@ export struct NewSessionPage {
     return list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
   }
 
+  private async loadRoles(): Promise<void> {
+    const hostId = this.hostId;
+    const request = ++this.roleRequest;
+    try {
+      const roles = await new RolesProtocol(this.store, hostId).list();
+      if (!this.visible || request !== this.roleRequest || hostId !== this.hostId) return;
+      this.roles = roles;
+      this.roleFailed = false;
+      this.selectedRole = currentSessionRole(this.selectedRole, hostId, roles);
+    } catch (error) {
+      if (!this.visible || request !== this.roleRequest || hostId !== this.hostId) return;
+      this.roleFailed = !rolesUnsupported(error as Error);
+      if (!this.roleFailed) {
+        this.roles = [];
+        this.selectedRole = null;
+      }
+    }
+  }
+
+  private roleLabel(): string {
+    if (this.selectedRole !== null) return this.selectedRole.role.title;
+    if (this.roleFailed) return roleText(this.lang()).retry;
+    return this.roles.length > 0 ? roleText(this.lang()).choose : '';
+  }
+
+  private chooseRole(role: YuyuRole | null): void {
+    if (this.starting || this.loading) return;
+    this.showAgentSheet = false;
+    if (role === null) {
+      this.selectedRole = null;
+      return;
+    }
+    const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
+    const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
+    if (agent !== undefined && agent !== this.agentId) void this.chooseAgent(agent);
+    this.selectedRole = chooseSessionRole(this.hostId, role);
+  }
+
   private effectiveConfig(): SessionConfig[] {
     const known = this.knownAgentOptions();
-    return resolveDraftSessionConfig(this.currentPreparedConfig() ?? [], known?.config ?? [],
-      this.picks, known?.levels, known?.noLevels, known?.remembered, known?.startMode);
+    const resolve = (picks: Map<string, string | boolean>): SessionConfig[] =>
+      resolveDraftSessionConfig(this.currentPreparedConfig() ?? [], known?.config ?? [],
+        picks, known?.levels, known?.noLevels, known?.remembered, known?.startMode);
+    if (this.selectedRole === null || this.modeTab !== 'session') return resolve(this.picks);
+    return roleConfig(this.selectedRole, this.picks, resolve, !this.isOfficialDisabled() && this.effectiveProvider() === null);
   }
 
   private async prepare(): Promise<void> {
@@ -720,6 +790,9 @@ export struct NewSessionPage {
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
         !this.visible || this.starting || this.generation !== generation || this.picks !== picks) return;
     }
+    if (this.selectedRole !== null && option !== undefined) {
+      this.selectedRole = withManualOption(this.selectedRole, option.category);
+    }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
@@ -734,6 +807,7 @@ export struct NewSessionPage {
 
   private async chooseAgent(agentId: string): Promise<void> {
     if (agentId === this.agentId || this.starting) return;
+    this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
     this.agentSwitchNote = '';
@@ -913,10 +987,13 @@ export struct NewSessionPage {
         }
         return;
       }
+      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole.role.ref : undefined;
       const id = await this.store.createSession(host.id, this.agentId, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart());
-      this.preparedId = '';
+        this.providerArgForStart(), role);
+      // The host borrows options from a preparation but cannot adopt it when a role adds tools.
+      if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
+      if (this.hostId === host.id && this.preparedId === preparedId) this.preparedId = '';
       if (this.visible) {
         this.onCreated(id);
       }
@@ -1268,6 +1345,7 @@ export struct NewSessionPage {
                   rows: this.agentDisplayRows(),
                   selectedAgentId: this.agentId,
                   switchNote: this.agentSwitchNote,
+                  roleLabel: this.roleLabel(),
                   palette: this.palette,
                   lang: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,
@@ -1506,6 +1584,11 @@ export struct NewSessionPage {
           lang: this.lang(),
           textSizeIndex: this.store.textSizeIndex,
           isDark: this.isDark,
+          roles: this.roles,
+          roleRef: this.selectedRole?.role.ref ?? '',
+          roleFailed: this.roleFailed,
+          onRole: (role: YuyuRole | null): void => this.chooseRole(role),
+          onRetryRoles: (): void => { void this.loadRoles(); },
           onDismiss: (): void => { this.showAgentSheet = false; },
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
