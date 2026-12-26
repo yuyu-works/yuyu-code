@@ -1,6 +1,7 @@
-import { resolveBotChangeAnswerSessionId, visibleInlineText } from '@yuyu/kit';
+import { HostResponseError, resolveBotChangeAnswerSessionId, visibleInlineText } from '@yuyu/kit';
 import type { BotGrant, BotHostProject, BotHostTarget, ThreadEntry } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 
 // Keep the original proposal separate from the user's editable fields.
@@ -19,6 +20,7 @@ export class NewBotProposal {
   private readonly original: string | undefined;
   private readonly expiresAt: number | undefined;
   private readonly store: AppStore;
+  private lostContact: boolean = false;
 
   constructor(store: AppStore, prefill: ProposalPrefill, originHostId: string) {
     this.store = store;
@@ -34,6 +36,8 @@ export class NewBotProposal {
     return this.store.isHostConnected(this.hostId) && this.generation === this.store.hostConnectionGeneration(this.hostId);
   }
 
+  get unreachable(): boolean { return this.lostContact || !this.connected(); }
+
   private action(entry: ThreadEntry | undefined): OriginAction {
     const card = entry?.botChange;
     if (entry?.kind !== 'bot_change' || entry.id !== this.entryId || card === undefined ||
@@ -46,19 +50,36 @@ export class NewBotProposal {
   }
 
   currentAction(): OriginAction {
-    if (!this.connected()) return 'block';
     const cached = this.store.getThread(this.sessionId).entries.find((item: ThreadEntry): boolean => item.id === this.entryId);
-    if (cached !== undefined) return this.action(cached);
+    if (cached !== undefined) {
+      const action = this.action(cached);
+      if (action !== 'createAndAnswer') return action;
+    }
+    if (this.unreachable) return 'createOnly';
     return this.expiresAt !== undefined && this.expiresAt > 0 && this.expiresAt <= Date.now() ? 'createOnly' : 'createAndAnswer';
   }
 
   async check(): Promise<OriginAction> {
     const session = this.sessionId.substring(this.hostId.length + 1);
-    if (!session || !this.entryId.trim() || !this.connected()) throw new Error('Proposal unavailable');
-    const client = this.store.requireHostClient(this.hostId);
-    const result = await client.call(client.wire.getSessionEntry(session, this.entryId, true));
-    if (!this.connected() || result.hydratedEntry === undefined) throw new Error('Proposal unavailable');
-    const action = this.action(result.hydratedEntry);
+    if (!session || !this.entryId.trim()) return 'block';
+    if (this.unreachable) {
+      this.lostContact = true;
+      return this.currentAction();
+    }
+    let entry: ThreadEntry | undefined;
+    try {
+      const client = this.store.requireHostClient(this.hostId);
+      const result = await client.call(client.wire.getSessionEntry(session, this.entryId, true), undefined, undefined, 'noReplay');
+      entry = result.hydratedEntry;
+    } catch (error) {
+      if (error instanceof HostResponseError && error.code === 'invalid_message') return 'block';
+      if (error instanceof HostCallError && !['offline', 'timeout', 'host_restarted', 'transport',
+        'unknown_method', 'method_not_found'].includes(error.code)) throw error;
+      // The proposing computer can be asleep. Never answer this card later on reconnect.
+      this.lostContact = true;
+      return this.currentAction();
+    }
+    const action = this.action(entry);
     // A decision may have arrived while the single-entry response was in flight.
     const local = this.currentAction();
     if (action === 'block' || local === 'block') return 'block';

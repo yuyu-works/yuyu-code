@@ -141,7 +141,7 @@ function loadNewBotPage(extraParts = {}) {
     ...kit,
     ...accessText,
     botCreationRefused,
-    ...load('yuyu/YuyuNewBotProposal.ets', kit),
+    ...load('yuyu/YuyuNewBotProposal.ets', { ...kit, HostCallError }),
     finishInBackground: (work) => work(),
     securityLock: { async confirmRoutineFullAccess() { return true; } },
     botStrings: () => botS,
@@ -1083,7 +1083,7 @@ function proposalForm(changes = {}, options = {}) {
   return { page, calls, current };
 }
 
-test('handled, replaced and unreadable proposals cannot create or answer from a stale draft', async () => {
+test('handled, missing and replaced proposals cannot create or answer from a stale draft', async () => {
   for (const changes of [
     { outcome: { kind: 'done' }, expiresAt: 1 }, { outcome: { kind: 'declined' } },
     { id: 'other' }, { action: 'update' }, { hasUnlistedChanges: true },
@@ -1094,12 +1094,57 @@ test('handled, replaced and unreadable proposals cannot create or answer from a 
     assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true]]);
     assert.ok(page.createError);
   }
-  const { page, calls } = proposalForm();
-  page.store.readProposal = async () => { throw new Error('timeout'); };
-  await page.submitCreate();
-  assert.match(page.createError, /check/i);
-  assert.equal(page.canCreate(), true);
-  assert.equal(calls.length, 1);
+  for (const failure of [new HostCallError('not_found', 'removed'), new kit.HostResponseError('invalid_message')]) {
+    const { page, calls } = proposalForm();
+    page.store.readProposal = async () => { throw failure; };
+    await page.submitCreate();
+    assert.ok(page.createError);
+    assert.equal(page.canCreate(), true);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('an unreachable origin allows creation on the chosen home without ever answering the card', async () => {
+  for (const loss of ['asleep', 'timeout', 'during-read', 'after-create', 'handled']) {
+    const messages = [], opened = [];
+    const language = loss === 'asleep' ? 'zh-CN' : 'en';
+    const { page, calls, current } = proposalForm({}, {
+      strings: { language }, onCreated: (host, id) => opened.push([host, id]),
+    });
+    page.selectHomeHost(page.store.hostById('b'));
+    page.name = 'Edited';
+    page.store.showToast = text => messages.push(text);
+    if (loss === 'asleep') page.store.setOnline('a', false);
+    page.store.readProposal = async () => {
+      if (loss === 'after-create') return current;
+      if (loss === 'during-read') page.store.setOnline('a', false);
+      if (loss === 'handled') page.store.getThread = () => ({ entries: [
+        { kind: 'bot_change', id: 'card', botChange: { ...current, outcome: { kind: 'done' } } },
+      ] });
+      throw new Error('timeout');
+    };
+    page.store.createBot = async (host, draft, canSend) => {
+      assert.equal(canSend(), true);
+      assert.deepEqual(messages, []);
+      calls.push(['create', host, draft.name]);
+      page.store.setOnline('a', loss !== 'after-create');
+      return { id: 'created' };
+    };
+    await page.submitCreate();
+    await setImmediate();
+    if (loss === 'handled') {
+      assert.equal(page.created, false);
+      assert.ok(page.createError);
+      assert.deepEqual(messages, []);
+      continue;
+    }
+    assert.deepEqual(opened, [['b', 'created']], loss);
+    assert.deepEqual(calls.filter(([kind]) => kind !== 'read'), [['create', 'b', 'Edited']], loss);
+    assert.equal(calls.filter(([kind]) => kind === 'read').length, loss === 'asleep' ? 0 : 1, loss);
+    assert.equal(page.createError, '');
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], language === 'en' ? /original.*not marked.*handled/i : /原.*未标.*处理/);
+  }
 });
 
 test('expired proposals keep the edited draft but never send a card decision', async () => {

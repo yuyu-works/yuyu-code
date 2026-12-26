@@ -60,6 +60,7 @@ import {
   botCreationUnknown,
   fullAccessVerifyPrompt,
   proposalErrorText,
+  proposalNotMarkedText,
   homeComputerSwitchedText,
   reconfirmFullAccessGrantMessage,
   reconfirmFullChatLevelMessage,
@@ -555,13 +556,18 @@ export struct NewBotPage {
           await store.setPersonalBot(targetHostId, created.id);
         }).catch((): void => { store.showToast(failed, '', undefined, 'alert'); });
       }
-      if (answerOrigin && proposal !== undefined) {
+      if (proposal?.unreachable) {
+        store.showToast(proposalNotMarkedText(this.lang()));
+      } else if (answerOrigin && proposal !== undefined) {
         const answer = resolveBotChangeOriginAnswer(
           proposal.sessionId, proposal.entryId, originHostId, targetHostId, created.id,
         );
         if (answer !== null) {
           void finishInBackground(async (): Promise<void> => {
-            if (await proposal.check() !== 'createAndAnswer') return;
+            if (await proposal.check() !== 'createAndAnswer') {
+              if (proposal.unreachable) store.showToast(proposalNotMarkedText(this.lang()));
+              return;
+            }
             await store.answerBotChange(answer.sessionId, answer.entryId, answer.decision, undefined,
               answer.createdBotId, undefined, undefined, (): boolean => proposal.currentAction() === 'createAndAnswer');
           }).catch((): void => { /* The Bot already exists even if the card has expired. */ });

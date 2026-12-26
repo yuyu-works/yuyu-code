@@ -54,6 +54,11 @@ export function proposalErrorText(language: string, unavailable: boolean): strin
     'This proposal was handled or changed. Check the original conversation.';
 }
 
+export function proposalNotMarkedText(language: string): string {
+  return isZh(language) ? 'Bot 已创建，原建议卡尚未标为已处理。' :
+    'Bot created. The original suggestion was not marked as handled.';
+}
+
 export interface SshExecutionTarget {
   key: string;
   label: string;
