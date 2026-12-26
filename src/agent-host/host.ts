@@ -5964,7 +5964,9 @@ export class AgentHost {
     host.sessionsLoaded = true
     await host.attachments.dropOld(host.sessions.waitingAttachments())
     const { userDataPath, platform } = options
-    await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    if (!host.sessions.listIncomplete) {
+      await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    }
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()

@@ -2613,8 +2613,8 @@ export class SessionManager {
   }
 
   /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
-  isUnreadable(sessionId: string): boolean {
-    return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
+  isUnreadable(id: string): boolean {
+    return !this.has(id) && (this.deps.file.readOnly || !!this.unreadable?.mayHold(id))
   }
 
   /** What did not read of the session list. */
