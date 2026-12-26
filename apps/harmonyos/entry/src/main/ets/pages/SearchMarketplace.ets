@@ -162,6 +162,9 @@ export struct SearchMarketplace {
   initialSpace: MarketplaceSpace = 'discover';
   initialCategory: MarketplaceCategory = 'all';
   initialQuery: string = '';
+  initialAddress: string = '';
+  @Prop locked: boolean = false;
+  onLinkState: (address: string, hostId: string) => void = () => {};
   onBack: () => void = () => {};
   onOpenMcpServer: (hostId: string, serverId: string) => void = () => {};
   onOpenWorkflow: (hostId: string, workflowId: string) => void = () => {};

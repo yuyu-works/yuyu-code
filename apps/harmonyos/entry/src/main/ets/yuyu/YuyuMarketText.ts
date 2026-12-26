@@ -120,3 +120,12 @@ export function pluginRiskTitle(risk: string, language: string): string {
   if (risk === 'caution') return zh ? '注意' : 'Caution';
   return yuyuPluginHighRisk(language);
 }
+
+export function marketLinkNotice(reason: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (reason) {
+    case 'invalid': return zh ? '市场链接无效，请检查作者和条目名。' : 'Invalid Marketplace link. Check the author and listing name.';
+    case 'offline': return zh ? '连接电脑后即可打开这条市场链接。' : 'Connect a computer to open this Marketplace listing.';
+    default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
+  }
+}
