@@ -23,14 +23,15 @@ import { AgentRequestError, type PromptBlock, type SessionTarget } from '../conn
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
-import { CREATE_ROUTINE, RoutineTools } from '../routines/tools'
+import { RoutinesManager } from '../routines/manager'
+import { CREATE_ROUTINE, DELETE_ROUTINE, RoutineTools, UPDATE_ROUTINE } from '../routines/tools'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { runningSessionsFile } from './running-file'
-import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import { returnedFile, routinesFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin, TurnSource } from '../turn-origin'
 
 const MODES = [
@@ -418,6 +419,13 @@ describe('one-time Routine creation while the owner is receiving Bot work report
     model: null,
     effort: null,
   } as const
+  const other = { ...bot, id: 'bot-2', handle: 'second' }
+  const now = () => 1_700_000_000_000
+  let file: ReturnType<typeof routinesFile>
+
+  afterEach(async () => {
+    await file?.flush()
+  })
 
   async function chat(
     mode = full,
@@ -436,45 +444,95 @@ describe('one-time Routine creation while the owner is receiving Bot work report
       received: 'owner',
       ...workOver,
     })
+    const second = record('job-2', full, {
+      origin: 'bot_work',
+      bot: { ...botRef('main'), requestId: 'req-2' },
+      received: 'owner',
+    })
+    const access = { paused: false }
     const grant = vi.fn(
-      (id, session, request) => id === bot.id && session === 'job' && request === 'req',
+      (id, session, request) =>
+        id === bot.id &&
+        ((session === 'job' && request === 'req') || (session === 'job-2' && request === 'req-2')),
     )
     const h = await setup(
-      [main, work],
+      [main, work, second],
       { strictPermissions: true },
       {
         botChatName: () => ({ main: true }),
         // The configured default can be lower than the mode the owner picked in this chat.
         botChatLevel: () => 'commands',
+        botPaused: () => access.paused,
         botWorkHasFullAccess: grant,
       },
     )
     const { sessions } = h
     const ask = vi.fn(() => null)
-    const create = vi.fn(async (draft) => ({ ...draft, id: 'r', nextRunAt: null }))
+    file = routinesFile(dir, () => {})
+    const save = vi.spyOn(file, 'save')
+    const schedule = vi.fn(() => 1)
+    const changed = vi.fn()
+    const otherEvent = vi.fn()
+    const resolveProject = vi.fn(async (folder: string) => folder)
+    const manager = new RoutinesManager({
+      userDataPath: dir,
+      file,
+      threads: null,
+      sessions: {
+        createRun: vi.fn(),
+        cancel: vi.fn(),
+        delete: vi.fn(),
+        has: () => false,
+        summary: () => null,
+      },
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: vi.fn(),
+        name: () => 'Codex',
+      },
+      events: {
+        changed,
+        run: otherEvent,
+        removed: otherEvent,
+        working: otherEvent,
+        attention: otherEvent,
+        paused: otherEvent,
+      },
+      log: () => {},
+      resolveProject,
+      clock: { now, setTimeout: schedule, clearTimeout: vi.fn() },
+    })
+    await manager.load()
+    manager.start()
+    schedule.mockClear()
+    const create = vi.fn(manager.create.bind(manager))
+    const update = vi.fn()
+    const remove = vi.fn()
     const receipt = vi.fn(() => 'receipt')
-    const lookup = vi.fn(async () => [bot])
+    const lookup = vi.fn(async () => [bot, other])
+    const sessionBot = vi.fn((): string => bot.id)
     const tools = new RoutineTools({
       agents: () => [{ id: 'codex', name: 'Codex' } as AgentStatus],
       sessionAgent: () => 'codex',
       sessionProject: () => null,
-      sessionBot: () => bot.id,
+      sessionBot,
       agentOptions: () => null,
       readOptions: vi.fn(),
       project: async (p) => p,
       listBots: lookup,
-      list: vi.fn(),
+      list: () => manager.list(),
       create,
-      update: vi.fn(),
+      update,
       runNow: vi.fn(),
-      delete: vi.fn(),
+      delete: remove,
       ask,
       settle: vi.fn(),
       recordApplied: receipt,
       gate: (id, action) => sessions.gate(id, action),
       directApply: (id) => sessions.directConfigAccess(id),
       routineCreateTurn: (id) => sessions.routineCreateTurn(id),
-      now: () => 1_700_000_000_000,
+      now,
     })
     const call = (over: object = {}) =>
       tools.call({ sessionId: 'chat', project: '' }, CREATE_ROUTINE, {
@@ -500,8 +558,136 @@ describe('one-time Routine creation while the owner is receiving Bot work report
     }
     await h.say('chat', { source, ...(source !== 'user' ? { kettu: true } : {}) })
     await h.started('chat')
-    return { ...h, grant, report, call, create, receipt, ask, lookup }
+    const checkWrites = async (count: number) => {
+      await file.flush()
+      expect(save).toHaveBeenCalledTimes(count)
+      expect(schedule).toHaveBeenCalledTimes(count)
+      expect(changed).toHaveBeenCalledTimes(count)
+      expect(otherEvent).not.toHaveBeenCalled()
+      expect((await manager.list()).routines).toHaveLength(count)
+      expect((await routinesFile(dir, () => {}).load()).routines).toHaveLength(count)
+    }
+    const duringResolution = async (folder: string, change: () => void | Promise<void>) => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      resolveProject.mockImplementation(async (path) => {
+        if (path === folder) await held
+        return path
+      })
+      const result = call({ project: repo, readRoots: [dir] })
+      try {
+        await vi.waitFor(() => expect(resolveProject).toHaveBeenCalledWith(folder))
+        expect(save).not.toHaveBeenCalled()
+        await change()
+      } finally {
+        release()
+      }
+      return result
+    }
+    return {
+      ...h,
+      grant,
+      report,
+      call,
+      create,
+      receipt,
+      ask,
+      lookup,
+      checkWrites,
+      duringResolution,
+      sessionBot,
+      access,
+      tools,
+      manager,
+      update,
+      remove,
+    }
   }
+
+  it('saves and schedules exactly once after the last directory resolves', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    const result = await h.duringResolution(dir, () => {})
+    expect(result.isError).toBeUndefined()
+    await h.checkWrites(1)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(h.receipt).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it.each(['revoked', 'paused', 'mode', 'turn', 'bot', 'external', 'earlier grant'] as const)(
+    'does not store or schedule when authority changes during directory resolution (%s)',
+    async (reason) => {
+      const h = await chat()
+      await h.report('own_report')
+      const result = await h.duringResolution(reason === 'revoked' ? repo : dir, async () => {
+        if (reason === 'revoked') h.grant.mockReturnValue(false)
+        if (reason === 'earlier grant') {
+          await h.report('own_report', { sessionId: 'job-2' })
+          h.grant.mockImplementation((_id, _session, request) => request === 'req-2')
+        }
+        if (reason === 'paused') h.access.paused = true
+        if (reason === 'mode') await h.sessions.setConfigOption('chat', 'mode', 'plan')
+        if (reason === 'turn') {
+          await h.finish('chat')
+          await h.say('chat')
+          await h.started('chat')
+          await h.report('own_report')
+        }
+        if (reason === 'bot') h.sessionBot.mockReturnValue(other.id)
+        if (reason === 'external')
+          await h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' })
+      })
+      await h.checkWrites(0)
+      expect(result.isError).toBe(true)
+      expect(h.ask).not.toHaveBeenCalled()
+      expect(h.receipt).not.toHaveBeenCalled()
+      await h.finish('chat')
+    },
+  )
+
+  it('keeps the same owner turn when the first trusted report arrives during preparation', async () => {
+    const h = await chat()
+    h.lookup.mockImplementationOnce(async () => {
+      await h.report('own_report')
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).not.toHaveBeenCalled()
+    await h.checkWrites(1)
+    await h.finish('chat')
+  })
+
+  it('asks if an external message follows a trusted report during preparation', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.lookup.mockImplementationOnce(async () => {
+      await h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' })
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.checkWrites(0)
+    await h.finish('chat')
+  })
+
+  it('does not extend the exception to another Bot, updates or deletion', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    await h.call()
+    const routine = (await h.manager.list()).routines[0]!.id
+    const caller = { sessionId: 'chat', project: '' }
+    await h.call({ bot: other.id })
+    await h.tools.call(caller, UPDATE_ROUTINE, { routine, name: 'Changed' })
+    await h.tools.call(caller, DELETE_ROUTINE, { routine })
+    expect(h.ask).toHaveBeenCalledTimes(3)
+    expect(h.update).not.toHaveBeenCalled()
+    expect(h.remove).not.toHaveBeenCalled()
+    await h.checkWrites(1)
+    await h.finish('chat')
+  })
 
   it('keeps creation alone through verified reports in the same owner turn', async () => {
     const h = await chat()
