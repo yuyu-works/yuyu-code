@@ -141,6 +141,28 @@ for (const remove of ['clear', 'uninstall']) {
   });
 }
 
+test('a restored role draft still syncs manual effort before adoption after clearing the role', async () => {
+  const first = roleStart().page;
+  const draft = { owner: first.store.workflowOwner() };
+  Object.assign(first, { roleDraft: draft, optionsReady: true });
+  first.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+  await first.pick('depth', 'medium');
+  first.keepOptions();
+
+  const { app, page } = roleStart();
+  Object.assign(page, {
+    roleDraft: draft, selectedRole: draft.selected, agents: [{ id: 'codex' }],
+    prepare() {}, refreshGitSummary() {},
+  });
+  page.finishHostLoad();
+  assert.deepEqual(page.effectiveConfig().map(o => o.value), ['b', 'medium']);
+  assert.deepEqual(page.preparedPicks(), {});
+  page.chooseRole(null);
+  await page.start();
+  assert.deepEqual(app.calls.map(c => c.method), ['sessions.setConfigOption', 'sessions.create']);
+  assert.deepEqual(app.calls[0].params, { sessionId: 'warm', optionId: 'depth', value: 'medium' });
+});
+
 test('switching roles keeps an applicable manual effort off the preparation', async () => {
   const { app, page } = roleStart();
   page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });

@@ -197,7 +197,7 @@ export struct NewSessionPage {
   @State gitChangeCount: number = 0;
   @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
-  private draftEffortId: string = '';
+  @State @Watch('keepOptions') private draftEffortId: string = '';
   private pendingModel?: Promise<boolean>;
   @State @Watch('keepOptions') draftProviderSet: boolean = false;
   @State @Watch('keepOptions') draftProvider: SessionProviderView | null = null;
@@ -315,6 +315,7 @@ export struct NewSessionPage {
       draft.selected = this.selectedRole ?? undefined;
       draft.agentId = this.agentId;
       draft.picks = picks;
+      draft.draftEffortId = this.draftEffortId || undefined;
     }
     this.store.setDraftOptions(this.draftId(), {
       hostId: this.hostId,
@@ -772,6 +773,7 @@ export struct NewSessionPage {
       this.agents.some((agent: LiveAgent): boolean => agent.id === draft.agentId)) {
       this.agentId = draft.agentId;
       this.picks = new Map<string, string | boolean>(Object.entries(draft.picks ?? {}));
+      this.draftEffortId = draft.draftEffortId ?? '';
     }
     this.loading = false;
     this.optionsReady = true;

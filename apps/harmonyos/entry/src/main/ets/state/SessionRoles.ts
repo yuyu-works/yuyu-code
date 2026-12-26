@@ -13,6 +13,7 @@ export interface SessionRoleDraft {
   selected?: SessionRole;
   agentId?: string;
   picks?: Record<string, string | boolean>;
+  draftEffortId?: string;
 }
 
 export function chooseSessionRole(hostId: string, role: YuyuRole): SessionRole {
