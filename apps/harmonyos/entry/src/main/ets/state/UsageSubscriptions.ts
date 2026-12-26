@@ -100,6 +100,7 @@ export function applySubscription(card: UsageLimitsCard, members: SubscriptionMe
   }
   card.subscription = acrossComputers(plans);
   card.targets = targets;
+  card.stoppedPlaces = members.filter(item => item.agent.subscription?.stoppedAt !== undefined).map(item => item.place);
   card.loginHosts = loginHosts;
   card.loginRequired = loginHosts.length > 0;
   if (card.limitsError && card.state !== 'reading') card.state = 'failed';

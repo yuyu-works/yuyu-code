@@ -101,10 +101,27 @@ test('the calendar preserves the chosen local day and warns before saving a past
   await press('保存');
   assert.deepEqual(writes, [['a', { day: '2024-02-29' }]]);
   detail.card = card({ subscription: { ...plan('2024-02-29', 'user'), renewsSet: true } });
-  await press('清除日期');
+  await press('清除手填日期');
   await press('恢复默认');
   await all(detail, 'Toggle')[0].onChange[0](true);
   assert.deepEqual(writes.slice(1), [['a', { day: null }], ['a', { renews: null }], ['a', { renews: true }]]);
   detail.card = card({ subscription: undefined });
   assert.doesNotMatch(textOn(detail), /会自动续费|填日期|打开官网/);
+});
+
+test('the usage tab keeps the selected account across resorting, then shows it as gone', () => {
+  const store = { usageLimits: { cards: [card()], unreported: [] }, hosts: [host], textSizeIndex: 2,
+    usageLimitsPhase: 'ready', usageLimitsFailedHosts: [], usageLimitsBusy: false, openUsage() {} };
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...pages(), SUBSCRIPTION_DATES: true,
+    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
+  const tab = open(UsageTabView, { store, strings: { language: 'en' }, palette: {} });
+  tab.build = tab.Limits;
+  assert.match(textOn(tab), /Dec 25/);
+  controls(tab).find(c => c.label.includes('Studio')).press();
+  const other = card({ key: 'other', id: 'other', name: 'Other', email: 'other@example.invalid' });
+  store.usageLimits = { cards: [other, card({ subscription: { renews: false, date: {
+    day: '2027-02-09', source: 'exact', asOf: '2026-11-11' } } })], unreported: [] };
+  assert.match(textOn(tab), /example@example.invalid.*Feb 9.*As of Nov 11/);
+  store.usageLimits = { cards: [other], unreported: [] };
+  assert.match(textOn(tab), /This account no longer reports/);
 });

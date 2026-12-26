@@ -1,4 +1,4 @@
-import { ExternalQuotaAccounts, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
+import { ExternalQuotaAccounts, localLimitsKey, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
 import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
 import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
@@ -462,9 +462,9 @@ export class UsageLimitsFeed {
   }
 
   private async readLimits(hosts: LimitsSnapshot[], generation: number, opening: boolean): Promise<void> {
-    await Promise.resolve();
+    // Register each pending list synchronously so even an immediate status wins over its reply.
+    if (!this.subscriptions) await Promise.resolve();
     try {
-      if (this.subscriptions && generation !== this.generation) return;
       await Promise.all(hosts.map(saved => this.listAgents(saved)));
       if (generation !== this.generation || (opening && !this.active)) return;
       const groups: Map<string, LimitsWay[]> = new Map();
@@ -651,7 +651,7 @@ export class UsageLimitsFeed {
 
   private key(hostId: string, agent: LimitsAgent): string {
     const account = agent.providers == null ? usageLimitsAccountKey(agent) : null;
-    return account === null ? `${hostId}/${agent.id}` : `account:${account}`;
+    return account === null ? localLimitsKey(hostId, agent) : `account:${account}`;
   }
 
   private show(): void {

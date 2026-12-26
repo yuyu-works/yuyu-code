@@ -229,3 +229,38 @@ test('workspace ids disambiguate identical labels and emails, and missing emails
   assert.equal(new Set(cards().map(c => c.key)).size, 4);
   feed.close();
 });
+
+test('a status right after open is not lost before the list starts', async () => {
+  const { feed, cards, status } = setup(() => [agent({ limits: [window] })]);
+  feed.open([one]);
+  status(agent({ subscription: plan('2027-02-15'), limits: [window] }));
+  await feed.refresh();
+  assert.equal(cards()[0].subscription?.date?.day, '2027-02-15');
+  feed.close();
+});
+
+test('a new account id without email cannot receive the previous owner’s edit or sheet', async () => {
+  let owner = 'old';
+  const { feed, cards } = setup(() => [agent({ account: { ...account, email: null, id: owner }, limits: [window] })]);
+  feed.open([one]);
+  await feed.refresh();
+  const before = cards()[0].key;
+  owner = 'new';
+  const writes = [];
+  await feed.saveSubscription(before, { renews: false }, async id => { writes.push(id); });
+  assert.deepEqual(writes, []);
+  assert.notEqual(cards()[0].key, before);
+  feed.close();
+});
+
+test('a recheck visits the computer that reported a stop before a newer healthy reading', async () => {
+  const { feed, cards } = setup(id => [agent({ id: id + '-local', limits: [window],
+    subscription: id === 'two' ? { renews: true, stopped: { at: now } } : plan('2026-12-25') })]);
+  feed.open([one, two]);
+  await feed.refresh();
+  const calls = [];
+  const { refreshUsageLimits } = await import('../main/ets/state/UsageLimitsModel.ts');
+  await refreshUsageLimits(cards()[0], async (id, agentId) => { calls.push([id, agentId]); });
+  assert.deepEqual(calls, [['two', 'two-local']]);
+  feed.close();
+});

@@ -102,7 +102,7 @@ export struct UsageSubscriptionPanel {
         `选了 ${this.pendingDay}，只记在 ${this.names(this.card.targets ?? [])} 上。`))
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink);
       if (subscriptionDays(this.pendingDay, this.now) < 0) {
-        Text(this.t('This date has passed. You can still save it.', '这天已经过了，仍然可以保存。'))
+        Text(this.t('This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'))
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.att);
       }
       Flex({ wrap: FlexWrap.Wrap }) {
@@ -114,7 +114,7 @@ export struct UsageSubscriptionPanel {
           .constraintSize({ minHeight: 44 }).onClick((): void => { this.pendingDay = ''; });
       }
     } else if (this.card.subscription?.date?.source === 'user') {
-      Button(this.t('Clear date', '清除日期')).fontSize(scaledFont(14, this.textSizeIndex))
+      Button(this.t('Clear date', '清除手填日期')).fontSize(scaledFont(14, this.textSizeIndex))
         .fontColor(this.palette.control).backgroundColor(this.palette.subtle).enabled(this.editable())
         .constraintSize({ minHeight: 44 }).onClick(() => this.save({ day: null }));
     }

@@ -145,6 +145,7 @@ export interface UsageLimitsCard {
   provider: boolean;
   subscription?: AgentSubscriptionInfo;
   targets?: UsageLimitsPlace[];
+  stoppedPlaces?: UsageLimitsPlace[];
   loginRequired?: boolean;
   loginHosts?: string[];
   limitsError?: LimitsError;
@@ -214,6 +215,13 @@ export function usageLimitsAccountKey(agent: UsageLimitsAgent): string | null {
   const parts = [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''];
   if (account.id) parts.push(account.id);
   return parts.join('\n');
+}
+
+// An unnamed account stays local to its agent. If the host knows its owner, a sign-in change
+// must invalidate the open sheet even when this agent has never reported an email.
+export function localLimitsKey(hostId: string, agent: UsageLimitsAgent): string {
+  const local = `${hostId}/${agent.id}`;
+  return agent.account?.id ? local + '\n' + agent.account.id : local;
 }
 
 export function usageLimitsPlanTier(account: UsageLimitsAccount | null | undefined): string | null {
@@ -318,7 +326,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
         if (resets && (!existing.resets || resets.observedAt > existing.resets.observedAt)) existing.resets = resets;
         continue;
       }
-      const key = accountKey === null ? `${host.id}/${id}` : id;
+      const key = accountKey === null ? localLimitsKey(host.id, agent) : id;
       const read = reads.get(key);
       const state: UsageLimitsReadState = read === 'failed' ? 'failed' :
         limits.length > 0 || balances.length > 0 ? 'ready' : read === 'reading' ? 'reading' : 'notYet';
@@ -830,6 +838,19 @@ export function usageLimitsSpendable(resets: UsageLimitsAccountResets | null, no
 }
 
 export async function refreshUsageLimits(card: UsageLimitsCard, refresh: UsageLimitsRefresh): Promise<boolean> {
+  if (card.stoppedPlaces?.length) {
+    // Stops are recorded per agent. Another machine's successful read cannot clear them.
+    let checked = true;
+    for (const place of card.stoppedPlaces) {
+      if (!place.connected) {
+        checked = false;
+        continue;
+      }
+      try { await refresh(place.hostId, place.agentId); }
+      catch { checked = false; }
+    }
+    return checked;
+  }
   const places = card.places.filter(place => place.connected).slice()
     .sort((a, b) => Number(b.hostId === card.hostId) - Number(a.hostId === card.hostId));
   for (const place of places) {
