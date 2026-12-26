@@ -454,14 +454,14 @@ internal fun buildBotChangePresentation(
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
                 beforeText = null,
-                afterText = visibleRequestText(resolveModelName(after.agentId, model) ?: model),
+                afterText = visibleRequestSingleLine(resolveModelName(after.agentId, model) ?: model),
             )
         }
         after.effort?.takeIf { it.isNotBlank() }?.let { effort ->
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
                 beforeText = null,
-                afterText = visibleRequestText(resolveEffortName(after.agentId, after.model, effort) ?: effort),
+                afterText = visibleRequestSingleLine(resolveEffortName(after.agentId, after.model, effort) ?: effort),
             )
         }
         if (after.limits != BotLimits.STANDARD) {
@@ -552,8 +552,8 @@ internal fun buildBotChangePresentation(
                 ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
-                beforeText = visibleRequestText(beforeModel),
-                afterText = visibleRequestText(afterModel),
+                beforeText = visibleRequestSingleLine(beforeModel),
+                afterText = visibleRequestSingleLine(afterModel),
             )
         }
         if (before.effort != after.effort) {
@@ -565,8 +565,8 @@ internal fun buildBotChangePresentation(
                 ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
-                beforeText = visibleRequestText(beforeEffort),
-                afterText = visibleRequestText(afterEffort),
+                beforeText = visibleRequestSingleLine(beforeEffort),
+                afterText = visibleRequestSingleLine(afterEffort),
             )
         }
         if (before.limits != after.limits) {

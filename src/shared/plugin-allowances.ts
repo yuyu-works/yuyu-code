@@ -49,5 +49,6 @@ export function allowanceText({ what, items }: AllowanceRow): string {
 /** One allowance as text, which two of the same item and meaning share. */
 export function allowanceKey(allowance: PluginAllowance): string {
   const { item, name, kind, what, digest } = allowance
-  return JSON.stringify([item, name, kind, what, digest ?? null])
+  // Where a digest tells all of it, `what` is only shown, and another version may cut it elsewhere.
+  return JSON.stringify([item, name, kind, digest ? null : what, digest ?? null])
 }

@@ -32,6 +32,9 @@ import type { BotSessionBridge } from './bots/manager-deps'
 import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
+import { computePackageAccessDigests } from './plugins/access'
+import { agreedAccessOf } from './plugins/agreed-access'
+import { readPackage } from './plugins/package'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
 import { Projects } from './projects'
@@ -687,8 +690,17 @@ describe('AgentHostSyncBridge', () => {
       expect(h.pluginSecrets[demo!.id]?.apiToken).toBe('local-secret-token-999')
 
       // 3. 显式声明 hasNativeBinary=true（模拟已过 S6 门禁批准）后允许安装，且导出携带 hasNativeBinary=true
+      const approved = readPackage(
+        Object.entries(nativePackageFiles).map(([name, data]) => ({
+          path: name,
+          data: Buffer.from(data as string),
+          mode: 0o644,
+        })),
+        '0.3.0',
+      )
+      const agreedAccess = agreedAccessOf(approved.contents, computePackageAccessDigests(approved))
       const resNative = await h.bridge.applyChanges({
-        pluginUpserts: [{ ...itemEscalated, hasNativeBinary: true }],
+        pluginUpserts: [{ ...itemEscalated, hasNativeBinary: true, agreedAccess }],
       })
       expect(resNative.warnings).toEqual([])
       const snapNative = await h.bridge.readSnapshot()

@@ -576,6 +576,7 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
       : {}),
     hasScript: Boolean(item.hasScript),
     ...(item.hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...(item.agreedAccess ? { agreedAccess: [...item.agreedAccess] } : {}),
     permissions: [...item.permissions],
     needsCredentials: Boolean(item.needsCredentials),
   }
@@ -1028,6 +1029,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       },
       ...(hostSnapshot?.memories ? { memories: hostSnapshot.memories } : {}),
       ...(hostSnapshot?.deletedMemories ? { deletedMemories: hostSnapshot.deletedMemories } : {}),
+      ...(hostSnapshot?.uninstalledPlugins
+        ? { uninstalledPlugins: hostSnapshot.uninstalledPlugins }
+        : {}),
       ...(hostSnapshot?.memoryProjects ? { memoryProjects: hostSnapshot.memoryProjects } : {}),
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),

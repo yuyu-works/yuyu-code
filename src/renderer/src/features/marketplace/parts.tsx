@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   LinkSquare02Icon,
+  RefreshIcon,
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -139,6 +140,24 @@ export function Missing({ back }: { back: () => void }) {
     <EmptyNote title={t('listing.missingTitle')} text={t('listing.missingText')}>
       <Button size="md" variant="secondary" onClick={back}>
         {t('listing.backToDirectory')}
+      </Button>
+    </EmptyNote>
+  )
+}
+
+/** In place of the plugins while the computer cannot say which are installed: why, and Retry. */
+export function PluginsUnread({ error }: { error: string }) {
+  const { t } = useTranslation('common')
+  const { useMarketplaceStore } = useHostScope()
+  return (
+    <EmptyNote title={error}>
+      <Button
+        size="md"
+        variant="secondary"
+        icon={<Icon icon={RefreshIcon} size={14} />}
+        onClick={() => void useMarketplaceStore.getState().loadPlugins()}
+      >
+        {t('actions.retry')}
       </Button>
     </EmptyNote>
   )

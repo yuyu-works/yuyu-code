@@ -63,6 +63,7 @@ const LATER_FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
   provider_key: [['addresses']],
   routine: [['hold'], ['keepAllRunSessions']],
   bot_persona: [['ownTools', 'installedTools']],
+  plugin: [['agreedAccess']],
 }
 
 export const LATER_FIELD_NAMES: readonly string[] = Object.values(LATER_FIELDS).flat(2)
@@ -91,8 +92,10 @@ const UNUSED: Readonly<Record<string, unknown>> = {
  */
 const CHOSEN_KINDS: ReadonlySet<unknown> = new Set(['routine', 'bot_persona'])
 
+/** Only a plugin says no kind of its own. */
 function kindOf(value: unknown): string {
-  return (value as { kind?: string } | null | undefined)?.kind ?? ''
+  const item = value as { kind?: string; hasScript?: boolean } | null | undefined
+  return item?.kind ?? (typeof item?.hasScript === 'boolean' ? 'plugin' : '')
 }
 
 function laterFieldsOf(value: unknown): readonly (readonly string[])[] {

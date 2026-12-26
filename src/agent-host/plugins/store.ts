@@ -222,6 +222,11 @@ export interface PluginsFile {
    * failed (e.g. due to a file lock) and awaits retry cleanup.
    */
   pendingRemovals?: string[]
+  /**
+   * The plugins uninstalled here, by the ids `uninstalled.ts` gives them. Any other that is gone
+   * may have been lost, so the user's other computers keep theirs.
+   */
+  uninstalled?: string[]
 }
 
 export type PendingRemovalTarget =
@@ -886,16 +891,31 @@ function bindingsOf(
   return settings && templates ? { settings, templates } : undefined
 }
 
-/** Parses the file; a record that does not read is dropped alone. */
-export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | string {
+/** Parses the file; a record that does not read is given to `damaged`, and the others stay. */
+export function parsePluginsFile(
+  data: Record<string, unknown>,
+  damaged: (record: unknown) => void = () => {},
+): PluginsFile | string {
   if (!isRecord(data.plugins)) return 'plugins is not an object'
   const plugins: PluginsFile['plugins'] = {}
   for (const [id, raw] of Object.entries(data.plugins)) {
-    if (!PLUGIN_ID.test(id) || !isRecord(raw)) continue
+    if (!PLUGIN_ID.test(id) || !isRecord(raw)) {
+      damaged(raw)
+      continue
+    }
     const source = sourceOf(raw.source)
     const contents = contentsOf(raw.contents)
-    if (!source || !contents || typeof raw.dir !== 'string' || !VERSION_DIR.test(raw.dir)) continue
-    if (typeof raw.installedAt !== 'number' || typeof raw.updatedAt !== 'number') continue
+    if (
+      !source ||
+      !contents ||
+      typeof raw.dir !== 'string' ||
+      !VERSION_DIR.test(raw.dir) ||
+      typeof raw.installedAt !== 'number' ||
+      typeof raw.updatedAt !== 'number'
+    ) {
+      damaged(raw)
+      continue
+    }
     const kept = isRecord(raw.kept) ? raw.kept : {}
     const program = keptProgramOf(raw.program)
     const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
@@ -970,9 +990,15 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  return pendingRemovals.length > 0
-    ? { version: 1, plugins, pendingRemovals }
-    : { version: 1, plugins }
+  const uninstalled = Array.isArray(data.uninstalled)
+    ? data.uninstalled.filter((item): item is string => typeof item === 'string')
+    : []
+  return {
+    version: 1,
+    plugins,
+    ...(pendingRemovals.length > 0 ? { pendingRemovals } : {}),
+    ...(uninstalled.length > 0 ? { uninstalled } : {}),
+  }
 }
 
 export function emptyPluginsFile(): PluginsFile {

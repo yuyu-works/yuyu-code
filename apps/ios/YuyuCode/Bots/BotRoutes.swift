@@ -101,6 +101,7 @@ struct NewBotRoute: Hashable, Codable {
     var roleMarkdown: String
     var limits: BotLimits
     /// 若来自会话内提议卡片「Edit first」，创建成功后一并回填该卡片。
+    var sourceHostId: String? = nil
     var sourceSessionId: String?
     var sourceEntryId: String?
   }
