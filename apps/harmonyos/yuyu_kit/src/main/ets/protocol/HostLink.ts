@@ -1287,7 +1287,7 @@ export class HostLink {
       onVerificationCode: (): void => {},
       trialAllowed: (): boolean => this.foreground && this.connection?.supportsPathTrial === true &&
         this.canUse(this.connection) && this.canUse(link),
-      onRoundTrip: (ms: number): void => this.times.sample(link.pathKey, ms),
+      onRoundTrip: (ms: number): void => { this.times.sample(link.pathKey, ms); },
       onEarlyCompare: (): void => {
         if (this.connection === link && this.welcomed && !this.stopped) this.compareEarly(link);
       },
