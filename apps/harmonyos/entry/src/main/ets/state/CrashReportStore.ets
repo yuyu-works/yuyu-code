@@ -1,0 +1,221 @@
+import { AbilityConstant } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { encodeHex, safeReportText, utf8Encode } from '@yuyu/kit';
+import { accountScopeKey, accountSession } from './AccountState';
+import { getAppVersionName } from './AppVersion';
+import { securityLock } from './SecurityLockStore';
+
+export type ExitKind = 'crash' | 'freeze' | 'script';
+
+interface ExitRecord {
+  at: number;
+  estimated: boolean;
+  kind: ExitKind;
+  detail: string;
+  version: string;
+  api: number;
+  seen: boolean;
+  checkFeedback: boolean;
+}
+
+export interface ExitDraft extends ExitRecord {
+  id: string;
+}
+
+export const EXIT_KEEP_MS: number = 7 * 86400000;
+const LIMIT = 8;
+const MAX_BYTES = 512;
+const FILE = /^\d{13}-[a-f0-9]{64}\.json$/;
+
+function exitKind(reason: AbilityConstant.LastExitReason): ExitKind | undefined {
+  switch (reason) {
+    case AbilityConstant.LastExitReason.CPP_CRASH: return 'crash';
+    case AbilityConstant.LastExitReason.ABILITY_NOT_RESPONDING:
+    case AbilityConstant.LastExitReason.APP_FREEZE: return 'freeze';
+    case AbilityConstant.LastExitReason.JS_ERROR: return 'script';
+    // System reclamation, updates and ordinary exits are never inferred to be faults from a message.
+    default: return undefined;
+  }
+}
+
+// Even a redacted exception can quote a conversation. Keep only a known diagnostic label.
+function exitDetail(kind: ExitKind, message: string): string {
+  const label = message.slice(0, 48).split(/[\s:(]/)[0];
+  const allowed = kind === 'crash' ? ['SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL'] :
+    kind === 'freeze' ? ['THREAD_BLOCK_6S', 'APP_INPUT_BLOCK', 'LIFECYCLE_TIMEOUT'] :
+      ['TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError'];
+  return allowed.includes(label) && safeReportText(label) === label ? label : '';
+}
+
+function appVersion(value: string): string {
+  return /^\d{1,5}(\.\d{1,5}){1,3}$/.test(value) && safeReportText(value) === value ? value : '';
+}
+
+// An opaque file suffix separates accounts on the same server and the signed-out period.
+// It is never part of the record, the preview or the archive.
+function ownerSuffix(): string {
+  const scope = accountScopeKey();
+  const state = accountSession.state;
+  if (!scope || state.error === 'storage') return '';
+  const id = state.reading?.account.id ?? '';
+  if (state.status === 'signedIn' ? !id : state.status !== 'signedOut' || id.length > 0) return '';
+  try {
+    const md = cryptoFramework.createMd('SHA256');
+    md.updateSync({ data: utf8Encode(JSON.stringify([scope, id])) });
+    return '-' + encodeHex(md.digestSync().data) + '.json';
+  } catch {
+    return '';
+  }
+}
+
+function write(path: string, text: string): boolean {
+  // Only fixed labels, booleans and numbers are written. Short writes must not replace a draft.
+  if (text.length > MAX_BYTES) return false;
+  const temp = path + '.tmp';
+  try {
+    const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    try {
+      if (fileIo.writeSync(file.fd, text) !== text.length) throw new Error('short_write');
+      fileIo.fsyncSync(file.fd);
+    } finally {
+      fileIo.closeSync(file);
+    }
+    fileIo.renameSync(temp, path);
+    return true;
+  } catch {
+    try { fileIo.unlinkSync(temp); } catch { /* No temporary file. */ }
+    return false;
+  }
+}
+
+function read(path: string, at: number): ExitRecord | undefined {
+  try {
+    if (fileIo.statSync(path).size > MAX_BYTES) return undefined;
+    const raw = fileIo.readTextSync(path);
+    const r = JSON.parse(raw) as ExitRecord;
+    if (r.at !== at || typeof r.estimated !== 'boolean' || typeof r.seen !== 'boolean' ||
+      typeof r.checkFeedback !== 'boolean' || !Number.isInteger(r.api) || r.api < 1 || r.api > 999 ||
+      !['crash', 'freeze', 'script'].includes(r.kind) || typeof r.detail !== 'string' ||
+      exitDetail(r.kind, r.detail) !== r.detail || typeof r.version !== 'string' ||
+      appVersion(r.version) !== r.version || Object.keys(r).length !== 8) return undefined;
+    return r;
+  } catch {
+    return undefined;
+  }
+}
+
+export class CrashReportStore {
+  private directory: string = '';
+  private now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  // Called after local account restoration, before handling a new sign-in link. Never contact a host.
+  start(filesDir: string, launch: AbilityConstant.LaunchParam): void {
+    if (this.directory || !filesDir) return;
+    this.directory = filesDir + '/exit-reports/';
+    try {
+      const kind = exitKind(launch.lastExitReason);
+      if (!fileIo.accessSync(this.directory)) {
+        if (!kind) return;
+        fileIo.mkdirSync(this.directory);
+      }
+      const names = this.prune();
+      if (!kind) return;
+      const owner = ownerSuffix();
+      if (!owner) return;
+      const now = this.now();
+      const stamp = launch.lastExitDetailInfo?.timestamp ?? 0;
+      const estimated = !Number.isSafeInteger(stamp) || stamp <= 0;
+      const at = estimated ? now : stamp < 10000000000 ? stamp * 1000 : stamp;
+      if (at > now || now - at >= EXIT_KEEP_MS) return;
+      // Keep just a timestamp after removal so another launch cannot recreate the same event.
+      const last = this.directory + 'last-exit';
+      if (names.some((name: string): boolean => name.startsWith(at.toString() + '-')) ||
+        (fileIo.accessSync(last) && fileIo.statSync(last).size <= 13 && Number(fileIo.readTextSync(last)) >= at)) return;
+      const record: ExitRecord = {
+        at, estimated, kind, detail: exitDetail(kind, launch.lastExitMessage ?? ''),
+        version: appVersion(getAppVersionName()), api: deviceInfo.sdkApiVersion, seen: false, checkFeedback: false,
+      };
+      if (write(this.directory + at.toString() + owner, JSON.stringify(record))) {
+        write(last, at.toString());
+        if (names.length >= LIMIT) this.prune();
+      }
+    } catch {
+      // A diagnostic must never prevent startup.
+    }
+  }
+
+  private prune(): string[] {
+    const now = this.now();
+    const kept: string[] = [];
+    const names = fileIo.listFileSync(this.directory).sort().reverse();
+    for (const name of names) {
+      const path = this.directory + name;
+      if (FILE.test(name)) {
+        const age = now - Number(name.slice(0, 13));
+        if (age >= 0 && age < EXIT_KEEP_MS && kept.length < LIMIT && fileIo.statSync(path).size <= MAX_BYTES) {
+          kept.push(name);
+          continue;
+        }
+      } else if (!name.endsWith('.tmp')) {
+        continue;
+      }
+      fileIo.unlinkSync(path);
+    }
+    return kept;
+  }
+
+  list(): ExitDraft[] {
+    if (!this.directory || securityLock.isLocked) return [];
+    const owner = ownerSuffix();
+    if (!owner) return [];
+    const drafts: ExitDraft[] = [];
+    try {
+      if (!fileIo.accessSync(this.directory)) return [];
+      for (const id of this.prune()) {
+        if (!id.endsWith(owner)) continue;
+        const r = read(this.directory + id, Number(id.slice(0, 13)));
+        if (r) drafts.push({
+          id, at: r.at, estimated: r.estimated, kind: r.kind, detail: r.detail, version: r.version,
+          api: r.api, seen: r.seen, checkFeedback: r.checkFeedback,
+        });
+      }
+    } catch {
+      return [];
+    }
+    return drafts;
+  }
+
+  private current(id: string): ExitRecord | undefined {
+    if (!this.directory || securityLock.isLocked || !FILE.test(id)) return undefined;
+    const owner = ownerSuffix();
+    const at = Number(id.slice(0, 13));
+    if (!owner || !id.endsWith(owner) || this.now() - at >= EXIT_KEEP_MS) return undefined;
+    return read(this.directory + id, at);
+  }
+
+  markSeen(id: string): boolean {
+    const record = this.current(id);
+    if (!record) return false;
+    if (record.seen) return true;
+    record.seen = true;
+    return write(this.directory + id, JSON.stringify(record));
+  }
+
+  remove(id: string): boolean {
+    if (!this.current(id)) return false;
+    try {
+      fileIo.unlinkSync(this.directory + id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export const crashReports = new CrashReportStore();
