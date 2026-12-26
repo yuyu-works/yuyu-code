@@ -5035,6 +5035,7 @@
       "factVersion": "Version",
       "factSource": "From",
       "factFolder": "Into",
+      "vendorFolder": "{{method}} uses its own default install folder. The location you chose in Settings does not apply.",
       "factSize": "Size",
       "factNeeds": "Needs",
       "newest": "The newest available",

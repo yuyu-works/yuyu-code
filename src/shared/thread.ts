@@ -46,6 +46,7 @@ import { parseFromChannel, type FromChannel } from './from-channel'
 import type { HandoffReply } from './bot-handoff-reply'
 import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
+import type { PluginServer } from './plugins'
 import type { PluginItemRef } from './plugin-item-ref'
 import {
   isPluginApproval,
@@ -2525,7 +2526,7 @@ export interface ExtensionInstallPreview {
     themes?: number
     templates?: number
   }
-  servers?: { name: string; type: 'stdio' | 'streamable-http' | 'sse'; runs: string }[]
+  servers?: PluginServer[]
   hasScript?: boolean
   permissions?: { permission: string; risk: 'normal' | 'caution' | 'high' }[]
   hasHooks?: boolean
@@ -5577,7 +5578,11 @@ function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPre
           isRecord(s) &&
           typeof s.name === 'string' &&
           (s.type === 'stdio' || s.type === 'streamable-http' || s.type === 'sse') &&
-          typeof s.runs === 'string',
+          typeof s.runs === 'string' &&
+          (s.variables === undefined ||
+            (Array.isArray(s.variables) &&
+              s.variables.every((name) => typeof name === 'string'))) &&
+          (s.usesSecrets === undefined || typeof s.usesSecrets === 'boolean'),
       ))
   ) {
     return false

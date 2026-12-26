@@ -675,7 +675,7 @@ function BotTargetAccessCard({
 function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
   const { t } = useTranslation(['bots', 'yuyu'])
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
-  const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)
+  const hostName = markHidden(useResolvedHostLabel(entry.hostId, entry.hostName, botHome))
   const outcome = entry.outcome!
 
   if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
