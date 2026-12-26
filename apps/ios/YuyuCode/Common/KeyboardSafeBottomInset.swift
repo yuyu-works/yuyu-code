@@ -132,8 +132,8 @@ final class KeyboardInsetObserver {
 
   func attach(to view: KeyboardInsetAnchorView) {
     guard anchorView !== view else { return }
-    // 先解绑旧锚点，防止旧视图退场时的 willMove(toWindow: nil) 误把当前状态置为未挂载。
-    anchorView?.observer = nil
+    // The replaced anchor keeps its observer, so that it can claim it again on entering a window.
+    // Its callbacks are ignored meanwhile, as they check `anchorView === view`.
     anchorView = view
     view.observer = self
     if view.window != nil {
@@ -809,6 +809,9 @@ final class KeyboardInsetAnchorView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     let attached = window != nil
+    // SwiftUI can make a second anchor and still update the first before it drops it, as when a
+    // link rebuilds the navigation stack. The one that is in a window is the one to follow.
+    if attached { observer?.attach(to: self) }
     observer?.handleWindowAttachmentChanged(attached: attached, from: self)
     if attached {
       resetTrackedGeometry()
