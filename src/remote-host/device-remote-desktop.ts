@@ -308,7 +308,8 @@ export function bridgeRemoteDesktopDataLane(
       request.device.kind !== 'desktop' ||
       !mediaRoute(request.acceptVia) ||
       typeof id !== 'string' ||
-      !id
+      !id ||
+      id !== id.trim()
     )
       return
     return JSON.stringify([request.device.id, id])

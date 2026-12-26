@@ -35,7 +35,11 @@ function picture(kind: RemoteDesktopVideoPacket['kind'], seq: number): RemoteDes
   }
 }
 
-function bridge(dedicated = false, peers: MediaConnection | null = connection) {
+function bridge(
+  dedicated = false,
+  peers: MediaConnection | null = connection,
+  requestedViewer = viewerId,
+) {
   const router = new DataLaneRouter()
   const messages: unknown[] = []
   const opened: unknown[] = []
@@ -64,7 +68,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     () => {},
     dedicated
       ? {
-          viewerId,
+          viewerId: requestedViewer,
           rdSessionId: 'session',
           signal: new AbortController().signal,
           active: () => {},
@@ -99,7 +103,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
       initWindow: 1024,
       device: { id, kind, name: 'Viewer' } as IncomingLaneRequest['device'],
       target: target(channel),
-      meta: { viewerId, ...(media ? { media: true } : {}) },
+      meta: { viewerId: requestedViewer, ...(media ? { media: true } : {}) },
       via: route.endsWith('-relay') ? 'relay' : 'direct',
       acceptVia: route,
       bufferedBytes: () => buffered,
@@ -241,6 +245,20 @@ describe('existing Remote Desktop traffic', () => {
 const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
 
 describe('the signaling stream belongs to one live video stream', () => {
+  it.each([` ${viewerId}`, `${viewerId}\t`])(
+    'refuses media for a padded viewer id %j',
+    async (id) => {
+      const b = bridge(false, connection, id)
+      const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+      video.port.send(limits)
+      const attempt = await b.open(MEDIA_CHANNEL)
+      expect(attempt.reject).toHaveBeenCalledWith(expect.objectContaining({ code: 'forbidden' }))
+      expect(attempt.accept).not.toHaveBeenCalled()
+      expect(b.opened).toMatchObject([{ meta: { viewerId: id, media: false } }])
+      video.port.close()
+    },
+  )
+
   it('refuses strangers, routes without media and a seventh attempt', async () => {
     const b = bridge()
     const refused = async (
