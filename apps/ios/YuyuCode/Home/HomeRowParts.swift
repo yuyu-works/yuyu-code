@@ -184,20 +184,11 @@ struct HomeComputerHeader: View {
   var body: some View {
     HStack(spacing: 0) {
       Button(action: toggle) {
-        HStack(spacing: 10) {
-          HostIcon(host.info, size: 18, relativeTo: .callout).frame(width: HomeSize.mark)
-          Text(verbatim: host.displayName).font(Typography.scaled(16, .semibold, relativeTo: .callout)).lineLimit(1)
-          Spacer(minLength: 8)
-          if folded {
-            counts
-            Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
-          } else if !stateBelow {
-            way
-          }
-        }
-        .foregroundStyle(host.isOffline ? Palette.ink3 : Palette.ink)
-        .frame(minHeight: HomeSize.row)
-        .contentShape(Rectangle())
+        HomeDeviceTitle(
+          name: host.displayName, connection: connection, open: !folded,
+          counts: HomeTitleCounts(waiting: waiting, running: running, live: host.state.isConnected)
+        )
+        .padding(.trailing, 6)
       }
       .buttonStyle(.plain)
       .accessibilityElement(children: .combine)
@@ -205,17 +196,19 @@ struct HomeComputerHeader: View {
       .accessibilityHint(
         stateBelow
           ? Text(verbatim: "") : folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
-      if !folded, host.state.isConnected {
+      if !host.isOffline {
         PopButton(items: { HomeAdd.items(on: host, app: app, named: true) }) {
           Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
             .frame(width: 44, height: HomeSize.row).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.trailing, -13)
+        .padding(.trailing, 4)
+        .disabled(!host.state.isConnected)
         .accessibilityLabel("Add to \(host.displayName)")
       }
     }
-    .padding(.horizontal, HomeSize.edge)
+    .padding(.leading, 24).padding(.trailing, host.isOffline ? 24 : 12)
+    .grayscale(host.isOffline ? 1 : 0).opacity(host.isOffline ? 0.62 : 1)
     .contextMenu {
       Button {
         app.pickComputer(host.id)
@@ -228,30 +221,16 @@ struct HomeComputerHeader: View {
         Label("Open \(host.displayName)", image: .laptop)
       }
     }
-    .overlay(alignment: .top) {
-      if !first { Palette.line.frame(height: 0.5).padding(.horizontal, HomeSize.edge) }
-    }
-    .padding(.top, first ? 0 : 6)
+    .padding(.top, first ? 0 : 14)
   }
 
-  private var counts: some View {
-    HStack(spacing: 5) {
-      if waiting > 0 {
-        WaitDot(size: 9, still: true).frame(width: 18)
-        Text(waiting, format: .number)
-      }
-      if running > 0 {
-        DotMatrix(phase: .chase, size: 14, tint: Palette.attDot, live: host.state.isConnected).frame(width: 18)
-          .padding(.leading, waiting > 0 ? 6 : 0)
-        Text(running, format: .number)
-      }
+  private var connection: Text {
+    if stateBelow || host.signal == .failed { return Text(verbatim: "") }
+    if case .hostOffline(let since?) = host.state {
+      return HomeCardStatus.joined([Text("Offline"), HomeCardStatus.time(since.timeIntervalSince1970 * 1000)])
     }
-    .font(Typography.scaled(15, relativeTo: .subheadline)).monospacedDigit().foregroundStyle(Palette.ink2)
-    .padding(.trailing, 6)
-  }
-
-  private var way: some View {
-    Pill(Text(verbatim: host.compactHeaderConnection()), tone: host.statusTone, fixed: false)
+    return Text(verbatim: host.compactHeaderConnection())
+      .foregroundStyle(host.state == .reconnecting ? Palette.warning : Palette.ink3)
   }
 }
 
@@ -264,7 +243,7 @@ struct HomePartHeader: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+      title.font(Typography.scaled(22, .bold, relativeTo: .title2)).foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 8)
       if !hosts.isEmpty {
@@ -280,12 +259,12 @@ struct HomePartHeader: View {
             .frame(width: 44, height: HomeSize.part).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.trailing, -13)
+        .padding(.trailing, 4)
         .accessibilityLabel(Text("Add"))
       }
     }
-    .frame(minHeight: HomeSize.part)
-    .padding(.horizontal, HomeSize.edge)
+    .frame(minHeight: 50)
+    .padding(.leading, 24).padding(.trailing, 12)
   }
 }
 
@@ -348,9 +327,11 @@ struct HomeMissedComputer: View {
     HomeComputerHeader(host: host, folded: false, first: first, waiting: 0, running: 0, stateBelow: true) {}
       .plainRow()
     HomeNotice(
-      icon: .wifiOff, text: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
+      icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
+      note: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
       lines: 4
     )
+    .homeCardSurface().homeCardInsets()
     .plainRow()
   }
 }

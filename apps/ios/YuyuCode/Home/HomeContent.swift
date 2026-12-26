@@ -49,7 +49,7 @@ struct HomeContent: Equatable {
     }
 
     @MainActor var waiting: Int {
-      projects.reduce(0) { $0 + $1.treeWaitingCount } + bots.count { $0.state == .waits }
+      projects.reduce(0) { $0 + $1.treeWaitingCount } + bots.reduce(0) { $0 + $1.waiting }
     }
     @MainActor var running: Int {
       projects.reduce(0) { $0 + $1.treeRunningCount } + bots.reduce(0) { $0 + $1.running.total }
