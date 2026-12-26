@@ -469,6 +469,7 @@ import {
   parseCommunityListingDetail,
   parseCommunityWorkflowDetail,
   parseInspectedPluginPlan,
+  orderedContents,
   parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
   parseMarketplaceCommunityDirectory,
@@ -761,8 +762,8 @@ import {
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
-import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, sharedMessage, withRefs } from './ComposerDrafts';
+import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -1656,6 +1657,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
+  // Raw MCP settings belong to this account in memory only, never to the device cache.
+  private readonly mcpInstalls = new Map<string, Map<string, McpInstallChange>>();
+  private readonly mcpInstallResets = new Set<(hostId?: string) => void>();
   readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
@@ -5743,8 +5747,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sharedSendUnconfirmed(id: string): boolean {
     if (!id) return false;
     const draft = this.loadDraft(this.newDraftKey(id));
-    return draft.shareUnconfirmed === true && (!draft.shareSend ||
-      draft.shareSend.message === sentMessage(draft.text, draft.attachments));
+    return draft.shareSends?.some((send: SharedSessionSend): boolean =>
+      send.hostId === draft.attachmentHost && send.projectPath === draft.options?.projectPath) === true;
   }
 
   sharedSessionState(id: string, hostId: string, count: number): SharedDraftState {
@@ -5804,7 +5808,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const ids = uris.map((): string => '');
         for (let i = 0; i < records.length; i++) ids[indexes[i]] = records[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
-          attachments: records, attachmentHost: hostId, options: { hostId, projectPath: path } };
+          shareSends: draft.shareSends, attachments: records, attachmentHost: hostId, options: { hostId, projectPath: path } };
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
         this.attachmentBox(key, hostId).replaceRecords(records);
@@ -5846,14 +5850,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ids = draft.sharedFileIds?.slice() ?? [];
       if (ids[index] !== fileId) throw new Error('stale');
       ids[index] = records[0].id;
-      // A fresh upload of the same staged file still belongs to the unanswered session request.
-      let shareSend = draft.shareSend;
-      if (draft.shareUnconfirmed && shareSend && shareSend.message === sentMessage(draft.text, draft.attachments)) {
-        const attachments = draft.attachments?.map((record: AttachmentRecord): AttachmentRecord =>
-          record.id === fileId ? records[0] : record);
-        shareSend = withSessionChanges(shareSend, { message: sentMessage(draft.text, attachments) });
-      }
-      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids, shareSend }));
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
       box.replaceExpired(fileId, records[0]);
       if (!await this.persistDraft(key)) throw new Error('share_draft_write');
     } finally {
@@ -10243,6 +10240,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!locked) {
       this.connectDeferredPairs();
       this.notifyHostAvailabilityChanged('');
+      for (const id of this.mcpInstalls.keys()) void this.retryMcpRestores(id);
     }
   }
 
@@ -10355,6 +10353,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    this.clearMcpInstalls();
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
     this.preferSent.clear();
@@ -10400,6 +10399,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
     this.marketInstalledByHost.clear();
+    this.clearMcpInstalls();
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
@@ -12271,8 +12271,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
-    const previous = sentDraft?.shareSend;
-    const unconfirmed = sentDraft?.shareUnconfirmed;
+    const previous = sentDraft?.shareSends ?? [];
+    const destination = (send: SharedSessionSend): boolean => send.hostId === hostId && send.projectPath === path;
     let requestId: string | undefined;
     const sameVersion = (): boolean => share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
@@ -12280,12 +12280,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let dispatched = false;
     try {
       if (share && sentDraft) {
-        // A reopened page can pick new defaults and a new preparation for the same shared content.
-        const send = nextSend(previous, hostId, sentMessage(sentDraft.text, attachments), path ?? '',
-          (): string => util.generateRandomUUID());
-        requestId = send.requestId;
+        const message = sharedMessage(sentDraft.text, attachments.map((file: AttachmentRecord): string => file.id),
+          sentDraft.sharedFileIds ?? []);
+        const prior = previous.find((send: SharedSessionSend): boolean => destination(send) && send.message === message);
+        requestId = prior?.requestId ?? util.generateRandomUUID();
         this.startingShares.add(shareId);
-        this.changeDraft(key, { shareUnconfirmed: true, shareSend: send });
+        if (!prior) {
+          const send: SharedSessionSend = { hostId, projectPath: path ?? '', message, requestId };
+          this.changeDraft(key, { shareSends: previous.concat([send]) });
+        }
         sentDraft = this.loadDraft(key);
         if (!await this.persistDraft(key)) throw new Error('share_draft_write');
         if (!current() || !sameVersion()) throw new Error('stale');
@@ -12298,9 +12301,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       if (share) {
         // A receipt still counts while locked. Only the original owner's sent version can be retired.
-        if (sameVersion() && removePendingShare(shareId, true)) {
-          box.releaseTiles(box.take());
-          this.discardSharedDraft(shareId);
+        if (sameVersion()) {
+          const remaining = previous.filter((send: SharedSessionSend): boolean =>
+            !destination(send) || send.requestId !== requestId);
+          if (remaining.length > 0) {
+            this.changeDraft(key, { shareSends: remaining });
+            await this.persistDraft(key);
+          } else if (removePendingShare(shareId, true)) {
+            box.releaseTiles(box.take());
+            this.discardSharedDraft(shareId);
+          }
         }
         return hostId + '/' + response.summary.id;
       }
@@ -12312,8 +12322,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch (error) {
       if (share) {
         if (!dispatched || isUnsentHostRequest(error as Error) || error instanceof HostCallError) {
-          if (sameVersion() && previous?.requestId !== requestId) {
-            this.changeDraft(key, { shareUnconfirmed: unconfirmed, shareSend: previous });
+          if (sameVersion() && !previous.some((send: SharedSessionSend): boolean => send.requestId === requestId)) {
+            this.changeDraft(key, { shareSends: previous });
             this.flushDraft(key);
           }
           throw error as Error;
@@ -13828,6 +13838,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if ((this.hostLoadWatchCounts.get(host.id) ?? 0) > 0 && this.connections.get(host.id)?.loadSupported === true) {
       void this.renewHostLoadLease(host.id);
     }
+    void this.retryMcpRestores(host.id);
     this.onHostConnected?.(host.id);
     this.scheduleNotificationSync();
   }
@@ -14007,6 +14018,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         const choicesKey = this.notificationChoicesKey(id);
         await LiveHost.forgetHost(id);
+        this.clearMcpInstalls(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
         return (error as Error).message;
@@ -14281,6 +14293,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.hostStorageError = true;
       return;
     }
+    this.clearMcpInstalls(hostId);
     deleteAppearancePref(choicesKey);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.fileDrafts?.forgetHost(hostId);
@@ -16573,8 +16586,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMcpHeldKeysMap(raw);
   }
 
-  async setMcpKeys(hostId: string, serverId: string, values: Record<string, string | null>): Promise<void> {
-    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values));
+  async setMcpKeys(hostId: string, serverId: string, values: Record<string, string | null>,
+    current?: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values), undefined, current);
   }
 
   async fetchMcpConnections(hostId: string): Promise<Record<string, McpMarketConnection>> {
@@ -16741,14 +16755,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private async editDiscoverServer(
     hostId: string, id: string, before: Object | null, after: Object | null,
-    current: () => boolean,
+    current: () => boolean, install?: McpInstallChange,
   ): Promise<Object | null> {
     const patch = after === null ? buildMcpEditRemoveParams([id]) : buildRawMcpEditPutParams([after]);
+    let preparingLegacy = false;
     try {
-      return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
+      try {
+        return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
+      } catch (err) {
+        const msg = err instanceof HostCallError ? err.hostText : (err instanceof Error ? err.message : String(err));
+        if (!msg.includes('marketplace.mcpEdit')) throw err as Error;
+      }
+      // The first patch was refused. No write is possible until the legacy list is checked.
+      preparingLegacy = true;
+      if (!current()) throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
       const servers = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
       const found = servers?.find((s: McpLibraryServer): boolean => s.id === id);
       if (!servers || !current() || JSON.stringify(found?.raw ?? null) !== JSON.stringify(before)) {
@@ -16760,16 +16780,116 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         else if (after !== null) entries.push(after);
       }
       if (!found && after !== null) entries.push(after);
+      preparingLegacy = false;
       return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
+    } catch (err) {
+      // Keep this boundary around the write only. A failed readback says nothing about delivery.
+      if (install && (preparingLegacy || isUnsentHostRequest(err as Error) || err instanceof HostCallError)) {
+        this.finishMcpInstall(install);
+      }
+      throw err as Error;
+    }
+  }
+
+  onMcpInstallReset(listener: (hostId?: string) => void): () => void {
+    this.mcpInstallResets.add(listener);
+    return (): void => { this.mcpInstallResets.delete(listener); };
+  }
+
+  private clearMcpInstalls(hostId?: string): void {
+    for (const id of this.mcpInstalls.keys()) {
+      if (hostId !== undefined && hostId !== id) continue;
+      this.mcpInstalls.get(id)?.forEach((change: McpInstallChange): void => {
+        change.onRestored = undefined;
+        change.restorePending = false;
+        change.previous = null;
+        const cleared: Record<string, Object> = {};
+        change.written = cleared;
+      });
+      this.mcpInstalls.delete(id);
+    }
+    // A sheet can already hold inputs while its first settings read is pending.
+    this.mcpInstallResets.forEach((listener: (id?: string) => void): void => listener(hostId));
+  }
+
+  hasMcpInstall(change: McpInstallChange): boolean {
+    return this.mcpInstalls.get(change.hostId)?.get(change.id) === change;
+  }
+
+  finishMcpInstall(change: McpInstallChange): void {
+    if (!this.hasMcpInstall(change)) return;
+    this.mcpInstalls.get(change.hostId)?.delete(change.id);
+    const notify = change.onRestored;
+    change.onRestored = undefined;
+    notify?.();
+  }
+
+  private async retryMcpRestores(hostId: string): Promise<void> {
+    const installs = this.mcpInstalls.get(hostId);
+    if (!installs || this.isAppLocked() || !this.hostOnline(hostId)) return;
+    for (const change of installs.values()) {
+      if (!change.restorePending) continue;
+      // Reconnection can precede rejection of the old request. Give the new connection one attempt.
+      if (change.restoring) await change.restoring.catch((): void => {});
+      if (!this.hasMcpInstall(change) || !change.restorePending || change.restoring ||
+        this.isAppLocked() || !this.hostOnline(hostId)) continue;
+      try {
+        await this.rollbackDiscoverMcpServer(change);
+      } catch {
+        if (this.hasMcpInstall(change) && !this.isAppLocked()) {
+          this.showToast(marketControls(this.effectiveAppLanguage()).restoreFailed, '', undefined, 'alert');
+        }
+      }
     }
   }
 
   async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
+    if (!this.hasMcpInstall(change)) return;
+    change.restorePending = true;
+    if (change.restoring) return change.restoring;
+    if (this.isAppLocked()) throw new Error(marketControls(this.effectiveAppLanguage()).restoreFailed);
+    change.restoring = this.restoreMcpInstall(change);
+    try {
+      await change.restoring;
+    } finally {
+      change.restoring = undefined;
+    }
+  }
+
+  private finishIfRestored(change: McpInstallChange, server: Object | null): boolean {
+    const exact = orderedContents(server) === orderedContents(change.previous);
+    if (!exact && (!server || !change.previous || !matchesMcpInstall(server, change.previous))) return false;
+    this.finishMcpInstall(change);
+    if (!exact || change.checkKeys) {
+      this.showToast(marketControls(this.effectiveAppLanguage()).restoreCheckKeys, '', undefined, 'alert');
+    }
+    return true;
+  }
+
+  private async restoreMcpInstall(change: McpInstallChange): Promise<void> {
+    const current = (): boolean => this.hasMcpInstall(change) && change.restorePending;
+    const copy = marketControls(this.effectiveAppLanguage());
     const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
-    if (!servers) throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
-    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
-    if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) return;
-    await this.editDiscoverServer(change.hostId, change.id, change.written, change.previous, (): boolean => true);
+    if (!current()) return;
+    if (!servers || this.isAppLocked()) throw new Error(copy.restoreFailed);
+    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    // A lost reply can mean either write (installation or restoration) already took effect.
+    if (this.finishIfRestored(change, found)) return;
+    const ours = change.verified ? orderedContents(found) === orderedContents(change.written)
+      : found !== null && matchesMcpInstall(found, change.written);
+    if (!ours) {
+      this.finishMcpInstall(change);
+      this.showToast(copy.restoreChanged, '', undefined, 'alert');
+      return;
+    }
+    const reply = await this.editDiscoverServer(change.hostId, change.id, found, change.previous,
+      (): boolean => current() && !this.isAppLocked());
+    if (!current()) return;
+    if (this.isAppLocked()) throw new Error(copy.restoreFailed);
+    const restored = mcpInstallServers(reply ?? await this.requestHost(change.hostId, 'settings.get'));
+    if (!current()) return;
+    const server = restored?.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    if (!restored || this.isAppLocked() || !this.finishIfRestored(change, server)) throw new Error(copy.restoreFailed);
   }
 
   async installDiscoverMcpServer(
@@ -16781,9 +16901,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     specRaw: Object,
     agents: 'all' | string[],
     confirm: (server: McpLibraryServer) => Promise<boolean>,
-    current: () => boolean,
+    inSheet: () => boolean,
+    onWriting: (change: McpInstallChange) => void,
   ): Promise<McpInstallChange | null> {
     const error = marketControls(this.effectiveAppLanguage()).serverChanged;
+    const installs = this.mcpInstalls.get(hostId) ?? new Map<string, McpInstallChange>();
+    this.mcpInstalls.set(hostId, installs);
+    const pending = installs.get(id);
+    if (pending) {
+      if (!pending.restorePending) throw new Error(error);
+      await this.rollbackDiscoverMcpServer(pending);
+    }
+    const current = (): boolean => inSheet() && this.mcpInstalls.get(hostId) === installs && !installs.has(id);
+    if (!current()) return null;
     const existing = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
     if (!existing) throw new Error(error);
     if (!current()) return null;
@@ -16798,15 +16928,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const previous = same?.raw ?? null;
     const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
     const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
-    const updated = await this.editDiscoverServer(hostId, id, previous, entry, current);
+    // Retain the original before sending, including when the computer applies a write but never replies.
+    const change: McpInstallChange = { hostId, id, previous, written: entry, verified: false, restorePending: false };
+    installs.set(id, change);
+    onWriting(change);
+    const canWrite = (): boolean => inSheet() && this.hasMcpInstall(change) && !change.restorePending;
+    const updated = await this.editDiscoverServer(hostId, id, previous, entry, canWrite, change);
+    if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');
     const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
-    if (!written || !matchesMcpInstall(written, entry)) throw new Error(error);
-    return { hostId, id, previous, written };
+    if (!this.hasMcpInstall(change) || !written || !matchesMcpInstall(written, entry)) throw new Error(error);
+    change.written = written;
+    change.verified = true;
+    return change;
   }
 
-  async saveDiscoverMcpInputs(change: McpInstallChange, secretValues: Record<string, string>): Promise<void> {
+  async saveDiscoverMcpInputs(change: McpInstallChange, secretValues: Record<string, string>,
+    current: () => boolean): Promise<void> {
     const filledKeys = Object.keys(secretValues);
     const nonEmpty: Record<string, string | null> = {};
     let hasNonEmpty = false;
@@ -16821,10 +16960,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (hasNonEmpty) {
       const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
       const found = servers?.find((s: McpLibraryServer): boolean => s.id === change.id);
-      if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
+      if (!current() || !this.hasMcpInstall(change) || JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
         throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
       }
-      await this.setMcpKeys(change.hostId, change.id, nonEmpty);
+      try {
+        await this.setMcpKeys(change.hostId, change.id, nonEmpty,
+          (): boolean => current() && this.hasMcpInstall(change));
+        // A cancellation can arrive while the host saves inputs separately from the server entry.
+        change.checkKeys = change.previous !== null;
+      } catch (err) {
+        change.checkKeys = !isUnsentHostRequest(err as Error) && !(err instanceof HostCallError);
+        throw err as Error;
+      }
     }
   }
 

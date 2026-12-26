@@ -149,6 +149,7 @@ export struct YuyuComputersPage {
 
   private activity(row: ComputerRow): string {
     const s = this.strings;
+    if (row.state === 'unsupported') return this.words().unsupported;
     if (row.state === 'failed') return this.words().sessionsFailed;
     if (row.state === 'reading') return sessionStrings(s.language).loading;
     if (!row.counts || !row.online) return '';
@@ -303,6 +304,9 @@ export struct YuyuComputersPage {
     const w = this.words();
     const section = hostAdminStrings(s.language);
     if (row.online) {
+      if (row.state === 'unsupported' || row.detailsFailed) {
+        cards.push({ lines: [{ title: row.state === 'unsupported' ? w.unsupported : w.detailsFailed, icon: 'computer' }] });
+      }
       cards.push({ lines: row.status.map(action => this.action(row, action)),
         buttons: row.quick.map(action => this.action(row, action)) });
     } else {
@@ -422,7 +426,8 @@ export struct YuyuComputersPage {
       if (view.rows.length) {
         const lines: Line[] = [];
         for (const row of view.rows) {
-          const note = [row.status.includes('load') ? this.meters(row) : '', this.activity(row)].filter(part => !!part);
+          const note = [row.status.includes('load') ? this.meters(row) : '', this.activity(row),
+            row.detailsFailed ? w.detailsFailed : ''].filter(part => !!part);
           lines.push({ title: row.host.name, icon: 'computer', platform: row.host.platform,
             note: note.join(' · '), status: this.route(row.host), key: row.id, tap: (): void => this.onChoose(row.id) });
         }

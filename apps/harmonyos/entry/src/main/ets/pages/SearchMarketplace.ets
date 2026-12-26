@@ -250,6 +250,7 @@ export struct SearchMarketplace {
   // Sheet states (each bound on its own zero-size anchor)
   @State private hostSheetOpen: boolean = false;
   @State private quickInstallOpen: boolean = false;
+  private installDismiss: (() => void) | null = null;
   @State private quickInstallItem: MarketplaceDiscoverItem | null = null;
   @State private addMcpOpen: boolean = false;
   @State private addGitHubOpen: boolean = false;
@@ -2910,6 +2911,7 @@ export struct SearchMarketplace {
         onTryInSession: (targetHostId: string, prompt: string): void => {
           this.onStartNewSession(targetHostId, prompt);
         },
+        bindDismiss: (handler: (() => void) | null): void => { this.installDismiss = handler; },
         onClose: (): void => {
           this.quickInstallOpen = false;
           this.quickInstallItem = null;
@@ -3330,6 +3332,10 @@ export struct SearchMarketplace {
       });
       Column().width(0).height(0).bindSheet($$this.quickInstallOpen, this.QuickInstallSheetBuilder, {
         height: SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.installDismiss) this.installDismiss();
+          else action.dismiss();
+        },
         showClose: false,
         backgroundColor: this.palette.desk,
       });

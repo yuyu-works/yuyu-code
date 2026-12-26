@@ -8,7 +8,7 @@ import { desktopSetup } from '../../state/RemoteDesktopViewer';
 import type { TeamPickerRow } from '../YuyuTeamViewText';
 import { teamPickerRows } from '../YuyuTeamViewText';
 
-export type ComputerState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
+export type ComputerState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
 export type ComputerAction =
   | 'sessions' | 'saved' | 'network' | 'load' | 'terminal' | 'files' | 'devices' | 'remoteDesktop' | 'screenSetup'
   | 'agents' | 'providers' | 'roles' | 'harnesses' | 'general' | 'memory' | 'ssh' | 'commands' | 'workflows'
@@ -25,6 +25,9 @@ export interface ComputerFacts {
   mine: boolean;
   features: ComputerAction[];
   sessionsRead: boolean;
+  recovered?: boolean;
+  sessionsIssue?: 'failed' | 'unsupported';
+  detailsFailed?: boolean;
   desktop?: DesktopEvent;
 }
 
@@ -58,6 +61,7 @@ export interface ComputerRow {
   id: string;
   host: HostSummary;
   state: ComputerState;
+  detailsFailed?: boolean;
   online: boolean;
   removed: boolean;
   generation: number;
@@ -99,14 +103,16 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
   const current = facts?.generation === generation ? facts : undefined;
   const mine = current?.mine === true;
   const has = (action: ComputerAction): boolean => mine && current?.features.includes(action) === true;
-  const failed = source.failedListHosts.includes(id);
+  const failed = (source.failedListHosts.includes(id) && !current?.recovered) || current?.sessionsIssue === 'failed';
   const row: ComputerRow = {
     id, host, online, removed, generation, status: [], quick: [], sections: [], menu: ['remove'],
+    detailsFailed: current?.detailsFailed,
     state: removed || signal === 'offline' || signal === 'unreachable' ? 'offline' :
-      !online ? 'reading' : failed ? 'failed' : !current?.sessionsRead ? 'reading' : counts ? 'ready' : 'empty',
+      !online ? 'reading' : failed ? 'failed' : current?.sessionsIssue === 'unsupported' ? 'unsupported' :
+        !current?.sessionsRead ? 'reading' : counts ? 'ready' : 'empty',
   };
   if (removed) return row;
-  if (!failed && (counts || current?.sessionsRead)) row.counts = counts ?? { total: 0, running: 0, waiting: 0 };
+  if (!failed && row.state !== 'unsupported' && (counts || current?.sessionsRead)) row.counts = counts ?? { total: 0, running: 0, waiting: 0 };
   if (!online) {
     if (row.state === 'offline') row.menu.unshift('retry');
     row.sections.push({ group: 'sessions', actions: ['saved'] });
@@ -118,7 +124,9 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
 
   row.status.push('network');
   if (source.isHostLoadSupported(id)) row.status.push('load');
-  row.sections.push({ group: 'sessions', actions: has('archived') ? ['sessions', 'archived'] : ['sessions'] });
+  if (row.state !== 'unsupported') {
+    row.sections.push({ group: 'sessions', actions: has('archived') ? ['sessions', 'archived'] : ['sessions'] });
+  }
   if (current?.features.includes('newSession')) row.menu.unshift('newSession');
   if (!mine) return row;
   if (host.terminalAllowed === true) row.quick.push('terminal');

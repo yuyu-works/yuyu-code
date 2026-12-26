@@ -46,6 +46,7 @@ const parts = {
   ...sshText,
   yuyuUiCopy,
   scaledFont: (size) => size,
+  LengthMetrics: { vp: n => n },
   setTimeout: () => 0,
   clearTimeout() {},
   AppStorage: { setOrCreate: () => {}, get: () => undefined },
@@ -474,6 +475,21 @@ const SSH_WEB = {
 const SSH_DB = { ...SSH_VAULT.servers[0], id: 'db', alias: 'db', host: 'db.example', groups: [], note: '' };
 const SSH_LOGIN = { id: 'login', name: 'Build', authType: 'managed_password', updatedAt: 123 };
 const SSH_LIST = { ...SSH_VAULT, servers: [...SSH_VAULT.servers, SSH_DB], credentials: [SSH_LOGIN] };
+
+test('SSH tier filters can grow to fit Production at large text sizes', async () => {
+  const page = await openPage(SshServersPage, paired({ 'sshVault.get': SSH_LIST }));
+  page.textScaleIndex = 5;
+  const filters = all(page, 'Button').filter(b => b.borderRadius?.[0] === 999 && b.border);
+  assert.equal(filters.length, 3);
+  for (const filter of filters) {
+    assert.equal(filter.layoutWeight, undefined);
+    assert.equal(filter.height, undefined);
+    assert.ok(filter.constraintSize[0].minHeight >= 32);
+  }
+  await press(page, 'Production');
+  assert.equal(page.tierFilter, 'production');
+});
+
 const SSH_ADDED = { ...SSH_DB, id: 'app', alias: 'app', host: 'app.example' };
 
 function startServer(page) {
