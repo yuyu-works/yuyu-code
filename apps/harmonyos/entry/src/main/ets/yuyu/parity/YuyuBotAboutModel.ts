@@ -8,7 +8,7 @@ import type {
 import { botHandoffTodayCount } from '../../state/BotHelpers';
 import type { BotHandoffTasks } from '../../state/BotHelpers';
 
-export type BotAboutState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
+export type BotAboutState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
 export type BotAboutPanel = 'tasks' | 'memory' | 'space';
 export type BotAboutRow = 'identity' | 'agent' | 'projects' | 'servers' | 'workspace' | 'channels' |
   'webhooks' | 'routines' | 'others' | 'guardrails' | 'notifications' | 'limits' | 'home' | 'lifecycle';
@@ -17,7 +17,10 @@ export type BotAboutRow = 'identity' | 'agent' | 'projects' | 'servers' | 'works
 // An absent result is not an empty list. The space response carries its own Bot id.
 export interface BotAboutRead {
   hostId: string;
-  phase: 'reading' | 'failed' | 'ready';
+  botId?: string;
+  bot?: BotView | null;
+  routines?: Routine[];
+  phase: 'reading' | 'failed' | 'unsupported' | 'ready';
   missing?: string[];
   space?: BotSpaceList;
 }
@@ -70,9 +73,11 @@ export function botAbout(
   hostId: string, botId: string, hosts: HostSummary[], bots: BotView[], online: boolean, readings: BotAboutRead[],
 ): BotAbout {
   const host = hosts.find((item: HostSummary): boolean => item.id === hostId);
-  const read = readings.find((item: BotAboutRead): boolean => item.hostId === hostId);
+  const read = readings.find((item: BotAboutRead): boolean =>
+    item.hostId === hostId && (item.botId === undefined || item.botId === botId));
   const missing = read?.missing ?? [];
-  const bot = bots.find((item: BotView): boolean => item.hostId === hostId && item.id === botId);
+  const bot = read?.bot === null ? undefined : read?.bot ??
+    bots.find((item: BotView): boolean => item.hostId === hostId && item.id === botId);
   let state: BotAboutState = read?.phase ?? (bot ? 'ready' : 'reading');
   if (!online) state = 'offline';
   else if (state === 'ready' && !bot) state = 'empty';
