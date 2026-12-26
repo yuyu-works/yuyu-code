@@ -1,4 +1,7 @@
-import { yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL } from '@yuyu/kit';
+import {
+  currentCryptoPrimitives, encodeBase64Url, HostClosedError, HostConnection, RELAY_URL,
+  yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
+} from '@yuyu/kit';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
@@ -1458,10 +1461,45 @@ test('relay storage keeps groups and node grants across access rotation without 
   assert.ok(session.usableRelayToken?.token === response.token, 'lost the grant on rotation');
   assert.deepEqual(session.relayGroups, response.relayGroups);
   assert.ok(session.nodeToken('east') === response.nodeTokens.east.token);
-  session.dropNodeToken('east');
+  session.dropNodeToken('east', session.nodeCredential('east'));
   const again = f.reopen();
   assert.ok(again.nodeToken('east') === null && again.nodeToken('west') === response.nodeTokens.west.token);
   assert.ok(!/kr[12]\./.test(JSON.stringify([f.logged, f.states])));
+});
+
+test('a refused relay credential restored after restart is replaced for one immediate retry', async () => {
+  const { f, response } = await withRelay();
+  const session = f.reopen();
+  const renewed = 'kr1.renewed';
+  f.respond = ({ path }) => ({ status: 200, body: JSON.stringify(path === '/api/oauth/token'
+    ? tokenBody : { ...response, token: renewed }) });
+  const attempts = [];
+  const connection = new HostConnection({
+    async dialRelay(_origin, _host, token) {
+      attempts.push(token === response.token ? 'restored' : token === renewed ? 'renewed' : 'unexpected');
+      throw new HostClosedError(token === response.token ? 'forbidden' : 'offline');
+    },
+  }, {
+    prepareRelayToken: refused => session.mainRelayCredential(refused, true),
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  const key = await currentCryptoPrimitives().generateX25519KeyPair();
+  const id = encodeBase64Url(key.publicKey);
+  const error = await connection.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [RELAY_URL] } }, key)
+    .catch(error => error);
+  assert.deepEqual(attempts, ['restored', 'renewed']);
+  assert.equal(error.reason, 'offline');
+  assert.ok(f.reopen().usableRelayToken?.token === renewed);
+});
+
+test('a restored node credential is unavailable at exactly thirty seconds left', async () => {
+  const { f, saved } = await withRelay();
+  const record = JSON.parse(saved.value);
+  record.nodeTokens.east.expiresAt = f.now + 31000;
+  saved.value = JSON.stringify(record);
+  const session = f.reopen();
+  assert.ok(session.nodeToken('east'));
+  f.now += 1000;
+  assert.ok(session.nodeToken('east') === null, 'node credential inside the safety margin');
 });
 
 test('relay storage drops expired, near-expiry, mismatched and broken records', async () => {

@@ -713,8 +713,8 @@ class RelayRegionStore {
   sponsorNode(origin: string): SponsorNode | null {
     const region = this.sponsorInUse(origin);
     if (region === null || region.pin === null) return null;
-    const token = accountSession.nodeToken(region.id);
-    return token === null ? null : { id: region.id, pin: region.pin, token };
+    const node = accountSession.nodeCredential(region.id);
+    return node === null ? null : { id: region.id, pin: region.pin, token: node.token, expiresAtMs: node.expiresAtMs };
   }
 
   /** Whether `origin` is a sponsor node while the user keeps to the official ones. */
@@ -1105,13 +1105,9 @@ class RelayRegionStore {
   }
 
   /** A relay dial try ended: an unreachable official relay records cooldown and refreshes the list. */
-  dialed(origin: string, attempt: RelayAttempt): void {
+  dialed(origin: string, attempt: RelayAttempt, sent?: SponsorNode): void {
     if (attempt === 'refusedNodeToken') {
-      const region = this.verifiedSponsorRegion(origin);
-      if (region !== null) {
-        accountSession.dropNodeToken(region.id);
-        this.askNodeTokens([region.id]);
-      }
+      if (sent && accountSession.dropNodeToken(sent.id, sent)) this.askNodeTokens([sent.id]);
       return;
     }
     if (attempt === 'unreachable') {

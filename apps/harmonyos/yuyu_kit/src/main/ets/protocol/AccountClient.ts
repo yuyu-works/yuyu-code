@@ -1965,21 +1965,24 @@ export class AccountSession {
 
   /** The token made for the node `id` alone, or null; no other token may stand in for it. */
   nodeToken(id: string): string | null {
+    return this.nodeCredential(id)?.token ?? null;
+  }
+
+  nodeCredential(id: string): RdCredential | null {
     if (this.saved.reading === null || this.relayTokenAllowed?.() === false) {
       return null;
     }
     const held = this.relay?.nodeTokens?.get(id);
-    return held !== undefined && held.expiresAtMs > this.now() ? held.token : null;
+    return held !== undefined && held.expiresAtMs - 30000 > this.now() ? held : null;
   }
 
-  /** Forgets the token of a node that did not take it. */
-  dropNodeToken(id: string): void {
-    const node = this.relay?.nodeTokens?.get(id);
-    if (node !== undefined) {
-      this.refusedCredentials.set(node.token, node.expiresAtMs);
-      this.relay?.nodeTokens?.delete(id);
-      this.keepRelay();
-    }
+  /** A refusal can arrive after a renewal replaced the token used for this dial. */
+  dropNodeToken(id: string, sent: RdCredential): boolean {
+    this.refusedCredentials.set(sent.token, sent.expiresAtMs);
+    if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) return false;
+    this.relay.nodeTokens.delete(id);
+    this.keepRelay();
+    return true;
   }
 
   /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */

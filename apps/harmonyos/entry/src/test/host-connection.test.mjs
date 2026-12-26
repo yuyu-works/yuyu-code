@@ -170,11 +170,14 @@ test('main discovery bounds repeated refusal and never retries unchanged or miss
   for (const renewed of [null, 'same-credential', 'new-credential']) {
     const f = discoveryFixture();
     let asked = 0;
+    const refused = [];
+    f.account.refuseRelayCredential = token => refused.push(token);
     f.regions.mainCredential = async () => ++asked === 1 ? 'same-credential' : renewed;
     f.respond = async () => ({ responseCode: 401, result: '' });
     await f.refresh([]);
     assert.equal(asked, 2);
     assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
+    assert.deepEqual(refused, renewed === 'new-credential' ? [renewed] : []);
     assert.equal(f.state().status, 'unavailable');
   }
 });
@@ -1264,6 +1267,10 @@ test('a host\'s sponsor nodes reach its connection, which hears when they or the
   f.regions.sponsorNode = origin => origin === 'https://203.0.113.21:7443' ? node : null;
   f.regions.isRelayBarred = origin => origin === 'https://203.0.113.21:7443';
   assert.equal(link.options.getSponsorNode('https://203.0.113.21:7443'), node);
+  let refused;
+  f.regions.dialed = (_origin, _attempt, sent) => { refused = sent; };
+  link.options.onRelayAttempted('https://203.0.113.21:7443', 'refusedNodeToken', node);
+  assert.ok(refused === node, 'the link lost the refused node credential');
   assert.equal(link.options.getRelayPin('https://203.0.113.21:7443'), null);
   assert.equal(link.options.isRelayBarred('https://203.0.113.21:7443'), true);
   assert.equal(link.options.isRelayBarred(kit.RELAY_URL), false);
