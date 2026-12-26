@@ -25,6 +25,7 @@ import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { teamHandledRows, teamOverviewRows, yuyuTeamCopy } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
+import { homeWaitingCount } from '../YuyuWaitingText';
 import { batchIdentity, needKey, needView, sameBatch } from './YuyuNeedModel';
 import type {
   NeedDone, NeedHost, NeedJob, NeedLine, NeedNotice, NeedRead, NeedReview, NeedView,
@@ -209,7 +210,7 @@ export struct YuyuNeedPage {
 
   private title(): string {
     const n = this.view.waiting.length + this.view.teams.length;
-    if (this.isWide && n > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(n));
+    if (this.isWide && n > 0) return homeWaitingCount(this.language, n);
     return overviewStrings(this.language).title;
   }
 

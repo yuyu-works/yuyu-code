@@ -16,6 +16,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
+import { homeWaitingCount } from '../YuyuWaitingText';
 import { botAbout, botAboutFacts, botAboutToday } from './YuyuBotAboutModel';
 import type {
   BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow,
@@ -103,7 +104,7 @@ export struct YuyuBotAboutPage {
   }
 
   private taskNote(): string {
-    if (this.waiting > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(this.waiting));
+    if (this.waiting > 0) return homeWaitingCount(this.language, this.waiting);
     const w = botAboutWords(this.language);
     return this.working > 0 ? w.working.replace('{n}', String(this.working)) :
       w.today.replace('{n}', String(this.today));

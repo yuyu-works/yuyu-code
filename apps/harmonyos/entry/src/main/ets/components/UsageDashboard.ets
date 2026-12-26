@@ -27,12 +27,23 @@ struct UsageCardHeader {
   @Prop textSizeIndex: number;
 
   build() {
-    Row({ space: 8 }) {
-      Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
-      Blank().layoutWeight(1);
-      Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-    }.width('100%');
+    if (this.textSizeIndex > 3) {
+      Column({ space: 4 }) {
+        Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink)
+          .wordBreak(WordBreak.BREAK_WORD);
+        if (this.note !== '') {
+          Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+            .wordBreak(WordBreak.BREAK_WORD).width('100%');
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start);
+    } else {
+      Row({ space: 8 }) {
+        Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
+        Blank().layoutWeight(1);
+        Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+      }.width('100%');
+    }
   }
 }
 
@@ -72,13 +83,18 @@ struct UsageLegendRow {
   build() {
     Row({ space: 5 }) {
       Rect().width(8).height(8).radius(2.5).fill(this.color);
-      Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+      if (this.textSizeIndex > 3) {
+        Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .wordBreak(WordBreak.BREAK_WORD).layoutWeight(1);
+      } else {
+        Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+      }
       Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink).maxLines(1).flexShrink(0);
       if (this.share !== '') {
         Text(this.share).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
-          .width(32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
+          .width(this.textSizeIndex > 3 ? 48 : 32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
       }
     }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true);
   }
@@ -311,7 +327,7 @@ export struct UsageDashboard {
           }
         }, (index: number): string => index.toString());
       }.height(10).width('100%').borderRadius(5).clip(true).backgroundColor(this.palette.subtle).margin({ top: 10, bottom: 10 });
-      GridRow({ columns: 2, gutter: { x: 14, y: 6 } }) {
+      GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.tokenParts().map((_part: UsageTokenPart, index: number): number => index), (index: number) => {
           GridCol() {
             UsageLegendRow({ color: this.tokenParts()[index].color, name: this.tokenParts()[index].name,
@@ -373,7 +389,7 @@ export struct UsageDashboard {
         colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
         selected: this.selected, kind: this.kind(), unit: this.trend.unit, language: this.language, now: Date.now(),
         onSelect: (from: number): void => { this.selected = from; } });
-      GridRow({ columns: 2, gutter: { x: 14, y: 6 } }) {
+      GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.series(), (id: string) => {
           GridCol() {
             UsageLegendRow({ color: this.agentColor(id), name: this.agentName(id), value: this.amount(this.seriesTotal(id)),
@@ -388,23 +404,63 @@ export struct UsageDashboard {
   }
 
   @Builder
+  private groupingButtons() {
+    Row({ space: 2 }) {
+      ForEach(this.page.dailyOnly ? this.groups.slice(0, 1) : this.groups, (group: UsageGrouping) => {
+        Button(group === 'agent' ? this.text('Agent', '智能体') : group === 'model' ? this.text('Model', '模型') : this.text('Project', '项目'))
+          .type(ButtonType.Normal).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.grouping === group ? this.palette.ink : this.palette.ink3)
+          .backgroundColor(this.grouping === group ? this.palette.card : Color.Transparent).borderRadius(7)
+          .padding({ left: 9, right: 9 }).height(30)
+          .onClick((): void => {
+            if (this.grouping !== group) { this.grouping = group; this.refreshBreakdown(true); }
+          });
+      });
+    }.padding(2).backgroundColor(this.palette.subtle).borderRadius(9);
+  }
+
+  @Builder
+  private breakdownRing() {
+    Stack() {
+      UsageDonut({ rows: this.rows, colors: this.rowColors(), selected: this.selectedSlice, palette: this.palette,
+        donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
+      Column({ space: 0 }) {
+        Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
+          .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
+        Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
+          .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }.width(78).hitTestBehavior(HitTestMode.Transparent);
+    }.width(114).height(114);
+  }
+
+  @Builder
+  private breakdownRows() {
+    ForEach(this.rows.map((_row: UsageBreakdownRow, index: number): number => index), (index: number) => {
+      UsageLegendRow({ color: this.rowColors()[index], name: this.rowName(this.rows[index]),
+        value: this.rows[index].value === undefined ? this.text('No price', '无价格') : this.amount(this.rows[index].value!),
+        share: UsageFormat.share((this.rows[index].value ?? 0) / this.breakdownTotal()),
+        palette: this.palette, textSizeIndex: this.textSizeIndex })
+        .padding({ top: 3, bottom: 3 }).opacity(this.selectedSlice === null || this.selectedSlice === this.rows[index].key ? 1 : 0.4)
+        .onClick((): void => { this.selectedSlice = this.selectedSlice === this.rows[index].key ? null : this.rows[index].key; });
+    }, (index: number): string => index.toString());
+  }
+
+  @Builder
   private breakdown() {
     Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
-          .fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        Row({ space: 2 }) {
-          ForEach(this.page.dailyOnly ? this.groups.slice(0, 1) : this.groups, (group: UsageGrouping) => {
-            Button(group === 'agent' ? this.text('Agent', '智能体') : group === 'model' ? this.text('Model', '模型') : this.text('Project', '项目'))
-              .type(ButtonType.Normal).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.grouping === group ? this.palette.ink : this.palette.ink3)
-              .backgroundColor(this.grouping === group ? this.palette.card : Color.Transparent).borderRadius(7)
-              .padding({ left: 9, right: 9 }).height(30)
-              .onClick((): void => {
-                if (this.grouping !== group) { this.grouping = group; this.refreshBreakdown(true); }
-              });
-          });
-        }.padding(2).backgroundColor(this.palette.subtle).borderRadius(9);
-      }.width('100%');
+      if (this.textSizeIndex > 3) {
+        Column({ space: 8 }) {
+          Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(600).fontColor(this.palette.ink);
+          this.groupingButtons();
+        }.width('100%').alignItems(HorizontalAlign.Start);
+      } else {
+        Row({ space: 8 }) {
+          Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
+          this.groupingButtons();
+        }.width('100%');
+      }
       if (this.page.dailyOnly) {
         Text(this.text('Only daily totals are cached for this range. Model, project and time-of-day details are unavailable.',
           '这个日期范围只有逐日缓存，无法显示模型、项目和时段明细。'))
@@ -412,29 +468,19 @@ export struct UsageDashboard {
       }
       if (this.breakdownTotal() <= 0) { this.nothing(); }
       else {
-        Row({ space: 12 }) {
-          Stack() {
-            UsageDonut({ rows: this.rows, colors: this.rowColors(), selected: this.selectedSlice, palette: this.palette,
-              donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
-            Column({ space: 0 }) {
-              Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
-                .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
-              Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
-                .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }.width(78).hitTestBehavior(HitTestMode.Transparent);
-          }.width(114).height(114);
+        if (this.textSizeIndex > 3) {
+          this.breakdownRing();
           Column({ space: 6 }) {
-            ForEach(this.rows.map((_row: UsageBreakdownRow, index: number): number => index), (index: number) => {
-              UsageLegendRow({ color: this.rowColors()[index], name: this.rowName(this.rows[index]),
-                value: this.rows[index].value === undefined ? this.text('No price', '无价格') : this.amount(this.rows[index].value!),
-                share: UsageFormat.share((this.rows[index].value ?? 0) / this.breakdownTotal()),
-                palette: this.palette, textSizeIndex: this.textSizeIndex })
-                .padding({ top: 3, bottom: 3 }).opacity(this.selectedSlice === null || this.selectedSlice === this.rows[index].key ? 1 : 0.4)
-                .onClick((): void => { this.selectedSlice = this.selectedSlice === this.rows[index].key ? null : this.rows[index].key; });
-            }, (index: number): string => index.toString());
-          }.layoutWeight(1);
-        }.width('100%').alignItems(VerticalAlign.Center);
+            this.breakdownRows();
+          }.width('100%');
+        } else {
+          Row({ space: 12 }) {
+            this.breakdownRing();
+            Column({ space: 6 }) {
+              this.breakdownRows();
+            }.layoutWeight(1);
+          }.width('100%').alignItems(VerticalAlign.Center);
+        }
         if (this.selectedRow()) {
           Text(this.selectedRow()?.path || this.rowName(this.selectedRow()!)).fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);

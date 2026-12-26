@@ -36,6 +36,7 @@ import { pairingText } from '../YuyuPairingText';
 import { partsWords } from '../YuyuParityText';
 import { terminalPageText } from '../YuyuProjectToolsText';
 import { roleText } from '../YuyuRoleText';
+import { computerWaitingCount } from '../YuyuWaitingText';
 import {
   addComputerLinks, chosenComputer, computerDiscovery, computersModel, computerTeams, tabComputers,
 } from './YuyuComputersModel';
@@ -155,7 +156,7 @@ export struct YuyuComputersPage {
     if (row.state === 'reading') return sessionStrings(s.language).loading;
     if (!row.counts || !row.online) return '';
     const parts: string[] = [];
-    if (row.counts.waiting) parts.push(row.counts.waiting + s.hostsNeedsYouSuffix);
+    if (row.counts.waiting) parts.push(computerWaitingCount(s.language, row.counts.waiting));
     if (row.counts.running) parts.push(row.counts.running + s.hostsRunningSuffix);
     return parts.join(' · ');
   }
@@ -608,8 +609,37 @@ export struct YuyuComputersPage {
     return hosts.length === 1 ? hosts[0].name : this.strings.navHosts;
   }
 
+  @State private headingWidth: number = 0;
+  @State private actionsWidth: number = 0;
+
+  private actionsBelowTitle(): boolean {
+    if (this.adding || this.headingWidth <= 0 || this.actionsWidth <= 0) return false;
+    const ui = this.getUIContext();
+    const size = ui.getMeasureUtils().measureTextSize({
+      textContent: this.title(), fontSize: `${this.fontPoints(TypeSize.navTitle)}fp`,
+      fontWeight: FontWeight.Bold, maxLines: 1,
+    });
+    const leading = TEAM_INSTANCES ? BarSize.drawerButton + BarSize.gap : 0;
+    return Math.ceil(ui.px2vp(Number(size.width))) + leading + BarSize.gap + this.actionsWidth > this.headingWidth;
+  }
+
   @Builder
-  private Head() {
+  private HeadActions() {
+    Row({ space: BarSize.gap }) {
+      if (this.selected()) {
+        GlassButton({ icon: 'more', label: sessionStrings(this.strings.language).more,
+          palette: this.palette, isDark: this.isDark,
+          onTap: (): void => this.showMenu(this.selected(), 'computer-more') }).id('computer-more');
+      }
+      TitlePill({ title: hostAdminStrings(this.strings.language).add, icon: 'plus', palette: this.palette,
+        isDark: this.isDark, textSizeIndex: this.store.textSizeIndex })
+        .constraintSize({ minHeight: BarSize.button }).accessibilityText(this.strings.addComputer)
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen('add'));
+    }.onSizeChange((_: SizeOptions, size: SizeOptions): void => { this.actionsWidth = Number(size.width); });
+  }
+
+  @Builder
+  private TitleRow(stacked: boolean) {
     Row({ space: BarSize.gap }) {
       if (this.adding) {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
@@ -618,20 +648,31 @@ export struct YuyuComputersPage {
         GlassButton({ icon: 'users', label: yuyuInstanceCopy(this.strings.language).teamsGroupTitle,
           palette: this.palette, isDark: this.isDark, onTap: (): void => { this.drawerOpen = true; } });
       }
-      Text(this.title()).fontSize(this.fontPoints(this.adding ? TypeSize.navTitle : TypeSize.tabTitle))
-        .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD);
-      if (!this.adding && this.selected()) {
-        GlassButton({ icon: 'more', label: sessionStrings(this.strings.language).more,
-          palette: this.palette, isDark: this.isDark,
-          onTap: (): void => this.showMenu(this.selected(), 'computer-more') }).id('computer-more');
+      if (this.adding || (stacked && this.hosts().length === 1)) {
+        Text(this.title()).fontSize(this.fontPoints(this.adding ? TypeSize.navTitle : TypeSize.tabTitle))
+          .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD);
+      } else {
+        Text(this.title()).maxFontSize(this.fontPoints(TypeSize.tabTitle))
+          .minFontSize(this.fontPoints(TypeSize.navTitle)).maxLines(1)
+          .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1);
       }
-      if (!this.adding) {
-        TitlePill({ title: hostAdminStrings(this.strings.language).add, icon: 'plus', palette: this.palette,
-          isDark: this.isDark, textSizeIndex: this.store.textSizeIndex })
-          .constraintSize({ minHeight: BarSize.button }).accessibilityText(this.strings.addComputer)
-          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen('add'));
+      if (!this.adding && !stacked) {
+        this.HeadActions();
       }
     }.width('100%').constraintSize({ minHeight: BarSize.top });
+  }
+
+  @Builder
+  private Head() {
+    Column({ space: BarSize.gap }) {
+      if (this.actionsBelowTitle()) {
+        this.TitleRow(true);
+        this.HeadActions();
+      } else {
+        this.TitleRow(false);
+      }
+    }.width('100%').alignItems(HorizontalAlign.End)
+    .onSizeChange((_: SizeOptions, size: SizeOptions): void => { this.headingWidth = Number(size.width); });
     if (!this.adding && this.hosts().length > 1) {
       Scroll() {
         Row({ space: BarSize.gap }) {
