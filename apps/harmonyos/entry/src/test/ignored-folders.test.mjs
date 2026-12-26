@@ -18,6 +18,7 @@ function browser(listing, read, kept = {}) {
     ...kit, ...prefs, fileDrafts, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
   });
   const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
+    hostOnline: () => true,
     listProjectFiles: async (...args) => { calls.push(['files.list', ...args]); return listing(...args); },
     gitChangesDetailed: async () => { calls.push(['changes']); return []; },
     listProjectFolder: async (...args) => { calls.push(['files.listFolder', ...args]); return read(...args); },
@@ -219,4 +220,31 @@ test('short, offline, failed and empty content searches have distinct outcomes',
   controls(page).find(item => item.label === 'Retry').press();
   await tick();
   assert.ok(textOn(page).includes('No matches.'));
+});
+
+test('empty file trees distinguish filters, no changes and no matching names', async () => {
+  let list = { paths: [], truncated: false };
+  const { page } = browser(() => list);
+  await tick();
+  assert.match(textOn(page), /No files in this project/);
+  list = { paths: ['.env'], ignoredFolders: ['out'], truncated: false };
+  await page.reload();
+  assert.doesNotMatch(textOn(page), /No files in this project/);
+  controls(page).find(c => c.label === 'Show hidden files').press();
+  assert.match(textOn(page), /\.env/);
+  page.query = 'missing';
+  assert.match(textOn(page), /No matching files/);
+  page.query = '';
+  page.changesOnly = true;
+  assert.match(textOn(page), /No uncommitted changes/);
+  page.store.gitChangesDetailed = async () => { throw new Error('offline'); };
+  await page.reload();
+  assert.doesNotMatch(textOn(page), /No uncommitted changes/);
+  assert.match(textOn(page), /Could not load changes/);
+  page.changesOnly = false;
+  list = { paths: [], ignoredFolders: ['out'] };
+  await page.reload();
+  controls(page).find(c => c.label === 'Show ignored files').press();
+  assert.match(textOn(page), /out/);
+  assert.ok(page.showIgnored);
 });
