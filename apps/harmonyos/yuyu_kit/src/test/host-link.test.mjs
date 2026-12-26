@@ -1119,6 +1119,30 @@ test('failed request encoding cancels its finished upload and releases the conne
   assert.equal(f.connections.length, 1);
 });
 
+test('share writes do not replay while ordinary uploads and creates still resume', async t => {
+  const f = await fixture(t, n => ({ features: ['bytes'], ...(n > 1 ? { resumed: { request: 0 } } : {}) }));
+  const client = new HostSessions('mac', 'Mac', (...args) => f.link.send(...args), () => {});
+  t.after(() => client.close());
+  const bytes = Uint8Array.of(10, 20, 30);
+  const shared = [
+    client.call(client.wire.addAttachment('shared.png', 'image/png', null), bytes, () => true, 'noReplay'),
+    client.call(client.wire.createSession('pi', '/shared'), undefined, () => true, 'noReplay'),
+  ].map(p => p.catch(error => error.message));
+  const upload = f.link.send(attachment(100), bytes);
+  const create = f.link.send(JSON.stringify({ type: 'request', method: 'sessions.create', id: 101,
+    params: { agentId: 'pi', projectPath: '/other' } }));
+  await until(() => f.rounds[0].requests.length === 4);
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.requests.some(r => r.params.projectPath === '/other'));
+  const resumed = f.rounds[1].requests;
+  for (const r of resumed) await f.rounds[1].send({ type: 'response', id: r.id, result: {} });
+  await Promise.all([upload, create]);
+  assert.deepEqual(resumed.map(r => r.params.source?.name ?? r.params.projectPath), ['image.png', '/other']);
+  assert.deepEqual(await Promise.all(shared), ['Request cancelled', 'Request cancelled']);
+  await assert.rejects(client.call(client.wire.createSession('pi', '/shared'), undefined, () => false, 'noReplay'),
+    /offline/);
+});
+
 test('resumed uploads resend unread bytes with increasing stream IDs and preserve read requests', async t => {
   const f = await fixture(t, round => ({ features: ['bytes'], ...(round > 1 ? { resumed: { request: 1 } } : {}) }));
   const bytes = Uint8Array.of(10, 20, 30);

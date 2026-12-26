@@ -43,6 +43,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
     notificationController: {}, updateSessionCard() {},
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
+    shareOwner: () => '', securityLock: { isLocked: false },
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
     backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,

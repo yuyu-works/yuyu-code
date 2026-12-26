@@ -1,6 +1,7 @@
 // Pure TypeScript / ArkTS barrel export for @yuyu/kit core modules.
 
 export * from './yuyu/YuyuBrand';
+export * from './voice/VolcengineAsrProtocol';
 export * from './yuyu/CertificateVerification';
 export * from './yuyu/InstanceModels';
 export * from './yuyu/InstanceProbe';
