@@ -181,6 +181,7 @@ test('Update All rechecks each available plugin before sending it', async () => 
     loadInstalled: async () => {}, strings: { language: 'en' },
     store: {
       hostPlugins: () => cache,
+      verifyPluginBatch: async () => undefined,
       applyHostPluginUpdate: async (host, plugin) => {
         applied.push([host, plugin.id]);
         cache = cache.map((p) => p.id === plugin.id ? { ...p, revision: 'r2', availableUpdate: undefined } : p.id === 'second'
