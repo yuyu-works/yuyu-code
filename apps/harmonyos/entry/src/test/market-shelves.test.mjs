@@ -156,3 +156,13 @@ test('the publisher page reloads on pull and ignores a second pull during the re
   pull();
   assert.equal(reads, 1);
 });
+
+test('installed attention puts MCP sign-in ahead of tools, plugins and workflows', () => {
+  const page = shelf();
+  page.installedSummary.items = [
+    { kind: 'workflow', id: 'approve' }, { kind: 'plugin', id: 'setup' },
+    { kind: 'mcp', id: 'tools' }, { kind: 'mcp', id: 'login', status: 'needs_sign_in' },
+  ].map(item => ({ ...item, isProblem: true }));
+  assert.deepEqual(page.problemItems().map(item => item.id), ['login', 'tools', 'setup', 'approve']);
+  assert.equal(page.installedSummary.items[0].id, 'approve');
+});

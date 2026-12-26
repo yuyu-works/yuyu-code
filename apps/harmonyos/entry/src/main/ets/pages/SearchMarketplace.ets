@@ -1453,8 +1453,16 @@ export struct SearchMarketplace {
     return 0;
   }
 
+  private problemOrder(item: MarketplaceInstalledItem): number {
+    if (item.kind === 'mcp') return item.status === 'needs_sign_in' ? 0 : 1;
+    if (item.kind === 'plugin') return 2;
+    if (item.kind === 'workflow') return 3;
+    return 4;
+  }
+
   private problemItems(): MarketplaceInstalledItem[] {
-    return this.installedSummary.items.filter((it: MarketplaceInstalledItem): boolean => it.isProblem === true);
+    return this.installedSummary.items.filter((it: MarketplaceInstalledItem): boolean => it.isProblem === true)
+      .sort((a: MarketplaceInstalledItem, b: MarketplaceInstalledItem): number => this.problemOrder(a) - this.problemOrder(b));
   }
 
   private visibleSections(): DiscoverSectionGroup[] {
