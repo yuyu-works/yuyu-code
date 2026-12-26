@@ -83,6 +83,7 @@ export struct YuyuHomePage {
   @Prop @Watch('update') input: HomeInput;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
+  @Prop clearBackground: boolean = false;
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
@@ -661,18 +662,23 @@ export struct YuyuHomePage {
     }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
 
+  private rowBackground(): ResourceColor {
+    return this.clearBackground ? Color.Transparent : this.palette.desk;
+  }
+
   @Builder
   private Header(lane: HomeLane) {
     if (lane.heading) {
       Row() {
         YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
+          clearBackground: this.clearBackground && lane.heading.kind !== 'host',
           isDark: this.isDark, reduceMotion: this.reduced(),
           onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
           onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
       }.width('100%')
         .padding({ left: 12, right: 12, top: lane.heading.kind === 'host' ? 1 : 0 })
         .margin({ top: lane.heading.kind === 'host' ? -1 : 0 })
-        .backgroundColor(this.palette.desk);
+        .backgroundColor(lane.heading.kind === 'host' ? this.palette.desk : this.rowBackground());
     }
   }
 
@@ -731,7 +737,8 @@ export struct YuyuHomePage {
   private Item($$: HomeItemArg) {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark, reduceMotion: this.reduced(), onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
+        clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
+        onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
         onLongPress: (): void => this.rowMenu($$.row),
         onAdd: (): void => this.add($$.row.block) });
     } else if ($$.row.shorten) {
@@ -799,12 +806,12 @@ export struct YuyuHomePage {
           if (this.pendingShares) {
             ListItem() {
               this.pendingShares();
-            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.rowBackground());
           }
           if (this.view.pair && this.companyHome) {
             ListItem() {
               this.companyHome();
-            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.rowBackground());
           } else if (this.view.failedPairing || this.view.pair || this.view.empty) {
             ListItem() {
               Text(this.view.failedPairing ? homeWords(this.language).pairingFailed + ' · ' + homeWords(this.language).retry :
@@ -816,14 +823,14 @@ export struct YuyuHomePage {
                   if (this.view.failedPairing) this.onRepairPairing();
                   else if (this.view.pair) this.onAddComputer();
                 });
-            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.rowBackground());
           }
           ForEach(this.lanes, (lane: HomeLane) => {
             ListItemGroup({ header: this.Header(lane) }) {
               if (this.notice(lane.section)) {
                 ListItem() {
                   this.Notice(lane.section);
-                }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.palette.desk);
+                }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.rowBackground());
               }
               LazyForEach(lane.rows, (row: HomeRow) => {
                 ListItem() {
@@ -836,7 +843,7 @@ export struct YuyuHomePage {
                     });
                 }.id('row-' + row.key).width('100%')
                   .padding({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 })
-                  .backgroundColor(this.palette.desk)
+                  .backgroundColor(this.rowBackground())
                   .transition(this.tailEffect(row))
                   .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) });
               }, (row: HomeRow): string => this.rowKey(row))
@@ -854,7 +861,7 @@ export struct YuyuHomePage {
             this.onDockScroll(offset, position <= 0);
             this.onScrollOffset(position);
           });
-      }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.palette.desk);
+      }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.rowBackground());
       PopMenu({ anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
         reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });

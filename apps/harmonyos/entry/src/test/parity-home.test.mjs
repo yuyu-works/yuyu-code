@@ -201,6 +201,22 @@ test('Bot and batch counts drop the entire total before the activity or chevron,
   }
 });
 
+test('a theme image shows through Home rows and headings except for the sticky computer', () => {
+  const page = makePage({ palette: { desk: 'desk', card: 'card' }, input: input({
+    bots: [bot], sessions: [session('a', 'Pin', { pinnedAt: 1 }), session('a', 'Work')],
+  }) });
+  const background = node => node.backgroundColor?.[0];
+  const headings = () => all(page, 'Column').filter(column => column.borderRadius?.[0] === 0).map(background);
+  for (const color of ['desk', 'Color.Transparent', 'desk']) {
+    page.clearBackground = color !== 'desk';
+    assert.equal(background(all(page, 'Column')[0]), color);
+    const rows = all(page, 'ListItem');
+    assert.ok(rows.length && rows.every(row => background(row) === color));
+    assert.deepEqual(headings(), [color, 'desk', color, color]);
+    assert.ok(all(page, 'Column').some(column => background(column) === 'card'));
+  }
+});
+
 test('only collapsed cards round their corners, keeping sticky headings opaque to the edges', () => {
   for (const kind of ['host', 'pinned', 'section', 'bot', 'project']) {
     const heading = open(cards.YuyuHomeHeading, { palette, data: { kind, title: 'Title' } });

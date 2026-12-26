@@ -397,6 +397,7 @@ export struct YuyuHomeCard {
 export struct YuyuHomeHeading {
   @Prop data: HomeHeadingData;
   @Prop palette: ThemePalette;
+  @Prop clearBackground: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
@@ -551,7 +552,8 @@ export struct YuyuHomeHeading {
         }
       }.width('100%').padding({ left: 12, right: this.data.addLabel ? 4 : 16 })
         .opacity(this.data.offline ? 0.56 : 1);
-    }.width('100%').backgroundColor(this.card() ? this.palette.card : this.palette.desk)
+    }.width('100%')
+      .backgroundColor(this.clearBackground ? Color.Transparent : (this.card() ? this.palette.card : this.palette.desk))
       .borderRadius(this.card() ? {
         topLeft: this.data.joinAbove ? 0 : 18, topRight: this.data.joinAbove ? 0 : 18,
         bottomLeft: this.data.joinBelow ? 0 : 18, bottomRight: this.data.joinBelow ? 0 : 18,
