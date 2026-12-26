@@ -160,6 +160,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.files.FilesPanelScreen
 import com.anzhiyu.yuyucode.android.ui.home.HomeScreen
+import com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled
 import com.anzhiyu.yuyucode.android.ui.hosts.ExternalPairingPage
 import com.anzhiyu.yuyucode.android.ui.hosts.PairingRequestSheetHost
 import com.anzhiyu.yuyucode.android.ui.live.BrowserLiveScreen
@@ -1859,6 +1860,9 @@ private fun TabletMainShell(
             onOutline = { sessionActionBridge.openOutline?.invoke() },
             onFindInSession = { sessionActionBridge.openFind?.invoke() },
             onSessionInfo = { sessionActionBridge.openSessionInfo?.invoke() },
+            sidebarBackground = if (!sidebarShowsYou && homeCardsEnabled() && app.homePlace() == HomePlace.Computers) {
+                Palette.colors.desk
+            } else Palette.colors.app,
             sidebarRequestBar = {
                 FloatingRequestBar(app = app, visible = true)
             },

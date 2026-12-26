@@ -166,6 +166,14 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Sessions on Home', '首页的会话'],
+    ['Show at most', '展开时最多显示'],
+    ['Show when shortened', '收短后显示'],
+    ['%lld rows', '%lld 个'],
+    [
+      'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
+      '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+    ],
     ['Account limits', '账号额度'],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
@@ -1137,6 +1145,41 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Release to archive', 'Release to archive', '松手归档'],
+    ['Active only (Home)', 'Active only', '只看有动静的'],
+    ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
+    ['Failed (Home)', 'Failed', '出错了'],
+    ['Can’t connect to this computer', 'Can’t connect to this computer', '连不上这台电脑'],
+    ['^[%lld member](inflect: true) (Home)', '^[%lld member](inflect: true)', '%lld 个成员'],
+    ['^[%lld sub-session](inflect: true)', '^[%lld sub-session](inflect: true)', '%lld 个子会话'],
+    [
+      '^[%lld sub-session](inflect: true) running',
+      '^[%lld sub-session](inflect: true) running',
+      '%lld 个子会话在跑',
+    ],
+    ['1 sub-session needs you', '1 sub-session needs you', '1 个子会话等你'],
+    [
+      '^[%lld sub-session](inflect: true) need you',
+      '^[%lld sub-session](inflect: true) need you',
+      '%lld 个子会话等你',
+    ],
+    ['Show fewer (Home)', 'Show fewer', '收短'],
+    ['Show more (Home)', 'Show more', '展开'],
+    ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],
+    [
+      'All ^[%lld session](inflect: true)',
+      'All ^[%lld session](inflect: true)',
+      '全部 %lld 个会话',
+    ],
+    ['^[%lld chat](inflect: true) (Home)', '^[%lld chat](inflect: true)', '共 %lld 个对话'],
+    ['^[%lld session](inflect: true) (Home)', '^[%lld session](inflect: true)', '共 %lld 个会话'],
+    [
+      '^[%lld dispatched session](inflect: true)',
+      '^[%lld dispatched session](inflect: true)',
+      '派出去的 %lld 个会话',
+    ],
+    ['%lld more running', '%lld more running', '另有 %lld 个运行中'],
+    ['%lld new (Home)', '%lld new', '%lld 个有新结果'],
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
