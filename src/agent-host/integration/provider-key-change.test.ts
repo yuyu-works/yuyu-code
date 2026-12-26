@@ -108,6 +108,7 @@ const codex = {
       return Object.values(providers)[0]?.experimental_bearer_token ?? OWN_ACCOUNT
     }
     const server = new FakeAppServer()
+      .on('config/read', () => ({ config: {} }))
       .on('thread/start', async ({ cwd, config }) => {
         const id = `thread-${++threads}`
         connects.push(id)
@@ -474,6 +475,22 @@ describe.each([codex, claude])('a provider key changed in Settings, for $agentId
   })
 })
 
+it('keeps a managed Codex session closed when it cannot read the native config', async () => {
+  const rig = await codex.start()
+  hosts.push(rig.host)
+  rig.server.on('config/read', () => {
+    throw new FakeRpcError(-32603, 'Cannot read the test config')
+  })
+  const id = await addProvider(rig, codex, 'Relay', OLD_KEY)
+  await expect(openSession(rig, codex, id)).rejects.toMatchObject({
+    name: 'PortRequestError',
+    code: 'agent_error',
+  })
+  expect(rig.server.sent('config/read').length).toBeGreaterThan(0)
+  expect(rig.server.sent('thread/start')).toEqual([])
+  expect(rig.upstream.asked).toEqual([])
+})
+
 it('signs the first message with a key that came while Codex was starting', async () => {
   let begun!: () => void
   const starts = new Promise<void>((resolve) => (begun = resolve))
@@ -489,10 +506,12 @@ it('signs the first message with a key that came while Codex was starting', asyn
     provider: { providerId, model: MODEL.id },
     prompt: [{ type: 'text', text: 'first' }],
   })
-  await starts
-  await window.request('providers.setKey', { providerId, apiKey: NEW_KEY })
-  go()
-  await created
+  await Promise.all([
+    created,
+    starts
+      .then(() => window.request('providers.setKey', { providerId, apiKey: NEW_KEY }))
+      .finally(go),
+  ])
   await untilAsked(rig, 'first')
   expect(upstream.keysOf('first')).toEqual([NEW_KEY])
 })

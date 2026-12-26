@@ -37,7 +37,7 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh,
+  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, UnreadableWorkflow, WorkflowEntry, WorkflowFile, WorkflowRefresh,
   WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply, WorktreeFailure, WorktreeHold, WorktreeInspection,
   WorktreeSavedCommits,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -544,6 +544,7 @@ export interface LiveSessionUpdate {
   routineRunPage?: RoutineRunPage;
   botRoutines?: BotRoutineSummary[];
   workflows?: WorkflowEntry[];
+  unreadableWorkflows?: UnreadableWorkflow[];
   workflowEntry?: WorkflowEntry;
   workflowFile?: WorkflowFile;
   workflowRefresh?: WorkflowRefresh;
@@ -688,6 +689,7 @@ export interface LiveSessionUpdate {
   computerUseStatus?: ComputerUseStatus;
   updateStatus?: HostUpdateStatus;
   hostLoad?: HostLoad;
+  appIssue?: string;
   sharingStatus?: SharingStatus;
   cloudflareConnection?: CloudflareConnectionResult;
   moveQueuedResult?: MoveQueuedResult;
@@ -756,6 +758,8 @@ interface PendingRequest {
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
   panelOnly?: boolean;
+  peekEntry?: boolean;
+  clockGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
 }
 
@@ -2525,6 +2529,10 @@ function wireEvent(event: WireObject): HostWireEvent {
 export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
+  connectionGeneration: () => number = (): number => 0;
+  private clockGeneration: number = 0;
+  private clockThrough: number = 0;
+  private clockOffset: number = 0;
   private nextId: number = 1;
   private settingsThrough: number = 0;
   private notificationsThrough: number = 0;
@@ -2541,6 +2549,7 @@ export class LiveSessions {
   private sessionListRev: number | undefined;
   private sessionsNeedsBaselineSync: boolean = true;
   private sessionsSyncEpoch: number = 0;
+  private completedListEpoch: number = -1;
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
@@ -2556,6 +2565,11 @@ export class LiveSessions {
 
   get listRevision(): number | undefined {
     return this.sessionListRev;
+  }
+
+  // Summary events publish partial arrays too. Only a successfully decoded list establishes this baseline.
+  get sessionListReady(): boolean {
+    return this.completedListEpoch === this.sessionsSyncEpoch;
   }
 
   get needsSessionsSync(): boolean {
@@ -2584,6 +2598,21 @@ export class LiveSessions {
     }
   }
 
+  hostClockNow(): number {
+    return Date.now() - (this.clockGeneration === this.connectionGeneration() ? this.clockOffset : 0);
+  }
+
+  private takeHostClock(pending: PendingRequest, hostNow: number | undefined): void {
+    if (hostNow === undefined || hostNow <= 0 || pending.clockGeneration === undefined ||
+      pending.clockGeneration !== this.connectionGeneration() || pending.request.id <= this.clockThrough ||
+      pending.readAhead) return;
+    this.clockGeneration = pending.clockGeneration;
+    this.clockThrough = pending.request.id;
+    // Small differences include normal snapshot and transmission time.
+    const offset = Date.now() - hostNow;
+    this.clockOffset = Math.abs(offset) < 2000 ? 0 : offset;
+  }
+
   request(method: string, params: Object | null = {}): LiveSessionRequest {
     const wire = params as WireObject | null;
     const request: LiveSessionRequest = {
@@ -2595,7 +2624,9 @@ export class LiveSessions {
       params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
         ? { ...wire, locale: shownLanguage() } : wire,
     };
-    this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
+    const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
+    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    this.pending.set(request.id, pending);
     return request;
   }
 
@@ -2611,8 +2642,11 @@ export class LiveSessions {
     return this.request('sessions.blob', { sessionId: identifier(sessionId), hash: identifier(hash) });
   }
 
-  getSessionEntry(sessionId: string, entryId: string): LiveSessionRequest {
-    return this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  getSessionEntry(sessionId: string, entryId: string, peek: boolean = false): LiveSessionRequest {
+    const request = this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.peekEntry = peek;
+    return request;
   }
 
   idleRelease(): LiveSessionRequest {
@@ -3302,8 +3336,9 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, requestId?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
+    if (requestId !== undefined) params.requestId = requestId;
     const content = messageContent(promptText ?? '', attachments);
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
@@ -4706,6 +4741,9 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        if (pending.clockGeneration !== undefined) {
+          this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
+        }
         // A summary can arrive before the promise continuation runs. Capture the boundary here.
         if (pending.onRetryAck !== undefined && sessionId !== undefined) {
           pending.onRetryAck(this.setupFailureRevision(sessionId));
@@ -4735,6 +4773,10 @@ export class LiveSessions {
       if (event.type === 'host.load') {
         const snapshot = parseHostLoad(event.load ?? event);
         return snapshot !== undefined ? { hostLoad: snapshot } : {};
+      }
+      if (event.type === 'host.app') {
+        const issue = text(event.issue);
+        return { appIssue: issue === 'suspended' || issue === 'unresponsive' ? issue : '' };
       }
       if (event.type === 'plugins.changed') {
         const list = event.plugins !== undefined ? parseInstalledPlugins(event.plugins) : undefined;
@@ -5190,7 +5232,12 @@ export class LiveSessions {
       const sessionId = identifier(request.params?.sessionId);
       const entryId = identifier(request.params?.entryId);
       const rawEntry = object(result);
-      const hydrated = mapEntry(rawEntry, sessionId);
+      const hydrated = mapEntry(rawEntry, sessionId, !pending.peekEntry);
+      if (pending.peekEntry) {
+        if (hydrated === null || hydrated.id !== entryId ||
+          (rawEntry.outcome != null && hydrated.botChange?.outcome === undefined)) return {};
+        return { hydratedEntry: hydrated };
+      }
       const current = this.threads.get(sessionId);
       if (current !== undefined) {
         let replaced = false;
@@ -5445,8 +5492,10 @@ export class LiveSessions {
       return {};
     }
     if (request.method === 'workflows.list') {
-      const workflows = parseWorkflowList(result, this.hostId);
-      return Array.isArray(result) && workflows.length === result.length ? { workflows } : {};
+      if (!Array.isArray(result)) return {};
+      const unreadableWorkflows: UnreadableWorkflow[] = [];
+      const workflows = parseWorkflowList(result, this.hostId, unreadableWorkflows);
+      return { workflows, unreadableWorkflows };
     }
     if (request.method === 'workflows.read') {
       const workflowFile = parseWorkflowFile(result, this.hostId);
@@ -5840,6 +5889,7 @@ export class LiveSessions {
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
         ? array(object(result).removed ?? []).map(identifier) : undefined;
+      if (syncEpochUnchanged) this.completedListEpoch = pending.listSyncEpoch;
       return {
         sessions: lists.topLevel,
         subSessions: lists.subSessions,

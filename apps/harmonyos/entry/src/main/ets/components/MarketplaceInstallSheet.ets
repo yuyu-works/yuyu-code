@@ -29,6 +29,7 @@ import type {
   MarketplaceDiscoverItem,
   MarketplaceInstallMode,
   McpConnectStart,
+  McpLibraryServer,
   ParsedBundlePlan,
   PluginAllowanceRow,
   PluginPermission,
@@ -39,9 +40,11 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot, StackedAgentMarks } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { parseMarketWireEvent } from '../state/McpProtocol';
-import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets } from '../state/PluginInstallBatch';
+import { showAppAlert } from '../state/AppAlert';
+import { MarketWireEvent, McpInstallChange, parseMarketWireEvent } from '../state/McpProtocol';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -90,6 +93,7 @@ export struct MarketplaceInstallSheet {
   onInstalled: (hostId: string) => void = () => {};
   onTryInSession: (hostId: string, prompt: string) => void = () => {};
   onClose: () => void = () => {};
+  bindDismiss: (handler: (() => void) | null) => void = () => {};
 
   @State private stage: InstallSheetStage = 'form';
   @State private selectedHostId: string = '';
@@ -98,11 +102,16 @@ export struct MarketplaceInstallSheet {
   @State private selectedAgentIds: string[] = [];
   @State private inputValues: Record<string, string> = {};
   @State private submitting: boolean = false;
+  @State private closing: boolean = false;
   @State private errorText: string = '';
 
   // OAuth flow state
   @State private installedServerId: string = '';
-  @State private createdFreshServer: boolean = false;
+  private change: McpInstallChange | null = null;
+  private earlyResults: Map<string, MarketWireEvent> = new Map();
+  private pendingInputs: Record<string, string> = {};
+  @State private restorePending: boolean = false;
+  @State private installedHosts: string[] = [];
   @State private connectInfo: McpConnectStart | null = null;
   @State private hostOpenUnavailable: boolean = false;
   @State private reopeningOnHost: boolean = false;
@@ -119,30 +128,30 @@ export struct MarketplaceInstallSheet {
   @State private bundlePlan: ParsedBundlePlan | null = null;
 
   private unsubHostEvents: HostEventUnsubscribe | null = null;
+  private unsubInstallReset: (() => void) | null = null;
   private finishedCleanly: boolean = false;
   private prepareGen: number = 0;
   private deviceTimerId: number = -1;
 
   aboutToAppear(): void {
+    if (this.mode === 'mcp_sheet') {
+      this.bindDismiss((): void => this.requestClose());
+      this.unsubInstallReset = this.store.onMcpInstallReset((id?: string): void => {
+        if (id === undefined || id === this.selectedHostId) this.invalidateInstall();
+      });
+    }
     this.selectedHostId = this.initialHostId;
     this.initAgentSelection();
     this.initMcpInputDefaults();
 
     this.unsubHostEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (hId !== this.selectedHostId) return;
-      if (this.stage !== 'waiting' && this.stage !== 'device') return;
+      if (hId !== this.change?.hostId || this.restorePending || this.closing) return;
       const parsed = parseMarketWireEvent(ev.type, ev.raw);
-      if (parsed === null || parsed.kind !== 'market.connectionChanged') return;
-      if (this.installedServerId.length > 0 && parsed.serverId !== this.installedServerId) return;
-      const connState = parsed.connection?.state;
-      if (connState === 'connected') {
-        this.finishedCleanly = true;
-        this.stage = 'ready';
-        this.onInstalled(this.selectedHostId);
-      } else if (connState === 'error' || (parsed.error !== undefined && parsed.error.length > 0)) {
-        this.stage = 'form';
-        this.errorText = parsed.error ?? parsed.connection?.message ??
-          (this.lang === 'zh-CN' ? '登录未能完成，请重试。' : 'Sign-in could not complete. Try again.');
+      if (!parsed || parsed.kind !== 'market.connectionChanged' || parsed.serverId !== this.installedServerId) return;
+      if (this.submitting && !this.connectInfo && parsed.loginId) {
+        this.earlyResults.set(parsed.loginId, parsed);
+      } else if (!this.submitting && this.connectInfo && (!parsed.loginId || parsed.loginId === this.connectInfo.loginId)) {
+        void this.applySignInResult(parsed);
       }
     });
 
@@ -155,16 +164,45 @@ export struct MarketplaceInstallSheet {
     }
   }
 
-  aboutToDisappear(): void {
+  private invalidateInstall(): void {
+    this.change = null;
+    this.installedServerId = '';
+    this.connectInfo = null;
+    this.reopeningOnHost = false;
+    this.hostOpenUnavailable = false;
+    this.copiedSignInLink = false;
+    this.earlyResults.clear();
+    this.inputValues = {};
+    this.pendingInputs = {};
+    this.restorePending = false;
+    this.submitting = false;
+    this.errorText = '';
+    this.stage = 'form';
+    this.detachSheet();
+    this.onClose();
+  }
+
+  private detachSheet(): void {
+    if (this.mode === 'mcp_sheet') this.bindDismiss(null);
+    this.unsubInstallReset?.();
+    this.unsubInstallReset = null;
+    if (this.change) this.change.onRestored = undefined;
     this.prepareGen++;
+    this.closing = false;
     this.clearDeviceTimer();
     if (this.unsubHostEvents !== null) {
       this.unsubHostEvents();
       this.unsubHostEvents = null;
     }
+  }
+
+  aboutToDisappear(): void {
+    this.detachSheet();
     if (!this.finishedCleanly) {
-      this.cleanupPendingWork();
+      if (this.change && !this.submitting && !this.restorePending) void this.rollbackInstall();
+      else this.cleanupPendingWork();
     }
+    if (this.restorePending) this.change = null;
   }
 
   private clearDeviceTimer(): void {
@@ -336,29 +374,158 @@ export struct MarketplaceInstallSheet {
     }
   }
 
-  private async cancelAndRollback(): Promise<void> {
-    const hId = this.selectedHostId;
-    if (this.connectInfo !== null && this.connectInfo.loginId.length > 0) {
-      const loginId = this.connectInfo.loginId;
-      this.connectInfo = null;
-      try {
-        await this.store.cancelConnectMcp(hId, loginId);
-      } catch {
-        // Ignore cancel errors during rollback.
-      }
+  private confirmReplacement(server: McpLibraryServer, current: () => boolean): Promise<boolean> {
+    const copy = marketControls(this.lang);
+    return new Promise<boolean>((resolve): void => {
+      showAppAlert(this.getUIContext(), {
+        title: copy.replace,
+        message: copy.replaceServer.replace('{host}', this.currentHostName())
+          .replace('{name}', server.title).replace('{new}', this.displayTitle()),
+        primaryButton: { value: this.ms().actionCancel, action: (): void => resolve(false) },
+        secondaryButton: { value: copy.replace, action: (): void => resolve(true) },
+      }, current, (): void => resolve(false));
+    });
+  }
+
+  private async applySignInResult(event: MarketWireEvent): Promise<void> {
+    if (event.connection?.state === 'connected' && !event.error) {
+      await this.finishServerInstall();
+    } else if (event.loginId || event.error || event.connection?.state === 'error') {
+      this.errorText = event.error || event.connection?.message || marketControls(this.lang).serverChanged;
+      await this.rollbackInstall();
     }
-    if (this.createdFreshServer && this.installedServerId.length > 0) {
-      const srvId = this.installedServerId;
-      this.createdFreshServer = false;
-      try {
-        await this.store.removeMcpLibraryServer(hId, srvId);
-      } catch {
-        // Ignore rollback removal errors.
-      }
+  }
+
+  private endSubmission(): void {
+    this.submitting = false;
+    if (this.closing) {
+      this.closing = false;
+      this.requestClose();
     }
-    this.cleanupPendingWork();
-    this.finishedCleanly = true;
+  }
+
+  private async rollbackInstall(closeAfterRestore: boolean = false): Promise<void> {
+    const change = this.change;
+    if (!change) return;
+    this.submitting = true;
+    const gen = this.prepareGen;
+    this.clearDeviceTimer();
+    const login = this.connectInfo;
+    this.connectInfo = null;
+    this.earlyResults.clear();
+    this.installedServerId = '';
+    this.pendingInputs = {};
+    this.stage = 'form';
+    try {
+      if (login?.loginId) await this.store.cancelConnectMcp(change.hostId, login.loginId).catch((): void => {});
+      await this.store.rollbackDiscoverMcpServer(change);
+      if (gen !== this.prepareGen) return;
+      this.change = null;
+      this.restorePending = false;
+      if (closeAfterRestore) this.closing = true;
+    } catch {
+      if (gen !== this.prepareGen || !this.store.hasMcpInstall(change)) return;
+      this.restorePending = true;
+      if (this.unsubHostEvents !== null) {
+        change.onRestored = (): void => {
+          this.change = null;
+          this.restorePending = false;
+          this.errorText = '';
+        };
+      } else {
+        this.change = null;
+      }
+      this.errorText = marketControls(this.lang).restoreFailed;
+      this.store.showToast(this.errorText, '', undefined, 'alert');
+    } finally {
+      this.endSubmission();
+    }
+  }
+
+  private requestClose(): void {
+    const change = this.change;
+    if (this.mode === 'mcp_sheet' && this.submitting && change) {
+      this.closing = true;
+      return;
+    }
+    if (change && this.store.hasMcpInstall(change)) {
+      if (!this.restorePending) {
+        void this.cancelAndRollback(true);
+        return;
+      }
+      const copy = marketControls(this.lang);
+      const gen = this.prepareGen;
+      showAppAlert(this.getUIContext(), {
+        title: this.displayTitle(),
+        message: copy.restoreLater,
+        primaryButton: { value: this.ms().actionCancel, action: (): void => {} },
+        secondaryButton: { value: copy.closeSheet, action: (): void => {
+          // The store owns the pending restore after this sheet disappears.
+          change.onRestored = undefined;
+          this.change = null;
+          this.onClose();
+        } },
+      }, (): boolean => gen === this.prepareGen && (this.change === change || !this.change) && !this.submitting,
+        (): void => this.requestClose());
+      return;
+    }
+    this.prepareGen++;
+    this.batch?.cancel();
     this.onClose();
+  }
+
+  private async cancelAndRollback(closing: boolean = false): Promise<void> {
+    if (this.submitting) {
+      this.requestClose();
+      return;
+    }
+    this.closing = closing;
+    await this.rollbackInstall(true);
+  }
+
+  private async finishServerInstall(): Promise<void> {
+    const change = this.change;
+    if (!change) return;
+    this.submitting = true;
+    this.clearDeviceTimer();
+    const gen = this.prepareGen;
+    const current = (): boolean => gen === this.prepareGen && !this.closing && this.change === change;
+    try {
+      // Preserve the previous inputs until replacement sign-in succeeds.
+      if (change.previous !== null) {
+        await this.store.saveDiscoverMcpInputs(change, this.pendingInputs, current);
+      }
+      this.pendingInputs = {};
+      if (!this.store.hasMcpInstall(change)) return;
+      if (!current()) {
+        await this.rollbackInstall();
+        return;
+      }
+      this.store.finishMcpInstall(change);
+      this.change = null;
+      this.finishedCleanly = true;
+      this.stage = 'ready';
+      this.onInstalled(change.hostId);
+    } catch (err) {
+      if (!this.store.hasMcpInstall(change)) return;
+      this.errorText = err instanceof Error ? err.message : String(err);
+      await this.rollbackInstall();
+    } finally {
+      this.endSubmission();
+    }
+  }
+
+  private async markInstalledHosts(): Promise<void> {
+    const id = this.effectiveServerId();
+    const gen = ++this.prepareGen;
+    this.installedHosts = [];
+    await Promise.all(this.store.hosts.map(async (host: HostSummary): Promise<void> => {
+      if (host.connection === 'offline') return;
+      const list = await this.store.fetchMcpLibraryServers(host.id).catch((): McpLibraryServer[] => []);
+      if (gen === this.prepareGen && list.some((s: McpLibraryServer): boolean => s.id === id)) {
+        this.installedHosts = this.installedHosts.concat(host.id);
+      }
+    }));
   }
 
   private async loadPluginPlan(): Promise<void> {
@@ -433,8 +600,12 @@ export struct MarketplaceInstallSheet {
     }
   }
 
+  private canEditForm(): boolean {
+    return this.stage === 'form' && !this.submitting && !this.closing && !this.restorePending;
+  }
+
   private switchTargetHost(hostId: string): void {
-    if (this.submitting) return;
+    if (!this.canEditForm() || this.change) return;
     if (hostId === this.selectedHostId) {
       this.hostPickerExpanded = false;
       return;
@@ -451,6 +622,7 @@ export struct MarketplaceInstallSheet {
   }
 
   private toggleAgentSelection(agentId: string): void {
+    if (!this.canEditForm()) return;
     const idx = this.selectedAgentIds.indexOf(agentId);
     const next = this.selectedAgentIds.slice();
     if (idx >= 0) next.splice(idx, 1);
@@ -460,6 +632,7 @@ export struct MarketplaceInstallSheet {
 
   private canSubmitForm(): boolean {
     if (this.submitting) return false;
+    if (this.restorePending) return true;
     if (this.mode === 'plugin_consent') {
       return this.pluginPlan !== null && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets));
     }
@@ -488,8 +661,16 @@ export struct MarketplaceInstallSheet {
 
   private async submitInstall(): Promise<void> {
     if (!this.canSubmitForm()) return;
+    if (this.restorePending) {
+      await this.cancelAndRollback();
+      return;
+    }
     this.submitting = true;
     this.errorText = '';
+    const gen = this.mode === 'mcp_sheet' ? ++this.prepareGen : this.prepareGen;
+    let pendingLogin: McpInstallChange | null = null;
+    const retired = (): boolean => pendingLogin !== null && (this.change !== pendingLogin ||
+      pendingLogin.restorePending || !this.store.hasMcpInstall(pendingLogin));
     try {
       if (this.mode === 'plugin_consent' && this.pluginPlan !== null) {
         const batch = this.batch;
@@ -500,12 +681,16 @@ export struct MarketplaceInstallSheet {
           await this.loadPluginPlan();
           return;
         }
+        const done = batch.targets.filter((t: PluginTarget): boolean => t.status === 'done')
+          .map((t: PluginTarget): string => t.id);
         await batch.submit(plan, (): void => {
           if (this.batch === batch) this.pluginTargets = batch.targets.slice();
         });
         if (this.batch !== batch) return;
+        for (const target of batch.targets) {
+          if (target.status === 'done' && !done.includes(target.id)) this.onInstalled(target.id);
+        }
         if (batch.targets[0].status === 'done') {
-          this.onInstalled(host);
           if (!batch.targets.some((t: PluginTarget): boolean => t.id !== host && t.selected)) {
             this.pluginPlan = null;
             this.finishedCleanly = true;
@@ -533,58 +718,98 @@ export struct MarketplaceInstallSheet {
       const serverId = this.effectiveServerId();
       const source: 'registry' | 'kettu' = this.item.source === 'community' ? 'kettu' : 'registry';
       const agents: 'all' | string[] = this.allAgentsMode ? 'all' : this.selectedAgentIds.slice();
-      await this.store.installDiscoverMcpServer(
-        this.selectedHostId,
-        serverId,
-        this.displayTitle(),
-        source,
+      const host = this.selectedHostId;
+      const current = (): boolean => gen === this.prepareGen && !this.closing && host === this.selectedHostId &&
+        serverId === this.effectiveServerId();
+      this.pendingInputs = this.inputValues;
+      const change = await this.store.installDiscoverMcpServer(
+        host, serverId, this.displayTitle(), source,
         this.detail?.serverVersion ?? this.detail?.version ?? this.item.version,
-        specRaw,
-        agents,
-        this.inputValues,
+        specRaw, agents, (server: McpLibraryServer): Promise<boolean> => this.confirmReplacement(server, current), current,
+        (writing: McpInstallChange): void => { this.change = writing; },
       );
+      if (!change || !this.store.hasMcpInstall(change)) return;
       this.installedServerId = serverId;
-      this.createdFreshServer = true;
-
+      // The computer uses these inputs to probe the server before sign-in.
+      if (change.previous === null && current() && this.store.hasMcpInstall(change)) {
+        await this.store.saveDiscoverMcpInputs(change, this.pendingInputs, current);
+        this.pendingInputs = {};
+      }
+      if (!current() || !this.store.hasMcpInstall(change)) {
+        await this.rollbackInstall();
+        return;
+      }
       const oauthFlow = this.effectiveOauthFlow();
       if (oauthFlow !== null) {
         this.hostOpenUnavailable = false;
         this.copiedSignInLink = false;
-        const openOnHost = oauthFlow !== 'device';
-        const connect = await this.store.marketConnect(this.selectedHostId, serverId, openOnHost);
+        this.earlyResults.clear();
+        const sameOwner = this.store.mcpLoginOwner(host);
+        pendingLogin = change;
+        const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device',
+          (): boolean => current() && this.change === change && !change.restorePending && this.store.hasMcpInstall(change));
+        if (retired()) {
+          if (connect?.loginId && sameOwner()) {
+            await this.store.cancelConnectMcp(host, connect.loginId).catch((): void => {});
+          }
+          return;
+        }
+        pendingLogin = null;
         this.connectInfo = connect;
-        if (connect !== null && connect.kind === 'open') {
-          this.finishedCleanly = true;
-          this.stage = 'ready';
-          this.onInstalled(this.selectedHostId);
-        } else if (connect !== null && connect.kind === 'device') {
+        if (!connect || !current()) {
+          this.errorText = marketControls(this.lang).serverChanged;
+          await this.rollbackInstall();
+          return;
+        }
+        const result = this.earlyResults.get(connect.loginId);
+        this.earlyResults.clear();
+        if (result) {
+          await this.applySignInResult(result);
+          return;
+        }
+        if (connect.kind === 'device') {
           this.startDeviceCountdown();
           this.stage = 'device';
-        } else {
-          this.stage = 'waiting';
+          return;
         }
-      } else {
-        this.finishedCleanly = true;
-        this.stage = 'ready';
-        this.onInstalled(this.selectedHostId);
+        if (connect.kind === 'browser') {
+          this.stage = 'waiting';
+          return;
+        }
       }
+      await this.finishServerInstall();
     } catch (err) {
+      if (retired()) return;
+      if (this.mode === 'mcp_sheet') {
+        if (!this.change && gen !== this.prepareGen) return;
+        if (this.change && !this.store.hasMcpInstall(this.change)) {
+          this.change = null;
+          this.pendingInputs = {};
+        }
+      }
       this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.change) await this.rollbackInstall();
     } finally {
-      this.submitting = false;
+      // Restoration or a newer installation now owns the sheet.
+      if (!retired()) this.endSubmission();
     }
   }
 
   private async reopenBrowserAuth(): Promise<void> {
-    if (this.reopeningOnHost) return;
+    const change = this.change;
+    if (this.reopeningOnHost || !change || this.closing || !this.store.hasMcpInstall(change)) return;
+    const gen = this.prepareGen;
     const loginId = this.connectInfo?.loginId ?? '';
+    const active = (): boolean => gen === this.prepareGen && !this.closing && this.change === change &&
+      this.selectedHostId === change.hostId && this.connectInfo?.loginId === loginId && this.store.hasMcpInstall(change);
     if (loginId.length === 0) {
       this.fallbackToCopySignInLink();
       return;
     }
     this.reopeningOnHost = true;
     try {
-      const res = await this.store.marketOpenConnect(this.selectedHostId, loginId);
+      const res = await this.store.marketOpenConnect(change.hostId, loginId, active);
+      if (!active()) return;
       if (res.opened) {
         this.store.showToast(
           this.ms().installSheetReopenedToast
@@ -596,11 +821,22 @@ export struct MarketplaceInstallSheet {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (isUnknownMethodError(msg)) {
+      if (!active()) return;
+      const expired = err instanceof HostCallError ? err.code === 'not_found' : isNotFoundRpcError(msg);
+      const unsupported = err instanceof HostCallError ?
+        err.code === 'unknown_method' || err.code === 'method_not_found' : isUnknownMethodError(msg);
+      if (unsupported) {
         this.fallbackToCopySignInLink();
-      } else if (isNotFoundRpcError(msg) && this.installedServerId.length > 0) {
+      } else if (expired && this.installedServerId.length > 0) {
         try {
-          const restarted = await this.store.marketConnect(this.selectedHostId, this.installedServerId, true);
+          const sameOwner = this.store.mcpLoginOwner(change.hostId);
+          const restarted = await this.store.marketConnect(change.hostId, this.installedServerId, true, active);
+          if (!active()) {
+            if (restarted?.loginId && sameOwner()) {
+              await this.store.cancelConnectMcp(change.hostId, restarted.loginId);
+            }
+            return;
+          }
           if (restarted !== null) {
             this.connectInfo = restarted;
             this.hostOpenUnavailable = restarted.openedOnHost !== true;
@@ -615,6 +851,7 @@ export struct MarketplaceInstallSheet {
             }
           }
         } catch (retryErr) {
+          if (!active()) return;
           this.store.showToast(retryErr instanceof Error ? retryErr.message : String(retryErr), '', undefined, 'alert');
         }
       } else {
@@ -670,14 +907,7 @@ export struct MarketplaceInstallSheet {
       .width(36)
       .height(36)
       .backgroundColor(this.palette.subtle)
-      .onClick((): void => {
-        if (this.stage === 'waiting' || this.stage === 'device') {
-          void this.cancelAndRollback();
-        } else {
-          this.batch?.cancel();
-          this.onClose();
-        }
-      });
+      .onClick((): void => this.requestClose());
     }
     .width('100%')
     .padding({ left: 20, right: 16, top: 16, bottom: 10 })
@@ -710,8 +940,11 @@ export struct MarketplaceInstallSheet {
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(this.canEditForm())
           .onClick((): void => {
+            if (!this.canEditForm()) return;
             this.hostPickerExpanded = !this.hostPickerExpanded;
+            if (this.hostPickerExpanded && this.mode === 'mcp_sheet' && !this.submitting) void this.markInstalledHosts();
           });
 
           if (this.hostPickerExpanded) {
@@ -726,10 +959,14 @@ export struct MarketplaceInstallSheet {
                   .fontSize(scaledFont(14.5, this.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
+                if (this.installedHosts.includes(host.id)) {
+                  Text(this.ms().actionInstalled).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
+                }
                 MarketRadioDot({ selected: host.id === this.selectedHostId, palette: this.palette });
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.switchTargetHost(host.id));
             }, (host: HostSummary): string => host.id);
           }
@@ -781,7 +1018,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = true;
         });
 
@@ -809,7 +1048,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = false;
           if (this.selectedAgentIds.length === 0) {
             this.initAgentSelection();
@@ -860,6 +1101,7 @@ export struct MarketplaceInstallSheet {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.toggleAgentSelection(ag.id));
             }, (ag: LiveAgent): string => ag.id);
           }
@@ -920,7 +1162,9 @@ export struct MarketplaceInstallSheet {
                 .borderRadius(12)
                 .height(40)
                 .padding({ left: 12, right: 12 })
+                .enabled(this.canEditForm())
                 .onChange((val: string): void => {
+                  if (!this.canEditForm()) return;
                   this.inputValues = setStringField(this.inputValues, field.name, val);
                 });
             }
@@ -1265,7 +1509,9 @@ export struct MarketplaceInstallSheet {
                 .layoutWeight(1);
                 Toggle({ type: ToggleType.Switch, isOn: (this.inputValues[inp.key] ?? 'false') === 'true' })
                   .selectedColor(this.palette.switchOn)
+                  .enabled(this.canEditForm())
                   .onChange((isOn: boolean): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, isOn ? 'true' : 'false');
                   });
               }
@@ -1302,7 +1548,9 @@ export struct MarketplaceInstallSheet {
                   .borderRadius(12)
                   .height(40)
                   .padding({ left: 12, right: 12 })
+                  .enabled(this.canEditForm())
                   .onChange((val: string): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, val);
                   });
               }
@@ -1321,14 +1569,11 @@ export struct MarketplaceInstallSheet {
   }
 
   private primaryButtonLabel(): string {
+    if (this.closing) return marketControls(this.lang).finishingInstall;
+    if (this.restorePending) return this.ms().discoverRetry;
     if (this.submitting) return this.ms().actionInstalling;
     if (this.mode === 'plugin_consent') {
-      if (needsInstallCheck(this.pluginTargets)) return marketControls(this.lang).installCheck;
-      if (this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)) {
-        return this.pluginTargets.every((t: PluginTarget): boolean => !t.selected || t.status === 'done')
-          ? this.ms().actionInstalled : marketControls(this.lang).installRetry;
-      }
-      return this.ms().installSheetPluginInstallCta;
+      return pluginInstallLabel(this.pluginTargets, this.lang, this.ms().installSheetPluginInstallCta, this.ms().actionInstalled);
     }
     if (this.mode === 'mcp_bundle') {
       return this.ms().installSheetBundleInstallCta.replace('{host}', this.currentHostName());
@@ -1424,7 +1669,8 @@ export struct MarketplaceInstallSheet {
                 this.copySignInLink();
               });
           }
-          Button(this.ms().installSheetCancelInstall)
+          Button(this.closing ? marketControls(this.lang).finishingInstall : this.ms().installSheetCancelInstall)
+            .enabled(!this.closing)
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
@@ -1522,7 +1768,8 @@ export struct MarketplaceInstallSheet {
                 this.store.showToast(this.ms().actionCopied);
               });
           }
-          Button(this.ms().installSheetCancelInstall)
+          Button(this.closing ? marketControls(this.lang).finishingInstall : this.ms().installSheetCancelInstall)
+            .enabled(!this.closing)
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
@@ -1725,6 +1972,7 @@ export struct MarketplaceInstallSheet {
             });
           Button(this.pluginTargets.some((t: PluginTarget): boolean => t.status === 'done')
             ? this.ms().actionDone : this.ms().actionCancel)
+            .enabled(!this.closing)
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
@@ -1732,10 +1980,7 @@ export struct MarketplaceInstallSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.subtle)
-            .onClick((): void => {
-              this.batch?.cancel();
-              this.onClose();
-            });
+            .onClick((): void => this.requestClose());
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 8, bottom: 24 });

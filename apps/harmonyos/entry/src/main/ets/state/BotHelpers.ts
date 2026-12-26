@@ -1,6 +1,7 @@
 // Pure helper functions for aggregating waiting Bot work sessions, discovered targets,
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import {
   allBotChats,
   asksForAccess,
@@ -17,6 +18,8 @@ import {
   isBotRequestInterrupted,
   isDestructivePermission,
   isPlanApproval,
+  isSessionRunning,
+  sessionNeedsAnswer,
   permissionArrivedWhole,
   permissionDiffs,
   permissionEditContentMissing,
@@ -227,7 +230,7 @@ export function extractPendingAsk(
       entry.botTargetAccess.outcome === undefined) {
       const ta = entry.botTargetAccess;
       const target = ta.requestedProjectName ?? ta.hostName;
-      const headline = ta.handoff !== undefined
+      const headline = ta.unregisterProjectOnly === true ? botRemovalTitle('en') : ta.handoff !== undefined
         ? handoffTitleText(ta.handoff, 'en')
         : (ta.registerProjectOnly === true
           ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
@@ -616,4 +619,28 @@ export function allDiscoveredBotTargets(
   }
 
   return result;
+}
+
+/** Keep each list's recency order within the main, active and remaining groups. */
+export function prioritizeBotChats(
+  chats: BotChat[],
+  sessionFor: (chat: BotChat) => SessionSummary | undefined,
+  defaultId?: string,
+): BotChat[] {
+  const main: BotChat[] = [];
+  const active: BotChat[] = [];
+  const other: BotChat[] = [];
+  for (const chat of chats) {
+    if (chat.id === defaultId) {
+      main.push(chat);
+      continue;
+    }
+    const session = sessionFor(chat);
+    if (session !== undefined && (isSessionRunning(session) || sessionNeedsAnswer(session))) {
+      active.push(chat);
+    } else {
+      other.push(chat);
+    }
+  }
+  return main.concat(active, other);
 }

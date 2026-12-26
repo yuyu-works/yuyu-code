@@ -4,7 +4,7 @@ import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
 
@@ -175,4 +175,43 @@ test('trash failure quotes the computer before offering permanent deletion', asy
     assert.deepEqual(sent, [{ paths: ['/c/a'] }]);
     page.aboutToDisappear();
   }
+});
+
+test('keyboard Done submits a nonempty folder name once, just like the create button', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...load('theme/GitFilesStrings.ets') });
+  const calls = [];
+  const page = Object.assign(new HostFilesPage.struct(), {
+    palette: {}, strings: { language: 'en' }, naming: true,
+    model: () => ({ name: (entry, name) => calls.push([entry, name]) }),
+  });
+  page.build = () => page.NameSheet();
+  const [input] = all(page, 'TextInput');
+  assert.deepEqual(input.enterKeyType, ['EnterKeyType.Done']);
+  input.onChange[0]('  ');
+  input.onSubmit[0]();
+  assert.equal(page.naming, true);
+  input.onChange[0]('New folder');
+  input.onSubmit[0]();
+  input.onSubmit[0]();
+  assert.equal(page.naming, false);
+  assert.deepEqual(calls, [[null, 'New folder']]);
+});
+
+test('the folder name sheet makes room for the keyboard and keeps the action row outside the scroller', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+  });
+  const page = Object.assign(new HostFilesPage.struct(), {
+    palette: {}, strings: { language: 'en' }, store: { hostById: () => ({ name: 'Studio' }) },
+    model: () => ({ roots: [], parent() {}, crumbs: () => [], canUpload: () => false }),
+  });
+  page.openName(null);
+  const sheet = all(page, 'Column').find(node => node.bindSheet?.[0]).bindSheet;
+  assert.equal(sheet[2].keyboardAvoidMode, 'SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE');
+  page.build = () => page.NameSheet();
+  assert.deepEqual(all(page, 'Scroll')[0].flexShrink, [1]);
+  assert.deepEqual(all(page, 'Row')[0].flexShrink, [0]);
+  const [input] = all(page, 'TextInput');
+  input.onChange[0]('Archive');
+  assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
 });

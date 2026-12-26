@@ -9,7 +9,14 @@
 
 import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
-import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
+import {
+  fullAccessVerifyPrompt,
+  reconfirmFullChatLevelMessage,
+  sshExecutionAction,
+  sshExecutionMessage,
+  sshExecutionTarget,
+  sshServerChangedText,
+} from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import {
   allBotChats,
@@ -105,6 +112,7 @@ import {
   BotSshLevelPill,
   saveBotExportZip,
 } from '../components/BotV2Parts';
+import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { MarkdownText } from '../components/MarkdownText';
@@ -413,18 +421,69 @@ export struct BotSettingsPage {
       const bot = this.bot();
       if (bot === undefined) return;
       const grants = changes.grants !== undefined ? this.grants(bot) : [];
-      const addsFull = changes.grants?.some((next: BotGrant): boolean =>
+      let canSend: (() => boolean) | undefined;
+      const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
         botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
           botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
-      if (addsFull || (changes.chatLevel === 'full' && bot.chatLevel !== 'full')) {
+      if (changes.grants !== undefined || changes.chatLevel !== undefined) {
         const hostId = this.hostId;
+        const generation = this.store.hostConnectionGeneration(hostId);
+        const locks = securityLock.lockCount;
         const before = JSON.stringify(grants);
-        if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
-        const current = this.bot();
-        if (!this.online() || hostId !== this.hostId || current === undefined || current.id !== bot.id ||
-          current.chatLevel !== bot.chatLevel || (addsFull && JSON.stringify(this.grants(current)) !== before)) return;
+        const name = bot.name;
+        const home = this.hostName();
+        const level = bot.chatLevel;
+        const current = (): boolean => {
+          const live = this.bot();
+          return !this.closed && this.online() && !securityLock.isLocked && locks === securityLock.lockCount &&
+            hostId === this.hostId && generation === this.store.hostConnectionGeneration(hostId) &&
+            home === this.hostName() && live !== undefined && live.id === bot.id && live.name === name &&
+            live.chatLevel === level && (changes.grants === undefined || JSON.stringify(this.grants(live)) === before);
+        };
+        const ssh = elevated.filter((g: BotGrant): boolean => g.kind === 'ssh');
+        const keys: string[] = [];
+        const labels: string[] = [];
+        for (const grant of ssh) {
+          const target = sshExecutionTarget(grant, this.store.sshServersForHost(hostId));
+          if (target === undefined) {
+            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
+            return;
+          }
+          keys.push(target.key);
+          labels.push(target.label);
+        }
+        const sameTargets = (): boolean => ssh.every((g: BotGrant, index: number): boolean =>
+          sshExecutionTarget(g, this.store.sshServersForHost(hostId))?.key === keys[index]);
+        if (ssh.length > 0) {
+          const accepted = await new Promise<boolean>((resolve) => {
+            const s = botV2Strings(this.lang());
+            showAppAlert(this.getUIContext(), {
+              title: s.sshLevelLabel,
+              message: sshExecutionMessage(this.lang(), name, home, labels),
+              primaryButton: { value: s.cancel, action: (): void => resolve(false) },
+              secondaryButton: {
+                value: sshExecutionAction(this.lang()),
+                fontColor: this.palette.dangerStrong,
+                action: (): void => resolve(true),
+              },
+            }, (): boolean => current() && sameTargets(), (): void => resolve(false));
+          });
+          if (!accepted || !current() || !sameTargets()) return;
+        }
+        const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && bot.chatLevel !== 'full');
+        if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
+        if (!current() || !sameTargets()) return;
+        if (ssh.length > 0) {
+          const vault = await this.store.getSshVault(hostId);
+          if (!current() || !sameTargets() || ssh.some((g: BotGrant, index: number): boolean =>
+            sshExecutionTarget(g, vault.servers)?.key !== keys[index])) {
+            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
+            return;
+          }
+        }
+        canSend = (): boolean => current() && sameTargets();
       }
-      await this.store.updateBot(this.hostId, this.botId, changes);
+      await this.store.updateBot(this.hostId, this.botId, changes, canSend);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
     }
@@ -570,16 +629,20 @@ export struct BotSettingsPage {
     const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
+    const name = bot.name;
+    const home = this.hostName();
+    const level = bot.chatLevel;
     showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
-      message: s.fullAccessConfirmBody,
+      message: reconfirmFullChatLevelMessage(this.lang(), name, home),
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.patchBot({ chatLevel: 'full' }); },
       },
-    }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId,
+    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.bot()?.id === botId &&
+      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level,
       (): void => this.confirmFullChatLevel());
   }
 
@@ -615,7 +678,9 @@ export struct BotSettingsPage {
   }
 
   private updateGrantSshLevel(bot: BotView, grant: BotGrant, nextLevel: BotSshGrantLevel): void {
+    if (grant.kind !== 'ssh' || grant.level === nextLevel || this.closed || this.bot()?.id !== bot.id) return;
     const all = this.grants(bot);
+    if (JSON.stringify(all) !== JSON.stringify(this.grants(this.bot()!))) return;
     const targetId = botGrantId(grant);
     const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
       botGrantId(g) === targetId ? botGrantWithSshLevel(g, nextLevel) : g);
@@ -899,6 +964,7 @@ export struct BotSettingsPage {
 
   private grantAskTitle(ask: BotGrantAsk): string {
     const s = botV2Strings(this.lang());
+    if (ask.unregisterProjectOnly === true) return botRemovalTitle(this.lang());
     if (ask.ssh !== undefined) return s.sshAccessAskTitle;
     if (ask.registerProjectOnly === true) {
       const target = (ask.projectName ?? '').length > 0 ? ask.projectName! : ask.hostName;
@@ -908,6 +974,7 @@ export struct BotSettingsPage {
   }
 
   private grantAskSubtitle(ask: BotGrantAsk): string {
+    if (ask.unregisterProjectOnly === true) return botRemovalSummary(ask, this.lang());
     const s = botV2Strings(this.lang());
     if (ask.ssh !== undefined) {
       return `${ask.ssh.alias} · ${sshLevelTitle(ask.ssh.level, this.lang())}`;
@@ -1110,6 +1177,7 @@ export struct BotSettingsPage {
 
           Column({ space: 10 }) {
             TextInput({ text: this.nameDraft, placeholder: botStrings(this.lang()).namePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
@@ -1121,6 +1189,7 @@ export struct BotSettingsPage {
             Row({ space: 4 }) {
               Text('@').fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
               TextInput({ text: this.handleDraft, placeholder: 'handle' })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -1136,6 +1205,7 @@ export struct BotSettingsPage {
             .borderRadius(11);
 
             TextInput({ text: this.descDraft, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1265,6 +1335,7 @@ export struct BotSettingsPage {
               text: this.roleDraft,
               placeholder: botV2Strings(this.lang()).roleMarkdownPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink)
@@ -1349,6 +1420,7 @@ export struct BotSettingsPage {
               text: this.memDraftTitle,
               placeholder: botV2Strings(this.lang()).memoryTitlePlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1361,6 +1433,7 @@ export struct BotSettingsPage {
               text: this.memDraftDesc,
               placeholder: botV2Strings(this.lang()).memoryDescPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1373,6 +1446,7 @@ export struct BotSettingsPage {
               text: this.memDraftBody,
               placeholder: botV2Strings(this.lang()).memoryBodyPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1890,7 +1964,7 @@ export struct BotSettingsPage {
               Text(this.grantAskSubtitle(ask))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.att)
-                .maxLines(1)
+                .maxLines(ask.unregisterProjectOnly === true ? 5 : 1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .layoutWeight(1)
@@ -1910,7 +1984,7 @@ export struct BotSettingsPage {
           .borderRadius(14)
           .border({ width: 0.5, color: this.palette.attRing })
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `ga-${ask.id}`);
+        }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
       }
 
       // Place & SSH grants card

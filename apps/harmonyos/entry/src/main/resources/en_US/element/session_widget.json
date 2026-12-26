@@ -7,6 +7,62 @@
     {
       "name": "session_card_description",
       "value": "See sessions that need you or are running"
+    },
+    {
+      "name": "planlimits_card_name",
+      "value": "Plan limits"
+    },
+    {
+      "name": "planlimits_card_description",
+      "value": "See plan usage and reset times"
+    },
+    {
+      "name": "usage_card_name",
+      "value": "Usage"
+    },
+    {
+      "name": "usage_card_description",
+      "value": "See token usage for the day and the last two weeks"
+    },
+    {
+      "name": "overview_card_name",
+      "value": "Overview"
+    },
+    {
+      "name": "overview_card_description",
+      "value": "See what needs you, Bots and plan limits"
+    },
+    {
+      "name": "bot_card_name",
+      "value": "Bot"
+    },
+    {
+      "name": "bot_card_description",
+      "value": "See what a Bot is doing and open its chat"
+    },
+    {
+      "name": "bots_card_name",
+      "value": "Bots"
+    },
+    {
+      "name": "bots_card_description",
+      "value": "See which Bots need you first"
+    },
+    {
+      "name": "project_card_name",
+      "value": "Project"
+    },
+    {
+      "name": "project_card_description",
+      "value": "See sessions that need you, are running or ready to review"
+    },
+    {
+      "name": "projects_card_name",
+      "value": "Projects"
+    },
+    {
+      "name": "projects_card_description",
+      "value": "See your busiest projects"
     }
   ]
 }

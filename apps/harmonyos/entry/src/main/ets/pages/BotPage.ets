@@ -6,6 +6,7 @@
 //   DM/Group & outside-group ceiling pill, Archived chats › opening BotArchivedChatsView).
 // - Bottom Liquid Glass bar (New chat with <Bot> + model pill, or Paused/Offline state bar).
 
+import { prioritizeBotChats } from '../state/BotHelpers';
 import { showAppAlert } from '../state/AppAlert';
 import {
   allBotChats,
@@ -279,15 +280,17 @@ export struct BotPage {
 
   private yourChats(bot: BotView): BotChat[] {
     const defId = defaultBotChat(bot)?.id ?? '';
-    return this.activeChats(bot)
+    const chats = this.activeChats(bot)
       .filter((c: BotChat): boolean => c.id !== defId && c.kind !== 'channel' && this.chatMatchesQuery(bot, c))
       .sort((a: BotChat, b: BotChat): number => this.chatTimestamp(b) - this.chatTimestamp(a));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionForChat(chat));
   }
 
   private channelChats(bot: BotView): BotChat[] {
-    return this.activeChats(bot)
+    const chats = this.activeChats(bot)
       .filter((c: BotChat): boolean => c.kind === 'channel' && this.chatMatchesQuery(bot, c))
       .sort((a: BotChat, b: BotChat): number => this.chatTimestamp(b) - this.chatTimestamp(a));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionForChat(chat));
   }
 
   private archivedChatsCount(bot: BotView): number {
@@ -828,6 +831,7 @@ export struct BotPage {
             text: this.renameDraft,
             placeholder: botV2Strings(this.lang()).chatTitlePlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)

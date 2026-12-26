@@ -39,6 +39,7 @@ import {
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { parse, stringify } from 'yaml'
@@ -808,7 +809,93 @@ async function appleIdentity() {
   return identity
 }
 
-async function main() {
+/** @param {string} message */
+export function appleFailure(message) {
+  if (/^Apple answered (Invalid|Rejected)\b/.test(message)) return 'refused'
+
+  // execFile includes the command and its arguments before stderr, even inside a wait error.
+  const diagnostic = message.replace(/^Command failed: .*$/gm, '').replace(/^Error: /gm, '')
+  const timestamp =
+    /^.+: (?:A timestamp was expected but was not found\.|The timestamp service is not available\.?)$/m
+  if (timestamp.test(diagnostic)) return 'timestamp'
+  if (!/^Command failed: xcrun notarytool(?: |$)/m.test(message)) return
+
+  const codes = Array.from(
+    diagnostic.matchAll(
+      /^(?:HTTP(?:\/\d(?:\.\d)?)?(?: error| status code)?|(?:HTTPError\()?status *code)[:= \t]+(?:Optional\()?(\d{3})(?=$|[ \t.,)])/gim,
+    ),
+    (match) => Number(match[1]),
+  )
+  if (codes.includes(401) || codes.includes(403)) return 'refused'
+  if (
+    /(?:^|Domain=)NSURLErrorDomain Code=-100[13459]\b/m.test(diagnostic) ||
+    codes.some((code) => code >= 500 && code < 600)
+  )
+    return 'notary'
+}
+
+/** @param {string} work */
+async function signingProgress(work) {
+  if (!(await exists(work))) return 0
+  const entries = await readdir(work, { withFileTypes: true })
+  const files = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name))
+  let done = entries.filter(
+    (entry) => entry.isDirectory() && files.has(`${entry.name}.files`),
+  ).length
+  for (const file of files) {
+    if (!file.endsWith('.submission.json')) continue
+    const submission = await readJson(path.join(work, file))
+    if (typeof submission?.id === 'string' && submission.id) done++
+  }
+  return done
+}
+
+/**
+ * @param {string} work
+ * @param {() => Promise<void>} sign
+ * @param {{ setExitCode: (code: number) => void, sleep?: (ms: number) => Promise<void>, log?: (line: string) => void }} options
+ */
+export async function retryAppleSign(
+  work,
+  sign,
+  { setExitCode, sleep = delay, log = console.log },
+) {
+  const minute = 60_000
+  const waits = [1, 2, 3, 4, 5, 5, 5]
+  let progress = -1
+  let attempt = 0
+  for (;;) {
+    try {
+      return await sign()
+    } catch (error) {
+      const failure = error instanceof Error && appleFailure(error.message)
+      if (!failure) throw error
+      if (failure === 'refused') {
+        setExitCode(2)
+        throw error
+      }
+      const done = await signingProgress(work)
+      if (done > progress) {
+        progress = done
+        attempt = 0
+      }
+      if (attempt === waits.length) {
+        setExitCode(2)
+        throw error
+      }
+      const wait = waits[attempt++]
+      const service = failure === 'timestamp' ? 'timestamp' : 'notarization'
+      const left = waits.slice(attempt).reduce((sum, minutes) => sum + minutes, 0)
+      log(
+        `Apple's ${service} service is unavailable. Retrying in ${wait} min, ${left} min left after that.`,
+      )
+      await sleep(wait * minute)
+    }
+  }
+}
+
+/** @param {(code: number) => void} setExitCode */
+async function main(setExitCode) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -822,7 +909,11 @@ async function main() {
     const request = { run: positionals[1], folder: path.resolve(positionals[2]) }
     if (positionals[0] === 'check') return checkSigned(request, outsideWorld())
     if (positionals[0] === 'sign') {
-      return signForApple({ ...request, identity: await appleIdentity() }, outsideWorld())
+      return retryAppleSign(
+        path.join(request.folder, 'work'),
+        async () => signForApple({ ...request, identity: await appleIdentity() }, outsideWorld()),
+        { setExitCode },
+      )
     }
   }
   const [first, second, ...rest] = positionals

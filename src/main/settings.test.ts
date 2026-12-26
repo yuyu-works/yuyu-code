@@ -1424,16 +1424,21 @@ describe("a plugin's items in a patch", () => {
   }
 
   it('keeps confirmed plugin variables across settings edits and reloads', () => {
-    const add = (value: string) =>
-      validateSettingsPatch({
-        marketplace: { mcpEdit: { put: [{ ...server, spec: { ...server.spec, args: [value] } }] } },
-      })
+    const add = (value: string) => {
+      // Only environment values expand. The same syntax in an argument stays literal.
+      const spec = { ...server.spec, args: ['${LITERAL}'], env: [{ name: 'ACCOUNT', value }] }
+      return validateSettingsPatch({ marketplace: { mcpEdit: { put: [{ ...server, spec }] } } })
+    }
     const base = mergeSettings(DEFAULT_SETTINGS, add('${PROFILE}'), { plugins: true })
     const item = base.marketplace.mcp[0]!
     expect(heldKeys(item, undefined)).toEqual(['${PROFILE}'])
     const accepted = withConfirmedServer(base, item.id, mcpTargetOf(item))
     const saved = parseSettingsFile(JSON.parse(JSON.stringify(accepted))).settings
     const again = mergeSettings(saved, add('${PROFILE}'), { plugins: true })
+    expect(again.marketplace.mcp[0]!.spec).toMatchObject({
+      args: ['${LITERAL}'],
+      env: [{ name: 'ACCOUNT', value: '${PROFILE}' }],
+    })
     expect(heldKeys(again.marketplace.mcp[0]!, undefined)).toEqual([])
     const changed = mergeSettings(again, add('${TEAM}'), { plugins: true })
     expect(heldKeys(changed.marketplace.mcp[0]!, undefined)).toEqual(['${TEAM}'])

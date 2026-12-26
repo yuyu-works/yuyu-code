@@ -192,6 +192,32 @@ const makeEntries = (pairs) => pairs.map(([id, text], idx) => ({
   timestamp: 1000 + idx * 100,
 }));
 
+test('Bot chat lists keep the main chat first and group working and waiting sessions by recency', () => {
+  const { parts } = loadHarness();
+  const bot = makeBot();
+  const sessions = new Map();
+  const add = (id, kind, updatedAt, state, archived = false) => {
+    bot.chats.push({ id, kind, updatedAt, createdAt: 1, sessionId: id, title: id, archived });
+    sessions.set('h1/' + id, { updatedAt, ...state });
+  };
+  add('busy', 'user', 10, { phase: 'running' });
+  add('ask', 'user', 20, { pendingRequestCount: 1 });
+  add('closed', 'user', 400, { phase: 'running' }, true);
+  add('recent', 'channel', 300, { phase: 'idle' });
+  add('waiting', 'channel', 30, { phase: 'needs_you' });
+  const props = { bot, hostId: 'h1', store: { findSession: id => sessions.get(id) } };
+  const sheet = Object.assign(new parts.BotChatSwitcherSheet.struct(), props);
+  const { BotPage } = load('pages/BotPage.ets', parts);
+  const page = Object.assign(new BotPage.struct(), props);
+  const ids = list => list.map(chat => chat.id);
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(page.yourChats(bot)), ['ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(sheet.channelChats()), ['waiting', 'recent']);
+  assert.deepEqual(ids(page.channelChats(bot)), ['waiting', 'recent']);
+  sessions.clear();
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'side', 'blank', 'ask', 'busy']);
+});
+
 test('BotChatPage opens Find in session from the chat switcher menu, searches this chat, and jumps between matches (#1279)', async () => {
   const { parts, RealSessionDetailPage, getLastSessionProps } = loadHarness();
   const app = openApp(new Map(), {

@@ -371,6 +371,7 @@ export struct SwarmMemberDMPage {
               text: this.draft,
               placeholder: fmtDmCopy(this.copy().swarmDmPlaceholder, [['name', this.member.name]]),
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(14).fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle).borderRadius(12)
               .padding({ left: 12, right: 12, top: 9, bottom: 9 })

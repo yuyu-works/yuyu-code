@@ -284,6 +284,7 @@ export struct MemoryEntryPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor(this.palette.ink3).padding({ left: 4 });
               TextInput({ text: this.titleDraft, placeholder: hostAdminStrings(this.strings.language).memoryEntryTitle })
+                .placeholderColor(this.palette.faint)
                 .height(44).borderRadius(12).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink)
@@ -297,6 +298,7 @@ export struct MemoryEntryPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor(this.palette.ink3).padding({ left: 4 });
               TextInput({ text: this.descDraft, placeholder: hostAdminStrings(this.strings.language).memoryEntryDesc })
+                .placeholderColor(this.palette.faint)
                 .height(44).borderRadius(12).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
@@ -310,6 +312,7 @@ export struct MemoryEntryPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor(this.palette.ink3).padding({ left: 4 });
               TextArea({ text: this.bodyDraft, placeholder: hostAdminStrings(this.strings.language).memoryEntryBody })
+                .placeholderColor(this.palette.faint)
                 .height(220).borderRadius(14).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)

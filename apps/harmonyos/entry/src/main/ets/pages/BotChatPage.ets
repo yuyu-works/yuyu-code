@@ -146,8 +146,9 @@ export struct BotChatPage {
   });
   // Where an empty chat's draft is saved until its first message goes.
   private firstDraftId: string = '';
-  private readonly firstTilesChanged: () => void = (): void => {
+  private readonly firstTilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
     if (this.firstBox === null) return;
+    if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
     this.storeFirstDraft();
     this.syncFirstSend();
@@ -482,19 +483,12 @@ export struct BotChatPage {
       this.setFirstDraft('');
       this.closeFirstDraft();
     }
-    this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
+    void this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
   }
 
   private storeFirstDraft(): void {
     if (!this.firstDraftStored) return;
     this.store.setBotFirstDraft(this.hostId, this.botId, this.firstDraft, this.firstBox?.records() ?? []);
-  }
-
-  private addRevisionToDraft(prompt: string): void {
-    this.store.addToDraft(this.resolvedFullSessionId(), prompt);
-    try {
-      this.getUIContext().getFocusController().requestFocus('session-reply');
-    } catch { /* ignore */ }
   }
 
   private isPersonalAssistant(bot: BotView): boolean {
@@ -707,6 +701,7 @@ export struct BotChatPage {
   }
 
   private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
+    if (!this.firstDraftId || !this.store.prepareDraftSend(this.firstDraftId)) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
     const hasAttachments = this.firstTiles.length > 0;
@@ -733,15 +728,10 @@ export struct BotChatPage {
     const draftId = this.firstDraftId;
     const box = this.firstBox;
     const options = this.firstOptions();
-    const item = this.store.startSend(draftId, bot.id, trimmed, box !== null ? box.records() : [], [], JSON.stringify(options));
+    const records = box?.records() ?? [];
+    const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
     this.setFirstDraft('');
     const taken: DraftTile[] = box !== null ? box.take() : [];
-    const records: AttachmentRecord[] = [];
-    for (let i = 0; i < taken.length; i++) {
-      if (taken[i].record !== undefined) {
-        records.push(taken[i].record!);
-      }
-    }
 
     const res = await this.pendingActions.run(
       sourceKey,
@@ -1681,6 +1671,7 @@ export struct BotChatPage {
             text: this.renameDraft,
             placeholder: botV2Strings(this.lang()).chatTitlePlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
@@ -1844,15 +1835,6 @@ export struct BotChatPage {
                   onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
                     this.onOpenBotChat(hId, bId, cId, quote),
                   onOpenUsage: (hId: string): void => this.onOpenUsage(hId),
-                  onAskToRevise: (prompt: string): void => this.addRevisionToDraft(prompt),
-                  onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-                    if (hId === this.hostId && bId === this.botId) {
-                      this.addRevisionToDraft(prompt);
-                    } else {
-                      this.store.addRevisionToBotDraft(hId, bId, prompt);
-                      this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
-                    }
-                  },
                 });
               }
               .width('100%')

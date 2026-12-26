@@ -830,6 +830,9 @@ function escapeRegExpLiteral(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// A word edge must not split adjacent letters, numbers, combining marks or underscores.
+const EDITOR_WORD_EDGE = '(?:(?<![\\p{L}\\p{N}\\p{M}_])|(?![\\p{L}\\p{N}\\p{M}_]))';
+
 /** Pure search engine matching iOS `EditorFindEngine.findMatches` (matchCase, wholeWord, regex). */
 export function findEditorMatches(
   text: string,
@@ -838,8 +841,8 @@ export function findEditorMatches(
 ): EditorFindMatch[] {
   if (query.length === 0 || text.length === 0) return [];
   const base = options.useRegex ? query : escapeRegExpLiteral(query);
-  const pattern = options.wholeWord ? `\\b(?:${base})\\b` : base;
-  const flags = options.matchCase ? 'gm' : 'gim';
+  const pattern = options.wholeWord ? `${EDITOR_WORD_EDGE}(?:${base})${EDITOR_WORD_EDGE}` : base;
+  const flags = (options.matchCase ? 'gm' : 'gim') + (options.wholeWord ? 'u' : '');
   let regex: RegExp;
   try {
     regex = new RegExp(pattern, flags);
@@ -853,7 +856,9 @@ export function findEditorMatches(
       matches.push({ start: match.index, length: match[0].length });
       if (matches.length >= 10000) break;
     } else {
-      regex.lastIndex += 1;
+      // In Unicode mode starting halfway through a surrogate pair would repeat the same match.
+      const point = text.codePointAt(regex.lastIndex);
+      regex.lastIndex += options.wholeWord && point !== undefined && point > 0xffff ? 2 : 1;
     }
     match = regex.exec(text);
   }

@@ -8,6 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -20,6 +21,7 @@ import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefus
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
+import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -148,6 +150,107 @@ function sharing(mac, payload) {
 }
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
+
+test('an all-oversized share counts equal filenames from different folders', () => {
+  const files = pdfs(3).map((file, index) => ({
+    ...file, title: index < 2 ? 'same.pdf' : 'other.pdf', sizeBytes: 30 * 1024 * 1024,
+  }));
+  const payload = shared(files);
+  assert.deepEqual(payload.oversizedNames, ['same.pdf', 'same.pdf', 'other.pdf']);
+  const { page } = sharing(paired(), payload);
+  const text = textOn(page);
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'same.pdf') + ' × 2'));
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'other.pdf')));
+});
+
+test('discard names the edited share and only removes the version the user confirmed', async () => {
+  for (const change of ['none', 'note', 'text', 'files', 'unanswered', 'newer', 'owner']) {
+    const { store } = paired();
+    const payload = shared([note, ...pdfs(1)]);
+    const { page, ends } = sharing({ store }, payload);
+    let item = { payload, owner: 'one', note: '', newSession: true, hostId: 'h1', projectPath: '/p' };
+    page.saved = () => item;
+    page.newSession = true;
+    if (change === 'note') page.noteText = 'New instructions';
+    const key = store.newDraftKey(payload.id);
+    store.drafts.replace(key, {
+      shareSends: change === 'unanswered' ? [{ hostId: 'h1', projectPath: '/p' }] : undefined,
+      held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
+      attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
+    });
+    if (change === 'owner' || change === 'newer') store.setDraft(key, 'Edited quote');
+    const prompts = [];
+    let answer = Promise.withResolvers();
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: (options) => { prompts.push(options); return answer.promise; },
+    }) });
+    await press(page, copy.shareDiscard);
+    if (change === 'none') {
+      assert.deepEqual(ends, ['discarded']);
+      assert.deepEqual(prompts, []);
+      continue;
+    }
+    assert.deepEqual(ends, []);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
+      change === 'note' ? 'New instructions' : change === 'unanswered' ? note.content : 'Edited quote'));
+    answer.resolve({ index: 0 });
+    await settled();
+    assert.deepEqual(ends, []);
+    answer = Promise.withResolvers();
+    await press(page, copy.shareDiscard);
+    if (change === 'newer') store.setDraft(key, 'A later edit');
+    if (change === 'owner') item = { ...item, owner: 'two' };
+    answer.resolve({ index: 1 });
+    await settled();
+    assert.deepEqual(ends, ['newer', 'owner'].includes(change) ? [] : ['discarded']);
+  }
+});
+
+test('share errors stay above the draft button and reserve room as the message grows', () => {
+  const { page } = sharing(paired(), shared([note, ...pdfs(20)]));
+  page.saved = () => page.payload;
+  page.outerHeight = 490;
+  const header = all(page, 'Column').find(c => c.onAreaChange);
+  header.onAreaChange[0]({}, { height: 80 });
+  const height = () => all(page, 'Scroll')[0].constraintSize[0].maxHeight;
+  const before = height();
+  page.submitError = copy.shareNotStored;
+  const words = textOn(page);
+  assert.ok(words.includes(copy.shareDiscard));
+  assert.ok(words.indexOf(copy.shareDiscard) < words.indexOf(page.submitError));
+  assert.ok(words.indexOf(page.submitError) < words.lastIndexOf(DRAFT));
+  const warning = all(page, 'Row').find(row => row.onAreaChange);
+  warning.onAreaChange[0]({}, { height: 180 });
+  assert.equal(height(), before - 180);
+  page.submitError = '';
+  assert.equal(height(), before);
+});
+
+test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
+  for (const bots of [[], [ASSISTANT], [WRITER]]) {
+    const mac = paired({ bots, personal: bots[0]?.id ?? null });
+    mac.store.sessions = [{ id: 'h1/s-1', hostId: 'h1', hostName: 'Mac', title: 'Draft', updatedAt: 1, origin: 'user' }];
+    const { page, ends } = sharing(mac, shared([note, ...pdfs(20)]));
+    const id = bots[0] === WRITER ? 'h1/bot:bot-writer' : 'h1/s-1';
+    mac.store.setDraft(id, 'Before');
+    const writes = [];
+    mac.store.draftStorage.write = async (key, data) => {
+      writes.push(JSON.parse(data));
+      if (writes.length === 1) throw new Error('Disk full');
+    };
+    await press(page, DRAFT);
+    assert.deepEqual(ends, []);
+    assert.equal(page.submitError, copy.shareNotStored);
+    assert.equal(writes.length, 1);
+    await press(page, DRAFT);
+    assert.equal(ends[0], 'drafted');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].text, 'Before\n\nQuote for Li');
+    assert.equal(writes[1].attachments.length, 20);
+    assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
+  }
+});
 
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
@@ -284,7 +387,8 @@ function phone(mac) {
   const published = [];
   const muted = [];
   const system = {
-    ...parts, ...noticeAnswers, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
+    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -392,7 +496,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
-  securityLock: { mayChooseFullAccess: async () => true }, fullAccessVerifyPrompt: () => 'Verify',
+  securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });

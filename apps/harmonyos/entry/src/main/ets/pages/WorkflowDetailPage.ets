@@ -31,6 +31,7 @@ import {
   workflowCopy,
   workflowSourceLabel,
 } from '../theme/WorkflowStrings';
+import { workflowLimitsText, workflowStepReviewText } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TurnDots } from '../components/TurnDots';
@@ -427,6 +428,12 @@ export struct WorkflowDetailPage {
               .fontColor(this.palette.prose);
           }
 
+          if (e.workflow !== undefined && workflowLimitsText(e.workflow, this.lang).length > 0) {
+            Text(workflowLimitsText(e.workflow, this.lang))
+              .fontSize(13)
+              .fontColor(this.palette.ink2);
+          }
+
           // Tap-to-toggle relative / exact approval & change timestamps (PR #88)
           if (e.approvedAt !== undefined || e.changedAt !== undefined) {
             Column({ space: 3 }) {
@@ -629,6 +636,11 @@ export struct WorkflowDetailPage {
                         Text(this.pinLabelFor(step))
                           .fontSize(12)
                           .fontColor(e.pins[step.id] !== undefined ? this.palette.control : this.palette.ink3);
+                        if (workflowStepReviewText(e, step, this.lang).length > 0) {
+                          Text(workflowStepReviewText(e, step, this.lang))
+                            .fontSize(12.5)
+                            .fontColor(this.palette.ink2);
+                        }
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1);
@@ -648,7 +660,7 @@ export struct WorkflowDetailPage {
                   }
                   .width('100%');
                 },
-                (step: WorkflowStep): string => `${step.id}:${e.pins[step.id]?.agentId ?? ''}:${e.pins[step.id]?.model ?? ''}`,
+                (step: WorkflowStep): string => `${e.hash}:${e.approval}:${step.id}:${e.pins[step.id]?.agentId ?? ''}:${e.pins[step.id]?.model ?? ''}`,
               );
             }
             .width('100%')

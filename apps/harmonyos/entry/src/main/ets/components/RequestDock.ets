@@ -143,6 +143,7 @@ import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
+import { botRemovalDetails, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { MarkdownText } from './MarkdownText';
@@ -550,7 +551,8 @@ export struct RequestDock {
         this.botChangeSummaryFor(req.entry.botChange).unlistedDiff) {
         return 'never';
       }
-      if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.unknownLevel === true) {
+      if (req.kind === 'bot_target_access' && (req.entry?.botTargetAccess?.unregisterProjectOnly === true ||
+        req.entry?.botTargetAccess?.unknownLevel === true)) {
         return 'never';
       }
       if (req.kind === 'bot_ssh_access' && req.entry?.botSshAccess?.unknownLevel === true) {
@@ -672,7 +674,9 @@ export struct RequestDock {
       case 'extension_change': return 'marketplace';
       case 'mcp_change': return 'mcp';
       case 'bot_change': return 'bot';
-      case 'bot_target_access': return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
+      case 'bot_target_access':
+        if (req.entry?.botTargetAccess?.unregisterProjectOnly === true) return 'trash';
+        return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
       case 'bot_ssh_access': return 'terminal';
       case 'ssh_access': return 'server';
       case 'ssh_exec': return 'terminal';
@@ -792,6 +796,7 @@ export struct RequestDock {
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
+        if (e.unregisterProjectOnly === true) return botRemovalTitle(this.lang);
         if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
         const botName = visibleInlineText(e.botName);
         const target = e.requestedProjectPath === undefined
@@ -1031,6 +1036,7 @@ export struct RequestDock {
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
+        if (e?.unregisterProjectOnly === true) return [decline('decline', s.deny)];
         if (e?.handoff !== undefined) {
           return [main('allow_once', s.allowOnce), decline('decline', s.deny)];
         }
@@ -1943,6 +1949,7 @@ export struct RequestDock {
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink3);
                 TextInput({ text: this.pubHandle, placeholder: 'handle' })
+                  .placeholderColor(this.approvalPalette().faint)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink)
                   .backgroundColor(Color.Transparent)
@@ -1964,6 +1971,7 @@ export struct RequestDock {
                 text: this.pubNotes,
                 placeholder: requestStrings(this.lang).releaseNotesPlaceholder,
               })
+                .placeholderColor(this.approvalPalette().faint)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink)
                 .backgroundColor(this.approvalPalette().card)
@@ -2309,7 +2317,18 @@ export struct RequestDock {
               textSizeIndex: this.textSizeIndex,
             });
           } else if (this.current()!.kind === 'bot_target_access' && this.current()!.entry?.botTargetAccess !== undefined) {
-            if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
+            if (this.current()!.entry!.botTargetAccess!.unregisterProjectOnly === true) {
+              Scroll() {
+                Text(botRemovalDetails(this.current()!.entry!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 })
+              .scrollBar(BarState.Auto);
+            } else if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
               Column({ space: 6 }) {
                 Text(`${visibleText(this.current()!.entry!.botTargetAccess!.botName)} → ${visibleText(handoffTargetDisplay(this.current()!.entry!.botTargetAccess!.handoff!))}`)
                   .fontSize(scaledFont(12, this.textSizeIndex))

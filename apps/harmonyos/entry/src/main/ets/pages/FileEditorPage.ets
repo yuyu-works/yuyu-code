@@ -482,6 +482,7 @@ export struct FileEditorPage {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
         TextInput({ text: this.findQuery, placeholder: this.copy().findPlaceholder })
+          .placeholderColor(this.palette.faint)
           .fontSize(13)
           .fontFamily(MONO_FONT_FAMILY)
           .fontColor(this.palette.ink)
@@ -521,6 +522,7 @@ export struct FileEditorPage {
 
       Row({ space: 6 }) {
         TextInput({ text: this.replaceQuery, placeholder: this.copy().replacePlaceholder })
+          .placeholderColor(this.palette.faint)
           .fontSize(13)
           .fontFamily(MONO_FONT_FAMILY)
           .fontColor(this.palette.ink)

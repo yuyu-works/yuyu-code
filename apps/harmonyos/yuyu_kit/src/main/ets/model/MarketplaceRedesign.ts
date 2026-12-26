@@ -1314,8 +1314,7 @@ function extractProgramLabel(raw: unknown): string {
   }
 }
 
-/** Decodes `plugins.inspect` response (`PluginPlan`). */
-function orderedContents(value: Object | null): string {
+export function orderedContents(value: Object | null): string {
   if (Array.isArray(value)) return '[' + value.map(orderedContents).join(',') + ']';
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   const record = value as Record<string, Object | null>;
@@ -1538,6 +1537,15 @@ export function parseKeptMarketSkillsFromSettings(rawSettings: Object | null | u
     if (item !== null) out.push(item);
   }
   return out;
+}
+
+export function checkedMarketSkills(settings: Object | null): KeptMarketSkill[] | null {
+  const market = recOf(recOf(settings)?.['marketplace']);
+  const rows = market?.['skills'];
+  if (!Array.isArray(rows)) return null;
+  const skills = parseKeptMarketSkillsFromSettings(settings);
+  if (skills.length !== rows.length || new Set(skills.map(skill => skill.id)).size !== rows.length) return null;
+  return skills;
 }
 
 /** Parses one `MarketSkill` object (such as the return value of `market.addSkill`). */

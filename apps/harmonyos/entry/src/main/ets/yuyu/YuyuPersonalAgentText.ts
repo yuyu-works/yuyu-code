@@ -152,15 +152,22 @@ export interface YuyuPersonalAgentCopy {
   sharePickHost: string;
   shareChooseOther: string;
   shareNoProjects: string;
+  shareProjectsUnsupported: string;
   shareProjectsFailed: string;
   shareHostOffline: string;
   shareMissingProject: string;
   shareRetry: string;
   shareResume: string;
   shareDiscard: string;
+  shareDiscardEdited: string;
   shareImportFailed: string;
+  shareReupload: string;
+  shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
+  shareDraftNotSent: string;
+  shareNotSent: string;
+  shareSendRejected: string;
   shareExtraFiles: string;
   shareOpening: string;
   shareTargetLabel: string;
@@ -184,6 +191,9 @@ export interface YuyuPersonalAgentCopy {
   shareNoBotsOnSupportedHostBody: string;
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
+  shareDraftUnread: string;
+  draftInvalid: string;
+  draftOnOtherComputer: string;
   shareRecentSessionsLabel: string;
   shareCountItems: string;
   shareImagesCount: string;
@@ -377,15 +387,22 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   sharePickHost: '选择电脑和项目',
   shareChooseOther: '返回选择其他去向',
   shareNoProjects: '这台电脑上没有可用项目。',
+  shareProjectsUnsupported: '请先更新这台电脑上的鱼鱼 Code，再选择项目。',
   shareProjectsFailed: '无法读取项目，请重试或换一台电脑。',
   shareHostOffline: '这台电脑已离线。连接后重试，或选择其他电脑。',
   shareMissingProject: '项目已不可用，请重新选择。',
   shareRetry: '重试',
   shareResume: '继续编辑分享',
   shareDiscard: '丢弃这次分享',
+  shareDiscardEdited: '要丢弃下面这份分享和你做的修改吗？丢弃后无法恢复。',
+  shareReupload: '重新上传 {name}',
+  shareReuploadFailed: '重新上传失败，原件已保留。请重试或重新选择文件。',
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
-  shareSendUnconfirmed: '不知道电脑收到没有，先到会话列表看一眼，再决定要不要重发。',
+  shareSendUnconfirmed: '还不确定电脑有没有收到上次发的内容。请先查看会话列表，再决定是否重发。',
+  shareDraftNotSent: '这次没发出去，因为草稿没能保存。请检查设备存储空间后重试。',
+  shareNotSent: '这次没发出去。{reason}',
+  shareSendRejected: '电脑拒绝了这次请求。',
   shareExtraFiles: '请先在原电脑的草稿中移除后来添加的附件，再换电脑。',
   shareOpening: '正在准备草稿…',
   shareTargetLabel: '交给',
@@ -409,6 +426,9 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: '暂时没有可选的 Bot 和会话。可以先去 Bot 页建一个「我的助理」，再分享一次。',
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
+  shareDraftUnread: '没能读到原来的草稿，请再试一次。',
+  draftInvalid: '原来的草稿打不开了，可以重新编辑。',
+  draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
   shareCountItems: '共 {n} 项内容',
   shareImagesCount: '{n} 张图片',
@@ -602,15 +622,22 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   sharePickHost: 'Choose a computer and project',
   shareChooseOther: 'Choose another destination',
   shareNoProjects: 'No available projects on this computer.',
+  shareProjectsUnsupported: 'Update Yuyu Code on this computer before choosing a project.',
   shareProjectsFailed: 'Couldn’t load projects. Try again or choose another computer.',
   shareHostOffline: 'This computer is offline. Reconnect and retry or choose another computer.',
   shareMissingProject: 'This project is unavailable. Choose another.',
   shareRetry: 'Retry',
   shareResume: 'Resume share',
   shareDiscard: 'Discard share',
+  shareDiscardEdited: 'Discard this share and your edits? This can’t be undone.',
+  shareReupload: 'Upload {name} again',
+  shareReuploadFailed: 'Couldn’t upload the file again. The original is still here. Retry or choose another file.',
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
-  shareSendUnconfirmed: 'The computer may have received your message. Check the session list before deciding whether to send again.',
+  shareSendUnconfirmed: 'The computer may have received your earlier message. Check the session list before sending it again.',
+  shareDraftNotSent: 'This message wasn’t sent because the draft couldn’t be saved. Check your device storage and try again.',
+  shareNotSent: 'This message wasn’t sent. {reason}',
+  shareSendRejected: 'The computer declined this request.',
   shareExtraFiles: 'Remove any files added in the editor on the original computer before switching.',
   shareOpening: 'Preparing draft…',
   shareTargetLabel: 'Hand to',
@@ -634,6 +661,9 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: 'No Bots or sessions to choose yet. You can create “My Assistant” in Bots, then share again.',
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
+  shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
+  draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
+  draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
   shareCountItems: '{n} shared items',
   shareImagesCount: '{n} images',

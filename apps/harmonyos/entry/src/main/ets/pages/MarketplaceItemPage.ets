@@ -1,6 +1,6 @@
 // Pre-install Marketplace item page (single-column phone layout matching m-hos-item.png,
 // p4-skill, p5-workflow, and p6-plugin):
-// Hero -> 3-column Facts strip -> Before you install -> Kind-specific details -> About -> Publisher.
+// Hero -> Facts strip -> Before you install -> Kind-specific details -> About -> Publisher.
 
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -102,8 +102,9 @@ export struct MarketplaceItemPage {
   @State private detail: CommunityListingDetail | null = null;
   @State private workflowDetail: CommunityWorkflowDetail | null = null;
   @State private installingOneTap: boolean = false;
-  @State private justInstalled: boolean = false;
+  @State private justInstalled: string[] = [];
   @State private installSheetOpen: boolean = false;
+  private installDismiss: (() => void) | null = null;
   @State private hostSheetOpen: boolean = false;
   @State private reportSheetOpen: boolean = false;
   @State private reportText: string = '';
@@ -115,7 +116,6 @@ export struct MarketplaceItemPage {
   private loadGen: number = 0;
 
   aboutToAppear(): void {
-    this.justInstalled = this.installed;
     this.detail = this.initialDetail;
     void this.loadRemoteDetails();
   }
@@ -136,7 +136,21 @@ export struct MarketplaceItemPage {
     if (this.item.kind === 'theme' && this.matchingInstalledTheme() !== null) {
       return true;
     }
-    return this.installed || this.justInstalled;
+    return this.installed || this.justInstalled.includes(this.installKey(this.hostId, this.item));
+  }
+
+  private installKey(host: string, item: MarketplaceDiscoverItem): string {
+    return JSON.stringify([host, item.kind, item.source, item.id]);
+  }
+
+  private markInstalled(host: string, item: MarketplaceDiscoverItem): void {
+    const key = this.installKey(host, item);
+    if (!this.justInstalled.includes(key)) this.justInstalled = this.justInstalled.concat(key);
+    this.onInstalledChanged(host);
+  }
+
+  private installCallback(item: MarketplaceDiscoverItem): (hostId: string) => void {
+    return (hostId: string): void => this.markInstalled(hostId, item);
   }
 
   private matchingInstalledTheme(): InstalledTheme | null {
@@ -173,15 +187,16 @@ export struct MarketplaceItemPage {
   }
 
   private async confirmThemeConflictReplace(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.themeConflictBusy || this.themeConflictToken.length === 0) return;
     this.themeConflictBusy = true;
     try {
-      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, this.hostId);
+      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, host);
       this.themeConflictOpen = false;
       this.themeConflictToken = '';
       if (res.status === 'installed') {
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().themeInstalledToast.replace('{name}', this.localizedTitle()),
           '',
@@ -281,6 +296,8 @@ export struct MarketplaceItemPage {
   }
 
   private async handlePrimaryInstallTap(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     const mode = this.installMode();
     if (mode === 'one_tap_theme') {
       const existing = this.matchingInstalledTheme();
@@ -289,21 +306,20 @@ export struct MarketplaceItemPage {
         if (existing.id === this.selectedThemeId) {
           this.onOpenInstalledItem(this.item);
         } else {
-          themeStore.selectTheme(existing.id, this.store, this.hostId);
+          themeStore.selectTheme(existing.id, this.store, host);
         }
         return;
       }
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        const res = await themeStore.installFromMarketplace(this.store, this.hostId, this.item.id, needsUpdate, true);
+        const res = await themeStore.installFromMarketplace(this.store, host, item.id, needsUpdate, true);
         if (res.status === 'conflict' && res.conflictToken !== undefined) {
           this.themeConflictToken = res.conflictToken;
           this.themeConflictName = res.existingName ?? this.localizedTitle();
           this.themeConflictOpen = true;
         } else if (res.status === 'installed') {
-          this.justInstalled = true;
-          this.onInstalledChanged(this.hostId);
+          this.markInstalled(host, item);
           this.store.showToast(
             (needsUpdate ? this.ms().themeUpdatedToast : this.ms().themeInstalledToast)
               .replace('{name}', this.localizedTitle()),
@@ -340,9 +356,8 @@ export struct MarketplaceItemPage {
       this.installingOneTap = true;
       try {
         const srcKind: 'catalog' | 'kettu' = this.item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(this.hostId, srcKind, this.item.id, 'all');
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.installMarketSkill(host, srcKind, item.id, 'all');
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastSkillInstalled
             .replace('{name}', this.localizedTitle())
@@ -359,9 +374,8 @@ export struct MarketplaceItemPage {
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        await this.store.addCommunityWorkflow(this.hostId, this.item.id, true);
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.addCommunityWorkflow(host, item.id, true);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastWorkflowInstalled
             .replace('{name}', this.localizedTitle())
@@ -378,12 +392,13 @@ export struct MarketplaceItemPage {
   }
 
   private async handleAddWorkflowWithoutApproving(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.installingOneTap || this.isInstalledNow()) return;
     this.installingOneTap = true;
     try {
-      await this.store.addCommunityWorkflow(this.hostId, this.item.id, false);
-      this.justInstalled = true;
-      this.onInstalledChanged(this.hostId);
+      await this.store.addCommunityWorkflow(host, item.id, false);
+      this.markInstalled(host, item);
       this.store.showToast(
         this.ms().itemToastWorkflowInstalled
           .replace('{name}', this.localizedTitle())
@@ -415,11 +430,11 @@ export struct MarketplaceItemPage {
   }
 
   private effectiveWebsiteUrl(): string {
-    return this.detail?.serverWebsite ?? this.item.websiteUrl ?? '';
+    return (this.detail?.serverWebsite ?? this.item.websiteUrl ?? '').trim();
   }
 
   private effectiveRepoUrl(): string {
-    return this.detail?.serverRepository ?? this.item.repositoryUrl ?? '';
+    return (this.detail?.serverRepository ?? this.item.repositoryUrl ?? '').trim();
   }
 
   private openExternalUrl(url: string): void {
@@ -453,14 +468,13 @@ export struct MarketplaceItemPage {
     const ms = this.ms();
     const out: ItemFactCell[] = [];
     // Column 1: Source or Version
-    const ver = this.detail?.version ?? this.detail?.serverVersion ?? this.item.version;
-    if (ver !== null && ver.length > 0) {
+    const ver = (this.detail?.version ?? this.detail?.serverVersion ?? this.item.version ?? '').trim();
+    const source = this.item.official ? ms.itemSourceOfficial
+      : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
+    if (ver.length > 0) {
       out.push({ label: ms.itemFactVersion, value: ver.startsWith('v') ? ver : `v${ver}` });
     } else {
-      const src = this.item.official
-        ? ms.itemSourceOfficial
-        : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
-      out.push({ label: ms.itemFactSource, value: src });
+      out.push({ label: ms.itemFactSource, value: source });
     }
 
     // Column 2: Kind-specific highlight
@@ -484,11 +498,8 @@ export struct MarketplaceItemPage {
     const updated = formatShortMarketDate(this.detail?.updatedAt ?? this.item.updatedAt, this.lang);
     if (updated.length > 0) {
       out.push({ label: ms.itemFactUpdated, value: updated });
-    } else {
-      const src = this.item.official
-        ? ms.itemSourceOfficial
-        : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
-      out.push({ label: ms.itemFactSource, value: src });
+    } else if (ver.length > 0) {
+      out.push({ label: ms.itemFactSource, value: source });
     }
     return out;
   }
@@ -504,10 +515,40 @@ export struct MarketplaceItemPage {
     );
   }
 
+  private publisherHandle(): string {
+    return (this.detail?.handle?.trim() || this.item.publisher.trim()).replace(/^@/, '').trim();
+  }
+
+  private publisherName(): string {
+    return formatDiscoverPublisherName(this.item).trim() || this.publisherHandle();
+  }
+
+  private canReport(): boolean {
+    return this.item.source === 'community' && !this.item.official;
+  }
+
+  private canAddWithoutApproving(): boolean {
+    return !this.isInstalledNow() && this.installMode() === 'one_tap_workflow';
+  }
+
+  private hasOverflowActions(): boolean {
+    return this.canAddWithoutApproving() || this.shareLinkUrl().length > 0 ||
+      this.effectiveRepoUrl().length > 0 || this.canReport();
+  }
+
+  @Builder
+  private LinkDivider() {
+    Column()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.palette.lineSubtle)
+      .margin({ left: 16 });
+  }
+
   @Builder
   private OverflowMenu() {
     Menu() {
-      if (!this.isInstalledNow() && this.installMode() === 'one_tap_workflow') {
+      if (this.canAddWithoutApproving()) {
         MenuItem({ content: this.ms().actionAddWithoutApproving })
           .onClick((): void => {
             void this.handleAddWorkflowWithoutApproving();
@@ -524,7 +565,7 @@ export struct MarketplaceItemPage {
         MenuItem({ content: this.ms().itemSourceCode })
           .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
       }
-      if (this.item.source === 'community' && !this.item.official) {
+      if (this.canReport()) {
         MenuItem({ content: this.ms().itemReportProblem })
           .onClick((): void => {
             this.reportSheetOpen = true;
@@ -583,13 +624,11 @@ export struct MarketplaceItemPage {
       palette: this.palette,
       lang: this.lang,
       textSizeIndex: this.textSizeIndex,
-      onInstalled: (installedHostId: string): void => {
-        this.justInstalled = true;
-        this.onInstalledChanged(installedHostId);
-      },
+      onInstalled: this.installCallback(this.item),
       onTryInSession: (targetHostId: string, prompt: string): void => {
         this.onTryInSession(targetHostId, prompt);
       },
+      bindDismiss: (handler: (() => void) | null): void => { this.installDismiss = handler; },
       onClose: (): void => {
         this.installSheetOpen = false;
       },
@@ -733,13 +772,15 @@ export struct MarketplaceItemPage {
 
         Blank();
 
-        Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+        if (this.hasOverflowActions()) {
+          Button({ type: ButtonType.Circle }) {
+            YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          }
+          .width(40)
+          .height(40)
+          .backgroundColor(this.palette.card)
+          .bindMenu(this.OverflowMenu);
         }
-        .width(40)
-        .height(40)
-        .backgroundColor(this.palette.card)
-        .bindMenu(this.OverflowMenu);
       }
       .width('100%')
       .height(56)
@@ -803,14 +844,16 @@ export struct MarketplaceItemPage {
 
                   // Publisher + single D2 trust signal + kind
                   Row({ space: 4 }) {
-                    Text(formatDiscoverPublisherName(this.item))
-                      .fontSize(scaledFont(13.5, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink2);
-                    if (isVerifiedDiscoverItem(this.item)) {
-                      VerifiedBadge({ badgeSize: 13, fillColor: this.palette.control });
+                    if (this.publisherHandle().length > 0) {
+                      Text(this.publisherName())
+                        .fontSize(scaledFont(13.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink2);
+                      if (isVerifiedDiscoverItem(this.item)) {
+                        VerifiedBadge({ badgeSize: 13, fillColor: this.palette.control });
+                      }
                     }
-                    Text(`· ${formatItemKindFull(this.item.kind, this.lang)}`)
+                    Text((this.publisherHandle().length > 0 ? '· ' : '') + formatItemKindFull(this.item.kind, this.lang))
                       .fontSize(scaledFont(13.5, this.textSizeIndex))
                       .fontColor(this.palette.ink3);
                     if (resolveDiscoverTrustSignal(this.item).kind === 'installs' && this.item.installs !== null) {
@@ -879,7 +922,7 @@ export struct MarketplaceItemPage {
             .borderRadius(20)
             .backgroundColor(this.palette.card);
 
-            // 2. Facts strip (3 evenly spaced columns)
+            // 2. Facts strip
             Row({ space: 0 }) {
               ForEach(this.factsRow(), (cell: ItemFactCell, idx: number) => {
                 if (idx > 0) {
@@ -1245,101 +1288,102 @@ export struct MarketplaceItemPage {
             }
 
             // 6. Publisher & links card
-            Column({ space: 6 }) {
-              Text(this.ms().itemPublisherCard)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
+            if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0 ||
+              this.effectiveRepoUrl().length > 0 || this.canReport()) {
+              Column({ space: 6 }) {
+                if (this.publisherHandle().length > 0) {
+                  Text(this.ms().itemPublisherCard)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3)
+                    .padding({ left: 4 });
+                }
 
-              Column({ space: 0 }) {
-                Row({ space: 10 }) {
-                  Row({ space: 5 }) {
-                    Text(formatDiscoverPublisherName(this.item))
-                      .fontSize(scaledFont(15, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink);
-                    if (isVerifiedDiscoverItem(this.item)) {
-                      VerifiedBadge({ badgeSize: 14, fillColor: this.palette.control });
+                Column({ space: 0 }) {
+                  if (this.publisherHandle().length > 0) {
+                    Row({ space: 10 }) {
+                      Row({ space: 5 }) {
+                        Text(this.publisherName())
+                          .fontSize(scaledFont(15, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink);
+                        if (isVerifiedDiscoverItem(this.item)) {
+                          VerifiedBadge({ badgeSize: 14, fillColor: this.palette.control });
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(VerticalAlign.Center);
+
+                      YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
                     }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 14, bottom: 14 })
+                    .onClick((): void => {
+                      this.onOpenPublisher(this.publisherHandle(), this.publisherName(), this.item.official);
+                    });
                   }
-                  .layoutWeight(1)
-                  .alignItems(VerticalAlign.Center);
 
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+                  if (this.effectiveWebsiteUrl().length > 0) {
+                    if (this.publisherHandle().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'globe', iconSize: 16, tint: this.palette.ink2 });
+                      Text(this.ms().itemWebsite)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink)
+                        .layoutWeight(1);
+                      YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => this.openExternalUrl(this.effectiveWebsiteUrl()));
+                  }
+
+                  if (this.effectiveRepoUrl().length > 0) {
+                    if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'github', iconSize: 16, tint: this.palette.ink2 });
+                      Text(this.ms().itemSourceCode)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink)
+                        .layoutWeight(1);
+                      YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
+                  }
+
+                  if (this.canReport()) {
+                    if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0 ||
+                      this.effectiveRepoUrl().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.danger });
+                      Text(this.ms().itemReportProblem)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.danger)
+                        .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => {
+                      this.reportSheetOpen = true;
+                    });
+                  }
                 }
                 .width('100%')
-                .padding({ left: 16, right: 14, top: 14, bottom: 14 })
-                .onClick((): void => {
-                  const handle = (this.detail?.handle ?? this.item.publisher).replace(/^@/, '');
-                  this.onOpenPublisher(handle, formatDiscoverPublisherName(this.item), this.item.official);
-                });
-
-                if (this.effectiveWebsiteUrl().length > 0) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'globe', iconSize: 16, tint: this.palette.ink2 });
-                    Text(this.ms().itemWebsite)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                    YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => this.openExternalUrl(this.effectiveWebsiteUrl()));
-                }
-
-                if (this.effectiveRepoUrl().length > 0) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'github', iconSize: 16, tint: this.palette.ink2 });
-                    Text(this.ms().itemSourceCode)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                    YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
-                }
-
-                if (this.item.source === 'community' && !this.item.official) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.danger });
-                    Text(this.ms().itemReportProblem)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.danger)
-                      .layoutWeight(1);
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => {
-                    this.reportSheetOpen = true;
-                  });
-                }
+                .borderRadius(20)
+                .backgroundColor(this.palette.card)
+                .clip(true);
               }
               .width('100%')
-              .borderRadius(20)
-              .backgroundColor(this.palette.card)
-              .clip(true);
+              .alignItems(HorizontalAlign.Start);
             }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
@@ -1352,6 +1396,10 @@ export struct MarketplaceItemPage {
       // Separate zero-size sheet anchors to avoid ArkUI overwriting sibling bindSheets
       Column().width(0).height(0).bindSheet($$this.installSheetOpen, this.InstallSheetBuilder, {
         height: SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.installDismiss) this.installDismiss();
+          else action.dismiss();
+        },
         showClose: false,
         backgroundColor: this.palette.desk,
       });

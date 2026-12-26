@@ -44,6 +44,7 @@ import { accountScopeKey, accountSession, initializeAccount, observeAccountState
 import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
+import { crashReports } from '../state/CrashReportStore';
 import { initializeDrafts } from '../state/DraftStore';
 import {
   cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
@@ -132,7 +133,7 @@ export default class EntryAbility extends UIAbility {
     }
   };
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
       // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
       webview.WebviewController.enableWholeWebPageDrawing();
@@ -148,6 +149,9 @@ export default class EntryAbility extends UIAbility {
     initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
+    // The first account callback can restore card rows synchronously.
+    securityLock.initialize(this.context);
+    notificationController.initialize(this.context);
     observeAccountState((state: AccountViewState): void => {
       try {
         voiceVault.bind(accountScopeKey(), state);
@@ -156,15 +160,14 @@ export default class EntryAbility extends UIAbility {
         showAppToast(voiceVault.needsRemoval ? copy.clearError : copy.readError);
       }
       accountAvatarStore.onAccountState(state);
-      observeCardAccount(this.context.filesDir, accountScopeKey(), state);
+      observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
     });
-    initializeDrafts(this.context);
     initializeOfflineShares(this.context);
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    securityLock.initialize(this.context);
-    notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
+    crashReports.start(this.context.filesDir, launchParam);
+    initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
     initializeTeams(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
@@ -589,7 +592,8 @@ export default class EntryAbility extends UIAbility {
     if (shortcut !== undefined) {
       parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
       if (parsed === null) return;
-    } else if (!uri && (extraParams['sessionCardId'] || extraParams['params'])) {
+    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'] ||
+      extraParams['formId'] || extraParams['cardId'] || extraParams['ohos.extra.param.key.form_identity'])) {
       parsed = sessionCardFeed.link(extraParams);
     }
     if (parsed === null) {

@@ -7,7 +7,7 @@ import {
   keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
-import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -303,13 +303,25 @@ export class LiveHost {
     return stored;
   }
 
-  static async forgetHost(id: string): Promise<void> {
-    try {
-      const query = assetQuery(id);
-      await serializeHostWrite(() => asset.remove(query));
-    } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
-    }
+  static pairingKey(id: string): string {
+    const alias = hostAssetAliasForScope(activeHostScopeKey, id);
+    return JSON.stringify([activeHostScopeKey, id, hostVersions.get(alias) ?? 0]);
+  }
+
+  static async forgetHost(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const key = LiveHost.pairingKey(id);
+    let removed = false;
+    await serializeHostWrite(async (): Promise<void> => {
+      // A replacement ahead of this removal can reuse both the id and the displayed pairing time.
+      if (key !== LiveHost.pairingKey(id) || (samePairing && !samePairing())) return;
+      try {
+        await asset.remove(assetQuery(id));
+      } catch (error) {
+        if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+      }
+      removed = true;
+    });
+    return removed;
   }
 
   /** Removes every paired host stored under a non-official company server scope. */
@@ -596,7 +608,7 @@ export class LiveHost {
     rawJson: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
-    canSend?: (resending?: boolean) => boolean,
+    canSend?: HostSendCheck,
     mode?: 'noReplay',
   ): Promise<void> {
     if (this.link === null) throw new Error('offline');

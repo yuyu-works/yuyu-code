@@ -3652,6 +3652,21 @@ data class TerminalOwner(
     val fromReply: Boolean? = null,
 )
 
+enum class HostAppIssue {
+    SUSPENDED, UNRESPONSIVE;
+
+    companion object {
+        fun fromEvent(json: JsonElement?): HostAppIssue? {
+            if (json.str("type") != "host.app") return null
+            return when (json.str("issue")) {
+                "suspended" -> SUSPENDED
+                "unresponsive" -> UNRESPONSIVE
+                else -> null
+            }
+        }
+    }
+}
+
 /** 正在查看同一会话的其他客户端（主机窗口或配对设备）。 */
 @Serializable
 data class SessionViewer(

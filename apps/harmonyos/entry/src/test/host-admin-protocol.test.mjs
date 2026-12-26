@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openApp } from './app-store.mjs';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { setImmediate as noticeTick } from 'node:timers/promises';
 import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -1062,6 +1062,44 @@ test('forgetting a pairing clears notification choices for that computer across 
   assert.equal(disk.size, 1);
 });
 
+test('the notification source retries a failed first read once and still opens details on the left', async () => {
+  const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
+  const { store } = notifications(new Map(), { h1: { permission: true } });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy, scaledFont: n => n });
+  const read = store.refreshHostNotificationState.bind(store);
+  const held = Promise.withResolvers();
+  let reads = 0;
+  store.refreshHostNotificationState = async id => {
+    if (++reads === 1) throw new Error('Timed out');
+    await held.promise;
+    return read(id);
+  };
+  const opened = [];
+  const source = open(NotificationSource, {
+    store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' },
+    openDetails: id => opened.push(id),
+  });
+  await noticeTick();
+  assert.equal(source.reading, 'failed');
+  assert.equal(store.hostSwitchStatus('h1', 'notifications'), '');
+  const [details, retry] = controls(source);
+  details.press();
+  assert.deepEqual(opened, ['h1']);
+  store.hosts[0].signal = 'offline';
+  retry.press();
+  assert.equal(reads, 1);
+  store.hosts[0].signal = 'connected';
+  retry.press();
+  retry.press();
+  assert.equal(reads, 2);
+  assert.match(retry.label, /Retry/);
+  assert.equal(source.reading, 'loading');
+  held.resolve();
+  await noticeTick();
+  assert.equal(source.reading, 'ready');
+  source.aboutToDisappear();
+});
+
 test('the notification source tracks the detail page, offline state and reconnect', async () => {
   const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
   const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
@@ -1157,6 +1195,29 @@ test('rapid notice toggles merge full selections and independent replies cannot 
   requests[3].resolve(pluginWith());
   await clear;
   assert.deepEqual(page.channelKinds('team'), []);
+});
+
+test('a notice edit during a list refresh survives the read and preserves other choices', async () => {
+  const { page, requests } = pluginPage();
+  const read = Promise.withResolvers();
+  page.store.refreshHostPlugins = async host => {
+    const plugins = await read.promise;
+    page.store.hostPluginsByHost[host] = plugins;
+    return plugins;
+  };
+  const first = page.setChannelKind('team', 'error', true);
+  page.store.hostPluginsByHost.A = [parseInstalledPlugin(pluginWith())];
+  requests[0].resolve(pluginWith({ team: ['error'] }));
+  await noticeTick();
+  await page.setChannelKind('team', 'permission', true);
+  read.resolve([parseInstalledPlugin(pluginWith({ team: ['error', 'routines'] }))]);
+  await noticeTick();
+  assert.equal(requests.length, 2);
+  const kinds = requests[1].args[2].kinds;
+  assert.deepEqual(kinds.slice().sort(), ['error', 'permission', 'routines']);
+  requests[1].resolve(pluginWith({ team: kinds }));
+  await first;
+  assert.deepEqual(page.channelKinds('team'), kinds);
 });
 
 test('notice failures restore confirmed choices and stale replies stay on the old computer', async () => {
