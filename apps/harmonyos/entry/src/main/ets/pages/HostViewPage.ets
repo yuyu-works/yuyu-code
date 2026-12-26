@@ -32,6 +32,7 @@ import type {
   RecordedSpan,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import { storageDestination } from '../state/HostStorageProtocol';
@@ -89,6 +90,7 @@ export type HostManageDestination =
   | 'plugins'
   | 'notifications'
   | 'artifactsPermissions'
+  | 'devices'
   | 'mobileDevices'
   | 'archived'
   | 'load'
@@ -997,6 +999,8 @@ export struct HostViewPage {
                   this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
                   Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 }
+                this.ManageRow('phone', (): string => devicePreviewText(this.strings.language).devices, 'devices');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
