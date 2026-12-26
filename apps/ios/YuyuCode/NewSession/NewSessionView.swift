@@ -34,7 +34,7 @@ struct NewSessionView: View {
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
   @State private var noProject = false
   @State private var agentId = "claude-code"
-  /// The role the session starts as, and the model and effort it suggested that are still to set.
+  /// Suggestions stay local until creation. A manual pick retires only its own suggestion.
   @State private var role: YuyuRole?
   @State private var roleModel: String?
   @State private var roleEffort: String?
@@ -120,16 +120,45 @@ struct NewSessionView: View {
     guard preparedFor == startKey, let held = host?.prepared, held.agentId == agent else { return nil }
     return held
   }
-  /// The agent's options at the values picked here.
-  private var options: [ConfigOption] {
-    guard let place, let agent else { return [] }
+  private var options: [ConfigOption] { startOptions.config }
+
+  /// Resolve again when preparation answers. Only manual values ever go to the prepared session.
+  private var startOptions: (config: [ConfigOption], picks: [String: ConfigValue]) {
+    guard let place, let agent else { return ([], values) }
     let provider = effectiveProviderArg(for: agent, on: place)?.view
-    guard let config = preparedSession?.prepared?.config else {
-      return place.startOptions(of: agent, picks: values, provider: provider)
-    }
     let known = place.agentOptions.first { $0.agentId == agent }
-    let shown = config.showing(picks: values, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
-    return place.served(shown, by: provider, agentId: agent, picks: values)
+    var effective = values
+    func resolve() -> [ConfigOption] {
+      guard let config = preparedSession?.prepared?.config else {
+        return place.startOptions(of: agent, picks: effective, provider: provider)
+      }
+      let shown = config.showing(picks: effective, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
+      return place.served(shown, by: provider, agentId: agent, picks: effective)
+    }
+
+    var shown = resolve()
+    guard role != nil, agent == agentId, workflow == nil else { return (shown, effective) }
+    func suggest(_ wanted: String?, in option: ConfigOption?) {
+      guard let wanted, let option, !option.isBoolean,
+        let choice = option.choices?.first(where: {
+          $0.value.caseInsensitiveCompare(wanted) == .orderedSame
+            || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+        })
+      else { return }
+      effective[option.id] = .string(choice.value)
+      shown = resolve()
+    }
+    if provider == nil && !place.isOfficialDisabled(for: agent) {
+      // A settled effort has left values. Keep it above the suggested model's cached default.
+      if roleModel != nil, roleEffort == nil, let level = shown.first(where: { $0.category == .thoughtLevel }),
+        picks[level.id] == level.value
+      {
+        effective[level.id] = level.value
+      }
+      suggest(roleModel, in: shown.first { $0.category == .model })
+    }
+    suggest(roleEffort, in: shown.first { $0.category == .thoughtLevel })
+    return (shown, effective)
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
 
@@ -386,7 +415,6 @@ struct NewSessionView: View {
 
   private func follow2(_ page: some View) -> some View {
     page
-      .onChange(of: options) { applyRoleSuggests() }
       .onChange(of: workflowChoiceSyncKey) { reconcileWorkflowChoice() }
       .onChange(of: workflow?.entry.id, initial: true) { firstToStepAgent() }
       .onChange(of: agents.map(\.id)) { firstToStepAgent() }
@@ -943,6 +971,7 @@ struct NewSessionView: View {
       } else {
         .official
       }
+    roleModel = nil
     draftProvider = nextArg
     if let provider = selection.provider {
       let agentCfg = host.agentProviderConfig(for: agent)
@@ -1095,51 +1124,41 @@ struct NewSessionView: View {
   }
 
   private func chooseRole(_ picked: YuyuRole) {
+    if role?.ref == picked.ref {
+      role = nil
+      roleModel = nil
+      roleEffort = nil
+      return
+    }
     role = picked
     roleModel = picked.suggests.model
     roleEffort = picked.suggests.effort
-    if let wanted = picked.suggests.agent,
-      let found = agents.first(where: { $0.id == wanted })
-        ?? agents.first(where: { AgentMark.harness($0.id) == wanted })
-    {
+    if let wanted = picked.suggests.agent {
+      guard
+        let found = agents.first(where: { $0.id == wanted })
+          ?? agents.first(where: { AgentMark.harness($0.id) == wanted })
+      else {
+        roleModel = nil
+        roleEffort = nil
+        return
+      }
       if found.id != agent {
-        agentId = found.id
         values = [:]
         picks = [:]
         draftProvider = nil
       }
-    }
-    applyRoleSuggests()
-  }
-
-  private func applyRoleSuggests() {
-    // A provider's level shows before the agent's own options are known.
-    guard role != nil, options.contains(where: { $0.category != .thoughtLevel }) else { return }
-    if let wanted = roleModel {
-      roleModel = nil
-      if let host, let agent, host.isOfficialDisabled(for: agent) {
-        // Official models are disabled for this agent; keep the bound provider instead of applying an official model.
-      } else if let model = options.first(where: { $0.category == .model }),
-        let value = RoleSuggests.choice(wanted, in: model)
-      {
-        pick(model.id, .string(value), byUser: false)
-        return
-      }
-    }
-    if let wanted = roleEffort {
-      roleEffort = nil
-      if let effort = options.first(where: { $0.category == .thoughtLevel && !$0.isBoolean }),
-        let value = RoleSuggests.choice(wanted, in: effort)
-      {
-        pick(effort.id, .string(value), byUser: false)
-      }
+      agentId = found.id
+    } else if let agent {
+      agentId = agent
     }
   }
 
-  /// `byUser` is false for what a role suggests, which can come at any time after the role was picked.
-  private func pick(_ id: String, _ value: ConfigValue, byUser: Bool = true) {
-    if byUser { picks[id] = value }
-    let isModel = options.first(where: { $0.id == id })?.category == .model
+  private func pick(_ id: String, _ value: ConfigValue) {
+    picks[id] = value
+    let category = options.first(where: { $0.id == id })?.category
+    let isModel = category == .model
+    if isModel { roleModel = nil }
+    if category == .thoughtLevel { roleEffort = nil }
     values[id] = value
     if isModel,
       case .string(let modelValue) = value,
@@ -1260,7 +1279,8 @@ struct NewSessionView: View {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = attachments
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
-    let config = options
+    let (config, effective) = startOptions
+    let roleValues = role == nil ? nil : config.startValues(picks: effective)
     let waiting = setting
     let picked = SessionStart.Picks(
       options: picks, provider: draftProvider,
@@ -1276,7 +1296,8 @@ struct NewSessionView: View {
         let providerArg = effectiveProviderArg(for: agent, on: host)
         let summary = try await SendOnce.shared.startSession(
           SessionStart(
-            agentId: agent, projectPath: projectPath, prompt: content, options: options.startValues(picks: values),
+            agentId: agent, projectPath: projectPath, prompt: content,
+            options: roleValues ?? options.startValues(picks: values),
             preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
