@@ -15,6 +15,14 @@
     {
       "name": "camera_permission_reason",
       "value": "Scan pairing QR codes shown in Yuyu Code on your computer"
+    },
+    {
+      "name": "session_card_name",
+      "value": "Sessions"
+    },
+    {
+      "name": "session_card_description",
+      "value": "See sessions that need you or are running"
     }
   ]
 }

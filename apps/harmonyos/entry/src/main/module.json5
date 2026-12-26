@@ -103,6 +103,21 @@
           }
         ]
       }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "SessionFormAbility",
+        "srcEntry": "./ets/form/SessionFormAbility.ets",
+        "type": "form",
+        "label": "$string:EntryAbility_label",
+        "description": "$string:session_card_description",
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
+      }
     ]
   }
 }
