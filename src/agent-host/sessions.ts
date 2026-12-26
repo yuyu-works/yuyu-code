@@ -875,6 +875,7 @@ import {
   sessionOwnSentRefs,
   sessionSentRefs,
 } from './sessions/sent-refs'
+import { sshAccess } from './sessions/ssh-access'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, type StoredOrigin } from './threads/origins'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -43829,13 +43830,13 @@ export class SessionManager {
       }
     }
     const agentName = this.deps.agents.name(record.agentId)
-    const unattended =
-      record.origin === 'routine' ||
-      record.origin === 'bot_work' ||
-      isExternalBotSource(record.bot?.sourceKind) ||
-      this.isChannelTurn(sessionId)
+    const { tier, unattended } = sshAccess(
+      record,
+      (id) => this.live.get(id)?.record ?? this.records.get(id),
+      (id) => this.accessTier(id),
+      (id) => this.isChannelTurn(id),
+    )
     const outside = this.turnOrigin(sessionId) === 'outside'
-    const tier = this.accessTier(sessionId)
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { mode: 'plan', tier, unattended, outside, agentName }
     const mode: SshSessionMode =

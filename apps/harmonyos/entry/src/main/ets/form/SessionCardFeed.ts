@@ -384,7 +384,9 @@ export class SessionCardFeed {
       status: hosts.length === 0 ? 'noHosts' : online.size === 0 ? 'offline' : rows.length ? 'sessions' : 'empty',
       rows, updatedAt: 0,
     };
-    const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
+    // Timestamps rank the rows but do not appear on the card.
+    const visible = rows.map((row: SessionRow): string[] => [row.id, row.title, row.status]);
+    const key = (zh ? 'zh' : 'en') + snapshot.status + JSON.stringify(visible);
     if (key === this.last) return;
     snapshot.updatedAt = Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';
