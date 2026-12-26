@@ -4,9 +4,11 @@
 import type {
   MarketplaceItemKind,
   MarketplaceInstalledItem,
+  MarketplaceInstalledSummary,
   MarketplaceVisibility,
 } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
-import type { KeptMarketSkill } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
+import type { KeptMarketSkill, ParsedSkillUpdateInfo } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
+import type { InstalledYuyuPlugin } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
   PluginSetting,
   PluginSettingOption,
@@ -100,6 +102,24 @@ export function skillUpdateParams(item: MarketplaceInstalledItem): Object | null
     url = repo + '/tree/HEAD/' + parts.slice(2).map((part: string): string => encodeURIComponent(part)).join('/');
   }
   return buildAddGitHubSkillParams(url);
+}
+
+export function batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
+  if (!item.availableUpdateRevision) return undefined;
+  return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
+    !p.updateError && p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+}
+
+export function marketBatchUpdates(
+  installed: MarketplaceInstalledSummary, plugins: InstalledYuyuPlugin[], skills: Record<string, ParsedSkillUpdateInfo>,
+  ready: (kind: MarketplaceItemKind) => boolean = (): boolean => true,
+): MarketplaceInstalledItem[] {
+  return installed.items.filter((item: MarketplaceInstalledItem): boolean => {
+    if (item.builtIn || item.external || !ready(item.kind)) return false;
+    if (item.kind === 'plugin') return batchPlugin(item, plugins) !== undefined;
+    return item.kind === 'skill' && (item.hasUpdate === true || skills[item.id]?.hasUpdate === true) &&
+      skillUpdateParams(item) !== null;
+  });
 }
 
 export function buildAddLocalSkillParams(path: string): Object {

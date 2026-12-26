@@ -88,6 +88,10 @@ export struct YuyuUsageRoute {
     this.pending.forEach((read: ActiveRead): void => read.cancel());
     this.pending.clear();
     this.connections.clear();
+    this.clearIssues();
+  }
+
+  private clearIssues(): void {
     this.failed.clear();
     this.missing.clear();
     this.unsupported.clear();
@@ -249,7 +253,13 @@ export struct YuyuUsageRoute {
       input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
       onRefresh: (id: string): void => {
         if (id !== this.selected || !this.stopConnections) return;
-        this.start();
+        if (this.owner !== accountSession.sessionGeneration) {
+          this.select(this.hostId);
+        } else {
+          this.clearIssues();
+          void this.feed?.refresh();
+          void this.limits?.refresh();
+        }
         this.onRefresh(id);
       },
       onSelectHost: (id: string): void => { this.select(id); this.onSelectHost(id); },

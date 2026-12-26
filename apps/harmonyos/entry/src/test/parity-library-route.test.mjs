@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
@@ -17,6 +18,7 @@ const tables = Object.assign({}, ...[
 ].map(name => load('theme/' + name + 'Strings.ets', kit)));
 const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
 const parts = {
+  ...load('state/AppAlert.ets', { backSteps: new BackSteps(), securityLock: { lockCount: 0, snapshot: () => ({}) } }),
   ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry, parseMarketWireEvent, parseTaskList,
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
   ...load('components/GlassParts.ets', theme), partsWords: () => ({ closeMenu: 'Close menu' }),
@@ -34,11 +36,14 @@ function show(t, overrides = {}, props = {}, market = false) {
   const events = new Set();
   const connections = new Set();
   const calls = [];
+  const dialogs = [];
+  const messages = [];
   const timers = new Set();
   const generation = { a: 1, b: 1, c: 1 };
   const listen = set => fn => { set.add(fn); return () => set.delete(fn); };
   const hosts = ['a', 'b', 'c'].map(id => ({ id, name: 'Mac ' + id, signal: id === 'c' ? 'offline' : 'connected' }));
   const store = {
+    pairing: { active: false }, showToast: (message, _, action, icon) => messages.push({ message, icon }),
     hosts, selectedHostId: 'c', textSizeIndex: 2, unreadableHostIds: [], workflowOwner: () => 'owner',
     onHostConnectionChange: listen(connections), onHostEvent: listen(events),
     hostConnectionGeneration: id => generation[id], hostOnline: id => store.hosts.find(h => h.id === id)?.signal === 'connected',
@@ -57,12 +62,14 @@ function show(t, overrides = {}, props = {}, market = false) {
   }, { instance });
   const { YuyuLibraryRoute } = load('yuyu/parity/YuyuLibraryRoute.ets', {
     ...parts, YuyuLibraryPage, ...load('yuyu/parity/YuyuCatalogHost.ets', parts),
+    ...load('yuyu/parity/YuyuLibraryActions.ets', { ...parts, marketBatchUpdates, batchPlugin, skillUpdateParams }),
   });
-  const page = open(YuyuLibraryRoute, { store, palette: LIGHT_PALETTE, strings: stringsFor('en'), instance, ...props });
+  const page = open(YuyuLibraryRoute, { store, palette: LIGHT_PALETTE, strings: stringsFor('en'), instance,
+    getUIContext: () => ({ showAlertDialog: dialog => dialogs.push(dialog) }), ...props });
   const child = mountedComponent(page, YuyuLibraryPage);
   const close = () => { child.aboutToDisappear(); page.aboutToDisappear(); };
   t.after(close);
-  return { page, child, store, calls, events, connections, timers, close, reconnect(id) {
+  return { page, child, store, calls, events, connections, timers, close, messages, dialogs, reconnect(id) {
     generation[id]++;
     for (const fn of connections) fn(id);
   } };
@@ -137,22 +144,38 @@ test('only the visible mode reads data and closing releases the listeners and di
 });
 
 test('batch choices agree with the installed page for revisions, holds, external and built-in items and Skills', () => {
-  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', parts);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...parts, marketBatchUpdates });
   const item = (id, extra = {}) => ({ kind: 'plugin', id, status: 'update_available', availableUpdateRevision: '2', ...extra });
   const items = [item('good'), item('hold'), item('stale'), item('missing'), item('builtin', { builtIn: true }),
-    item('external', { external: true }), item('skill', { kind: 'skill', status: 'installed' }),
-    item('other', { kind: 'skill', status: 'installed' }), item('marked', { kind: 'skill', status: 'installed', hasUpdate: true })];
+    item('external', { external: true }), item('error'),
+    item('skill', { kind: 'skill', sourceLabel: 'catalog', status: 'installed' }),
+    item('marked', { kind: 'skill', sourceLabel: 'kettu', listingId: 'marked', status: 'installed', hasUpdate: true }),
+    item('no-params', { kind: 'skill', sourceLabel: 'kettu', hasUpdate: true }),
+    item('status-only', { kind: 'skill', sourceLabel: 'catalog' }),
+    item('flow', { kind: 'workflow', hasUpdate: true }), item('server', { kind: 'mcp', hasUpdate: true })];
   const plugins = items.filter(i => i.id !== 'missing').map(({ id }) => ({
-    id, held: id === 'hold' ? {} : undefined, availableUpdate: { revision: id === 'stale' ? '3' : '2' },
+    id, held: id === 'hold' ? {} : undefined, updateError: id === 'error' ? 'failed' : undefined,
+    availableUpdate: { revision: id === 'stale' ? '3' : '2' },
   }));
   const skillUpdates = { skill: { hasUpdate: true } };
   const installedSummary = { items };
-  const old = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    store: { hostPlugins: () => plugins }, effectiveHostId: () => 'a', installedSummary, skillUpdates,
+  const host = { id: 'a', signal: 'connected' };
+  const market = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
+    store: { hosts: [host], hostPlugins: () => plugins }, effectiveHostId: () => 'a', installedSummary, skillUpdates,
+    installedLoading: false, installedFailures: [],
   });
   const updates = model.libraryUpdates(installedSummary, plugins, skillUpdates);
-  assert.deepEqual(updates, old.updatableItems());
+  assert.deepEqual(updates, market.updatableItems());
   assert.deepEqual(updates.map(i => i.id), ['good', 'skill', 'marked']);
+  market.installedFailures = ['skill'];
+  assert.deepEqual(market.updatableItems().map(i => i.id), ['good']);
+  market.installedFailures = ['plugin'];
+  assert.deepEqual(market.updatableItems().map(i => i.id), ['skill', 'marked']);
+  market.installedLoading = true;
+  assert.deepEqual(market.updatableItems(), []);
+  market.installedLoading = false;
+  host.signal = 'offline';
+  assert.deepEqual(market.updatableItems(), []);
 });
 
 test('missing methods hide a section, failed marketplace reads never become empty installations', async t => {
@@ -168,19 +191,112 @@ test('missing methods hide a section, failed marketplace reads never become empt
   assert.equal(child.page.market.state, 'failed');
 });
 
-test('Continue forwards only retryable steps and opens merge problems in the task screen', async t => {
+const button = (page, name) => {
+  const found = controls(page).find(c => c.label === name);
+  assert.ok(found, name + ' in ' + textOn(page));
+  return found.press;
+};
+
+test('both empty pages offer pairing once and ignore stale actions and an already open sheet', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const allTasks of [false, true]) {
+    let opened = 0;
+    const { page, store } = show(t, { hosts: [], restoreHosts: async () => {},
+      openPairingSheet() { ++opened; this.pairing.active = true; } }, { allTasks });
+    await tick();
+    const add = button(page, 'Add computer');
+    add();
+    now += 1000;
+    add();
+    assert.equal(opened, 1);
+    await tick();
+    store.pairing.active = false;
+    store.workflowOwner = () => 'other';
+    textOn(page);
+    await tick();
+    textOn(page);
+    add();
+    assert.equal(opened, 1);
+    button(page, 'Add computer')();
+    assert.equal(opened, 2);
+  }
+});
+
+test('a declined pairing stays closed and can be requested again', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  let refused = 0;
+  const { page, store } = show(t, { hosts: [], restoreHosts: async () => {}, openPairingSheet() { refused++; } });
+  await tick();
+  const add = button(page, 'Add computer');
+  add();
+  await tick();
+  now += 100;
+  add();
+  assert.equal(refused, 1);
+  assert.equal(store.pairing.active, false);
+  now += 1000;
+  add();
+  assert.equal(refused, 2);
+});
+
+test('Continue explains a stopped step, and opens merge problems and pending limits in the task', async t => {
   const calls = [];
   const row = task('a', 'Blocked task');
-  const { page, store } = show(t, { tasks: [row], taskViewFor: id => id === 'a' ?
-    { summary: row, needs: [{ kind: 'stuck', stepId: 'step' }] } : undefined }, {
-    allTasks: true, onRetryStep: (...args) => calls.push(args), onOpenTask: (...args) => calls.push(args),
+  const { page, store } = show(t, { tasks: [row], retryTaskStep: async (...args) => calls.push(args.slice(0, 4)),
+    taskViewFor: id => id === 'a' ?
+      { summary: row, needs: [{ kind: 'stuck', stepId: 'step', detail: 'Step interrupted' }] } : undefined }, {
+    allTasks: true, onOpenTask: (...args) => calls.push(args),
   });
   await tick();
   const resume = controls(page).find(c => c.label === 'Continue');
   resume.press();
+  assert.match(textOn(page), /Step interrupted/);
+  assert.equal(all(page, 'TextInput').length, 0);
+  button(page, 'Retry step')();
+  await tick();
+  assert.doesNotMatch(textOn(page), /Retry step/);
   store.taskViewFor = () => ({ summary: row, needs: [{ kind: 'end_merge', stepId: 'step' }] });
   resume.press();
-  assert.deepEqual(calls, [['a', 't', 'step'], ['a', 't']]);
+  store.taskViewFor = () => ({ summary: row, needs: [{ kind: 'blocked', stepId: 'step',
+    blockedReason: { kind: 'limit', resetsAt: Date.now() + 60000 } }] });
+  resume.press();
+  assert.deepEqual(calls, [['a', 't', 'step', undefined], ['a', 't'], ['a', 't']]);
+});
+
+test('blocked retries trim the note, guard the send, and report one failure even on two taps', async t => {
+  const row = task('a', 'Blocked task');
+  const pending = [];
+  const { page, store, messages, reconnect } = show(t, {
+    tasks: [row], taskViewFor: () => ({ summary: row, needs: [{ kind: 'blocked', stepId: 'step', detail: 'Check files' }] }),
+    retryTaskStep: (...args) => new Promise((resolve, reject) => pending.push({ args, resolve, reject })),
+  });
+  await tick();
+  button(page, 'Continue')();
+  assert.match(textOn(page), /Check files/);
+  all(page, 'TextInput')[0].onChange[0]('  check output  ');
+  const retry = button(page, 'Retry step');
+  retry();
+  retry();
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].args.slice(0, 4), ['a', 't', 'step', 'check output']);
+  assert.equal(pending[0].args[4](), true);
+  pending[0].reject(new Error('Cannot restart'));
+  await tick();
+  assert.deepEqual(messages, [{ message: 'Cannot restart', icon: 'alert' }]);
+  button(page, 'Retry step')();
+  reconnect('a');
+  assert.equal(pending[1].args[4](), false);
+  pending[1].reject(new Error('Old computer'));
+  await tick();
+  assert.doesNotMatch(textOn(page), /Retry step/);
+  assert.equal(messages.length, 1);
+  button(page, 'Continue')();
+  const stale = button(page, 'Retry step');
+  store.tasks = [];
+  stale();
+  assert.equal(pending.length, 2);
 });
 
 test('the library passes only matching updates and discards a response after leaving the market', async t => {
@@ -201,6 +317,10 @@ test('the library passes only matching updates and discards a response after lea
   textOn(page);
   assert.deepEqual(child.page.updates.map(i => [i.hostId, i.item.id]), [['a', 'good']]);
   changed();
+  textOn(page);
+  assert.equal(child.reads.find(r => r.hostId === 'a').market, 'loading');
+  assert.equal(child.reads.find(r => r.hostId === 'a').updates, undefined);
+  assert.deepEqual(child.page.updates, []);
   page.allTasks = true;
   textOn(page);
   pending[2]([plugin]);
@@ -230,4 +350,191 @@ test('an empty list of computers is not announced until restore finishes', async
   await tick();
   textOn(page);
   assert.equal(child.page.state, 'empty');
+});
+
+const offer = (id, name) => ({ id, name, revision: '1', availableUpdate: { revision: '2' } });
+const catalogSkill = { id: 'docs:notes', name: 'Notes', version: '1', source: 'catalog' };
+function marketPage(t, plugins, skills = {}) {
+  const writes = [];
+  const { store, ...screen } = show(t, {
+    hostPlugins: id => plugins[id] ?? [],
+    async applyHostPluginUpdate(id, plugin, current) {
+      writes.push([id, plugin.id]);
+      assert.ok(current());
+      plugins[id] = plugins[id].map(p => p.id === plugin.id ? { ...p, revision: '2', availableUpdate: undefined } : p);
+    },
+    async requestHost(id, method, params, cancel, current, mode) {
+      if (method === 'plugins.list') return plugins[id] ?? [];
+      if (method === 'settings.get') return { marketplace: { skills: skills[id] ?? [] } };
+      if (method === 'market.checkSkillUpdates') return { updates: { 'docs:notes': { hasUpdate: true, latest: '2' } } };
+      if (method === 'market.skillRepository' || method === 'market.addSkill') {
+        writes.push([id, method, params, mode, current()]);
+        return { ...catalogSkill, version: '2' };
+      }
+      return [];
+    },
+  }, {}, true);
+  return { store, writes, ...screen };
+}
+
+test('Update all confirms the exact list per computer once and counts only verified updates', async t => {
+  const plugins = { a: [offer('same', 'North')], b: [offer('same', 'South'), offer('held', 'Other')] };
+  const { page, store, dialogs, messages, writes } = marketPage(t, plugins);
+  await tick();
+  const update = button(page, 'Update all');
+  update();
+  update();
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].message, /Mac a.*North.*Mac b.*Other.*South/s);
+  assert.deepEqual(writes, []);
+  dialogs[0].primaryButton.action();
+  assert.deepEqual(writes, []);
+  button(page, 'Update all')();
+  plugins.b[1].held = {};
+  plugins.a.push(offer('new', 'New'));
+  const apply = store.applyHostPluginUpdate;
+  let reject;
+  store.applyHostPluginUpdate = async (...args) => {
+    if (args[0] === 'b') return apply(...args);
+    writes.push([args[0], args[1].id]);
+    await new Promise((_, fail) => { reject = fail; });
+  };
+  dialogs[1].secondaryButton.action();
+  dialogs[1].secondaryButton.action();
+  await tick();
+  assert.match(textOn(page), /Updating/);
+  update();
+  assert.equal(dialogs.length, 2);
+  assert.deepEqual(writes.sort(), [['a', 'same'], ['b', 'same']]);
+  reject(new Error('Unavailable'));
+  await tick();
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].message, /1 updated.*2/i);
+  assert.doesNotMatch(textOn(page), /Updating/);
+});
+
+test('reconnection, changed revisions and an account switch invalidate a confirmation', async t => {
+  const plugins = { a: [offer('one', 'North')], b: [offer('two', 'South')] };
+  const { page, store, dialogs, messages, reconnect, writes } = marketPage(t, plugins);
+  await tick();
+  button(page, 'Update all')();
+  reconnect('a');
+  plugins.b[0].availableUpdate = { revision: '3' };
+  dialogs[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.match(messages[0].message, /0 updated.*2/i);
+  button(page, 'Update all')();
+  store.workflowOwner = () => 'changed';
+  dialogs[1].secondaryButton.action();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(messages.length, 1);
+});
+
+test('a catalog skill refreshes the repository before a non-replayed install', async t => {
+  const { page, dialogs, messages, writes } = marketPage(t, {}, { a: [catalogSkill] });
+  await tick();
+  button(page, 'Update')();
+  dialogs[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual(writes[0].slice(0, 3), ['a', 'market.skillRepository', { id: 'docs', refresh: true }]);
+  assert.deepEqual(writes[1].slice(0, 2), ['a', 'market.addSkill']);
+  assert.deepEqual(writes[1].slice(3), ['noReplay', true]);
+  assert.match(messages[0].message, /1 updated.*0/i);
+});
+
+test('a skill removed or disconnected during repository refresh is never installed', async t => {
+  for (const disconnect of [false, true]) {
+    const skills = { a: [catalogSkill] };
+    const { page, store, dialogs, events, writes, reconnect, messages } = marketPage(t, {}, skills);
+    const read = store.requestHost;
+    let release;
+    store.requestHost = (...args) => args[1] === 'market.skillRepository' ?
+      new Promise(resolve => { release = resolve; }) : read(...args);
+    await tick();
+    button(page, 'Update')();
+    dialogs[0].secondaryButton.action();
+    await tick();
+    if (disconnect) reconnect('a');
+    else {
+      skills.a = [];
+      for (const event of events) event('a', { type: 'plugins.changed' });
+    }
+    await tick();
+    release({});
+    await tick();
+    assert.deepEqual(writes, []);
+    assert.match(messages[0].message, /0 updated.*1/i);
+  }
+});
+
+test('a failed plugin does not stop the next one and an unchanged revision is not a success', async t => {
+  const plugins = { a: [offer('one', 'One'), offer('two', 'Two'), offer('three', 'Three')] };
+  const { page, store, dialogs, messages, writes } = marketPage(t, plugins);
+  const apply = store.applyHostPluginUpdate;
+  store.applyHostPluginUpdate = async (id, plugin, current) => {
+    if (plugin.id === 'three') return apply(id, plugin, current);
+    writes.push([id, plugin.id]);
+    if (plugin.id === 'one') throw new Error('Failed');
+  };
+  await tick();
+  button(page, 'Update all')();
+  dialogs[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual(writes, [['a', 'one'], ['a', 'three'], ['a', 'two']]);
+  assert.match(messages[0].message, /1 updated.*2/i);
+  assert.equal(messages[0].icon, 'alert');
+});
+
+test('revoking the market policy or leaving cancels a queued write and the rest of the batch', async t => {
+  for (const leave of [false, true]) {
+    const plugins = { a: [offer('one', 'One'), offer('two', 'Two')] };
+    const { page, store, dialogs, messages, close } = marketPage(t, plugins);
+    const pending = [];
+    store.applyHostPluginUpdate = (id, plugin, current) => new Promise(resolve => pending.push({ current, resolve }));
+    await tick();
+    button(page, 'Update all')();
+    dialogs[0].secondaryButton.action();
+    await tick();
+    assert.equal(pending[0].current(), true);
+    if (leave) close();
+    else {
+      page.instance.policy = { allowPublicMarketplace: false };
+      textOn(page);
+    }
+    assert.equal(pending[0].current(), false);
+    pending[0].resolve();
+    await tick();
+    assert.equal(pending.length, 1);
+    assert.deepEqual(messages, []);
+  }
+});
+
+test('an update tap from an old connection cannot select new offers on the same computer', async t => {
+  const plugins = { a: [offer('same', 'Before')] };
+  const { page, dialogs, reconnect, writes } = marketPage(t, plugins);
+  await tick();
+  const old = button(page, 'Update');
+  plugins.a = [offer('same', 'After')];
+  reconnect('a');
+  await tick();
+  const fresh = button(page, 'Update');
+  old();
+  assert.equal(dialogs.length, 0);
+  fresh();
+  assert.match(dialogs[0].message, /After/);
+  assert.deepEqual(writes, []);
+});
+
+test('a new skill with the same ID cannot replace the selected version before confirmation', async t => {
+  const skills = { a: [catalogSkill] };
+  const { page, dialogs, messages, writes } = marketPage(t, {}, skills);
+  await tick();
+  button(page, 'Update')();
+  skills.a = [{ ...catalogSkill, version: '2' }];
+  dialogs[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.match(messages[0].message, /0 updated.*1/i);
 });

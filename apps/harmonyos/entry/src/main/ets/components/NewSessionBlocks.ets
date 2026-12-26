@@ -13,8 +13,8 @@
 
 import {
   boundProvidersFor,
-  branchNameProblem,
   isOfficialDisabledFor,
+  isValidBranchName,
   matchesHarnessSearch,
   shortGitOid,
   shouldBlockNewSessionSignIn,
@@ -1219,8 +1219,7 @@ export struct NewSessionWorktreeBlockSheet {
   private branchError(): string {
     const trimmed = this.branchName.trim();
     if (trimmed.length === 0) return '';
-    const prob = branchNameProblem(trimmed);
-    if (prob === null) return '';
+    if (isValidBranchName(trimmed)) return '';
     return this.lang === 'zh-CN' ? '分支名不符合 Git 规范（不能包含空格、.. 或非法字符）。' : 'Not a valid Git branch name.';
   }
 

@@ -320,7 +320,7 @@ export interface MarketplaceInstalledRawSources {
   themes?: Object | null;
 }
 
-interface StandingEntry {
+export interface StandingEntry {
   state: string;
   current: string | null;
 }
@@ -838,16 +838,31 @@ function parseSemverParts(version: string): number[] | null {
 }
 
 export function compareMarketplaceVersions(a: string, b: string): number {
-  const pa = parseSemverParts(a);
-  const pb = parseSemverParts(b);
+  const left = a.trim().split('+')[0];
+  const right = b.trim().split('+')[0];
+  const pa = parseSemverParts(left);
+  const pb = parseSemverParts(right);
   if (pa === null || pb === null) return a.localeCompare(b);
   for (let i = 0; i < 3; i++) {
     if (pa[i] !== pb[i]) return pa[i] - pb[i];
   }
-  const aPre = a.indexOf('-') >= 0;
-  const bPre = b.indexOf('-') >= 0;
-  if (aPre === bPre) return a.localeCompare(b);
-  return aPre ? -1 : 1;
+  const aDash = left.indexOf('-');
+  const bDash = right.indexOf('-');
+  if (aDash < 0 || bDash < 0) return aDash === bDash ? 0 : (aDash < 0 ? 1 : -1);
+  const aPre = left.substring(aDash + 1).split('.');
+  const bPre = right.substring(bDash + 1).split('.');
+  for (let i = 0; i < Math.min(aPre.length, bPre.length); i++) {
+    const x = aPre[i];
+    const y = bPre[i];
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    // Numeric identifiers have no leading zeroes and may exceed Number's precision.
+    if (xNumeric && x.length !== y.length) return x.length - y.length;
+    return x < y ? -1 : 1;
+  }
+  return aPre.length - bPre.length;
 }
 
 export function normalizeMarketplaceFingerprint(raw: string): string {
@@ -1367,7 +1382,7 @@ function extractKettuListingId(id: string): string | null {
   return rest.length > 0 ? rest : null;
 }
 
-function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
+export function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
   const result = new Map<string, StandingEntry>();
   const rec = asRecord(raw);
   if (rec === null) return result;

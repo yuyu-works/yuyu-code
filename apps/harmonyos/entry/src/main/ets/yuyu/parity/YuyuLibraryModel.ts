@@ -1,7 +1,6 @@
-import type { InstalledYuyuPlugin } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
-import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import type { ArtifactSummary, HostSummary, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { MarketplaceInstalledItem, MarketplaceInstalledSummary } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
+import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import { startedTaskSteps, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { PullRequestRef, TaskNeedSummary, TaskSummary, TaskViewSummary } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 
@@ -24,11 +23,13 @@ export interface LibraryProject {
 // List contents alone cannot distinguish an empty answer from one still on the way.
 export interface LibraryRead {
   hostId: string;
+  revision?: number;
   artifacts?: LibraryLoad;
   tasks?: LibraryLoad;
   taskRows?: TaskSummary[];
   market?: LibraryLoad;
   installed?: MarketplaceInstalledSummary;
+  skills?: Record<string, ParsedSkillUpdateInfo>;
   // Only updates eligible for the existing Marketplace batch action.
   updates?: MarketplaceInstalledItem[];
   updating?: boolean;
@@ -65,6 +66,7 @@ export interface LibrarySection<T> {
 
 export interface LibraryTask {
   task: TaskSummary;
+  revision?: number;
   stand: TaskStand;
   host: string;
   online: boolean;
@@ -83,6 +85,8 @@ export interface LibraryGroup {
 
 export interface LibraryItem {
   hostId: string;
+  revision?: number;
+  latest?: string | null;
   host: string;
   item: MarketplaceInstalledItem;
 }
@@ -101,19 +105,7 @@ export interface LibraryDisplay {
   updating: boolean;
 }
 
-// SearchMarketplace keeps the batch predicate private. The route test runs both against the same list.
-export function libraryUpdates(installed: MarketplaceInstalledSummary, plugins: InstalledYuyuPlugin[],
-  skills: Record<string, ParsedSkillUpdateInfo>): MarketplaceInstalledItem[] {
-  return installed.items.filter(item => {
-    if (item.builtIn || item.external) return false;
-    if (item.kind === 'plugin') {
-      return item.availableUpdateRevision !== undefined && plugins.some(p => p.id === item.id &&
-        p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
-    }
-    return item.hasUpdate === true || item.status === 'update_available' ||
-      (item.kind === 'skill' && skills[item.id]?.hasUpdate === true);
-  });
-}
+export { marketBatchUpdates as libraryUpdates } from '../../state/MarketplaceProtocol';
 
 const order: TaskStand[] = ['needsYou', 'running', 'stopped', 'finished'];
 
@@ -153,21 +145,28 @@ function rowKey(hostId: string, id: string): string {
   return JSON.stringify([hostId, id]);
 }
 
+export function stoppedNeed(view?: TaskViewSummary): TaskNeedSummary | undefined {
+  return view?.needs.find(n => n.kind === 'stuck' || n.kind === 'blocked' || n.kind === 'end_merge');
+}
+
+export function canRetryNeed(stop: TaskNeedSummary | undefined, now: number): boolean {
+  const reason = stop?.blockedReason;
+  return stop?.kind === 'stuck' || (stop?.kind === 'blocked' && (reason?.kind !== 'limit' ||
+    (reason.resetsAt !== undefined && reason.resetsAt <= now)));
+}
+
 function taskLine(host: HostSummary, task: TaskSummary, view: TaskViewSummary | undefined,
   sessions: Map<string, SessionSummary>, read: LibraryRead | undefined, language: string, now: number): LibraryTask {
   const online = connection(host) === 'results';
-  const stop = view?.needs.find(n => n.kind === 'stuck' || n.kind === 'blocked' || n.kind === 'end_merge');
+  const stop = stoppedNeed(view);
   const failed = task.error ? task.steps.find(s => s.state === 'error') : undefined;
   const step = task.steps.find(s => s.id === stop?.stepId) ?? failed ??
     task.steps.find(s => s.state === 'running' || s.state === 'needs_you') ?? task.steps.find(s => s.state === 'waiting');
   const stand: TaskStand = task.status !== 'running' ? 'finished' :
     stop || failed ? 'stopped' : task.needsYou ? 'needsYou' : 'running';
-  const reason = stop?.blockedReason;
   // TaskDock offers a retry for blocked and stuck steps. Merge problems open the task.
-  const blocked = stop?.kind === 'blocked' && (reason?.kind !== 'limit' ||
-    (reason.resetsAt !== undefined && reason.resetsAt <= now));
   const retry = online && read?.retryStep === true && read.tasks === 'ready' && stand === 'stopped' &&
-    (stop?.kind === 'stuck' || blocked);
+    canRetryNeed(stop, now);
   let pr: PullRequestRef | undefined;
   if (task.status === 'done') {
     for (const started of startedTaskSteps(task).slice().reverse()) {
@@ -175,7 +174,7 @@ function taskLine(host: HostSummary, task: TaskSummary, view: TaskViewSummary | 
       if (pr) break;
     }
   }
-  return { task, stand, host: host.name, online, stop, pr, retryStep: retry ? stop?.stepId : undefined,
+  return { task, revision: read?.revision, stand, host: host.name, online, stop, pr, retryStep: retry ? stop?.stepId : undefined,
     workflow: workflowLocaleName(view, task, language), step: step ? workflowStepName(view, step, language) : '' };
 }
 
@@ -194,7 +193,7 @@ export function currentRetryStep(page: LibraryDisplay, row: LibraryTask): string
   const previous = row.task;
   const stopped = page.groups.find(group => group.stand === 'stopped');
   const current = stopped?.rows.find(line => line.task.hostId === previous.hostId &&
-    line.task.id === previous.id && line.task.updatedAt === previous.updatedAt);
+    line.task.id === previous.id && line.task.updatedAt === previous.updatedAt && line.revision === row.revision);
   return current?.retryStep === row.stop?.stepId ? current?.retryStep : undefined;
 }
 
@@ -254,7 +253,10 @@ export function libraryModel(data: LibraryInput, scope: LibraryScope, expanded: 
     for (const item of read.installed.items) {
       if (item.isProblem) needs.push({ hostId: host.id, host: host.name, item });
     }
-    for (const item of read.updates ?? []) updates.push({ hostId: host.id, host: host.name, item });
+    for (const item of read.updates ?? []) {
+      updates.push({ hostId: host.id, host: host.name, item, revision: read.revision,
+        latest: item.kind === 'skill' ? read.skills?.[item.id]?.latest : undefined });
+    }
     if (read.updating) updating = true;
   }
 

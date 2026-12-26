@@ -8,7 +8,7 @@ import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
 import { usageLimitsLength } from '../main/ets/state/UsageLimitsModel.ts';
 
-function route(t, id = '') {
+function route(t, id = '', plans = new Map()) {
   const calls = [], events = new Set(), connections = new Set();
   const accountSession = { sessionGeneration: 0 };
   const generations = { a: 1, b: 1 };
@@ -26,7 +26,7 @@ function route(t, id = '') {
       if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', rows: 2, locations: [] }],
         recordSince: host === 'a' ? 25 : null, unavailable: false };
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: 1 };
-      if (method === 'agents.list') return [];
+      if (method === 'agents.list') return plans.get(host) ?? [];
       if (method !== 'usage.summary') return null;
       const gate = gates.get(host);
       const value = gate ? await gate.promise : host === 'a' ? 32 : 8;
@@ -74,6 +74,53 @@ test('retry restores a reading without changing the global computer or offering 
   await settle();
   assert.equal(f.board().today, 40);
   assert.equal(f.store.selectedHostId, 'b');
+});
+
+test('manual refresh keeps usage and limits visible until new readings arrive and retries failed computers', async t => {
+  const plan = usedPercent => [{
+    id: 'codex', name: 'Codex', state: 'ready', account: { kind: 'account', label: 'Plan', email: 'a@example.invalid' },
+    limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent, observedAt: Date.now() }],
+  }];
+  const plans = new Map([['a', plan(40)]]);
+  const f = route(t, '', plans);
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().accounts[0].limits[0].usedPercent, 40);
+  assert.ok(f.props().input.failedHosts.includes('B'));
+
+  const a = Promise.withResolvers(), b = Promise.withResolvers(), quota = Promise.withResolvers();
+  f.gates.set('a', a);
+  f.gates.set('b', b);
+  plans.set('a', quota.promise);
+  f.failed.clear();
+  f.props().onRefresh('');
+  assert.equal(f.board().today, 32);
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().accounts[0].limits[0].usedPercent, 40);
+
+  a.resolve(48);
+  b.resolve(8);
+  quota.resolve(plan(65));
+  await settle();
+  assert.equal(f.board().today, 56);
+  assert.equal(f.board().accounts[0].limits[0].usedPercent, 65);
+  assert.ok(!f.props().input.failedHosts.includes('B'));
+  assert.ok(!f.board().issues.some(issue => issue.name === 'B'));
+});
+
+test('manual refresh starts fresh when the account changes before the observer runs', async t => {
+  const f = route(t, 'a');
+  await settle();
+  assert.equal(f.board().today, 32);
+  const gate = Promise.withResolvers();
+  f.gates.set('a', gate);
+  f.accountSession.sessionGeneration++;
+  f.props().onRefresh('a');
+  assert.equal(f.board().today, 0);
+  gate.resolve(17);
+  await settle();
+  assert.equal(f.board().today, 17);
 });
 
 test('a late usage response cannot replace another host, connection or signed-in owner', async t => {

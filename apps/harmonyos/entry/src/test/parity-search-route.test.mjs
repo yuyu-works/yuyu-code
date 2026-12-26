@@ -31,6 +31,7 @@ const parts = {
 const { YuyuSearchPage } = load('yuyu/parity/YuyuSearchPage.ets', parts, { instance });
 const { YuyuSearchRoute } = load('yuyu/parity/YuyuSearchRoute.ets', {
   ...parts, YuyuSearchPage, ...load('yuyu/parity/YuyuCatalogHost.ets', parts),
+  ...load('yuyu/parity/YuyuSearchActions.ets', parts),
 });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -179,4 +180,51 @@ test('a reconnect only searches that computer again, ignoring its previous hit',
   answer(0, 'other');
   await tick();
   assert.deepEqual(child.replies.flatMap(r => r.hits.map(h => h.entryId)), ['other', 'new']);
+});
+
+const note = (hostId, id) => ({ hostId, id, title: 'Needle', project: '/app', updatedAt: 1 });
+async function artifactResult(t) {
+  const opened = [];
+  const alerts = [];
+  const state = show(t, { artifacts: [note('a', 'doc')], showToast: msg => alerts.push(msg) },
+    { onOpenArtifact: (...args) => opened.push(args) });
+  await tick();
+  type(state.page, 'Needle');
+  await tick();
+  const showNote = controls(state.page).find(c => c.label.includes('Needle'));
+  assert.ok(showNote, textOn(state.page));
+  return { ...state, press: showNote.press, opened, alerts };
+}
+
+test('search opens the latest artifact by computer and ID once even after a rename', async t => {
+  const { store, press, opened, alerts } = await artifactResult(t);
+  const current = { ...note('a', 'doc'), title: 'Renamed' };
+  store.artifacts = [note('b', 'doc'), note('a', 'another'), current];
+  press();
+  press();
+  assert.deepEqual(opened, [[current]]);
+  assert.deepEqual(alerts, []);
+});
+
+test('a deleted artifact cannot be replaced by the same title or an ID on another computer', async t => {
+  const { store, press, opened, alerts, child } = await artifactResult(t);
+  store.artifacts = [note('b', 'doc'), note('a', 'another'), { ...note('a', 'doc'), deletedAt: 4 }];
+  press();
+  press();
+  assert.deepEqual(opened, []);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0], /no longer available/);
+  assert.equal(child.opened, '[]');
+});
+
+test('an artifact tap belongs to the displayed account and connection', async t => {
+  for (const change of ['offline', 'reconnect', 'account']) {
+    const { store, press, opened, reconnect, page } = await artifactResult(t);
+    if (change === 'offline') store.hosts[0].signal = 'offline';
+    if (change === 'reconnect') reconnect('a');
+    if (change === 'account') store.workflowOwner = () => 'new';
+    textOn(page);
+    press();
+    assert.deepEqual(opened, []);
+  }
 });

@@ -137,6 +137,8 @@ test('the page stays disabled, then renders signed out and full at large sizes i
     }
     assert.ok(all(page, 'Text').some(row => row.fontSize?.[0] > 40));
     assert.equal(page.setting('security').detail, s.youOn);
+    page.security = { loaded: true, enabled: true, readFailed: true };
+    assert.equal(page.setting('security').detail, language === 'zh-CN' ? '没读到' : 'Couldn’t read');
     assert.equal(page.setting('notifications').detail, s.youOn);
     const order = ['account', ...model.youDeviceRows(false), ...model.youHelpRows()];
     for (const target of order) press(page, page.setting(target).title);
