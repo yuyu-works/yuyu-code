@@ -17,7 +17,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { checkBlockMap } from '../../../tools/yuyu/block-map.mjs'
 import { KETTU_KEYS } from '../../../tools/yuyu/kettu-keys.mjs'
@@ -530,16 +530,13 @@ describe('Apple service outages', () => {
   })
 
   function clock() {
-    let time = 0
     const waits: number[] = []
     const logs: string[] = []
     return {
       waits,
       logs,
-      now: () => time,
       sleep: async (ms: number) => {
         waits.push(ms / 60_000)
-        time += ms
       },
       log: (line: string) => logs.push(line),
       setExitCode: () => {
@@ -600,6 +597,27 @@ describe('Apple service outages', () => {
     expect(sent).toBe(lost ? 2 : 1)
     expect(asked).toEqual([`id-${sent}`, `id-${sent}`])
     expect(timer.waits).toEqual(lost ? [1, 1] : [1])
+  })
+
+  it('still retries after an hour spent waiting for notarization', async () => {
+    const timer = clock()
+    let attempts = 0
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(0)
+      await retryAppleSign(
+        tempDir(),
+        async () => {
+          if (++attempts === 2) vi.setSystemTime(60 * 60_000)
+          if (attempts < 3) throw new Error(timeout.replace('history', 'info'))
+        },
+        timer,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(attempts).toBe(3)
+    expect(timer.waits).toEqual([1, 2])
   })
 
   it('restarts the wait after completing a step', async () => {

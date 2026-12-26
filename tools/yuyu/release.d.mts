@@ -36,7 +36,6 @@ export function retryAppleSign(
   sign: () => Promise<void>,
   options: {
     setExitCode: (code: number) => void
-    now?: () => number
     sleep?: (ms: number) => Promise<void>
     log?: (line: string) => void
   },

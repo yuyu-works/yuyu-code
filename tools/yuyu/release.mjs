@@ -855,17 +855,16 @@ async function signingProgress(work) {
 /**
  * @param {string} work
  * @param {() => Promise<void>} sign
- * @param {{ setExitCode: (code: number) => void, now?: () => number, sleep?: (ms: number) => Promise<void>, log?: (line: string) => void }} options
+ * @param {{ setExitCode: (code: number) => void, sleep?: (ms: number) => Promise<void>, log?: (line: string) => void }} options
  */
 export async function retryAppleSign(
   work,
   sign,
-  { setExitCode, now = Date.now, sleep = delay, log = console.log },
+  { setExitCode, sleep = delay, log = console.log },
 ) {
   const minute = 60_000
   const waits = [1, 2, 3, 4, 5, 5, 5]
   let progress = -1
-  let deadline = 0
   let attempt = 0
   for (;;) {
     try {
@@ -878,24 +877,21 @@ export async function retryAppleSign(
         throw error
       }
       const done = await signingProgress(work)
-      const time = now()
       if (done > progress) {
         progress = done
-        deadline = time + 25 * minute
         attempt = 0
       }
-      const remaining = deadline - time
-      if (attempt === waits.length || remaining <= 0) {
+      if (attempt === waits.length) {
         setExitCode(2)
         throw error
       }
-      const wait = Math.min(waits[attempt++] * minute, remaining)
+      const wait = waits[attempt++]
       const service = failure === 'timestamp' ? 'timestamp' : 'notarization'
-      const left = Math.ceil((remaining - wait) / minute)
+      const left = waits.slice(attempt).reduce((sum, minutes) => sum + minutes, 0)
       log(
-        `Apple's ${service} service is unavailable. Retrying in ${Math.ceil(wait / minute)} min, ${left} min left after that.`,
+        `Apple's ${service} service is unavailable. Retrying in ${wait} min, ${left} min left after that.`,
       )
-      await sleep(wait)
+      await sleep(wait * minute)
     }
   }
 }
