@@ -131,6 +131,11 @@ export interface FreshTask extends OpenProject, TaskStanding {
   saved: SavedTask
 }
 
+interface TitleRequest {
+  teamDir: string
+  ref: TeamTaskRef
+}
+
 interface Command {
   ref: TeamTaskRef
   requestId: string
@@ -150,7 +155,8 @@ type Outcome = TeamTaskResult<TeamTaskDetail>
 type FoundWrong = Pick<TeamTaskLock, 'reason' | 'seq'> & { code: Reason }
 
 const PAGE_SIZE = 100
-const LOADERS = 4
+const BATCH_SIZE = 20
+const BATCHES_PER_MINUTE = 30
 /** A sign-in may send 120 requests a minute. Reading ahead leaves half of them to its member. */
 const LOADS_PER_MINUTE = 60
 const CACHED_TASKS = 500
@@ -191,9 +197,10 @@ export class TeamTasks {
   private readonly alarmed = new Set<string>()
   private readonly outboxes = new Map<TaskStore, Promise<Map<string, Sent>>>()
   private readonly asked = new Once<TeamTaskDetail>()
-  private readonly toLoad = new Map<string, TeamTaskRef>()
-  private loaders = 0
-  /** When the last tasks were read ahead, or will be. */
+  private readonly toLoad = new Map<string, TitleRequest>()
+  private loading = false
+  private readonly batches: number[] = []
+  /** Single reads on servers without the batch route. */
   private readonly loads: number[] = []
   /** Until then the server has had enough. */
   private loadsFrom = 0
@@ -266,14 +273,23 @@ export class TeamTasks {
         const { rows, nextCursor } = page.data
         const all = !cursor && !nextCursor && !Object.values(filter).some((value) => value)
         const syncedAt = await this.keepRows(store, { teamId, projectId }, rows, all)
+        const needed = new Set<string>()
         const summary = (row: ServerRow) =>
-          this.summary(opened, { teamId, projectId, taskId: row.taskId }, row, true)
+          this.summary(opened, { teamId, projectId, taskId: row.taskId }, row, needed)
         const tasks = await Promise.all(rows.map(summary))
         // What was made here and is listed already only has to be read to be known for done.
         const listed = new Set(rows.map((row) => row.taskId))
         for (const { taskId } of creating) {
-          if (listed.has(taskId)) this.loadLater({ teamId, projectId, taskId })
+          if (listed.has(taskId)) needed.add(taskId)
         }
+        this.loadLater(
+          [...listed]
+            .filter((id) => needed.has(id))
+            .map((taskId) => ({
+              teamDir: scope.teamDir,
+              ref: { teamId, projectId, taskId },
+            })),
+        )
         return answer({
           ...{ syncedAt, tasks, nextCursor },
           creating: creating.filter(({ taskId }) => !listed.has(taskId)),
@@ -298,7 +314,7 @@ export class TeamTasks {
         .filter((row) => !priority || row.priority === priority)
         .sort((a, b) => a.priority - b.priority || a.createdAt - b.createdAt)
       const summary = (row: ServerRow) =>
-        this.summary(opened, { teamId, projectId, taskId: row.taskId }, row, false)
+        this.summary(opened, { teamId, projectId, taskId: row.taskId }, row)
       const tasks = await Promise.all(wanted.map(summary))
       return answer({ syncedAt, tasks, creating })
     })
@@ -374,6 +390,7 @@ export class TeamTasks {
         ? 'signed-out'
         : 'offline'
     const items: TeamTaskInboxItem[] = []
+    const needed: TitleRequest[] = []
     const projects = new Map<string, Promise<TeamTaskResult<OpenProject>>>()
     for (const row of last?.rows ?? []) {
       const ref = refOf(row)
@@ -383,7 +400,7 @@ export class TeamTasks {
       const opened = opening.ok && opening.data.scope.access !== 'no_access' ? opening.data : null
       const saved = opened && (await this.load(opened, ref))
       const text = opened && saved && [...openTexts(opened.scope, saved, true).texts.values()][0]
-      if (opened?.http && !saved) this.loadLater(ref)
+      if (opened?.http && !saved) needed.push({ teamDir: opened.scope.teamDir, ref })
       items.push({
         ...row,
         instanceId,
@@ -392,6 +409,7 @@ export class TeamTasks {
         title: text?.type === 16 ? text.value.title : null,
       })
     }
+    this.loadLater(needed)
     return { items, server: { instanceId, connection, syncedAt: last?.syncedAt ?? null } }
   }
 
@@ -735,7 +753,7 @@ export class TeamTasks {
   private async read(
     opened: OpenProject,
     ref: TeamTaskRef,
-    how: { afresh?: boolean; contentOnly?: boolean } = {},
+    how: { afresh?: boolean; contentOnly?: boolean; initial?: ServerDetail } = {},
   ): Promise<TeamTaskResult<SavedTask>> {
     const before = await this.load(opened, ref)
     if (before?.stored.lock && !how.afresh) return ok(before)
@@ -743,7 +761,7 @@ export class TeamTasks {
       if (!opened.http || !opened.scope.chains) {
         return opened.scope.failed ? failureOf(opened.scope.failed) : fail('offline')
       }
-      const answer = await opened.http.getTask(ref)
+      const answer = !again && how.initial ? ok(how.initial) : await opened.http.getTask(ref)
       if (!answer.ok) return failureOf(answer)
       const found = await this.check(opened, ref, before, answer.data, how)
       if (found.ok) return ok(await this.keep(opened, ref, before, found.data, how.contentOnly))
@@ -914,46 +932,133 @@ export class TeamTasks {
   }
 
   /** A row of a list, with what is known of the task here. */
-  private async summary(opened: OpenProject, ref: TeamTaskRef, row: ServerRow, load: boolean) {
+  private async summary(
+    opened: OpenProject,
+    ref: TeamTaskRef,
+    row: ServerRow,
+    needed?: Set<string>,
+  ) {
     const { scope, store } = opened
     const saved = await this.load(opened, ref)
     const server = saved?.stored.server ?? null
     const locked = Boolean(saved?.stored.lock)
     const current = server && server.revision >= row.revision ? server : null
-    if (load && !locked && !(current && saved?.history)) this.loadLater(ref)
+    if (!locked && !(current && saved?.history)) needed?.add(ref.taskId)
     const texts: TaskTexts = saved ? openTexts(scope, saved, true).texts : new Map()
     // A locked task stays as it was last verified, whatever the server says of it since.
     const shown = (locked && server) || current || row
     return summaryOf(scope, ref, saved, shown, texts, await this.submission(store, ref))
   }
 
-  /** Reads tasks that only a list has named so far, a few at a time. */
-  private loadLater(ref: TeamTaskRef): void {
-    this.toLoad.set(taskKey(ref), ref)
-    if (this.loaders >= LOADERS) return
-    this.loaders++
-    void this.loadNext().finally(() => this.loaders--)
+  /** Queue a whole page together, once all the cache lookups have finished. */
+  private loadLater(items: TitleRequest[]): void {
+    for (const item of items) this.toLoad.set(taskKey(item.ref), item)
+    if (!this.loading && this.toLoad.size) void this.loadNext()
   }
+
   private async loadNext(): Promise<void> {
-    while (this.toLoad.size) {
-      const now = this.now()
-      const free = this.loads.length < LOADS_PER_MINUTE ? 0 : this.loads.shift()! + 60_000
-      const from = Math.max(now, free, this.loadsFrom)
-      this.loads.push(from)
-      if (from > now) await this.wait(Math.min(from - now, 60_000))
-      const next = this.toLoad.entries().next().value
-      if (!next || this.stopped) return
-      const [key, ref] = next
-      this.toLoad.delete(key)
+    this.loading = true
+    // Probe an older server just once while draining this queue.
+    const limits = new Map<string, number>()
+    try {
+      while (this.toLoad.size && !this.stopped) {
+        const { teamDir, ref } = this.toLoad.values().next().value!
+        const { teamId, projectId } = ref
+        const limit = limits.get(teamDir) ?? BATCH_SIZE
+        const times = limit ? this.batches : this.loads
+        const max = limit ? BATCHES_PER_MINUTE : LOADS_PER_MINUTE
+        const free = times.length < max ? 0 : times[0]! + 60_000
+        const delay = Math.max(free, this.loadsFrom) - this.now()
+        if (delay > 0) {
+          await this.wait(Math.min(delay, 60_000))
+          continue
+        }
+
+        // Each project has its own verified history and keys, even within one team.
+        const refs: TeamTaskRef[] = []
+        for (const [key, item] of this.toLoad) {
+          if (
+            item.teamDir !== teamDir ||
+            item.ref.projectId !== projectId ||
+            item.ref.teamId !== teamId
+          ) {
+            continue
+          }
+          refs.push(item.ref)
+          this.toLoad.delete(key)
+          if (refs.length === (limit || 1)) break
+        }
+        try {
+          await this.queued(refs, async () => {
+            const opening = await this.open(teamId, projectId)
+            if (!opening.ok || this.stopped) return
+            const { scope } = opening.data
+            if (
+              !scope.ctx ||
+              !scope.chains ||
+              scope.teamDir !== teamDir ||
+              ['no_access', 'waiting_key', 'locked'].includes(scope.access)
+            )
+              return
+            if (times.length === max) times.shift()
+            times.push(this.now())
+            const http = TaskHttpClient.forTitles(scope.ctx)
+            await this.readTitles({ ...opening.data, http }, refs, limits)
+          })
+        } catch (error) {
+          this.options.log.warn('Team tasks could not be read', error)
+        }
+      }
+    } finally {
+      this.loading = false
+    }
+  }
+
+  private async readTitles(
+    opened: OpenProject & { http: TaskHttpClient },
+    refs: TeamTaskRef[],
+    limits: Map<string, number>,
+  ): Promise<void> {
+    const { teamDir } = opened.scope
+    const retry = (tasks: TeamTaskRef[], after?: number) => {
+      if (after) this.loadsFrom = Math.max(this.loadsFrom, this.now() + after)
+      for (const ref of tasks) this.toLoad.set(taskKey(ref), { teamDir, ref })
+    }
+    const { teamId, projectId } = refs[0]!
+    const answer =
+      limits.get(teamDir) === 0
+        ? null
+        : await opened.http.readTasks(
+            teamId,
+            projectId,
+            refs.map((ref) => ref.taskId),
+          )
+    if (answer && !answer.ok) {
+      if (answer.status === 429) {
+        retry(refs, failureOf(answer).retryAfterMs ?? MAX_BACKOFF_MS)
+      } else if (!answer.fromServer && (answer.status === 404 || answer.status === 405)) {
+        limits.set(teamDir, 0)
+        retry(refs)
+      } else if (
+        answer.status === 0 &&
+        refs.length > 1 &&
+        answer.message === 'Instance response exceeded size limit'
+      ) {
+        // The pinned transport caps a response at 2 MiB, less than twenty long histories.
+        limits.set(teamDir, Math.ceil(refs.length / 2))
+        retry(refs)
+      }
+      return
+    }
+    for (const ref of refs) {
+      const initial = answer?.data.get(ref.taskId)
+      if (answer && !initial) continue
       try {
-        const opening = await this.open(ref.teamId, ref.projectId)
-        if (!opening.ok || !opening.data.http) continue
-        const read = await this.queued(ref, () =>
-          this.read(opening.data, ref, { contentOnly: true }),
-        )
-        if (read.ok || read.code !== 'too_many_requests') continue
-        this.toLoad.set(key, ref)
-        this.loadsFrom = this.now() + (read.retryAfterMs ?? MAX_BACKOFF_MS)
+        // A second check can refresh the project for this task alone.
+        const read = await this.read({ ...opened }, ref, { contentOnly: true, initial })
+        if (!read.ok && read.code === 'too_many_requests') {
+          retry([ref], read.retryAfterMs ?? MAX_BACKOFF_MS)
+        }
       } catch (error) {
         this.options.log.warn('A team task could not be read', error)
       }
@@ -1170,16 +1275,19 @@ export class TeamTasks {
   }
 
   /** One request after another for the same task, so that each begins where the last one ended. */
-  private queued<T>(ref: TeamTaskRef, run: () => Promise<T>): Promise<T> {
-    const key = taskKey(ref)
-    const result = (this.queues.get(key) ?? Promise.resolve()).then(run)
+  private queued<T>(ref: TeamTaskRef | TeamTaskRef[], run: () => Promise<T>): Promise<T> {
+    // Reserve each task before sending the batch so it cannot overwrite a newer single read.
+    const keys = (Array.isArray(ref) ? ref : [ref]).map(taskKey)
+    const result = Promise.all(keys.map((key) => this.queues.get(key))).then(run)
     const settled = result.then(
       () => undefined,
       () => undefined,
     )
-    this.queues.set(key, settled)
+    for (const key of keys) this.queues.set(key, settled)
     void settled.then(() => {
-      if (this.queues.get(key) === settled) this.queues.delete(key)
+      for (const key of keys) {
+        if (this.queues.get(key) === settled) this.queues.delete(key)
+      }
     })
     return result
   }

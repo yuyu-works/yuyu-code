@@ -20,7 +20,7 @@ import {
   type TeamTaskStopReason,
 } from '@shared/teams'
 import { TeamHttpClient, type TeamHttpResult } from '../teams/http'
-import type { TeamListVersions } from '../teams/manager'
+import type { TeamListVersions, TeamTransportContext } from '../teams/manager'
 import type { TaskObjectRecord } from './history'
 
 export interface ServerAttempt {
@@ -297,6 +297,18 @@ export const taskPath = (ref: TeamTaskRef) =>
 const POLL_WAIT_SECONDS = 50
 
 export class TaskHttpClient extends TeamHttpClient {
+  /** The shared client keeps only the JSON error. A gateway may send just Retry-After. */
+  static forTitles({ origin, bearer, fetcher }: TeamTransportContext): TaskHttpClient {
+    return new TaskHttpClient(origin, bearer, async (url, init) => {
+      const response = await fetcher(url, init)
+      if (response.status !== 429) return response
+      const header = response.headers.get('Retry-After')
+      const seconds = Number(header)
+      if (!header || !Number.isSafeInteger(seconds) || seconds <= 0) return response
+      return Response.json({ error: 'rate_limited', retryAfter: seconds }, { status: 429 })
+    })
+  }
+
   private async ask<T>(
     method: 'GET' | 'POST' | 'PUT',
     path: string,
@@ -334,6 +346,26 @@ export class TaskHttpClient extends TeamHttpClient {
 
   getTask(ref: TeamTaskRef): Promise<TeamHttpResult<ServerDetail>> {
     return this.ask('GET', taskPath(ref), undefined, readDetail)
+  }
+
+  readTasks(teamId: string, projectId: string, taskIds: string[]) {
+    const tasks = taskIds.map((taskId) => ({ projectId, taskId }))
+    return this.ask('POST', `/api/v1/teams/${teamId}/tasks/read`, { tasks }, (answer) => {
+      const found = new Map<string, ServerDetail>()
+      // Missing tasks have no placeholder. A malformed item must not hide the others either.
+      for (const item of list(answer.tasks, (value) => value)) {
+        try {
+          const value = json(item)
+          const taskId = id(json(value.task).id)
+          if (value.projectId === projectId && taskIds.includes(taskId)) {
+            found.set(taskId, readDetail(value))
+          }
+        } catch (error) {
+          if (!(error instanceof UnexpectedAnswer)) throw error
+        }
+      }
+      return found
+    })
   }
 
   /** The text that a step points to. */
