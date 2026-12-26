@@ -161,7 +161,8 @@ export struct YuyuHomeMark {
       ForEach((this.data.marks ?? []).slice(start, start + 2), (id: string) => {
         YuyuHomeSmallMark({ agentId: id, palette: this.palette, isDark: this.isDark });
       }, (id: string, index: number): string => index + ':' + id)
-    }.width(34).height(15);
+    }.width(34).height(15)
+      .justifyContent(this.data.marks?.length === 1 ? FlexAlign.Center : FlexAlign.Start);
   }
 
   build() {
@@ -174,7 +175,9 @@ export struct YuyuHomeMark {
       } else if (this.data.marks?.length) {
         Column({ space: 4 }) {
           this.MarkPair(0);
-          this.MarkPair(2);
+          if (this.data.marks.length > 2) {
+            this.MarkPair(2);
+          }
         }.width(40).height(40).justifyContent(FlexAlign.Center)
           .borderRadius(12).backgroundColor(this.palette.subtle);
       } else {
