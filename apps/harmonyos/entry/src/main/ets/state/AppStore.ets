@@ -36,7 +36,7 @@ import {
   AccountComputer,
   AccountError,
   AccountHost,
-  AccountPairing,
+  X25519KeyPair, AccountPairing, createPairGroup, DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput, outgoingGroupCode,
   AccountPairingFailure,
   AccountPairingStep,
   AddOwnRelayInput,
@@ -278,7 +278,7 @@ import {
   PairingAnswerOutcome,
   PairingHostMeta,
   PairingQueueNotificationSummary,
-  PairingRequestQueue,
+  DeviceJoins, DeviceJoinNotice, PairingRequestQueue,
   ParentSubSessionStats,
   RetrySwitchAgentParams,
   isRetryBlockedByLegacyPausedQueue,
@@ -292,6 +292,7 @@ import {
   PendingPairingCard,
   ProblemReportOutcome,
   Project,
+  ProjectFolderList,
   ProjectHooksChoice,
   ProjectIcon,
   ProjectMcpChoice,
@@ -894,7 +895,36 @@ export interface PreparedSessionInfo {
   config: SessionConfig[];
 }
 
+export interface PairingMemberView {
+  id: string;
+  attempt: number;
+  name: string;
+  phase: 'connecting' | 'compare' | 'waiting' | 'saving' | 'added' | 'failed';
+  code: string;
+  failure: string;
+}
+
+interface PairingMember extends PairingMemberView {
+  target: AccountHost;
+  pairing?: AccountPairing;
+  transcript?: DiscoveryTranscript;
+  review?: string;
+  confirmed: boolean;
+}
+
+interface AccountPairingRound {
+  generation: number;
+  session: number;
+  key?: Promise<X25519KeyPair>;
+  account?: string;
+  group?: DiscoveryPairGroup;
+  members: PairingMember[];
+  code: string;
+}
+
 export interface PairingFlowState {
+  members?: PairingMemberView[];
+  retryAttempt?: number;
   active: boolean;
   /** link: pairing link or QR scan; account: quick-connect to an account or own-relay computer. */
   kind: 'link' | 'account';
@@ -1579,6 +1609,9 @@ export class AppStore implements BotGrantLabelStore {
   private hostLoadRenewTimers: Map<string, number> = new Map();
   private fleetAutoConfirmedRequestIds: Set<string> = new Set();
 
+  deviceJoins: DeviceJoinNotice[] = [];
+  private readonly recentJoins = new DeviceJoins();
+  private joinTimer: number = -1;
   private readonly pairingQueue: PairingRequestQueue = new PairingRequestQueue();
   private pairingExpiryTimer: number = -1;
   private hostDeviceIds: Map<string, string> = new Map();
@@ -1593,8 +1626,11 @@ export class AppStore implements BotGrantLabelStore {
   private usageFeed: UsageFeed | null = null;
   private usageLimitsFeed: UsageLimitsFeed | null = null;
   private usageHostId: string | undefined;
+  pairingReviews: string[] = [];
   private pendingPair: LiveHost | null = null;
-  private pendingAccountPair: AccountPairing | null = null;
+  private readonly deferredPairConnections = new Map<string, PairedHost>();
+  private accountRound: AccountPairingRound | null = null;
+  private accountAttempt = 0;
   private pairingGeneration: number = 0;
   private signedInAccount: string | undefined;
   private preferSent: Map<string, string> = new Map();
@@ -1646,7 +1682,7 @@ export class AppStore implements BotGrantLabelStore {
   private readonly hostConnectionGenByHost: Map<string, number> = new Map();
   private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
-  private cellularOnly: boolean = false;
+  private cellularOnly: boolean | null = null;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => this.issue(id, problem));
@@ -1889,12 +1925,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request);
+    const update = await client.call(request, undefined, canSend);
     return update.result as Object | null;
   }
 
@@ -9447,8 +9483,13 @@ export class AppStore implements BotGrantLabelStore {
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) return;
     this.desktopLocked = locked;
+    this.publishDeviceJoins();
+    if (locked && this.pairing.active) this.closePairingSheet();
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
-    if (!locked) this.notifyHostAvailabilityChanged('');
+    if (!locked) {
+      this.connectDeferredPairs();
+      this.notifyHostAvailabilityChanged('');
+    }
   }
 
   get inForeground(): boolean {
@@ -9458,7 +9499,9 @@ export class AppStore implements BotGrantLabelStore {
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
-    if (!foreground && (this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
+    // A QR scan can background the input sheet. Once a connection starts, leaving cancels it.
+    if (!foreground && (this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
+      this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
       this.closePairingSheet();
     }
     if (foreground) this.usageFeed?.tick();
@@ -9472,6 +9515,7 @@ export class AppStore implements BotGrantLabelStore {
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
+      this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
       this.notifyHostAvailabilityChanged('');
@@ -9513,10 +9557,10 @@ export class AppStore implements BotGrantLabelStore {
     this.notifyReadAheadUpdate();
   }
 
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.cellularOnly = cellularOnly;
     if (typeof relayRegions.networkChanged === 'function') {
-      relayRegions.networkChanged();
+      relayRegions.networkChanged(cellularOnly);
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
     this.readAheads.forEach((ahead: ThreadReadAhead): void => {
@@ -9541,6 +9585,8 @@ export class AppStore implements BotGrantLabelStore {
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
+    this.recentJoins.clear();
+    this.publishDeviceJoins();
     this.accountConnectionEpoch++;
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
@@ -9554,12 +9600,15 @@ export class AppStore implements BotGrantLabelStore {
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.deferredPairConnections.clear();
     this.dropArtifactLink();
     clearTimeout(this.notifSyncTimer);
     this.notifSyncTimer = -1;
     this.closeUsage();
     this.closePairingSheet();
     this.clearAllPairingRequests();
+    this.recentJoins.clear();
+    this.publishDeviceJoins();
     this.closeSession();
     this.dismissedExtensionChangesBySession = {};
     this.sendCoordinator.disposeAll();
@@ -9995,6 +10044,10 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.workflowSuggestion !== undefined) {
       this.upsertWorkflowSuggestion(hostId, update.workflowSuggestion);
+    }
+    if (update.deviceJoin && this.connections.has(hostId) && this.hostOnline(hostId)) {
+      this.recentJoins.receive(this.pairingHostMeta(hostId), update.deviceJoin);
+      this.publishDeviceJoins();
     }
     if (update.discoveryEvent !== undefined) {
       void this.handleDiscoveryEvent(hostId, update.discoveryEvent);
@@ -11201,6 +11254,14 @@ export class AppStore implements BotGrantLabelStore {
     return files ?? { paths: [], truncated: false };
   }
 
+  async listProjectFolder(hostId: string, folder: string, path: string): Promise<ProjectFolderList> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const list = (await client.call(client.wire.listProjectFolder(folder, path))).projectFolder;
+    if (!list) throw new Error('Missing folder listing');
+    return list;
+  }
+
   async readProjectFile(hostId: string, folder: string, path: string): Promise<HostFileContent> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
@@ -11559,6 +11620,15 @@ export class AppStore implements BotGrantLabelStore {
     return meta;
   }
 
+  private publishDeviceJoins(): void {
+    clearTimeout(this.joinTimer);
+    this.deviceJoins = this.desktopLocked ? [] : this.recentJoins.recent();
+    const expiry = this.recentJoins.nextExpiry();
+    if (expiry !== undefined && !this.desktopLocked) {
+      this.joinTimer = setTimeout((): void => this.publishDeviceJoins(), Math.max(1, expiry - Date.now()));
+    }
+  }
+
   private publishPairingRequests(): void {
     this.frontPairingRequest = this.pairingQueue.front();
     this.pendingPairingCount = this.pairingQueue.size;
@@ -11624,7 +11694,17 @@ export class AppStore implements BotGrantLabelStore {
         if (client === undefined || !this.hostOnline(hostId)) {
           throw new Error('offline');
         }
-        return client.answerDiscovery(requestId, approve, name);
+        if (!approve) return client.answerDiscovery(requestId, false, name);
+        const finish = this.recentJoins.approving(hostId, name);
+        let counted = false;
+        try {
+          const result = await client.answerDiscovery(requestId, true, name);
+          counted = result === 'counted';
+          return result;
+        } finally {
+          finish(counted);
+          this.publishDeviceJoins();
+        }
       },
       Date.now(),
     );
@@ -11656,44 +11736,140 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private rememberReview(id: string): void {
+    if (!this.pairingReviews.includes(id)) this.pairingReviews = this.pairingReviews.concat(id);
+  }
+
+  private async clearReview(id: string): Promise<void> {
+    try {
+      await LiveHost.clearPairingReview(id);
+      this.pairingReviews = this.pairingReviews.filter(other => other !== id);
+    } catch {
+      this.rememberReview(id);
+    }
+  }
+
+  async reviewedPairings(): Promise<void> {
+    if (this.isAppLocked() || this.pairing.active) return;
+    await Promise.all(this.pairingReviews.map(id => this.clearReview(id)));
+  }
+
+  private pairingCurrent(generation: number, session: number, account?: string): boolean {
+    const signedIn = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
+    return generation === this.pairingGeneration && accountSession.sessionGeneration === session &&
+      signedIn === account && !this.isAppLocked();
+  }
+
   closePairingSheet(): void {
-    this.answerDaemonAdd(this.daemonDecisionId, false);
     this.pairingGeneration++;
+    this.answerDaemonAdd(this.daemonDecisionId, false);
     const link = this.pendingPair;
     this.pendingPair = null;
-    link?.disconnect();
-    const pairing = this.pendingAccountPair;
-    this.pendingAccountPair = null;
-    pairing?.cancel();
+    if (link) void link.discardPairing();
+    const round = this.accountRound;
+    this.accountRound = null;
+    if (round) {
+      for (const member of round.members) {
+        if (member.phase === 'added') continue;
+        member.pairing?.cancel();
+        if (member.review) this.rememberReview(member.review);
+      }
+    }
     this.pairing = { active: false, kind: 'link', step: 'input', verificationCode: '', errorMessage: '', failure: '' };
   }
 
   async pairWithComputer(computer: AccountComputer): Promise<void> {
-    if (computer.state.kind !== 'connect') {
+    if (computer.state.kind !== 'connect') return;
+    await this.startAccountRound([computer.state.host]);
+  }
+
+  async pairWithComputers(computers: AccountComputer[], owner: string): Promise<void> {
+    if (accountSession.state.status !== 'signedIn' || accountSession.state.reading?.account.id !== owner ||
+      computers.length === 0 || computers.length > 16) return;
+    const targets: AccountHost[] = [];
+    const keys = new Set<string>();
+    for (const computer of computers) {
+      if (computer.state.kind !== 'connect') return;
+      const target = computer.state.host;
+      if (isOwnRelayDiscoveredHost(target) || this.savedHosts.has(target.publicKey) ||
+        keys.has(target.publicKey) || target.relays.length === 0) return;
+      keys.add(target.publicKey);
+      targets.push(target);
+    }
+    if (targets.length === 1) return this.pairWithComputer(computers[0]);
+    const group = createPairGroup(targets.map(target => target.relayId));
+    if (!group) return;
+    targets.sort((a, b) => group.hosts.indexOf(a.relayId) - group.hosts.indexOf(b.relayId));
+    await this.startAccountRound(targets, group);
+  }
+
+  private newPairingMember(host: AccountHost): PairingMember {
+    return { target: JSON.parse(JSON.stringify(host)) as AccountHost, id: host.relayId,
+      name: host.name, attempt: ++this.accountAttempt, phase: 'connecting', code: '', failure: '', confirmed: false };
+  }
+
+  private async startAccountRound(targets: AccountHost[], group?: DiscoveryPairGroup): Promise<void> {
+    if (this.isAppLocked()) return;
+    this.closePairingSheet();
+    const round: AccountPairingRound = {
+      generation: this.pairingGeneration, session: accountSession.sessionGeneration,
+      account: accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined,
+      group, members: targets.map(target => this.newPairingMember(target)), code: '',
+    };
+    this.accountRound = round;
+    this.publishAccountRound(round);
+    await Promise.all(round.members.map(member => this.startPairingMember(round, member, group)));
+  }
+
+  private isCurrentMember(round: AccountPairingRound, member: PairingMember): boolean {
+    return this.accountRound === round && this.pairingCurrent(round.generation, round.session, round.account) &&
+      round.members.includes(member) && member.id === member.target.relayId;
+  }
+
+  private publishAccountRound(round: AccountPairingRound): void {
+    if (this.accountRound !== round) return;
+    const first = round.members[0];
+    const target = first.target;
+    const own = isOwnRelayDiscoveredHost(target);
+    const multiple = round.members.length > 1;
+    this.pairing = {
+      active: true, kind: 'account',
+      step: multiple ? 'verifying' : first.phase === 'failed' ? 'error' :
+        first.phase === 'connecting' ? 'connecting' : 'verifying',
+      targetPlatform: target.platform, isOwnRelay: own,
+      ownRelayLabel: own ? ownRelayDisplayName(target.ownRelayOrigin ?? target.relays[0] ?? '') : '',
+      verificationCode: multiple ? round.code : first.code,
+      errorMessage: '', failure: multiple ? '' : first.failure,
+      retryAttempt: !multiple && first.phase === 'failed' ? first.attempt : undefined,
+      matched: !multiple && (first.phase === 'waiting' || first.phase === 'saving' || first.phase === 'added'),
+      members: multiple ? round.members.map((item: PairingMember): PairingMemberView => {
+        return { id: item.id, name: item.name, attempt: item.attempt,
+          phase: item.phase, code: item.code, failure: item.failure };
+      }) : undefined,
+    };
+  }
+
+  private async startPairingMember(round: AccountPairingRound, member: PairingMember,
+    group?: DiscoveryPairGroup): Promise<void> {
+    const target = member.target;
+    const isOwn = isOwnRelayDiscoveredHost(target);
+    const sessionGeneration = round.session;
+    // Share first-use key creation. A failed read must not poison individual retries.
+    const pendingKey = round.key ?? deviceKey();
+    round.key = pendingKey;
+    let key: X25519KeyPair;
+    try {
+      key = await pendingKey;
+    } catch {
+      if (round.key === pendingKey) round.key = undefined;
+      if (this.isCurrentMember(round, member)) this.failMember(round, member, 'storage');
       return;
     }
-    this.closePairingSheet();
-    const generation = this.pairingGeneration;
-    const sessionGeneration = accountSession.sessionGeneration;
-    const target: AccountHost = computer.state.host;
-    const isOwn: boolean = isOwnRelayDiscoveredHost(target);
-    const ownRelayLabel: string = isOwn
-      ? ownRelayDisplayName(target.ownRelayOrigin ?? target.relays[0] ?? '')
-      : '';
-    this.pairing = {
-      active: true, kind: 'account', step: 'connecting', verificationCode: '',
-      targetPlatform: target.platform, isOwnRelay: isOwn, ownRelayLabel,
-      errorMessage: '', failure: '',
-    };
-    let pairing: AccountPairing;
+    if (!this.isCurrentMember(round, member)) return;
     try {
-      const key = await deviceKey();
-      if (generation !== this.pairingGeneration) return;
       const model = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
-      const signedInAccountId: string | undefined = accountSession.state.status === 'signedIn'
-        ? accountSession.state.reading?.account.id
-        : undefined;
-      pairing = new AccountPairing(target, key, () => buildHarmonyHello(
+      const signedInAccountId = round.account;
+      const pairing = new AccountPairing(target, key, () => buildHarmonyHello(
         getAppVersionName(), deviceInfo.osFullName || 'HarmonyOS',
         { name: this.chosenDeviceName || model, model },
         signedInAccountId,
@@ -11720,69 +11896,155 @@ export class AppStore implements BotGrantLabelStore {
             relayRegions.dialed(origin, attempt),
         });
       }, (step: AccountPairingStep): void => {
-        if (this.pendingAccountPair !== pairing) {
+        if (member.pairing !== pairing || round !== this.accountRound) return;
+        if (!this.isCurrentMember(round, member)) {
+          this.closePairingSheet();
+          if (!this.isAppLocked()) {
+            this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '',
+              errorMessage: '', failure: 'signed_out' };
+          }
           return;
         }
-        this.accountPairingStep(pairing, step, key.privateKey, generation, target.platform, isOwn, ownRelayLabel);
-      });
+        this.accountPairingStep(round, member, step, key.privateKey);
+      }, group);
+      member.pairing = pairing;
+      void pairing.run();
     } catch {
-      if (generation !== this.pairingGeneration) return;
-      this.pairing = {
-        active: true, kind: 'account', step: 'error', verificationCode: '',
-        targetPlatform: target.platform, isOwnRelay: isOwn, ownRelayLabel,
-        errorMessage: '', failure: 'unreachable',
-      };
-      return;
+      if (this.isCurrentMember(round, member)) this.failMember(round, member, 'unreachable');
     }
-    this.pendingAccountPair = pairing;
-    void pairing.run();
   }
 
-  private accountPairingStep(pairing: AccountPairing, step: AccountPairingStep,
-    privateKey: Uint8Array, generation: number, targetPlatform: string,
-    isOwnRelay: boolean, ownRelayLabel: string): void {
+  private failMember(round: AccountPairingRound, member: PairingMember, failure: string): void {
+    member.phase = 'failed';
+    member.failure = failure;
+    member.pairing?.cancel();
+    member.pairing = undefined;
+    if (member.review) {
+      if (failure === 'rejected') {
+        void this.clearReview(member.review);
+      } else {
+        // A confirmation can take effect before the computer's welcome reaches us.
+        member.failure = 'unconfirmed';
+        this.rememberReview(member.review);
+      }
+      member.review = undefined;
+    }
+    this.publishAccountRound(round);
+  }
+
+  private async computePairingCode(round: AccountPairingRound): Promise<void> {
+    const group = round.group;
+    if (!group) return;
+    const parts: GroupTranscriptInput[] = [];
+    for (const member of round.members) {
+      // An individual match does not change the exchanges the approving device grouped.
+      if (!member.transcript) return;
+      parts.push({ relayId: member.id, transcript: member.transcript });
+    }
+    const code = await outgoingGroupCode(group, parts).catch(() => null);
+    if (round.group !== group || !code || !round.members.every(item => this.isCurrentMember(round, item))) return;
+    round.code = code;
+    this.publishAccountRound(round);
+  }
+
+  private accountPairingStep(round: AccountPairingRound, member: PairingMember, step: AccountPairingStep,
+    privateKey: Uint8Array): void {
     switch (step.kind) {
-      case 'connecting':
-        this.pairing = {
-          active: true, kind: 'account', step: 'connecting', verificationCode: '',
-          targetPlatform, isOwnRelay, ownRelayLabel, errorMessage: '', failure: '',
-        };
-        break;
+      case 'connecting': break;
       case 'compare':
-        this.pairing = {
-          active: true, kind: 'account', step: 'verifying', verificationCode: step.code,
-          targetPlatform, isOwnRelay, ownRelayLabel, errorMessage: '', failure: '', matched: step.matched,
-        };
+        if (step.matched) break;
+        if (member.phase !== 'connecting' || !/^\d{6}$/.test(step.code)) {
+          this.failMember(round, member, 'confirmation_incomplete');
+          return;
+        }
+        member.phase = 'compare';
+        member.code = step.code;
+        member.transcript = step.transcript;
+        this.publishAccountRound(round);
+        void this.computePairingCode(round);
         break;
       case 'failed':
-        if (this.pendingAccountPair === pairing) {
-          this.pendingAccountPair = null;
-        }
-        this.pairing = {
-          active: true, kind: 'account', step: 'error', verificationCode: '',
-          targetPlatform, isOwnRelay, ownRelayLabel, errorMessage: '', failure: step.failure,
-        };
+        this.failMember(round, member, step.failure);
         break;
       case 'added':
-        this.pendingAccountPair = null;
-        void this.finishAccountPairing(step.host, privateKey, generation);
+        if (!member.confirmed || member.phase !== 'waiting' || !member.review ||
+          step.host.id !== member.target.publicKey || step.host.hostKey !== member.target.publicKey ||
+          (step.host.relay && step.host.relay.id !== member.id) ||
+          (!isOwnRelayDiscoveredHost(member.target) && step.host.account && step.host.account !== round.account)) {
+          this.failMember(round, member, 'confirmation_incomplete');
+          return;
+        }
+        member.phase = 'saving';
+        member.pairing = undefined;
+        this.publishAccountRound(round);
+        void this.finishAccountPairing(step.host, privateKey, round.generation, round, member);
         break;
     }
   }
 
-  private async finishAccountPairing(host: PairedHost, privateKey: Uint8Array, generation: number): Promise<void> {
+  async retryPairingMember(attempt: number): Promise<void> {
+    const round = this.accountRound;
+    if (!round) return;
+    const index = round.members.findIndex(item => item.attempt === attempt && item.phase === 'failed');
+    if (index < 0 || !this.isCurrentMember(round, round.members[index])) return;
+    const target = round.members[index].target;
+    if (this.savedHosts.has(target.publicKey)) return;
+    const member = this.newPairingMember(target);
+    round.members[index] = member;
+    round.group = undefined;
+    round.code = '';
+    this.publishAccountRound(round);
+    await this.startPairingMember(round, member);
+  }
+
+  private async matchMember(round: AccountPairingRound, member: PairingMember): Promise<void> {
+    if (!this.isCurrentMember(round, member) || member.phase !== 'compare' || !member.pairing) return;
+    member.phase = 'waiting';
+    this.publishAccountRound(round);
+    try {
+      const id = await LiveHost.beginPairingReview();
+      if (!this.isCurrentMember(round, member) || member.phase !== 'waiting' || !member.pairing) {
+        void this.clearReview(id);
+        return;
+      }
+      member.review = id;
+      member.confirmed = true;
+      await member.pairing.confirm(true);
+    } catch {
+      if (this.isCurrentMember(round, member)) this.failMember(round, member, 'storage');
+    }
+  }
+
+  async confirmPairingMember(attempt: number): Promise<void> {
+    const round = this.accountRound;
+    const member = round?.members.find(item => item.attempt === attempt);
+    if (!round || !member || member.phase !== 'compare') return;
+    await this.matchMember(round, member);
+  }
+
+  private async finishAccountPairing(host: PairedHost, privateKey: Uint8Array, generation: number,
+    round: AccountPairingRound, member: PairingMember): Promise<void> {
     const hostGeneration = this.hostGeneration;
+    const current = (): boolean => hostGeneration === this.hostGeneration && this.isCurrentMember(round, member) &&
+      member.phase === 'saving' && member.confirmed && member.target.publicKey === host.id && host.hostKey === host.id;
+    const review = member.review;
+    if (!review || !current()) return;
     keepDeviceLocalState(host, this.savedHosts.get(host.id));
     try {
-      await LiveHost.savePairedHost(host, privateKey);
+      await LiveHost.savePairedHost(host, privateKey, { review, current });
     } catch {
-      if (generation !== this.pairingGeneration) return;
-      this.pairing = {
-        active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'storage',
-      };
+      if (current()) this.failMember(round, member, 'storage');
+      else this.rememberReview(review);
       return;
     }
-    if (hostGeneration !== this.hostGeneration) return;
+    if (!current()) {
+      this.rememberReview(review);
+      return;
+    }
+    member.phase = 'added';
+    member.review = undefined;
+    void this.clearReview(review);
+    this.publishAccountRound(round);
     this.pairedAgainOrRemoved(host.id);
     const wasKnown = this.savedHosts.has(host.id);
     const wasOnboarding = this.showsOnboarding;
@@ -11793,11 +12055,12 @@ export class AppStore implements BotGrantLabelStore {
     this.deviceListWatchersByHost.get(host.id)?.disconnected();
     this.savedHosts.set(host.id, host);
     this.showHost(host, 'connecting');
-    await this.reconnect(host.id);
     this.finishOnboarding();
-    if (generation === this.pairingGeneration) this.closePairingSheet();
-    if (!wasKnown && !wasOnboarding) {
-      this.newlyPairedHostId = host.id;
+    await this.reconnect(host.id);
+    if (!this.isCurrentMember(round, member) || this.savedHosts.get(host.id) !== host) return;
+    if (round.members.length === 1) {
+      this.closePairingSheet();
+      if (!wasKnown && !wasOnboarding) this.newlyPairedHostId = host.id;
     }
     void this.refreshDevices();
   }
@@ -12528,9 +12791,9 @@ export class AppStore implements BotGrantLabelStore {
         return officialOk
           ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
-      onRelayDrain: (origin: string, official?: boolean): void => {
+      onRelayDrain: (origin: string, official?: boolean, probe?: boolean): void => {
         relayRegions.noteDrain(origin, official ?? true);
-        if (this.connections.get(id) === link) link.relayDrained(origin);
+        if (!probe && this.connections.get(id) === link) link.relayDrained(origin);
       },
     }, callbacks);
     if (this.desktopLocked) link.setDesktopLocked(true);
@@ -12804,6 +13067,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostStorageError = false;
     this.hostsRead = true;
     this.hostsUnread = false;
+    stored.reviews?.forEach(id => this.rememberReview(id));
     this.unreadableHostIds = stored.unreadable;
     this.removableHostIds = stored.copied;
     this.hostCopyProblem = stored.copyProblem;
@@ -12857,6 +13121,24 @@ export class AppStore implements BotGrantLabelStore {
     this.unreadableHostIds = this.unreadableHostIds.filter((other: string): boolean => other !== id);
     this.removableHostIds = this.removableHostIds.filter((other: string): boolean => other !== id);
     if (this.removableHostIds.length === this.unreadableHostIds.length) this.hostCopyProblem = '';
+  }
+
+  // Closing the optional sign-in sheet cannot cancel a pairing already committed on disk.
+  private async connectCommittedPair(id: string, host: PairedHost): Promise<void> {
+    if (this.savedHosts.get(id) !== host || host.id !== id || host.hostKey !== id || this.connections.has(id)) return;
+    if (!this.foreground || this.isAppLocked()) {
+      this.deferredPairConnections.set(id, host);
+      return;
+    }
+    await this.reconnect(id);
+  }
+
+  private connectDeferredPairs(): void {
+    if (!this.foreground || this.isAppLocked()) return;
+    this.deferredPairConnections.forEach((host: PairedHost, id: string): void => {
+      this.deferredPairConnections.delete(id);
+      void this.connectCommittedPair(id, host);
+    });
   }
 
   async reconnect(id: string): Promise<void> {
@@ -12984,6 +13266,10 @@ export class AppStore implements BotGrantLabelStore {
   async submitPairingLink(rawLink: string): Promise<boolean> {
     this.closePairingSheet();
     const generation = this.pairingGeneration;
+    const session = accountSession.sessionGeneration;
+    const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
+    const current = (): boolean => this.pairingCurrent(generation, session, account);
+    if (!current()) return false;
     const trimmed = rawLink.trim();
     let resolvedLink = trimmed;
     let parsed = parsePairingLink(trimmed);
@@ -12995,7 +13281,7 @@ export class AppStore implements BotGrantLabelStore {
       }
       this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
       const redeemed = await redeemShortPairingCode(shortCode, accountTransport);
-      if (generation !== this.pairingGeneration) { return false; }
+      if (!current()) { return false; }
       if (!redeemed.ok) {
         const errKey = redeemed.reason === 'not_found'
           ? 'code_not_found'
@@ -13017,10 +13303,18 @@ export class AppStore implements BotGrantLabelStore {
     const id = encodeBase64Url(parsed.hostKey);
     const link = this.newLink(id);
     this.pendingPair = link;
+    let needsReview = false;
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
-      const host = await link.pair(resolvedLink, this.savedHosts.get(id));
-      if (this.pendingPair !== link) { return false; }
+      const host = await link.pair(resolvedLink, this.savedHosts.get(id),
+        (): boolean => this.pendingPair === link && current(), (review: string, uncertain: boolean): void => {
+          needsReview = uncertain;
+          this.rememberReview(review);
+        });
+      if (this.pendingPair !== link || !current()) {
+        if (this.pendingPair === link) this.closePairingSheet();
+        return false;
+      }
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
       this.pairedAgainOrRemoved(host.id);
       const previous = this.savedHosts.get(id);
@@ -13041,7 +13335,7 @@ export class AppStore implements BotGrantLabelStore {
         link.disconnect();
       }
       if (hostGeneration !== this.hostGeneration || this.savedHosts.get(id) !== host) return true;
-      if (!this.connections.has(id)) await this.reconnect(id);
+      await this.connectCommittedPair(id, host);
       if (this.pairingGeneration !== generation) return true;
       this.closePairingSheet();
       if (failure.length > 0) {
@@ -13053,17 +13347,27 @@ export class AppStore implements BotGrantLabelStore {
     } catch {
       if (this.pendingPair === link) {
         this.pendingPair = null;
-        link.disconnect();
-        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
+        void link.discardPairing();
+        if (!current()) return false;
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '',
+          errorMessage: 'connection', failure: needsReview ? 'unconfirmed' : '' };
       }
       return false;
     }
   }
 
-  confirmPairing(): void {
-    if (this.isAppLocked()) return;
+  async confirmPairing(code?: string): Promise<void> {
+    if (this.isAppLocked() || this.pairing.step !== 'verifying') return;
     if (this.pairing.kind === 'account') {
-      void this.pendingAccountPair?.confirm(true);
+      const round = this.accountRound;
+      if (!round) return;
+      if (round.members.length === 1) return this.matchMember(round, round.members[0]);
+      const group = round.group;
+      if (!group || !round.code || code !== round.code || group.hosts.length !== round.members.length ||
+        !round.members.every((item, index) => this.isCurrentMember(round, item) &&
+          item.id === group.hosts[index] && item.transcript !== undefined)) return;
+      const remaining = round.members.filter(item => item.phase === 'compare' && !item.confirmed);
+      await Promise.all(remaining.map(item => this.matchMember(round, item)));
       return;
     }
     this.pendingPair?.confirmPairing(true);
@@ -14749,9 +15053,37 @@ export class AppStore implements BotGrantLabelStore {
   // HM-7 Pillar 4: Interactive VT100 Terminal (`terminals.*`) & Mobile Devices (`devices.*`)
   // ============================================================================
 
+  async terminalHomeFolder(hostId: string): Promise<string | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      return (await client.call(client.wire.fsRoots())).homeFolder;
+    } catch {
+      return undefined;
+    }
+  }
+
   async listTerminalsFull(hostId: string, projectPath?: string): Promise<TerminalInfoFull[]> {
     const raw = await this.requestHost(hostId, 'terminals.list', buildTerminalsListParams(projectPath));
     return parseTerminalInfoList(raw);
+  }
+
+  private async requestTerminalWrite(hostId: string, method: string, params: Object,
+    canSend: () => boolean): Promise<Object | null> {
+    // Older links also cancel requests that never got past the first-send check.
+    let started = false;
+    try {
+      return await this.requestHost(hostId, method, params, undefined, (): boolean => {
+        started = this.foreground && !this.isAppLocked() && this.hostOnline(hostId) &&
+          this.hostById(hostId)?.terminalAllowed === true && canSend();
+        return started;
+      });
+    } catch (err) {
+      if (!started && err instanceof Error && !(err instanceof HostCallError) && err.message === 'Request cancelled') {
+        throw new Error('offline');
+      }
+      throw err instanceof Error ? err : new Error(String(err));
+    }
   }
 
   async terminalCreate(
@@ -14759,16 +15091,14 @@ export class AppStore implements BotGrantLabelStore {
     projectPath: string,
     cols: number,
     rows: number,
-    sessionId?: string,
+    sessionId: string | undefined,
+    canSend: () => boolean,
     folder?: string,
     commandText?: string,
     commandRun: boolean = false,
   ): Promise<TerminalInfoFull | null> {
-    const raw = await this.requestHost(
-      hostId,
-      'terminals.create',
-      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun),
-    );
+    const raw = await this.requestTerminalWrite(hostId, 'terminals.create',
+      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun), canSend);
     return parseTerminalInfoFull(raw);
   }
 
@@ -14777,8 +15107,8 @@ export class AppStore implements BotGrantLabelStore {
     return parseTerminalAttachReplay(raw);
   }
 
-  async terminalInput(hostId: string, terminalId: string, data: string): Promise<void> {
-    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data));
+  async terminalInput(hostId: string, terminalId: string, data: string, canSend: () => boolean): Promise<void> {
+    await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
   async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {

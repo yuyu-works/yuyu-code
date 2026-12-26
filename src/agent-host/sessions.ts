@@ -51,7 +51,7 @@ import {
   modelHasNoLevels,
   reconcileThoughtLevelForModelSwitch,
 } from '@shared/effort'
-import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
+import { isSpeedOption, isSpeedOptionId, modelHasNoSpeeds } from '@shared/speed-option'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
@@ -524,7 +524,8 @@ import {
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
-import { peerSpeedOptionId } from './codex/config'
+import { FAST_ID, peerSpeedOptionId, SERVICE_TIER_ID } from './codex/config'
+import { applyInitialRelaySpeed } from './codex/configured-provider'
 import { isReservedCodexTitle } from './codex/mapper'
 import {
   carryMode,
@@ -1229,7 +1230,7 @@ import {
   commitRenewal,
 } from './sessions/switch-back'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
-import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
+import { BY_AGENT, type RoutineCreateTurn, SessionWorkOrigins } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
 /** What a turn begins with that goes on with the session's last one and brings no message. */
@@ -12720,6 +12721,7 @@ export class SessionManager {
         : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
           ? [...record.stepAllowedPaths]
           : undefined
+    const keptSpeed = providerLaunch?.codexThreadConfig && record.keptChoices?.find(isSpeedOptionId)
     return {
       mcpServers: [...own, ...library],
       ...(opening && own[0]?.type === 'stdio'
@@ -12761,6 +12763,12 @@ export class SessionManager {
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
+      ...(keptSpeed
+        ? { followRelayTier: false, initialServiceTier: record.config?.[keptSpeed] }
+        : providerLaunch?.codexThreadConfig &&
+            opening?.thread.session.config.some((o) => o.inheritedServiceTier)
+          ? { followRelayTier: true }
+          : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
@@ -17319,6 +17327,7 @@ export class SessionManager {
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
       const startsFullAccess = this.startsInFullAccess(live, live.startValues)
+      applyInitialRelaySpeed(nextAttach, live.startValues)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
         nextAttach = { ...nextAttach, fullAccess: true }
@@ -17851,6 +17860,7 @@ export class SessionManager {
         ignoreRememberedMode,
       })
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
+      applyInitialRelaySpeed(nextAttach, initialWanted)
       const explicitMode = await this.explicitInitialMode(live, initialWanted, cwd, {
         ignoreRememberedMode,
       })
@@ -18690,6 +18700,7 @@ export class SessionManager {
                 Object.entries(live.startValues).filter(([k]) => !live.rememberedModeKeys?.has(k)),
               )
             : live.startValues
+        applyInitialRelaySpeed(nextAttach, effectiveStartValues)
         if (this.startsInFullAccess(live, effectiveStartValues)) {
           nextAttach = { ...nextAttach, fullAccess: true }
         }
@@ -20345,12 +20356,12 @@ export class SessionManager {
     }
   }
 
-  private runOpening(live: Live): Promise<void> {
+  private runOpening(live: Live, relaySpeed?: string | boolean): Promise<void> {
     if (live.opening) return live.opening
     const opening =
       live.record.acpSessionId && isTakeoverCarry(live.record.carry) && live.thread.order.length > 0
         ? this.switchBack.attachTakeoverWithoutReplay(live)
-        : this.reconnect(live)
+        : this.reconnect(live, relaySpeed)
     const run = opening
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
@@ -20429,7 +20440,7 @@ export class SessionManager {
   }
 
   /** `session/load`, replaying the history, or `session/resume` for an agent without it. */
-  private async reconnect(live: Live): Promise<void> {
+  private async reconnect(live: Live, relaySpeed?: string | boolean): Promise<void> {
     const own = live.thread.session.config
     const carry = live.record.carry
     const takeover = isTakeoverCarry(carry)
@@ -20512,6 +20523,9 @@ export class SessionManager {
         : undefined
     const attach: SessionOptions = {
       ...attachBase,
+      ...(attachBase.providerLaunch?.codexThreadConfig && relaySpeed !== undefined
+        ? { initialServiceTier: relaySpeed }
+        : {}),
       ...(resumeFullAccess ? { fullAccess: true } : {}),
       ...(reconnectInitialMode !== undefined ? { initialMode: reconnectInitialMode } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
@@ -24274,7 +24288,7 @@ export class SessionManager {
   // until a turn or a setting needs it.
 
   /** The live session, brought back from its stored thread when it is not live. */
-  private async revive(sessionId: string): Promise<Live> {
+  private async revive(sessionId: string, relaySpeed?: string | boolean): Promise<Live> {
     // A session being let go or closed comes back once teardown finishes.
     while (this.releasing.has(sessionId) || this.closing.has(sessionId)) {
       await this.releasing.get(sessionId)
@@ -24284,7 +24298,7 @@ export class SessionManager {
     if (live) return live
     let reviving = this.reviving.get(sessionId)
     if (!reviving) {
-      reviving = this.runRevive(sessionId)
+      reviving = this.runRevive(sessionId, relaySpeed)
         .then((revived) => {
           this.refreshRelease(revived)
           return revived
@@ -24299,7 +24313,7 @@ export class SessionManager {
    * Its subagents come back with it, so an update the agent sends about one adds to the thread it
    * has rather than starting it again.
    */
-  private async runRevive(sessionId: string): Promise<Live> {
+  private async runRevive(sessionId: string, relaySpeed?: string | boolean): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
@@ -24360,7 +24374,7 @@ export class SessionManager {
           record,
         )
       }
-      await this.runOpening(live)
+      await this.runOpening(live, relaySpeed)
       this.replays.refuseStopped(live)
       return live
     }
@@ -24378,7 +24392,7 @@ export class SessionManager {
       this.update(live, { heldOutside: true })
     } else if (outside === 'written') {
       // The stored thread lacks what the outside program wrote: the agent's history replaces it.
-      await this.runOpening(live)
+      await this.runOpening(live, relaySpeed)
       this.replays.refuseStopped(live)
     }
     return live
@@ -26035,7 +26049,9 @@ export class SessionManager {
               : option,
           )
         : effectiveOwn
-    const baseWanted = takeover ? [] : carryMode(desiredOwn, config)
+    const baseWanted = takeover
+      ? []
+      : carryMode(desiredOwn, config).filter((option) => !option.inheritedServiceTier)
     const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
     const attemptedOmitted = new Set<string>()
     let agyOmittedModelFailed = false
@@ -26840,6 +26856,9 @@ export class SessionManager {
     restartCarry = false,
   ): Promise<SessionSetup> {
     const canonicalCwd = cwd ?? (await this.cwdOf(live))
+    if (attach.providerLaunch?.codexThreadConfig && !restartCarry) {
+      applyInitialRelaySpeed(attach, agentValues(live.thread.session.config))
+    }
     const { setup, launch } = await this.mappedCwd.openNew(live, connection, canonicalCwd, attach)
     // Index writes are queued by reference. Do not expose the new id or reset the carry
     // until all fallible bookkeeping has completed.
@@ -27817,7 +27836,10 @@ export class SessionManager {
       delete live.record.cache
       live.lastCacheSample = null
     }
-    const nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    let nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    if (prevPid !== nextPid && live.thread.session.config.some((o) => o.inheritedServiceTier)) {
+      nextConfig = (nextConfig ?? live.thread.session.config).filter((o) => !o.inheritedServiceTier)
+    }
     const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
     if (modelChanged) {
       live.contextRevision++
@@ -28502,7 +28524,7 @@ export class SessionManager {
       const prevConfigValues: Record<string, string | boolean> =
         from === agentId && provider === undefined
           ? prevConfig.length > 0
-            ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
+            ? agentValues(prevConfig)
             : { ...(prevRecordConfig ?? {}) }
           : {}
       const fallbackValues = this.sameHarnessTakeoverFallback(
@@ -31159,6 +31181,7 @@ export class SessionManager {
     }
     live.turn = turn
     live.stopped = false
+    if (this.fullAccessBotMain(live)) this.workOrigins.beginRoutineCreation(live, turn)
     this.ownerTurns.refresh(live)
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
@@ -41094,7 +41117,14 @@ export class SessionManager {
     const preparing = opts.byOwner ? this.live.get(sessionId)?.preparingBotMode : undefined
     return this.serializeConfig(sessionId, async () => {
       this.assertRegistered(sessionId)
-      let live = await this.revive(sessionId)
+      // Without a stored thread, revive itself sends thread/resume before waitsForMessage runs.
+      const relaySpeed =
+        opts.byOwner &&
+        ((optionId === FAST_ID && typeof value === 'boolean') ||
+          (optionId === SERVICE_TIER_ID && typeof value === 'string'))
+          ? value
+          : undefined
+      let live = await this.revive(sessionId, relaySpeed)
       if (live.detaching) {
         await live.detaching.catch(() => {})
         if (live.closing || this.live.get(sessionId) !== live) return
@@ -41664,6 +41694,7 @@ export class SessionManager {
       if (item.id !== option.id) return item
       const rest = { ...item, value } as ConfigOption
       delete rest.pending
+      delete rest.inheritedServiceTier
       return rest
     })
     const modelBefore = modelOf(previousConfig)
@@ -43335,6 +43366,29 @@ export class SessionManager {
 
   actsForUser(sessionId: string): boolean {
     return this.workOrigins.actsForUser(sessionId)
+  }
+
+  private fullAccessBotMain(live: Live): boolean {
+    const { id, record } = live
+    const bot = record.bot
+    return (
+      record.origin === 'bot_main' &&
+      bot?.role === 'main' &&
+      bot.homeHostId == null &&
+      !record.startedOutside &&
+      !live.botTurn &&
+      !record.botTurnRestore &&
+      this.isSessionFullAccess(id) &&
+      canUseFullAccessTier(record, live, this.deps) &&
+      this.deps.botChatName?.(bot.botId, id)?.main === true &&
+      this.deps.botChatCeiling?.(bot.botId, id) === 'full'
+    )
+  }
+
+  routineCreateTurn(sessionId: string): RoutineCreateTurn | undefined {
+    const live = this.live.get(sessionId)
+    if (live && this.fullAccessBotMain(live)) return this.workOrigins.routineCreateTurn(live)
+    return undefined
   }
 
   /** Whether the session's turn, or what else may run in it, goes by someone else's text. */
