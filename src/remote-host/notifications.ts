@@ -502,6 +502,9 @@ export class DeviceNotifications {
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
       accepted: (job) => this.notifier.accepted(job),
+      notSent: (job) => {
+        if (!devices.push(job.deviceId)?.web) this.notifier.notSent(job)
+      },
       locale: options.locale,
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
@@ -509,6 +512,9 @@ export class DeviceNotifications {
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
+      notSent: (job) => {
+        if (!devices.push(job.deviceId)?.target) this.notifier.notSent(job)
+      },
       shouldSend: (job) => this.notifier.isJobValid(job),
       accepted: (job) => this.notifier.accepted(job),
       locale: options.locale,

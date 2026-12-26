@@ -1300,6 +1300,31 @@ describe('subscription notifications', () => {
     vi.useRealTimers()
   })
 
+  it('releases a rejected delivery for a later retry', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item = { group: 'c'.repeat(32), key: 'd'.repeat(32), agentId: 'codex' as const }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(1)
+    notifier.notSent(jobs[0]!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(2)
+    notifier.accepted(jobs[1]!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(2)
+    notifier.stop()
+  })
+
   it('checks each device again after the delay, groups only unseen items and withdraws by tag', async () => {
     vi.useFakeTimers()
     const phone = makeDevice()

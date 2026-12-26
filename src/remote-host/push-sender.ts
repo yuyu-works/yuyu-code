@@ -141,6 +141,7 @@ export function privatePushText(
 export interface PushSenderOptions {
   locale?(): Locale
   accepted?(job: PushJob): void
+  notSent?(job: PushJob): void
   /** The gateway's origin. */
   url: string
   key: RelayKey
@@ -272,6 +273,8 @@ export class PushSender {
   /** Queues a push for its device; the token it goes to is the one the device has now. */
   send(job: PushJob): void {
     const notifyStartNotSent = (): void => {
+      if (job.type === 'alert' && job.event.kind === 'subscription-expiry')
+        this.options.notSent?.(job)
       if (job.type === 'activity' && job.action === 'start') {
         this.options.activityStartNotSent?.(job)
       }
@@ -434,6 +437,14 @@ export class PushSender {
       }
     } finally {
       if (this.active.get(deviceId) === entry) this.active.delete(deviceId)
+      if (
+        !entry.cancelled &&
+        !entry.delivered &&
+        entry.job.type === 'alert' &&
+        entry.job.event.kind === 'subscription-expiry'
+      ) {
+        this.options.notSent?.(entry.job)
+      }
       if (
         !this.stopped &&
         entry.job.type === 'activity' &&

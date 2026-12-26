@@ -897,6 +897,13 @@ export class Notifier {
     })
   }
 
+  /** Release an unsent batch so a later change of presence or preferences can retry it. */
+  notSent(job: PushJob): void {
+    if (job.type === 'alert' && job.event.kind === 'subscription-expiry') {
+      this.expiryJobs.get(job.deviceId)?.delete(job.subject)
+    }
+  }
+
   /** Queueing, retrying and rejecting a push never write a receipt. */
   accepted(job: PushJob): void {
     if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return

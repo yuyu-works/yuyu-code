@@ -1129,13 +1129,10 @@ export interface SessionsFile {
 export interface AgentsFile {
   version: 1
   /**
-   * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
-   * sign-in method the agent's last answer showed, for one that names it only that way.
-   * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
-   * `limitsOwner`: hashes of the account the limits are for.
-   * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
-   * whether it has stopped.
+   * Only the harness keeps the API key. `signIn` names the method it last reported.
+   * `acceptedEmail` identifies a shared sign-in the user confirmed. `limitsOwner` holds hashes.
+   * After a regional refusal (`usageRefusedAt`), only sessions supply limits.
+   * `subscription` holds dates and refusals. Delivery receipts belong to each recipient.
    */
   agents: Partial<
     Record<

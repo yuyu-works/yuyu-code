@@ -83,7 +83,10 @@ export function attentionTarget(
     if (!validExpiryEvent(message)) return null
     return {
       key: 'subscription:' + message.key,
-      command: { kind: 'open-subscription', ...(message.agentId ? { agentId: message.agentId } : {}) },
+      command: {
+        kind: 'open-subscription',
+        ...(message.agentId ? { agentId: message.agentId } : {}),
+      },
     }
   }
   if (message.kind === 'plan-limit') {

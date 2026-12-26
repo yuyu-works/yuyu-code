@@ -2528,6 +2528,7 @@ async function start(): Promise<void> {
     directWindowEvents: true,
   })
   hostSessionsRef.current = hostSessions
+  expiry?.connect(agentHost, hostSessions)
   if (trayPanel) {
     trayHostAgents = new TrayHostAgentsFeed({
       openHosts: () => hostSessions.openHosts(),

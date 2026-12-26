@@ -120,6 +120,7 @@ export class SubscriptionNotices {
   private cancel?: () => void
   private previous = new Map<string, ExpiryItem>()
   private stopped = false
+  private pending = false
 
   constructor(private readonly options: Options) {}
 
@@ -168,7 +169,8 @@ export class SubscriptionNotices {
   }
 
   changed(): void {
-    if (this.stopped) return
+    if (this.stopped || this.pending) return
+    this.pending = true
     this.cancel?.()
     this.cancel = this.options.schedule(() => this.check(), 0)
   }
@@ -179,6 +181,7 @@ export class SubscriptionNotices {
 
   check(refused?: AgentId): void {
     if (this.stopped) return
+    this.pending = false
     this.cancel?.()
     const { state } = this.options
     const now = this.options.now()

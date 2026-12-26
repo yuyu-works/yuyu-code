@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { ExpiryReceipts } from './host/subscription-receipts'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentSubscription } from '@shared/agent-subscription'
@@ -130,6 +134,29 @@ describe('subscription reminders on the host calendar', () => {
     next.notices.refused(a.id)
     expect(next.alerts()[0]?.key).not.toBe(f.alerts()[0]?.key)
     expect(next.alerts()[0]?.level).toBe('stopped')
+  })
+
+  it('persists each device receipt and covers a missed earlier tier in the same cycle', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'expiry-receipt-'))
+    try {
+      const before = new ExpiryReceipts(dir, 'push')
+      expect(await before.ready()).toBe(true)
+      const first = fixture(at(22)).alerts()[0]!
+      const last = fixture(at(28)).alerts()[0]!
+      await before.accepted('phone', last.items)
+      const after = new ExpiryReceipts(dir, 'push')
+      expect(await after.ready()).toBe(true)
+      expect(after.unseen('phone', last.items)).toEqual([])
+      expect(after.unseen('phone', first.items)).toEqual([])
+      expect(after.unseen('other', last.items)).toEqual(last.items)
+      const changed = profile()
+      changed.subscription = plan('2026-12-30')
+      expect(after.unseen('phone', fixture(at(29), [changed]).alerts()[0]!.items)).toHaveLength(1)
+      const data = await readFile(join(dir, 'subscription-push-receipts.json'), 'utf8')
+      expect(data).not.toMatch(/@|2026-|acct_test|Codex|phone/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('uses opaque stable markers, distinct workspaces and host-local anonymous profiles', () => {

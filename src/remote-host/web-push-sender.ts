@@ -45,6 +45,7 @@ export interface WebPushSenderOptions {
   locale?: PushSenderOptions['locale']
   shouldSend?(job: WebAlert): boolean
   accepted?(job: WebAlert): void
+  notSent?(job: WebAlert): void
   key: RelayKey
   /** The host's id, derived from `key`. */
   hostId: string
@@ -127,8 +128,13 @@ export class WebPushSender {
           reason: (error as Error)?.name === 'TimeoutError' ? 'no answer' : 'unreachable',
         }),
       )
-      if (!failure?.retry) return
+      if (!failure) return
+      if (!failure.retry) {
+        if (entry.job.event.kind === 'subscription-expiry') this.options.notSent?.(entry.job)
+        return
+      }
       if (attempt >= this.retry.attempts) {
+        if (entry.job.event.kind === 'subscription-expiry') this.options.notSent?.(entry.job)
         this.options.log(
           'warn',
           `Gave up a notification for device ${deviceId} after ${attempt} tries: ${failure.reason}`,

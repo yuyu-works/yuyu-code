@@ -391,7 +391,13 @@ describe('a stopped subscription', () => {
     const after = await computer(before.onDisk())
     expect(after.agents.status(CLAUDE).limits).toHaveLength(1)
     expect(after.subscription()?.stopped).toEqual({ at: REFUSED })
+    const refusals: AgentId[] = []
+    after.agents.subscriptions.onRefused = (id) => refusals.push(id)
     await after.claude(ADA)
+    expect(after.subscription()?.stopped).toEqual({ at: REFUSED })
+    expect(refusals).toEqual([])
+    after.agents.subscriptions.refused(CLAUDE, Date.now())
+    expect(refusals).toEqual([CLAUDE])
     expect(after.subscription()?.stopped).toEqual({ at: REFUSED })
   })
 
