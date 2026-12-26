@@ -605,3 +605,124 @@ test('a reply typed on a notification answers its request once, and is kept unle
   assert.equal(asked.length, 4, 'nothing goes out while the computer is away');
   assert.deepEqual(host.ran, []);
 });
+
+const day = 24 * 60 * 60 * 1000;
+for (const [where, age] of [['queue', day * 8], ['missing', day], ['missing', day - 1], ['missing', -1]]) {
+  test('missing receipt checks the snapshot and original age: ' + where + ' ' + age, async t => {
+    const { host, store, id, echo, snapshot } = oldComputer(t);
+    host.knowsIds = true;
+    assert.equal(await send(store, 'First'), false);
+    const [item] = store.loadDraft(id).held;
+    assert.equal(item.send.replyStarted, true);
+    host.answers.clear();
+    store.sendCoordinator.adapter.now = () => item.sent.at + age;
+    snapshot(where === 'queue' ? [echo] : []);
+    await store.flushHeld(id);
+    const retry = where === 'missing' && age >= 0 && age < day;
+    const review = where === 'missing' && !retry;
+    assert.deepEqual(host.ids, retry ? [item.send.requestId, item.send.requestId] : [item.send.requestId]);
+    if (review) assert.equal(store.loadDraft(id).held[0].send.needsReview, true);
+    else assert.deepEqual(store.loadDraft(id).held, []);
+    await send(store, 'Next');
+    assert.equal(host.ran.at(-1), 'Next');
+  });
+}
+
+test('an expired restored send stays available and a later message goes on', async t => {
+  const host = studio();
+  const app = phone(t, host);
+  const first = app.start();
+  host.lost = 1;
+  await send(first, 'First');
+  host.answers.clear();
+  const store = app.start();
+  const id = 'h1/s1';
+  const [item] = store.loadDraft(id).held;
+  store.sendCoordinator.adapter.now = () => item.sent.at + 8 * day;
+  const wire = store.clients.get('h1').wire;
+  const req = wire.snapshotSession('s1');
+  wire.receive({ type: 'response', id: req.id, result: { seq: 1, entries: [],
+    session: { id: 's1', title: 'Example', agentId: 'a', status: 'idle', updatedAt: 1, queue: [] } } });
+  store.sendCoordinator.onThreadUpdated(id, [], true);
+  await send(store, 'Second');
+  assert.deepEqual(host.ran, ['First', 'Second']);
+  assert.equal(store.loadDraft(id).held[0].send.needsReview, true);
+  assert.equal(app.start().loadDraft(id).held[0].send.requestId, item.send.requestId);
+});
+
+test('returning refused held messages merges each set of refs, including refs without text', async t => {
+  const host = studio();
+  const app = phone(t, host);
+  const store = app.start();
+  const id = 'h1/s1';
+  const a = { id: 'a', kind: 'terminal', name: 'A' };
+  const b = { id: 'b', kind: 'device', name: 'B' };
+  const c = { id: 'c', kind: 'page', name: 'C' };
+  store.hosts[0].signal = 'reconnecting';
+  for (const [body, refs] of [['First', [a]], ['', [b]], ['Last', [a, c]]]) {
+    store.setDraft(id, body);
+    store.setDraftRefs(id, refs);
+    assert.equal(await store.sendMessage(id, body, 'send', refs, true), true);
+  }
+  store.setDraftRefs(id, [c]);
+  store.setDraft(id, 'New');
+  host.refusesNext = true;
+  store.hosts[0].signal = 'connected';
+  await store.flushHeld(id);
+  assert.deepEqual(store.loadDraft(id).refs, [a, b, c]);
+  assert.equal(text(store), 'First\n\nLast\n\nNew');
+  assert.deepEqual(store.loadDraft(id).held, []);
+  host.refusesNext = true;
+  assert.equal(await store.sendMessage(id, text(store), 'send', [a, b, c], true), false);
+  assert.deepEqual(store.loadDraft(id).refs, [a, b, c]);
+});
+
+test('a queued summary survives reopening and runs only before the first body attempt', async t => {
+  const host = studio();
+  const app = phone(t, host);
+  const id = 'h1/s1';
+  const before = app.start();
+  before.hosts[0].signal = 'reconnecting';
+  before.setDraft(id, 'Body');
+  await before.sendMessage(id, 'Body', 'send', [], true, true);
+  const store = app.start();
+  const handle = host.handle.bind(host);
+  host.handle = request => {
+    if (request.method === 'sessions.queue' && request.params.content[0].text === 'Body' && !host.ran.includes('Body')) {
+      host.lost = 1;
+    }
+    return handle(request);
+  };
+  await store.flushHeld(id);
+  assert.deepEqual(host.ran, ['/compact', 'Body']);
+  const bodyId = host.ids[1];
+  host.answers.delete(bodyId);
+  const wire = store.clients.get('h1').wire;
+  const req = wire.snapshotSession('s1');
+  wire.receive({ type: 'response', id: req.id, result: { seq: 1, entries: [],
+    session: { id: 's1', title: 'Example', agentId: 'a', status: 'idle', updatedAt: 1, queue: [] } } });
+  store.readySession = id;
+  store.sendCoordinator.onThreadUpdated(id, [], true);
+  await store.flushHeld(id);
+  assert.deepEqual(host.ids, [host.ids[0], bodyId, bodyId]);
+  assert.deepEqual(host.ran, ['/compact', 'Body', 'Body']);
+});
+
+test('a failed optional summary gives notice before sending the queued body', async t => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const id = 'h1/s1';
+  const notices = [];
+  store.effectiveAppLanguage = () => 'en';
+  store.showToast = message => notices.push([message, host.ids.length]);
+  store.hosts[0].signal = 'reconnecting';
+  store.setDraft(id, 'Body');
+  await store.sendMessage(id, 'Body', 'send', [], true, true);
+  host.refusesNext = true;
+  store.hosts[0].signal = 'connected';
+  await store.flushHeld(id);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0][0], /summary/);
+  assert.equal(notices[0][1], 1);
+  assert.deepEqual(host.ran, ['Body']);
+});
