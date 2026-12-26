@@ -159,7 +159,7 @@ curl -fsSL https://code.anzhiyu.com/relay/node | sudo sh -s -- yn1_…
 | `… \| sudo sh -s -- uninstall` | 停掉节点，删除程序、设置、身份和用户。 |
 | `systemctl status yuyu-node`、`journalctl -u yuyu-node` | 看运行情况。日志里没有客户端地址，也没有口令。 |
 
-程序在 `/opt/yuyu-node`，数据和更新下来的版本在 `/var/lib/yuyu-node`，设置在 `/etc/yuyu-node.env`：`KETTU_RELAY_NODE`（账号服务的地址）、`KETTU_RELAY_LISTEN`、`KETTU_RELAY_DATA`、`KETTU_RELAY_AUTO_UPDATE`，需要的话还有下面的连接数限制。别的设置节点不收。你没写连接数限制时，最多同时 1000 条连接，或者按服务给它定的来。
+程序在 `/opt/yuyu-node`，数据和更新下来的版本在 `/var/lib/yuyu-node`，设置在 `/etc/yuyu-node.env`：`KETTU_RELAY_NODE`（账号服务的地址）、`KETTU_RELAY_LISTEN`、`KETTU_RELAY_DATA`、`KETTU_RELAY_AUTO_UPDATE`，需要的话还可以设 `KETTU_RELAY_STUN_LISTEN`、`KETTU_RELAY_RD_UDP` 和下面的连接数限制。别的设置节点不收。你没写连接数限制时，最多同时 1000 条连接，或者按服务给它定的来。
 
 ## 设置
 
@@ -171,6 +171,7 @@ curl -fsSL https://code.anzhiyu.com/relay/node | sudo sh -s -- yn1_…
 | `KETTU_RELAY_URL` | | 在你的代理后面提供明文 http；这是别人访问用的 https 地址。 |
 | `KETTU_RELAY_IP` | | 在这个 IP 地址上提供 https，用自签名证书。 |
 | `KETTU_RELAY_LISTEN` | `:443`；在代理后面或只在一台电脑上时为 `127.0.0.1:8798` | 监听的地址。有域名或 IP 时，443 以外的端口会成为中继地址的一部分。 |
+| `KETTU_RELAY_RD_UDP` | `off` | 赞助节点设为 `on` 后可通过 UDP 转发远程桌面画面。需要设置 `KETTU_RELAY_STUN_LISTEN`，并获得账号服务的 STUN 批准。 |
 | `KETTU_RELAY_HTTP_LISTEN` | `:80` | 有域名时：Let's Encrypt 的 http 验证和跳转到 https。`off` 表示不用。 |
 | `KETTU_RELAY_DATA` | Docker 里是 `/data`，否则是用户的配置目录 | 存放密钥、证书和网页版的位置。 |
 | `KETTU_RELAY_ACCESS_KEY` | | 访问密钥，代替密钥文件。它从不完整打印，`yuyu-relay key reset` 也改不了它。 |
