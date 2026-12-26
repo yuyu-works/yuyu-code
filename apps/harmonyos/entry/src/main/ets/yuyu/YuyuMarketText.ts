@@ -72,6 +72,10 @@ export interface MarketControls {
   mcpLastCall: string;
   mcpStops: string;
   instancesUnread: string;
+  scopeOnComputer: string;
+  scopeUnread: string;
+  scopeEmpty: string;
+  noHostProjects: string;
   mcpNamesOnly: string;
   mcpGateway: string;
   range30d: string;
@@ -115,6 +119,10 @@ const CONTROLS_EN: MarketControls = {
   mcpLastCall: "Last call",
   mcpStops: "Stops if idle",
   instancesUnread: "Could not read running instances.",
+  scopeOnComputer: "Change project access on your computer.",
+  scopeUnread: "Couldn’t read project scope",
+  scopeEmpty: "No projects selected",
+  noHostProjects: "No projects on this computer yet.",
   mcpNamesOnly: "Names only",
   mcpGateway: "Gateway",
   range30d: "30d",
@@ -158,6 +166,10 @@ const CONTROLS_ZH: MarketControls = {
   mcpLastCall: "上次调用",
   mcpStops: "空闲时停止于",
   instancesUnread: "未能读取运行中的进程。",
+  scopeOnComputer: "请在电脑上修改适用项目。",
+  scopeUnread: "无法读取适用项目",
+  scopeEmpty: "未选择项目",
+  noHostProjects: "这台电脑上还没有项目。",
   mcpNamesOnly: "仅工具名称",
   mcpGateway: "经网关",
   range30d: "30 天",

@@ -50,7 +50,7 @@ import { McpToolReviewSheet } from '../components/McpToolReviewSheet';
 import { TurnDots } from '../components/TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { mcpInstallServers, buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
+import { mcpScopeReadable, mcpInstallServers, buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -64,6 +64,11 @@ type InspectorTab = 'overview' | 'agents' | 'tools' | 'calls' | 'logs' | 'settin
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
 type CallsRange = '1h' | '24h' | '7d' | '30d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
+
+interface ScopeProject {
+  path: string;
+  name: string;
+}
 
 interface McpSettingsDraft {
   command: string;
@@ -181,6 +186,7 @@ export struct McpServerPage {
   @State private check: McpCheck | undefined = undefined;
   @State private connection: McpMarketConnection | undefined = undefined;
   @State private insight: McpServerInsight | null = null;
+  @State private scopeExpanded: boolean = false;
   @State private instances: McpInstanceInfo[] = [];
   @State private instanceConnection: number = -1;
   @State private stopping: boolean = false;
@@ -348,6 +354,7 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.scopeExpanded = false;
     this.instanceConnection = -1;
     this.instances = [];
     this.stopping = false;
@@ -1289,6 +1296,66 @@ export struct McpServerPage {
     .backgroundColor(this.palette.card);
   }
 
+  private scopeLabel(): string {
+    if (!this.server || !mcpScopeReadable(this.server)) return marketControls(this.strings.language).scopeUnread;
+    const mode = this.server.projects?.mode;
+    if (mode === 'only') return this.ms().scopeOnlyProjects;
+    if (mode === 'except') return this.ms().scopeExceptProjects;
+    return this.ms().scopeAllProjects;
+  }
+
+  private scopeProjects(): ScopeProject[] {
+    const projects = this.store.projectsForHost(this.hostId);
+    const scope = this.server?.projects;
+    if (!scope) return projects;
+    const names = new Map<string, string>();
+    for (const project of projects) names.set(project.path, project.name);
+    return scope.paths.map((path: string): ScopeProject => ({ path, name: names.get(path) ?? '' }));
+  }
+
+  // settings.update replaces a whole server. Keep scope read-only until a narrow write is available.
+  @Builder
+  private ProjectScope() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Text(this.ms().projectsScope)
+          .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+        Text(this.scopeLabel())
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+          .textAlign(TextAlign.End).layoutWeight(1);
+        YuyuIcon({ icon: this.scopeExpanded ? 'chevron-down' : 'chevron-right',
+          iconSize: 15, tint: this.palette.ink3 });
+      }
+      .width('100%')
+      .onClick((): void => { this.scopeExpanded = !this.scopeExpanded; });
+      if (this.scopeExpanded) {
+        if (this.server && mcpScopeReadable(this.server)) {
+          if (this.scopeProjects().length === 0) {
+            Text(this.server.projects ? marketControls(this.strings.language).scopeEmpty
+              : marketControls(this.strings.language).noHostProjects)
+              .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+          }
+          ForEach(this.scopeProjects(), (project: ScopeProject) => {
+            Column({ space: 2 }) {
+              if (project.name) {
+                Text(project.name)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              }
+              Text(project.path).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+            }.alignItems(HorizontalAlign.Start);
+          }, (project: ScopeProject): string => JSON.stringify([project.path, project.name]));
+        }
+        Text(marketControls(this.strings.language).scopeOnComputer)
+          .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(16)
+    .borderRadius(16)
+    .backgroundColor(this.palette.card);
+  }
+
   @Builder
   private AgentAccess() {
     Column({ space: 16 }) {
@@ -1460,6 +1527,8 @@ export struct McpServerPage {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start);
+
+      this.ProjectScope();
 
       if (this.insight?.agents?.length) {
         Column({ space: 8 }) {

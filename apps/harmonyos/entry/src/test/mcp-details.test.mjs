@@ -519,3 +519,42 @@ test('MCP shortcuts reuse the overview switches, access controls and uninstall c
   assert.equal(page.uninstallConfirmOpen, true);
   assert.equal(writes.length, 1);
 });
+
+test('MCP project scope shows only the owner’s projects and preserves unlisted paths', () => {
+  const { page, store, writes } = detail();
+  store.projectsForHost = host => {
+    assert.equal(host, 'A');
+    return [{ path: '/work/alpha', name: 'Alpha' }, { path: '/work/beta', name: 'Beta' }];
+  };
+  const expand = () => controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Projects.*All projects/);
+  expand();
+  assert.match(textOn(page), /Alpha.*\/work\/alpha.*Beta.*\/work\/beta/);
+  for (const mode of ['only', 'except']) {
+    page.tab = mode === 'only' ? 'agents' : 'overview';
+    page.displayServer(detail({ projects: { mode, paths: ['/work/beta', '/unlisted'] } }).server);
+    const words = textOn(page);
+    assert.match(words, mode === 'only' ? /Only selected projects/ : /All except selected projects/);
+    assert.match(words, /Beta.*\/work\/beta.*\/unlisted/);
+    assert.doesNotMatch(words, /Alpha/);
+  }
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /适用项目.*除所选项目外全部.*请在电脑上/);
+  assert.deepEqual(writes, []);
+});
+
+test('an empty MCP project selection and unreadable scope are distinct from all projects', () => {
+  const { page, store } = detail({ projects: { mode: 'only', paths: [] } });
+  store.projectsForHost = () => [];
+  controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Only selected projects.*No projects selected/);
+  for (const projects of [{ mode: 'other', paths: [] }, { mode: 'only' }, { mode: 'except', paths: [2] }]) {
+    page.displayServer(detail({ projects }).server);
+    assert.doesNotMatch(textOn(page), /All projects|No projects selected/);
+    assert.match(textOn(page), /Couldn’t read project scope/);
+  }
+  page.alive = false;
+  page.targetChanged();
+  page.displayServer(detail().server);
+  assert.doesNotMatch(textOn(page), /No projects on this computer/);
+});
