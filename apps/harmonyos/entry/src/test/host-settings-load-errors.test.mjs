@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
@@ -34,7 +34,7 @@ afterEach(async () => {
 
 const parts = {
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
-  isUnsentHostRequest,
+  HostRequestNotStarted, isUnsentHostRequest,
   ...kit,
   ...serverCopy,
   ...artifactsProtocol,
@@ -498,6 +498,44 @@ function startServer(page) {
   page.openAddServer();
   page.srvHost = SSH_ADDED.host;
 }
+
+test('a locked memory switch is retryable without checking a receipt', async () => {
+  const { store, asked } = paired();
+  const client = store.clients.get('h1');
+  client.isAppLocked = () => true;
+  await assert.rejects(store.setMemoryEnabled('h1', true), /Unlock the app|请先解锁应用/);
+  assert.equal(store.hostSwitchStatus('h1', 'memory'), '');
+  assert.deepEqual(asked, []);
+});
+
+test('SSH keeps a server edit ready to save again after an app lock', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED });
+  const page = await openPage(SshServersPage, mac);
+  const client = mac.store.clients.get('h1');
+  startServer(page);
+  client.isAppLocked = () => true;
+  await page.saveServer();
+  assert.equal(mac.asked.includes('sshVault.upsertServer'), false);
+  assert.equal(page.srvHost, SSH_ADDED.host);
+  assert.equal(page.canSave(), true);
+  assert.match(textOn(page), /not sent/i);
+  client.isAppLocked = () => false;
+  await page.saveServer();
+  assert.equal(mac.asked.filter(method => method === 'sshVault.upsertServer').length, 1);
+  assert.equal(page.viewMode, 'main');
+});
+
+test('SSH retains the import selection when the app locks before submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const selected = [...page.importer.selected];
+  client.isAppLocked = () => true;
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.equal(page.importer.uncertain, false);
+  assert.deepEqual(page.importer.selected, selected);
+  assert.match(textOn(page), /Import request was not sent/);
+});
 
 test('SSH server edits clear the saved credential when None is selected', async () => {
   let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };

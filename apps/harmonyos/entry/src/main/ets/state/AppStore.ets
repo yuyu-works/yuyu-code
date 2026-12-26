@@ -15407,6 +15407,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const answer = await send();
       if (check.readable(answer)) return;
     } catch (err) {
+      if (err instanceof HostRequestNotStarted) throw err as Error;
       if (isUnsentHostRequest(err as Error)) {
         throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
           '设置未发出，请重试。' : 'Change not sent. Try again.');
