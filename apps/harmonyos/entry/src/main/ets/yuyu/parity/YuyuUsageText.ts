@@ -7,6 +7,7 @@ export class UsageWords {
   add: string = 'Usage shows here once a computer is added.';
   again: string = 'Read again';
   failed: string = "Couldn't read";
+  unsupported: string = 'Not supported by this computer';
   offline: string = 'No computer is online';
   noPlan: string = 'No plan accounts';
   empty: string = 'No usage yet';
@@ -37,6 +38,7 @@ export class UsageWords {
   }
 
   status(phase: UsagePhase, reading: string, empty: string): string {
+    if (phase === 'unsupported') return this.unsupported;
     if (phase === 'failed') return this.failed;
     if (phase === 'offline') return this.offline;
     return phase === 'reading' ? reading : empty;
@@ -51,6 +53,7 @@ zh.noHost = '还没有电脑';
 zh.add = '添加电脑后会在这里显示用量。';
 zh.again = '重新读取';
 zh.failed = '读取失败';
+zh.unsupported = '这台电脑不支持';
 zh.offline = '没有在线的电脑';
 zh.noPlan = '没有套餐账号';
 zh.empty = '还没有用量';
