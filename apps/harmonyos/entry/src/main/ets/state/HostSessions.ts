@@ -80,7 +80,10 @@ export class HostCallError extends Error {
   }
 }
 
-/** Only a local offline rejection guarantees that a non-replayable request never left the device. */
+/** A local refusal before the first send. Keep the original message and offline retry policy. */
+export class HostRequestNotStarted extends Error {}
+
+/** The link reports a local offline rejection for a request it never sent. */
 export function isUnsentHostRequest(error: Error): boolean {
   return !(error instanceof HostCallError) && error?.message === 'offline';
 }
@@ -240,7 +243,7 @@ export class HostSessions {
       this.calls.set(request.id, call);
       const needsUnlock = needsUnlockedApp(request.method);
       if (this.isAppLocked() && needsUnlock) {
-        this.fail(request.id, new Error(yuyuSecurityText(shownLanguage()).unlockFirst));
+        this.fail(request.id, new HostRequestNotStarted(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }
       // An earlier upload can keep the request queued until after the app locks.
@@ -333,8 +336,9 @@ export class HostSessions {
   }
 
   cancelRequest(id: number, reason: string = 'Request cancelled'): void {
-    if (!this.calls.has(id)) return;
-    this.fail(id, new Error(reason));
+    const call = this.calls.get(id);
+    if (!call) return;
+    this.fail(id, call.started ? new Error(reason) : new HostRequestNotStarted(reason));
     this.cancel?.(id);
   }
 

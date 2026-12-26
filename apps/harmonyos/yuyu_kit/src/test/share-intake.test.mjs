@@ -369,6 +369,42 @@ test('reuploading the original expired file keeps the unanswered create request 
   }
 });
 
+for (const restore of [true, false]) {
+  test(`editing before reupload and ${restore ? 'restoring' : 'keeping'} the text identifies the right share request`, async () => {
+    const { app, page, sent, reply } = await sendingShare();
+    const original = app.writes.at(-1)[2].requestId;
+    assert.ok(original);
+    reply.reject(new Error('host_restarted'));
+    await sent;
+    page.aboutToDisappear();
+    await tick();
+
+    const again = computers([photo, { content: 'first' }], app.disk, 1);
+    again.expired = true;
+    await choose(again);
+    const draft = again.editor();
+    await tick();
+    const [tile] = draft.tiles();
+    draft.editPrompt('edited');
+    await draft.reuploadSharedFile(tile.key);
+    assert.notEqual(draft.tiles()[0].record.id, tile.expired.id);
+    if (restore) draft.editPrompt('first');
+    await draft.start();
+    const [, method, params] = again.writes.at(-1);
+    assert.equal(method, 'sessions.create');
+    assert.equal(params.prompt.find(part => part.type === 'text').text, restore ? 'first' : 'edited');
+    assert.ok(params.requestId);
+    if (restore) {
+      assert.equal(params.requestId, original);
+      assert.equal(again.removed, draft.shareId);
+    } else {
+      assert.notEqual(params.requestId, original);
+      assert.equal(again.removed, undefined);
+      assert.deepEqual(again.disk.get(draft.draftId()).shareSends.map(send => send.requestId), [original]);
+    }
+  });
+}
+
 async function atDestination(disk, host, path = '/p', withFile = false, previousUploads = 0) {
   const app = computers(withFile ? [photo, { content: 'first' }] : [{ content: 'first' }], disk, previousUploads);
   app.projects = [{ name: 'Project', path }];
