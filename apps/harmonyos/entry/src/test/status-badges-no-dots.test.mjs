@@ -861,6 +861,12 @@ test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard 
   assert.ok(swText.includes('alert-circle'), `expected alert-circle icon in BotChatSwitcherSheet: ${swText}`);
   assert.deepEqual(findStatusDots(switcher), [], 'BotChatSwitcherSheet must not draw status dot for needs_you chat');
 
+  for (const [lang, label] of [['zh-CN', '等你处理'], ['en', 'Waiting for you']]) {
+    switcher.lang = lang;
+    assert.ok(all(switcher, 'Stack').some((stack) => stack.accessibilityText?.[0] === label),
+      `chat switcher must announce ${label}`);
+  }
+
   // 3. ProjectBotsAtWorkSheet (covers line 117)
   const { ProjectBotsAtWorkSheet } = load('components/ProjectBotsAtWorkSheet.ets', extraParts);
   const pbw = open(ProjectBotsAtWorkSheet, {
