@@ -1881,6 +1881,20 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  @Test func explicitSwitchNeverSubstitutesAnotherNode() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let example = bench.cloud.example
+    bench.cloud.state.withLock { $0.sponsors = example.multiSponsors.json }
+    let target = try #require(await bench.regions.rdGrant()?.node)
+    bench.cloud.state.withLock { $0.secondToken = example.token }
+    let viewer = bench.watch(after: .switching(to: target))
+    try await waitFor { viewer.ending != nil }
+    #expect(bench.phone.asked.withLock { $0.isEmpty })
+    #expect(await bench.nodeContacts == 0)
+    #expect(bench.peers.count == 0)
+    await bench.control.stop()
+  }
+
   @Test func refusesAPreferredNodeBeforeAnyContact() async throws {
     let bench = try await NodeBench(p2p: .blocked)
     let example = bench.cloud.example

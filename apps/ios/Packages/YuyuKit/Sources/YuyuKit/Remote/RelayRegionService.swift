@@ -653,7 +653,15 @@ public actor RelayRegionService {
   }
 
   private func bestGrant(for node: RDNode?) -> RDGrant? {
-    let best = rankedRD.first { node?.sameRoute(as: $0.node) ?? true }
+    let ranked = rankedRD
+    let best: RDCandidate?
+    if let node {
+      best = ranked.first { node.sameRoute(as: $0.node) }
+    } else if case .official(let id) = preference {
+      best = ranked.first { $0.node.id == id } ?? ranked.first
+    } else {
+      best = ranked.first
+    }
     return best.flatMap { currentRD?.grants?[$0.node.id] }
   }
 

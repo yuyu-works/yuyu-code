@@ -282,7 +282,8 @@ extension ClientDataLane {
   /// `RDViewerFailure`, or the host's answer to every way there is.
   static func dialNode(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
-    purpose: RDViewerPurpose? = nil, last: RDNode? = nil, keepalive: Keepalive = .standard,
+    purpose: RDViewerPurpose? = nil, last: RDNode? = nil, allowFallback: Bool = true,
+    keepalive: Keepalive = .standard,
     welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
     approve: (RDNode, @Sendable () async -> Bool) async throws -> ApprovalOutcome, onAttempt: @Sendable () -> Void,
     onStep: @Sendable (TraceLine) -> Void = { _ in }, onClose: @escaping @Sendable (RDViewerFailure) -> Void
@@ -298,7 +299,7 @@ extension ClientDataLane {
       await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay)
     else { throw RDViewerFailure(reason: "policy") }
     var found = await regions.rdGrant(for: last)
-    if found == nil, last != nil { found = await regions.rdGrant() }
+    if allowFallback, found == nil, last != nil { found = await regions.rdGrant() }
     guard let grant = found else { throw RDViewerFailure(reason: "no_rd_node") }
     try Task.checkCancellation()
     onStep("listed")
@@ -438,18 +439,21 @@ final class RDNodeWay: Sendable {
   private let context: RemoteChannel.DataLaneContext
   private let consent: Consent
   private let last: RDNode?
+  private let allowFallback: Bool
   private let keepalive: ClientDataLane.Keepalive
   private let state: Mutex<State>
 
   /// `last` is the node the desktop came through before.
   init(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, consent: Consent, last: RDNode?,
+    allowFallback: Bool,
     keepalive: ClientDataLane.Keepalive
   ) {
     self.remote = remote
     self.context = context
     self.consent = consent
     self.last = last
+    self.allowFallback = allowFallback
     self.keepalive = keepalive
     state = Mutex(State(node: last))
   }
@@ -464,7 +468,7 @@ final class RDNodeWay: Sendable {
     do {
       let (lane, node) = try await ClientDataLane.dialNode(
         via: remote, context: context, viewerId: attempt.viewerId, last: state.withLock { $0.node },
-        keepalive: keepalive, welcomeTimeout: Self.answer,
+        allowFallback: allowFallback, keepalive: keepalive, welcomeTimeout: Self.answer,
         approve: { try await self.approve($0, valid: $1, for: attempt, of: dial) },
         onAttempt: onAttempt, onStep: { dial.reached($0, by: attempt) },
         onClose: { failure in ended.withLock { $0 = $0 ?? failure } })
