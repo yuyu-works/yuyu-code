@@ -92,7 +92,12 @@ extension HostClient {
 
   // The workflow library.
 
-  public func workflows() async throws -> [WorkflowEntry] { try await call("workflows.list") }
+  public func workflowRows() async throws -> [WorkflowListRow] {
+    let list: [JSONValue] = try await call("workflows.list")
+    return list.enumerated().map { WorkflowListRow(index: $0.offset, raw: $0.element) }
+  }
+
+  public func workflows() async throws -> [WorkflowEntry] { try await workflowRows().compactMap(\.entry) }
 
   public func workflow(_ workflowId: String) async throws -> WorkflowFile {
     try await call("workflows.read", ["workflowId": .string(workflowId)])
