@@ -469,9 +469,16 @@ describe('reopening a paced lane', () => {
     await remember('pull', relayUrl, 'fast', 96)
     const slow = transfer(new Relay(34), 'pull', { relayUrl, peer: 'slow' })
     const fast = transfer(new Relay(34), 'pull', { relayUrl, peer: 'fast' })
-    await run(85)
-    expect(slow.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
-    expect(fast.connection.handed.host.bytes).toBeGreaterThan(64_000)
+    // Skip the initial burst and count 45 ms of sending before the first answer.
+    await run(40)
+    const before = fast.connection.handed.host.bytes
+    await run(45)
+    const piece = streamBytesWithin(8 * 1024)
+    expect(slow.connection.handed.host.bytes).toBe(2 * piece)
+    const expected = 4_014 * 0.75 * 45
+    const sent = fast.connection.handed.host.bytes - before
+    expect(sent).toBeGreaterThanOrEqual(expected - piece)
+    expect(sent).toBeLessThanOrEqual(expected + piece)
   })
 
   for (const mbps of [5, 34]) {
