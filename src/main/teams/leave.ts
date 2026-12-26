@@ -3,6 +3,7 @@
 import type {
   EmptyProjects,
   LeaveMembershipInput,
+  MembershipScope,
   TeamActionResult,
   TeamDetailSnapshot,
 } from '@shared/teams'
@@ -10,6 +11,18 @@ import { mapHttpError } from './failures'
 import type { TeamHttpClient } from './http'
 import { parseUuidField } from './ipc-validate'
 import type { StoredTeamSecrets } from './storage'
+
+export function matchesMembership(
+  scope: MembershipScope,
+  teamId: string,
+  account: { instanceId: string; accountId: string },
+): boolean {
+  return (
+    scope.teamId === teamId &&
+    scope.instanceId === account.instanceId &&
+    scope.myAccountId === account.accountId
+  )
+}
 
 export async function requestLeave(
   http: TeamHttpClient,

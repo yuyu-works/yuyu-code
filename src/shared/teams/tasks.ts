@@ -10,7 +10,12 @@ import type {
   TeamToolConfirmationDecision,
   TeamWorktreeInspection,
 } from '../team-isolation'
-import type { LocalRepoBindingRecord, TeamConnection, TeamResourceKind } from './types'
+import type {
+  LocalRepoBindingRecord,
+  MembershipScope,
+  TeamConnection,
+  TeamResourceKind,
+} from './types'
 
 // ---------------------------------------------------------------------------------------------
 // Values the server and the protocol define
@@ -801,6 +806,8 @@ export interface TeamTasksApi {
   startRun(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>>
   /** The runs of this computer, newest first. */
   runs(): Promise<TeamTaskResult<TeamTaskRun[]>>
+  /** Only this membership, including runs from earlier app sessions. */
+  runsForLeave(input: MembershipScope): Promise<TeamTaskResult<TeamTaskRun[]>>
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult<void>>
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
@@ -835,6 +842,7 @@ export const TEAM_TASK_CHANNELS = {
   previewRun: 'team-tasks:preview-run',
   startRun: 'team-tasks:start-run',
   runs: 'team-tasks:runs',
+  runsForLeave: 'team-tasks:runs-for-leave',
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',

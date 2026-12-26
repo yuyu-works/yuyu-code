@@ -545,6 +545,7 @@ const api: YuyuApi = {
           previewRun: (input) => invoke('team-tasks:preview-run', input),
           startRun: (input) => invoke('team-tasks:start-run', input),
           runs: () => invoke('team-tasks:runs'),
+          runsForLeave: (input) => invoke('team-tasks:runs-for-leave', input),
           answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
           stop: (input) => invoke('team-tasks:stop', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),

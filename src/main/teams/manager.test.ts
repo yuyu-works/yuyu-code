@@ -5259,6 +5259,9 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const { teamId, projectId } = input
       const leave = { ...input, projectId: null }
       const preview = { ...leave, confirmedEmptyProjects: null }
+      expect(member.teamDirs(input)).toEqual([teamDir(memberDir, memberId, teamId)])
+      expect(member.teamDirs({ ...input, myAccountId: ownerId })).toEqual([])
+      expect(member.teamDirs({ ...input, instanceId: generateUuidV4() })).toEqual([])
       expect((await member.leave({ ...leave, myAccountId: ownerId })).ok).toBe(false)
       expect((await member.leave({ ...leave, instanceId: generateUuidV4() })).ok).toBe(false)
       expect(await member.leave(preview)).toEqual({ ok: true, data: [] })

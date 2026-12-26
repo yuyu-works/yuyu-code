@@ -938,6 +938,23 @@ describe('after the app was gone', () => {
     expect(failed(await ann.runner.openWorktree({ runId: unread })).code).toBe('service')
   })
 
+  it('lists only runs of the departing project and account, and reports an unreadable folder', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    const { teamId, projectId, instanceId } = world
+    const scope = { teamId, projectId, instanceId, myAccountId: world.account('ann').accountId }
+    expect(done(await ann.runner.runs(scope))).toMatchObject([{ attemptId }])
+    expect(done(await ann.runner.runs({ ...scope, projectId: null }))).toMatchObject([
+      { attemptId },
+    ])
+    expect(done(await ann.runner.runs({ ...scope, projectId: generateUuidV4() }))).toEqual([])
+    expect(done(await ann.runner.runs({ ...scope, teamId: generateUuidV4() }))).toEqual([])
+    ann.state.folders = [desk('ann').dir]
+    expect(done(await ann.runner.runs(scope))).toEqual([])
+    unreadable(ann)
+    expect(failed(await ann.runner.runs(scope)).code).toBe('service')
+  })
+
   it('gives back what it had asked for and never began', async () => {
     const task = await given()
     const before = desk()

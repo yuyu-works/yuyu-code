@@ -543,13 +543,16 @@ export interface InviteChainPreview {
   expiresAt: string
 }
 
-export interface LeaveMembershipInput {
+export interface MembershipScope {
   teamId: string
   /** These identify the signed-in account that saw the question. Neither goes in the request. */
   instanceId: string
   myAccountId: string
   /** Only an explicit null means the entire team. */
   projectId: string | null
+}
+
+export interface LeaveMembershipInput extends MembershipScope {
   /** Null asks what would be left empty. An array confirms exactly those projects. */
   confirmedEmptyProjects: string[] | null
 }

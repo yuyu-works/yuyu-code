@@ -126,6 +126,7 @@ import {
   type EmptyProjects,
   type LeaveMembershipInput,
   type LocalRepoBindingRecord,
+  type MembershipScope,
   type MyPendingEnrollmentView,
   type PreparedRecoveryCode,
   type ProjectRole,
@@ -190,7 +191,7 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
-import { dropProjectAccess, requestLeave, withoutProject } from './leave'
+import { dropProjectAccess, matchesMembership, requestLeave, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
@@ -1330,11 +1331,12 @@ export class TeamManager {
   }
 
   /** Where this computer keeps what it has of each team it knows. */
-  teamDirs(): string[] {
+  teamDirs(scope?: MembershipScope): string[] {
     const { userDataPath } = this.options
     return [...this.details.keys()].flatMap((teamId) => {
       const account = this.accountOf(teamId)
       if (!account) return []
+      if (scope && !matchesMembership(scope, teamId, account)) return []
       return [teamDirPath(userDataPath, account.storageKey, account.accountId, teamId)]
     })
   }
@@ -2296,8 +2298,7 @@ export class TeamManager {
       !resolved ||
       detail.summary.instanceId !== instanceId ||
       detail.summary.myAccountId !== myAccountId ||
-      resolved.ctx.instanceId !== instanceId ||
-      resolved.ctx.accountId !== myAccountId
+      !matchesMembership(input, teamId, resolved.ctx)
     ) {
       return { ok: false, code: 'unauthorized' }
     }
@@ -2324,11 +2325,8 @@ export class TeamManager {
         await this.saveSecrets(ctx, teamId, secrets)
       }
       const { userDataPath, leftProject } = this.options
-      leftProject?.(
-        teamId,
-        projectId,
-        teamDirPath(userDataPath, ctx.storageKey, myAccountId, teamId),
-      )
+      const dir = teamDirPath(userDataPath, ctx.storageKey, myAccountId, teamId)
+      leftProject?.(teamId, projectId, dir)
       this.show(withoutProject(detail, projectId))
     }
     return left

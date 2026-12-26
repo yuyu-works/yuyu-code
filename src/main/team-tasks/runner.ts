@@ -9,6 +9,7 @@ import {
   generateUuidV4,
   toBase64,
   type AnswerTeamTaskConfirmationInput,
+  type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
@@ -135,12 +136,22 @@ export class TeamTaskRunner {
   }
 
   /** The runs of this computer, newest first. */
-  runs(): Promise<TeamTaskResult<TeamTaskRun[]>> {
+  runs(scope?: MembershipScope): Promise<TeamTaskResult<TeamTaskRun[]>> {
     return this.guarded(async () => {
-      await this.load()
-      const runs = [...this.known.values()].flatMap(({ live, stored }) =>
-        live ? [live.view] : stored.launched ? [shownRun(stored)] : [],
-      )
+      const dirs = this.options.teams.teamDirs(scope)
+      const read = await this.load(dirs)
+      // A partial list is useful in the task board, but not a basis for deleting copies.
+      if (scope && (!read || !dirs.length)) return fail('service')
+      const runs = [...this.known.values()].flatMap(({ live, stored, store }) => {
+        if (
+          scope &&
+          (!dirs.includes(store.teamDir) ||
+            stored.teamId !== scope.teamId ||
+            (scope.projectId !== null && stored.projectId !== scope.projectId))
+        )
+          return []
+        return live ? [live.view] : stored.launched ? [shownRun(stored)] : []
+      })
       return ok(runs.sort((a, b) => b.startedAt - a.startedAt))
     })
   }
@@ -451,9 +462,9 @@ export class TeamTaskRunner {
    * Reads what earlier runs of the app have left, once for each team, and says whether that was
    * all. A team's folder that could not be read is read again the next time.
    */
-  private async load(): Promise<boolean> {
+  private async load(dirs = this.options.teams.teamDirs()): Promise<boolean> {
     const read = await Promise.all(
-      this.options.teams.teamDirs().map((dir) => {
+      dirs.map((dir) => {
         let loading = this.folders.get(dir)
         if (!loading) {
           loading = this.loadFolder(new TaskStore(dir)).then(
