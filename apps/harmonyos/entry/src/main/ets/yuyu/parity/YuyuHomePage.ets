@@ -669,7 +669,10 @@ export struct YuyuHomePage {
           isDark: this.isDark, reduceMotion: this.reduced(),
           onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
           onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
-      }.width('100%').padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+      }.width('100%')
+        .padding({ left: 12, right: 12, top: lane.heading.kind === 'host' ? 1 : 0 })
+        .margin({ top: lane.heading.kind === 'host' ? -1 : 0 })
+        .backgroundColor(this.palette.desk);
     }
   }
 
