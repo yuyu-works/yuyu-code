@@ -1,6 +1,7 @@
 import { image } from '@kit.ImageKit';
 import { text } from '@kit.ArkGraphics2D';
 import { SYSTEM_FONT_SCALE_KEY, SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
+import { LIGHT_PALETTE } from '../theme/Palette';
 import type { ThreadRefPress } from './ThreadRefViews';
 import { TurnDots } from './TurnDots';
 
@@ -26,14 +27,17 @@ interface MarkPosition {
 /** Only a text with running references needs a layer above its selectable spans. */
 @Component
 export struct RunningThreadRefs {
-  press: ThreadRefPress;
-  @Prop color: string;
-  @Prop sizeFp: number;
+  press?: ThreadRefPress;
+  @Prop color: string = LIGHT_PALETTE.fox;
+  @Prop sizeFp: number = 15;
   @Prop reduceMotion: boolean = false;
   @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private systemReduceMotion: boolean = false;
   @StorageProp(SYSTEM_FONT_SCALE_KEY) private systemFontScale: number = 1;
-  @BuilderParam content: () => void;
+  @BuilderParam content: () => void = this.emptyContent;
   @State private marks: MarkPosition[] = [];
+
+  @Builder
+  private emptyContent() {}
 
   private side(): number {
     const ui = this.getUIContext();
@@ -41,6 +45,10 @@ export struct RunningThreadRefs {
   }
 
   private placeMarks(): void {
+    if (this.press === undefined) {
+      this.marks = [];
+      return;
+    }
     const layout = this.press.controller.getLayoutManager();
     const ui = this.getUIContext();
     const marks: MarkPosition[] = [];
@@ -68,7 +76,7 @@ export struct RunningThreadRefs {
             reduceMotion: this.reduceMotion || this.systemReduceMotion,
           })
             .position({ x: mark.x, y: mark.y })
-            .hitTestBehavior(HitTestMode.None)
+            .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
             .accessibilityLevel('no-hide-descendants');
         });
       }

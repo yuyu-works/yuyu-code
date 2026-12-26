@@ -255,7 +255,7 @@ test('a mark moves when inline math changes from padded text to an image or an e
 
 test('reflow measures only running placeholders and drops obsolete positions', () => {
   const text = { RectWidthStyle: { TIGHT: 0 }, RectHeightStyle: { TIGHT: 0 } };
-  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { text });
+  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { text, LIGHT_PALETTE: { fox: 'orange' } });
   const measured = [];
   let rect = { left: 80, bottom: 60 };
   const layout = {
@@ -275,11 +275,20 @@ test('reflow measures only running placeholders and drops obsolete positions', (
   reflow();
   assert.deepEqual(measured, [{ start: 5, end: 6 }]);
   assert.deepEqual(layer.marks, [{ x: 40, y: 15 }]);
+  // None ignores the wrapper but still lets its canvas intercept the link underneath.
+  assert.deepEqual(all(layer, 'TurnDots')[0].hitTestBehavior, ['HitTestMode.BLOCK_DESCENDANTS']);
   rect = { left: 0, bottom: 120 };
   layer.sizeFp = 12;
   reflow();
   assert.deepEqual(layer.marks, [{ x: 0, y: 42 }]);
   ranges[1].mark = 'done';
   reflow();
+  assert.deepEqual(layer.marks, []);
+});
+
+test('layout without a bound text controller leaves no running marks', () => {
+  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { LIGHT_PALETTE: { fox: 'orange' } });
+  const layer = new RunningThreadRefs.struct();
+  all(layer, 'Stack')[0].onSizeChange[0]();
   assert.deepEqual(layer.marks, []);
 });
