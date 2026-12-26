@@ -48,3 +48,16 @@ export function workStateOf(summary: SessionSummary) {
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
   }
 }
+
+/** The Bot's own queue and other Bots waiting on this work. */
+export function queuesAfter(
+  request: BotRequest,
+  requests: Iterable<BotRequest>,
+  options?: { waitersOnly?: boolean },
+): Set<string> {
+  const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
+  for (const other of requests) {
+    if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
+  }
+  return botIds
+}

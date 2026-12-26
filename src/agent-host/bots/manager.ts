@@ -536,7 +536,7 @@ import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
 import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
-import { cutByRestart, hasCard, isUnreadWork } from './work-state'
+import { cutByRestart, hasCard, isUnreadWork, queuesAfter } from './work-state'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -13504,11 +13504,7 @@ export class BotManager {
 
   /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
   private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
-    const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
-    for (const other of this.requests.values()) {
-      if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
-    }
-    this.scheduleDrainForBots(botIds)
+    this.scheduleDrainForBots(queuesAfter(request, this.requests.values(), options))
     this.wakeWaitingMessages()
   }
 
