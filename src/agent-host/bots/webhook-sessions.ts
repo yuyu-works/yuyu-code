@@ -23,7 +23,12 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { outsideReason, outsideWorkError, webhookRemoved } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
-import { webhookAuthHeader, webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
+import {
+  matchesSecretValue,
+  webhookBodyKey,
+  type WebhookCall,
+  type WebhookKeyAsk,
+} from './webhooks'
 import { lacksOwnCopy } from './work-levels'
 
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
@@ -32,25 +37,27 @@ const SEEN_KEPT = 200
 /** All keys share one runtime file, rewritten on each acceptance. */
 const WAITING_BYTES = 4 * 1024 * 1024
 
-// A configured credential must never become a stored routing key or a callback field.
-function routingToken(call: Pick<WebhookCall, 'headers'>, name: string, authHeader?: string) {
-  return webhookAuthHeader(authHeader) === name ? null : headerToken(call.headers[name])
+// The same credential can arrive in several fields, regardless of how the call authenticated.
+function routingToken(value: string | null, secret?: string | null) {
+  return matchesSecretValue(value, secret) ? null : value
 }
 
-export function webhookDeliveryOf(call: WebhookCall, authHeader?: string): string | null {
+export function webhookDeliveryOf(call: WebhookCall, secret?: string | null): string | null {
   return (
-    routingToken(call, 'x-github-delivery', authHeader) ??
-    routingToken(call, 'x-kettu-delivery', authHeader)
+    routingToken(headerToken(call.headers['x-github-delivery']), secret) ??
+    routingToken(headerToken(call.headers['x-kettu-delivery']), secret)
   )
 }
 
 /** The key a call names its session with: header, then query, then body. */
 export function webhookKeyOf(
   call: Pick<WebhookCall, 'headers' | 'query' | 'body'>,
-  authHeader?: string,
+  secret?: string | null,
 ): WebhookKeyAsk {
-  const key = routingToken(call, 'x-kettu-key', authHeader) ?? queryToken(call.query, 'kettu_key')
-  const body = webhookBodyKey(call)
+  const key =
+    routingToken(headerToken(call.headers['x-kettu-key']), secret) ??
+    routingToken(queryToken(call.query, 'kettu_key'), secret)
+  const body = webhookBodyKey(call, secret)
   return key ? { ...(body.kind === 'key' ? body : {}), kind: 'key', key } : body
 }
 

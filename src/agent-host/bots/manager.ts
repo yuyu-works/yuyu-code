@@ -16845,7 +16845,7 @@ export class BotManager {
       })
       if (routed?.cause) this.noteCallLost(bot, hook, routed.cause, routed.detail ?? routed.reason)
       if (late && !routed.requestId) {
-        const ask = webhookKeyOf(call, hook.authHeader)
+        const ask = webhookKeyOf(call, secret)
         const key = ask.kind === 'key' ? ask.key : null
         this.sendCallNotRun(bot, hook.id, call.deliveryId, routed.reason ?? '', key)
       }
@@ -17474,12 +17474,12 @@ export class BotManager {
     call: WebhookCall,
     redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const ask = webhookKeyOf(call, hook.authHeader)
+    const ask = webhookKeyOf(call, redactSecret)
     if (ask.kind === 'bad') {
       const reason = `sessionKey must be 1 to ${BOT_WEBHOOK_SESSION_KEY_CHARS} printable ASCII characters without spaces.`
       return { answer: { status: 'rejected', reason }, cause: 'bad_key' }
     }
-    const repeatId = webhookDeliveryOf(call, hook.authHeader)
+    const repeatId = webhookDeliveryOf(call, redactSecret)
     const key = ask.kind === 'key' ? ask.key : null
     const taken = {
       deliveryId: call.deliveryId,

@@ -600,12 +600,56 @@ describe('Bot webhook entries', () => {
     },
   )
 
+  it.each(['X-Yuyu-Key', 'X-Kettu-Key', 'yuyu_key', 'kettu_key', 'json', 'form'])(
+    'ignores a copy of the bearer secret in %s while still running the call',
+    async (source) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      const headers: Record<string, string> = { Authorization: `Bearer ${secret}` }
+      let query: string | undefined
+      let body = JSON.stringify({ event: 'build' })
+      if (source.startsWith('X-')) {
+        headers[source] = source === 'X-Yuyu-Key' ? secret : `Bearer ${secret}`
+      } else if (source.endsWith('_key')) {
+        query = `${source}=${secret}`
+      } else {
+        body = JSON.stringify({ event: 'build', sessionKey: secret })
+        if (source === 'form') {
+          headers['Content-Type'] = 'application/x-www-form-urlencoded'
+          body = new URLSearchParams({ payload: body }).toString()
+        }
+      }
+      const call = forwarded(webhookId, headers, query, Buffer.from(body))
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      expect(sessions.created).toHaveLength(1)
+      expect(sessions.created[0].prompt).toContain('build')
+      expect(sessions.created[0].prompt).not.toContain(secret)
+      expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
+    },
+  )
+
+  it.each(['X-Yuyu-Delivery', 'X-Kettu-Delivery', 'X-GitHub-Delivery'])(
+    'never deduplicates on a copy of the bearer secret in %s',
+    async (name) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      for (let i = 0; i < 2; i++) {
+        const call = forwarded(webhookId, {
+          Authorization: `Bearer ${secret}`,
+          [name]: name === 'X-Kettu-Delivery' ? `Bearer ${secret}` : secret,
+        })
+        expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      }
+      expect(await outcomes(bot.id)).toEqual(['opened', 'opened'])
+      expect(sessions.created).toHaveLength(2)
+      expect(JSON.stringify(await manager.workOf(bot.id))).not.toContain(secret)
+    },
+  )
+
   it.each(['X-Yuyu-Key', 'X-Kettu-Key'])(
     'never uses the configured %s secret as a session key',
     async (authHeader) => {
       const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token', authHeader })
       for (const name of [authHeader, authHeader === 'X-Yuyu-Key' ? 'X-Kettu-Key' : 'X-Yuyu-Key']) {
-        const call = forwarded(webhookId, { [name]: secret })
+        const call = forwarded(webhookId, { [name]: secret }, `yuyu_key=${secret}`)
         expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
         const prompt = sessions.created.at(-1)?.prompt
         expect(prompt).toContain('<kettu-webhook-request')
