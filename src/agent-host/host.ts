@@ -1924,7 +1924,7 @@ export class AgentHost {
       onResumed: () => this.idleArchiver.resume(),
       log,
     })
-    const inboxFile = agentInboxFile(options.userDataPath, log)
+    const inboxFile = this.damaged.openList('agent-inbox', agentInboxFile)
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
       file: inboxFile,
@@ -2038,7 +2038,7 @@ export class AgentHost {
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft, by) => this.routines.create(draft, by),
+      create: (draft, by, check) => this.routines.create(draft, by, check),
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
       runNow: async (routineId, by, sessionId) => {
@@ -2088,12 +2088,11 @@ export class AgentHost {
       },
       folder: (value) => this.projects.resolveDirectory(value).catch(() => null),
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
-      settle: (sessionId, entryId, outcome) =>
-        this.sessions.routineSettled(sessionId, entryId, outcome),
+      settle: (...args) => this.sessions.routineSettled(...args),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      routineCreateTurn: (sessionId) => this.sessions.routineCreateTurn(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
-      recordApplied: (sessionId, ask, outcome) =>
-        this.sessions.routineApplied(sessionId, ask, outcome),
+      recordApplied: (...args) => this.sessions.routineApplied(...args),
     })
     const botLibrary = new BotLibrary({
       library: () => this.settings.marketplace,
@@ -2398,7 +2397,8 @@ export class AgentHost {
       },
     })
     this.projects = new Projects({
-      file: projectsFile(options.userDataPath, log),
+      damaged: this.damaged,
+      file: this.damaged.openList('projects', projectsFile),
       platform,
       exec: this.execRunner.exec,
       moves: folderMoves,
@@ -3933,7 +3933,7 @@ export class AgentHost {
       }),
       damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
-      returned: returnedFile(options.userDataPath, log),
+      returned: this.damaged.openList('returned', returnedFile),
       sends: sendsFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
@@ -4814,7 +4814,7 @@ export class AgentHost {
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
-      file: routinesFile(options.userDataPath, log),
+      file: this.damaged.openList('routines', routinesFile),
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
@@ -5663,7 +5663,7 @@ export class AgentHost {
       log,
     })
     const taskGit = createTaskGit(this.execRunner.exec)
-    const cardsFile = suggestionsFile(options.userDataPath, log)
+    const cardsFile = this.damaged.openList('workflow-suggestions', suggestionsFile)
     this.cardFiles.push(cardsFile)
     this.idleArchivePause.add(
       this.damaged,
@@ -5819,6 +5819,7 @@ export class AgentHost {
       marketSkills: this.marketSkills,
       bots: this.bots,
       routines: this.routines,
+      damagedRoutines: () => this.damaged.ids('routines'),
       providers: this.providerLibrary,
       workflows: this.workflowLibrary,
       memory: this.memory,
@@ -6050,7 +6051,7 @@ export class AgentHost {
     await host.idleArchivePause.start()
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
-    await host.workflowSuggestions.sweep()
+    if (!host.damaged.has('workflow-suggestions')) await host.workflowSuggestions.sweep()
     host.agents.restore(remembered)
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
@@ -12577,10 +12578,7 @@ export class AgentHost {
       'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
-      'host.takeDamagedRecords': async () =>
-        (await this.damaged.take()).filter(
-          ({ kind }) => kind !== 'sessions' && kind !== 'bot-requests' && kind !== 'bot-handoffs',
-        ), // yuyu: ours
+      'host.takeDamagedRecords': (params) => this.damaged.takeLists(params?.kinds),
       'sessions.idleArchivePause': async () => ({
         files: await this.idleArchivePause.refresh(),
       }), // yuyu: ours

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -2115,6 +2116,67 @@ test('The lock screen covers every page (37)', async () => {
   assert.ok(!f.events().includes('attach'));
 });
 
+test('a local parse failure releases the snapshot without publishing a computer refusal', async () => {
+  const published = [];
+  const client = new HostSessions('host', 'Mac', async () => {}, update => published.push(update));
+  const request = client.wire.snapshotSession('s');
+  const result = client.call(request);
+  client.receive({ type: 'response', id: request.id, result: 17 });
+  await assert.rejects(result, error => !(error instanceof HostCallError) && error.code === 'invalid_message');
+  assert.equal(client.calls.size, 0);
+  assert.equal(client.wire.pending.size, 0);
+  assert.equal(client.isAwaited, false);
+  assert.ok(!published.some(update => update.error));
+  for (const code of ['busy', 'invalid_message', 'stream', 'download']) {
+    const save = client.wire.request('roles.save');
+    const call = client.call(save);
+    client.receive({ type: 'error', id: save.id, error: { code, message: 'Denied', data: { reason: 'host_reason' } } });
+    await assert.rejects(call, error => error instanceof HostCallError && error.code === code &&
+      error.reason === 'host_reason' && error.hostText === 'Denied');
+  }
+  client.close();
+});
+
+test('report and sharing failures keep the reasons in ordinary replies', async () => {
+  const client = new HostSessions('host', 'Mac', async () => {}, () => {});
+  const answer = (request, result) => {
+    const call = client.call(request);
+    client.receive({ type: 'response', id: request.id, result });
+    return call.catch(error => error);
+  };
+  for (const reason of ['too_large', 'failed']) {
+    const error = await answer(client.wire.buildReport('Details', 'day', []), { ok: false, reason });
+    assert.ok(error instanceof HostCallError);
+    assert.equal(error.reason, reason);
+    assert.match(rpcFailureWords(error, 'zh-CN'), reason === 'too_large' ? /过大|太大/ : /失败/);
+  }
+  const malformed = await answer(client.wire.buildReport('Details', 'day', []), { ok: true });
+  assert.ok(malformed instanceof kit.HostResponseError);
+  const refused = await answer(client.wire.openSharedLink('page'), { failed: 'network', message: 'No connection' });
+  assert.ok(refused instanceof HostCallError);
+  assert.equal(refused.reason, 'network');
+  assert.equal(refused.hostText, 'No connection');
+  client.close();
+});
+
+test('an unreadable reply on the pairing connection settles only its own call', async () => {
+  const deps = { ...kit, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {},
+    HarmonyChannelCompression: class {} };
+  const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
+  const LiveHost = new Function(...Object.keys(deps), code + '\nreturn LiveHost;')(...Object.values(deps));
+  const live = new LiveHost({}, {});
+  live.busy = true;
+  const connection = live.createConnection(live.generation);
+  const client = new HostSessions('host', 'Mac', async () => {}, () => {});
+  live.pairingCalls = client;
+  const request = client.wire.remoteStatus();
+  const reply = client.call(request).catch(error => error);
+  connection.downloads.beginResponse(request.id, 2, -1, false);
+  assert.equal(client.calls.size, 0);
+  assert.equal((await reply).message, 'invalid_message');
+  client.close();
+});
+
 test('a cancelled write restores the previous credential and cannot erase a later pairing', async () => {
   for (const previous of [true, false]) {
     const f = pairedFixture(...(previous ? [desk] : []));
@@ -2541,4 +2603,26 @@ test('an older pending record stays inactive after review and a second restart',
   assert.equal(second.secret(travel.id)[0], 9);
   await second.repair(travel);
   assert.deepEqual((await second.LiveHost.loadPairedHosts()).hosts.map(h => h.id).sort(), [desk.id, travel.id].sort());
+});
+
+test('relay rest preserves the failure reason and the live session start across the store boundary', () => {
+  const f = storeFixture();
+  const events = [];
+  f.regions.failed = (origin, unexpected) => events.push([origin, unexpected]);
+  f.regions.stable = (origin, since) => events.push([origin, since]);
+  const link = f.store.newLink('host');
+  link.options.onRelayFailed(kit.RELAY_URL, false);
+  link.options.onRelayFailed(kit.RELAY_URL, true);
+  link.options.onRelayStable(kit.RELAY_URL, 1234);
+  assert.deepEqual(events, [[kit.RELAY_URL, false], [kit.RELAY_URL, true], [kit.RELAY_URL, 1234]]);
+});
+
+test('rest retry skips the initial bearer sync when the app starts', () => {
+  const f = storeFixture();
+  const changes = [];
+  f.regions.networkChanged = (cellularOnly, changed) => changes.push([cellularOnly, changed]);
+  f.store.networkChanged(null);
+  f.store.networkChanged(false);
+  f.store.networkChanged(false);
+  assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
 });

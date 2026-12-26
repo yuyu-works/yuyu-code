@@ -388,6 +388,8 @@ export interface HostSyncSnapshot {
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
+  /** IDs skipped while reading routines, or null if any ID was unreadable. */
+  damagedRoutines?: string[] | null
   /** The preset origins and local removal history are kept outside the portable value. */
   modelProviders: Array<ModelProvider & { presetOrigins?: string[]; removedModels?: string[] }>
   memories?: HostSyncMemoryEntry[]

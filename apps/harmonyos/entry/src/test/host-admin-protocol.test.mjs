@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { setImmediate as noticeTick } from 'node:timers/promises';
+import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as admin from '../main/ets/state/HostAdminProtocol.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
 import { parsePluginSetting } from '../main/ets/state/BotProtocol.ts';
 import { parsePluginSettingsList } from '../main/ets/state/MarketplaceProtocol.ts';
@@ -754,6 +758,10 @@ test('held plugin updates retain desktop review requirements', () => {
     { servers: [{ name: 'extra' }] }, { allows: [{ kind: 'tool', name: 'demo' }] }]) {
     assert.equal(pluginUpdateNeedsComputer(parseInstalledPlugin({ ...ordinary, held })), true);
   }
+  // Display risk must not broaden update approval on older clients.
+  for (const name of ['yuyu.pages', 'yuyu.files.pick', 'yuyu.library', 'yuyu.media.export']) {
+    assert.equal(pluginUpdateNeedsComputer({ ...ordinary, held: { permissions: [name] } }), true, name);
+  }
   const previous = { ...ordinary, contents: { ...plugin.contents, permissions: ['yuyu.agents.delegate'] } };
   assert.equal(pluginUpdateNeedsComputer(previous), true);
   assert.equal(pluginUpdateNeedsComputer({ ...previous, held: undefined }), false);
@@ -783,4 +791,138 @@ test('the app lock allows listing plugins but refuses plugin changes and bulk up
   client.isAppLocked = () => false;
   await client.call(wire.applyPluginUpdate('example'));
   assert.deepEqual(sent, ['plugins.list', 'plugins.applyUpdate']);
+});
+
+const channels = [
+  { id: 'team', title: { en: 'Team', zh: '团队' }, description: { en: 'Shared room' } },
+  { id: 'direct', title: { en: 'Private' } },
+];
+const pluginWith = (channelKinds = {}) => ({
+  id: 'sample', contents: { channels, botChannels: [{ id: 'other' }] }, channelKinds,
+});
+
+test('plugin notices default to none and match channels by id in canonical order', () => {
+  assert.deepEqual(parseInstalledPlugin({ id: 'old' }).contents.channels, []);
+  const plugin = parseInstalledPlugin(pluginWith({ team: ['error', 'permission', 'error', 'other'] }));
+  assert.deepEqual(plugin.contents.channels.map(c => c.id), ['team', 'direct']);
+  assert.equal(plugin.contents.channels[0].title.zh, '团队');
+  assert.equal(plugin.contents.channels[0].description.en, 'Shared room');
+  assert.deepEqual(plugin.channelKinds.team, ['permission', 'error']);
+  assert.deepEqual(plugin.channelKinds.direct, []);
+});
+
+function pluginPage() {
+  const requests = [], errors = [];
+  const { MarketplacePluginPage } = loadPluginPage('pages/MarketplacePluginPage.ets', {
+    ...admin, ...kit, HostCallError, marketNotices: () => ({ failed: 'failed', unconfirmed: 'unknown' }),
+  });
+  const plugin = parseInstalledPlugin(pluginWith());
+  const page = Object.assign(new MarketplacePluginPage.struct(), {
+    hostId: 'A', pluginId: 'sample', strings: { language: 'en' },
+    store: {
+      hostPluginsByHost: { A: [plugin], B: [parseInstalledPlugin(pluginWith())] },
+      showToast: msg => errors.push(msg),
+      async refreshHostPlugins(host) { return this.hostPluginsByHost[host]; },
+      requestHost: (...args) => {
+        const reply = Promise.withResolvers();
+        requests.push({ args, ...reply });
+        return reply.promise;
+      },
+    },
+  });
+  return { page, requests, errors };
+}
+
+test('rapid notice toggles merge full selections and independent replies cannot clobber each other', async () => {
+  const { page, requests } = pluginPage();
+  const first = page.setChannelKind('team', 'error', true);
+  void page.setChannelKind('team', 'permission', true);
+  void page.setChannelKind('team', 'turnEnded', true);
+  const other = page.setChannelKind('direct', 'routines', true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].args, ['A', 'plugins.setChannelKinds',
+    { pluginId: 'sample', channel: 'team', kinds: ['error'] }]);
+  requests[1].resolve(pluginWith({ direct: ['routines'] }));
+  await other;
+  requests[0].resolve(pluginWith({ team: ['error'] }));
+  await noticeTick();
+  assert.deepEqual(requests[2].args[2].kinds, ['permission', 'turnEnded', 'error']);
+  requests[2].resolve(pluginWith({ team: ['turnEnded'] }));
+  await first;
+  assert.deepEqual(page.channelKinds('team'), ['turnEnded']);
+  assert.deepEqual(page.channelKinds('direct'), ['routines']);
+  const clear = page.setChannelKind('team', 'turnEnded', false);
+  assert.deepEqual(requests[3].args[2].kinds, []);
+  requests[3].resolve(pluginWith());
+  await clear;
+  assert.deepEqual(page.channelKinds('team'), []);
+});
+
+test('notice failures restore confirmed choices and stale replies stay on the old computer', async () => {
+  const { page, requests, errors } = pluginPage();
+  const first = page.setChannelKind('team', 'planLimits', true);
+  void page.setChannelKind('team', 'routines', true);
+  assert.equal(requests.length, 1);
+  requests[0].resolve(pluginWith({ team: ['planLimits'] }));
+  await noticeTick();
+  requests[1].reject(new Error('offline'));
+  await first;
+  assert.deepEqual(page.channelKinds('team'), ['planLimits']);
+  assert.deepEqual(errors, ['failed']);
+  const old = page.setChannelKind('team', 'turnEnded', true);
+  page.hostId = 'B';
+  const next = page.setChannelKind('team', 'permission', true);
+  assert.deepEqual(requests[3].args, ['B', 'plugins.setChannelKinds',
+    { pluginId: 'sample', channel: 'team', kinds: ['permission'] }]);
+  requests[3].resolve(pluginWith({ team: ['permission'] }));
+  await next;
+  requests[2].resolve(pluginWith({ team: ['turnEnded'] }));
+  await old;
+  assert.deepEqual(page.channelKinds('team'), ['permission']);
+  const unsupported = page.setChannelKind('team', 'error', true);
+  requests[4].reject(new HostCallError('unknown_method', ''));
+  await unsupported;
+  assert.deepEqual(page.noticeChannels(), []);
+});
+
+test('after a save the next edit starts with the computer’s latest channel selection', async () => {
+  const { page, requests } = pluginPage();
+  const permission = page.setChannelKind('team', 'permission', true);
+  requests[0].resolve(pluginWith({ team: ['permission'] }));
+  await permission;
+  assert.deepEqual(page.channelKinds('team'), ['permission']);
+  page.store.hostPluginsByHost.A = [parseInstalledPlugin(pluginWith())];
+  assert.deepEqual(page.channelKinds('team'), []);
+  const ended = page.setChannelKind('team', 'turnEnded', true);
+  assert.deepEqual(requests[1].args[2].kinds, ['turnEnded']);
+  requests[1].resolve(pluginWith({ team: ['turnEnded'] }));
+  await ended;
+  assert.equal(page.noticeWrites.size, 0);
+});
+
+test('a lost channel reply reads the computer before claiming any result', async () => {
+  for (const applied of [true, false, null]) {
+    const { page, requests, errors } = pluginPage();
+    const read = Promise.withResolvers();
+    const reads = [];
+    page.store.refreshHostPlugins = async host => {
+      reads.push(host);
+      const plugins = await read.promise;
+      page.store.hostPluginsByHost[host] = plugins;
+      return plugins;
+    };
+    const save = page.setChannelKind('team', 'permission', true);
+    requests[0].reject(new Error('Request cancelled'));
+    await noticeTick();
+    assert.deepEqual(reads, ['A']);
+    assert.deepEqual(errors, []);
+    if (applied === null) read.reject(new Error('offline'));
+    else read.resolve([parseInstalledPlugin(pluginWith(applied ? { team: ['permission'] } : {}))]);
+    await save;
+    assert.deepEqual(errors, applied === null ? ['unknown'] : applied ? [] : ['failed']);
+    assert.deepEqual(page.channelKinds('team'), applied ? ['permission'] : []);
+    assert.equal(page.noticeWrites.size, 0);
+    if (applied === null) await page.setChannelKind('team', 'error', true);
+    assert.equal(requests.length, 1);
+  }
 });

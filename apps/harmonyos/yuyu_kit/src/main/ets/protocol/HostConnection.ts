@@ -4,6 +4,7 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
+import type { ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
@@ -185,7 +186,8 @@ export interface LiveHostOptions {
   hasRelayPreference?: () => boolean;
   matchesRelayPreference?: (origin: string, relay: HostRelay) => boolean;
   /** Host-scoped preferred relay origin, or null when global preference does not apply to this host. */
-  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference) => string | null;
+  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string) => string | null;
   /** Official pins from a verified region list, never from host metadata or pairing codes. */
   getRelayPin?: (origin: string) => string | null;
   /** The sponsor node at an origin with the token made for it alone, or null when it may not be dialed. */
@@ -203,7 +205,9 @@ export interface LiveHostOptions {
   /** Reports each official relay dial attempt outcome (iOS RelayRegionService.dialed). */
   onRelayAttempted?: (origin: string, attempt: RelayAttempt, sent?: SponsorNode) => void;
   /** Reports a relay drop, keepalive timeout, welcome/handshake timeout, or failed move/probe. */
-  onRelayFailed?: (origin: string) => void;
+  onRelayFailed?: (origin: string, unexpected: boolean) => void;
+  /** A live relay session has been stable since this Unix millisecond timestamp. */
+  onRelayStable?: (origin: string, since: number) => void;
   /** Server-reported load penalty in milliseconds for an official relay origin (0 for own/unknown). */
   getRelayPenalty?: (origin: string) => number;
   /** Resolves the cloud relay tier (`'official' | 'community' | 'main'`) for a cloud relay origin. */
@@ -228,10 +232,12 @@ export interface LiveHostOptions {
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   expectsResponse?: (id: number) => boolean;
+  onResponseFailure?: (id: number, cause: ResponseFailure) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  onPong?: () => void;
   trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
@@ -259,6 +265,16 @@ interface HostUpload {
 }
 
 export class HostUploadError extends Error {}
+
+/** The request reached the host, but the reply was lost or unreadable here. */
+export class HostResponseError extends Error {
+  readonly code: ResponseFailure;
+
+  constructor(code: ResponseFailure) {
+    super(code);
+    this.code = code;
+  }
+}
 
 export interface HostRoute {
   key: string;
@@ -592,6 +608,7 @@ export class HostConnection {
       (raw: string): void => this.callbacks.onReceive(raw),
       (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); },
       compression,
+      (id: number, cause: ResponseFailure): void => this.callbacks.onResponseFailure?.(id, cause),
     );
   }
 
@@ -2052,6 +2069,7 @@ export class HostConnection {
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
+      this.callbacks.onPong?.();
       const behind = typeof value.behind === 'number' && Number.isFinite(value.behind) && value.behind >= 0
         ? value.behind : undefined;
       if (this.pings !== null) this.pings.pong(this.lastRead, behind);
@@ -2138,11 +2156,7 @@ export class HostConnection {
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
         this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
-        this.callbacks.onReceive(JSON.stringify({
-          type: 'error',
-          id: value.id,
-          error: { code: 'stream', message: 'Unsupported response stream encoding' },
-        }));
+        this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
@@ -2155,12 +2169,13 @@ export class HostConnection {
     } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
       typeof value.stream === 'number' && value.stream % 2 === 0) {
       const errObj = objectValue(value.error);
-      const errPayload = errObj !== null && typeof errObj.code === 'string' && typeof errObj.message === 'string'
-        ? { code: errObj.code, message: errObj.message }
+      const errPayload = value.type === 'stream.cancel' && errObj !== null &&
+        typeof errObj.code === 'string' && typeof errObj.message === 'string'
+        ? { code: errObj.code, message: errObj.message, data: errObj.data }
         : undefined;
       const done = this.downloads.end(value.stream, value.type === 'stream.end', errPayload);
       return done.then((): void => {
-        this.countReceived();
+        if (this.ended === null && !this.aside) this.countReceived();
       });
     } else if (value.type === 'stream.cancel') {
       const stream = value.stream;

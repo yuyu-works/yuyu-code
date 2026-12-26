@@ -6,6 +6,7 @@ import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -15,7 +16,7 @@ const pasteboard = {
   getSystemPasteboard: () => ({ setData: async text => copied.push(text) }),
 };
 const parts = {
-  pasteboard, HostCallError,
+  pasteboard, HostCallError, projectFilesText, ...load('state/AppearancePrefs.ets'),
   ...kit, ...protocol, ...drafts, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
   scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
 };

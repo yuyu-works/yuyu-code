@@ -191,6 +191,15 @@ test('retry sends once and waits for the computer even after the void reply', as
   assert.doesNotMatch(textOn(card), /Preparing|Retry|Skip/);
 });
 
+test('an explicit invalid_message is still a computer refusal', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.log('previous');
+  f.press('Retry');
+  await f.refuse('invalid_message');
+  assert.match(textOn(card), /computer refused/);
+});
+
 test('pinning before a retry reply leaves it pending and a refusal visible', async t => {
   const f = phone(t);
   const card = f.show();

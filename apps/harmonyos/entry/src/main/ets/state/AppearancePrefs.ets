@@ -31,6 +31,10 @@ export const APPEARANCE_KEY_THEME_OVERRIDES: string = 'activeThemeOverridesJson'
 export const APPEARANCE_KEY_THEME_OPTIONS: string = 'themeOptionsJson';
 export const APPEARANCE_KEY_DEVICE_NAME: string = 'chosenDeviceName';
 export const APPEARANCE_KEY_UPDATE_LAST_CHECK_MS: string = 'appUpdateLastCheckMs';
+export const APPEARANCE_KEY_TERMINAL_SIZE: string = 'terminal.textSize';
+export const APPEARANCE_KEY_TERMINAL_LEFT: string = 'terminal.leftAt';
+export const APPEARANCE_KEY_FILES_HIDDEN: string = 'files.showHidden';
+export const APPEARANCE_KEY_FILES_IGNORED: string = 'files.showIgnored';
 export const APPEARANCE_KEY_DESKTOP_LATENCY: string = 'desktopLatency';
 export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 // Only for pointer mode, since direct touch has a key of its own.

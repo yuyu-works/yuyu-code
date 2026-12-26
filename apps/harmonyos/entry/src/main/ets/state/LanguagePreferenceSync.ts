@@ -8,6 +8,8 @@ export type EffectiveAppLanguage = 'zh-CN' | 'en';
 
 export type AppStoreFallbackErrorKind =
   | 'load_routines'
+  | 'routines_corrupt'
+  | 'routines_newer'
   | 'load_workflows'
   | 'load_ssh_vault'
   | 'load_remote_access'
@@ -87,6 +89,14 @@ export function appStoreFallbackError(kind: AppStoreFallbackErrorKind, language:
   const isZh = language.trim().toLowerCase().startsWith('zh');
   if (kind === 'load_routines') {
     return isZh ? '加载定时任务失败' : 'Failed to load routines';
+  }
+  if (kind === 'routines_corrupt') {
+    return isZh ? '电脑上的定时任务文件已损坏。请在电脑上检查文件和备份。'
+      : 'The routines file is damaged. Check the file and its backup on the computer.';
+  }
+  if (kind === 'routines_newer') {
+    return isZh ? '定时任务文件由更新版本创建。请更新电脑上的鱼鱼 Code。'
+      : 'A newer version created the routines file. Update Yuyu Code on the computer.';
   }
   if (kind === 'load_workflows') {
     return isZh ? '加载工作流失败' : 'Failed to load workflows';
