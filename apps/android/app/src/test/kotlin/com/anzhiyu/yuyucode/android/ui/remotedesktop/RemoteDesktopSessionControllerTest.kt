@@ -123,6 +123,8 @@ class RemoteDesktopSessionControllerTest {
         @Volatile
         private var closed: Boolean = false
         override val isClosed: Boolean get() = closed
+        var deciding = false
+        override val canSwitchNode: Boolean get() = !closed && !deciding
 
         override var pendingMode: RemoteDesktopMode? = null
         override var closeReason: String? = null
@@ -298,6 +300,63 @@ class RemoteDesktopSessionControllerTest {
         session.emit(RemoteDesktopBinaryInbound.Control(ready))
         session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
         runCurrent()
+    }
+
+    @Test
+    fun `a pending node choice ends with the control connection or the live picture`() = runTest {
+        for (change in listOf("offline", "resumed", "queued", "asking", "ending", "unchanged")) {
+            val answer = CompletableDeferred<Boolean>()
+            var showing = false
+            val h = createHarness(confirm = {
+                showing = true
+                try {
+                    answer.await()
+                } finally {
+                    showing = false
+                }
+            })
+            try {
+                val transport = requireNotNull(h.transport)
+                transport.sessions.value = 1
+                h.controller.start()
+                runCurrent()
+                val viewer = transport.openedSessions.single()
+                bringToLive(viewer, RemoteDesktopRouteKind.RD_RELAY)
+                h.controller.pictureCame()
+                var saved = false
+                var switched = false
+                h.controller.requestNodeSwitch(returning = false, confirm = { current, ask ->
+                    if (ask("Second") && current()) saved = true
+                    saved
+                }) { switched = true }
+                runCurrent()
+                assertTrue(showing, change)
+                when (change) {
+                    "offline" -> transport.sessions.value = null
+                    "resumed" -> {
+                        transport.sessions.value = null
+                        transport.sessions.value = 2
+                    }
+                    "queued" -> {
+                        // Dispatch the answer ahead of the connection collector on the same scheduler.
+                        answer.complete(true)
+                        transport.sessions.value = 2
+                    }
+                    "asking" -> viewer.emit(RemoteDesktopBinaryInbound.Asking)
+                    "ending" -> viewer.deciding = true
+                }
+                runCurrent()
+                if (change in listOf("offline", "resumed", "asking")) assertFalse(showing, change)
+                if (change == "offline") transport.sessions.value = 2
+                if (!answer.isCompleted) answer.complete(true)
+                runCurrent()
+                assertEquals(change == "unchanged", saved, change)
+                assertEquals(change == "unchanged", switched, change)
+                assertFalse(viewer.isClosed, change)
+            } finally {
+                h.tearDown()
+            }
+        }
     }
 
     @Test

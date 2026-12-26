@@ -194,7 +194,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       credential = await relayRegions.mainCredential();
     }
   }
-  const clients = await clientsReading;
+  // Use the credential now. Waiting for clients could take it past expiry.
   if (!current()) return null;
   let listed: AccountHost[] | null = null;
   if (credential !== null && relayRegions.relayOn) {
@@ -217,12 +217,14 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       if (!current()) return null;
       if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
+        if (result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {
       listed = result.hosts;
     }
   }
+  const clients = await clientsReading;
   if (!current()) return null;
   if (!relayRegions.relayOn) listed = null;
   const rows = clients === null ? publishNow.computers : mergeAccountComputers(listed, clients, known, account);

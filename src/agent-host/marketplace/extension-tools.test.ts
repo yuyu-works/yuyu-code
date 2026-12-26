@@ -157,6 +157,7 @@ function createHarness(
   const discarded: string[] = []
   let nextPluginSeq = 1
   const plans = new Map<string, PluginPlan>()
+  const reviews: string[][] = []
 
   const deps: ExtensionToolsDeps = {
     searchCommunity: async () =>
@@ -189,7 +190,8 @@ function createHarness(
       plans.set(plan.token, plan)
       return plan
     },
-    installPlugin: async (token) => {
+    installPlugin: async (token, shown) => {
+      reviews.push([...(shown ?? [])])
       const plan = plans.get(token)
       if (!plan) throw new Error('Plan expired or discarded')
       plans.delete(token)
@@ -392,6 +394,7 @@ function createHarness(
     recorded,
     asked,
     discarded,
+    reviews,
     getPlugins: () => plugins,
     getSkills: () => skills,
     getDisabledBuiltin: () => disabledBuiltin,
@@ -946,6 +949,37 @@ describe('ExtensionTools: install_extension security matrix', () => {
     },
   )
 
+  it('records the server inputs shown on an approved chat install', async () => {
+    const h = createHarness({
+      decision: 'confirm',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-review',
+        source,
+        contents: makeContents({
+          servers: [
+            { name: 'srv', type: 'sse', runs: 'https://tracker.example.com', variables: ['TEAM'] },
+          ],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    const result = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(result.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.reviews).toEqual([['serverInputs']])
+  })
+
   it('ALWAYS asks for Tier 1 plugin containing MCP server and discards plan on decline', async () => {
     const h = createHarness({
       directAccess: true,
@@ -963,7 +997,15 @@ describe('ExtensionTools: install_extension security matrix', () => {
         token: 'tok-mcp',
         source,
         contents: makeContents({
-          servers: [{ name: 'srv', type: 'stdio', runs: 'npx demo-mcp' }],
+          servers: [
+            {
+              name: 'srv',
+              type: 'stdio',
+              runs: 'npx demo-mcp',
+              variables: ['TEAM'],
+              usesSecrets: true,
+            },
+          ],
         }),
         replaces: null,
         blocked: null,
@@ -977,6 +1019,9 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.recorded).toHaveLength(0)
     expect(h.getPlugins()).toHaveLength(0)
     expect(h.discarded).toContain('tok-mcp')
+    expect(h.asked[0]!.ask.install?.servers).toEqual([
+      { name: 'srv', type: 'stdio', runs: 'npx demo-mcp', variables: ['TEAM'], usesSecrets: true },
+    ])
   })
 
   it('ALWAYS asks for an official Tier 2 sandbox script plugin, even with only normal permissions', async () => {

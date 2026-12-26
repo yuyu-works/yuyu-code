@@ -402,3 +402,150 @@ test('what a comparison left in doubt is tried once more, unless another compari
   t.mock.timers.tick(COMPARE_AGAIN_MS);
   assert.equal(f.runs, 2);
 });
+
+test('late replies under load yield a rate while explicit zero overrides the legacy estimate', t => {
+  clock(t);
+  let received = 0;
+  let backlogs = 0;
+  const times = timed();
+  const pings = new PathPings(times, current.key, () => {}, () => {}, {
+    relay: true, received: () => received, backlog: () => backlogs++,
+  });
+  for (const behind of [0, 0, 0, 0, undefined, 20000]) {
+    pings.sent();
+    received += 80000;
+    t.mock.timers.tick(500);
+    pings.pong(Date.now(), behind);
+    if (behind === 0) assert.equal(backlogs, 0);
+    t.mock.timers.tick(7500);
+  }
+  assert.equal(backlogs, 2);
+  assert.equal(times.pace(current.key), 10000);
+  assert.equal(times.rtt(current.key), 200);
+  pings.sent();
+  t.mock.timers.tick(100);
+  pings.pong(Date.now(), 20000);
+  assert.equal(times.takeLast(current.key), 100);
+});
+
+test('a backlog and a rising wait can each compare before another slow ping', t => {
+  clock(t);
+  const seen = [];
+  const timer = new CompareTimer(() => { timer.started(); seen.push(Date.now()); });
+  timer.slow(Date.now());
+  t.mock.timers.tick(1);
+  timer.backlog();
+  t.mock.timers.tick(1);
+  timer.worse(Date.now());
+  t.mock.timers.tick(1);
+  assert.equal(seen.length, 3);
+  t.mock.timers.tick(1);
+  timer.worse(Date.now());
+  t.mock.timers.tick(29000);
+  assert.equal(seen.length, 3);
+  t.mock.timers.tick(1000);
+  assert.equal(seen.length, 4);
+  timer.stop();
+});
+
+async function trialChannel() {
+  const trial = await import('../main/ets/protocol/PathTrial.ts');
+  const { CancelController } = await import('../main/ets/transport/Transport.ts');
+  const closed = new CancelController();
+  const cut = new CancelController();
+  const asked = [];
+  const channel = {
+    receivedBytes: 0, roundTrip: 100, trialClosed: closed.signal,
+    padded: new trial.PaddedPings(async pad => { asked.push(pad); }),
+  };
+  return { trial, closed, cut, asked, channel };
+}
+
+test('padded replies belong to the oldest trial even after timeout', async t => {
+  clock(t);
+  const { trial, closed, cut, asked, channel } = await trialChannel();
+  const first = trial.tryPath(channel, 100, cut.signal);
+  await new Promise(setImmediate);
+  assert.deepEqual(asked, [1, 16384, 16384, 16384, 16384]);
+  channel.receivedBytes = 4900;
+  t.mock.timers.tick(5000);
+  assert.deepEqual(await first, { seen: 1000, likely: 4900000 / 4700 });
+  const second = trial.tryPath(channel, 100, cut.signal);
+  await new Promise(setImmediate);
+  for (const pad of [1, null, {}, undefined]) assert.equal(channel.padded.receive(pad), false);
+  for (let i = 0; i < 5; i++) channel.padded.receive('late');
+  closed.abort();
+  assert.equal(await second, null);
+});
+
+test('a cut stops short pings immediately and forgets unfinished samples', async t => {
+  clock(t);
+  const { trial, cut, asked, channel } = await trialChannel();
+  const times = timed({ [other.key]: [40] });
+  const measuring = trial.timePaths(times, current, [{ ...other, channel }], null, cut.signal);
+  t.mock.timers.tick(100);
+  await new Promise(setImmediate);
+  assert.deepEqual(asked, [1, 1]);
+  cut.abort();
+  assert.equal(await Promise.race([measuring, new Promise(resolve => setImmediate(() => resolve('pending')))]), undefined);
+  channel.padded.receive('x');
+  t.mock.timers.tick(6000);
+  assert.equal(asked.length, 2);
+  assert.equal(times.unsure(other.key), true);
+});
+
+test('one stall counts once even when it holds up the next answer', async t => {
+  clock(t);
+  const { trial, cut, asked, channel } = await trialChannel();
+  const times = timed({ [other.key]: [40] });
+  const measuring = trial.timePaths(times, current, [{ ...other, channel }], null, cut.signal);
+  for (let i = 0; i < 8; i++) {
+    t.mock.timers.tick(100);
+    await new Promise(setImmediate);
+  }
+  assert.equal(asked.length, 3);
+  channel.padded.receive('x');
+  channel.padded.receive('x');
+  channel.padded.receive('x');
+  t.mock.timers.tick(5200);
+  assert.equal(await Promise.race([measuring, new Promise(resolve => setImmediate(() => resolve('pending')))]), undefined);
+  assert.equal(times.extraWait(other.key), 350);
+});
+
+test('a trial cancelled during its first send never writes the remaining pads', async t => {
+  clock(t);
+  const { trial, cut, asked, channel } = await trialChannel();
+  let release;
+  channel.padded = new trial.PaddedPings(pad => {
+    asked.push(pad);
+    return new Promise(resolve => { release = resolve; });
+  });
+  const measuring = trial.tryPath(channel, 100, cut.signal);
+  await new Promise(setImmediate);
+  cut.abort();
+  assert.equal(await measuring, null);
+  release();
+  await new Promise(setImmediate);
+  assert.deepEqual(asked, [1]);
+});
+
+test('backlog trials only pad the best two eligible paths and respect recent measurements', async t => {
+  clock(t);
+  const times = new PathTimes();
+  const channels = [];
+  const paths = [];
+  for (let i = 0; i < 4; i++) {
+    const f = await trialChannel();
+    channels.push(f);
+    times.sample(String(i), 400 - 100 * i);
+    paths.push({ key: String(i), relay: true, channel: f.channel });
+  }
+  times.carries('3', 1000, 900);
+  const first = channels[0];
+  const active = first.trial.tryPaths(times, paths, first.cut.signal);
+  await new Promise(setImmediate);
+  assert.deepEqual(channels.map(f => f.asked.length), [0, 5, 5, 0]);
+  first.cut.abort();
+  await active;
+  assert.equal(times.pace('1'), null);
+});
