@@ -92,6 +92,7 @@ class RemoteDesktopClipboardShare(
     enum class Notice { TOO_LONG, NOT_TAKEN }
 
     private var nextId = 0L
+    private var screenLocked = false
 
     /** The [RemoteDesktopPhoneClipboard.stamp] of what the computer's clipboard has too. */
     private var both: Long? = null
@@ -101,6 +102,22 @@ class RemoteDesktopClipboardShare(
 
     /** A new connection, whose computer may hold something else by now. */
     fun reset() {
+        screenLocked = false
+        forgetCopies()
+    }
+
+    /** A lock interrupts both directions, even if another notice replaces it on screen. */
+    fun notice(code: String) {
+        when (code) {
+            "screen_locked" -> {
+                screenLocked = true
+                forgetCopies()
+            }
+            "screen_unlocked" -> screenLocked = false
+        }
+    }
+
+    private fun forgetCopies() {
         both = null
         coming.clear()
         comingId = -1L
@@ -124,6 +141,7 @@ class RemoteDesktopClipboardShare(
 
     /** A part came of what was copied there. They come in order, and a new text ends one that is not complete. */
     fun receive(part: RemoteDesktopClipboardPart) {
+        if (screenLocked) return
         if (part.part == 0) {
             comingId = part.id
             coming.clear()
