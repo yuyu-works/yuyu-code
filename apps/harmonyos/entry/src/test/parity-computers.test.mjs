@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 
 function host(id, signal = 'connected') {
@@ -140,8 +140,8 @@ const parts = {
 };
 Object.assign(parts, load('components/GlassParts.ets', parts), { PopEntry: load('components/PopMenu.ets', parts).PopEntry });
 
-function mount(data, language = 'en', enabled = true) {
-  const { YuyuComputersPage } = load('yuyu/parity/YuyuComputersPage.ets', { ...parts, IOS_PARITY_UI: enabled });
+function mount(data, language = 'en', enabled = true, scaledFont = parts.scaledFont) {
+  const { YuyuComputersPage } = load('yuyu/parity/YuyuComputersPage.ets', { ...parts, scaledFont, IOS_PARITY_UI: enabled });
   return open(YuyuComputersPage, {
     store: data, strings: stringsFor(language), isDark: language === 'zh-CN', palette: { ink: 'ink', desk: 'desk' },
     pairingsRead: true, facts: [facts, { ...facts, hostId: 'b' }],
@@ -191,6 +191,74 @@ test('the disabled page draws nothing, and both languages build empty, full and 
     page.instance.policy = { ...policy, allowOfficialWebsiteLinks: false };
     assert.ok(!textOn(page).includes(w.send));
     assert.ok(!textOn(page).includes(yuyuInstanceCopy(lang).serverSwitcherTitle));
+  }
+});
+
+test('the computer title shrinks before the selected computer actions move to another row', () => {
+  const data = store([host('a'), host('b')]);
+  const { scaledFont } = load('theme/Typography.ets');
+  const page = mount(data, 'en', true, scaledFont);
+  const ui = page.getUIContext();
+  const width = (text, font) => Math.ceil((text === 'Computers' ? 5.4 : 2) * font);
+  ui.getMeasureUtils = () => ({
+    measureTextSize: ({ textContent, fontSize }) => ({ width: width(textContent, parseFloat(fontSize)) }),
+  });
+  page.getUIContext = () => ui;
+  const title = () => textNodes(page).find(node => node.text === page.strings.navHosts).set;
+  const resize = (header, actions) => {
+    all(page, 'Column').find(node => node.onSizeChange).onSizeChange[0]({}, { width: header });
+    all(page, 'Row').find(node => node.onSizeChange).onSizeChange[0]({}, { width: actions });
+  };
+  const minimum = scaledFont(metrics.TypeSize.navTitle, 6);
+  const maximum = scaledFont(metrics.TypeSize.tabTitle, 6);
+  const actionWidth = 136;
+  const room = 360 - 2 * metrics.BarSize.edge;
+  data.textSizeIndex = 6;
+  assert.equal(title().maxLines?.[0], 1);
+  resize(room, 90);
+  assert.equal(title().maxFontSize[0], maximum);
+  assert.equal(page.actionsBelowTitle(), false);
+  page.choice = 'a';
+  resize(room, actionWidth);
+  assert.ok(width('Computers', maximum) > room - actionWidth - metrics.BarSize.gap);
+  assert.ok(width('Computers', minimum) <= room - actionWidth - metrics.BarSize.gap);
+  assert.equal(title().minFontSize[0], minimum);
+  assert.equal(page.actionsBelowTitle(), false);
+  const narrow = width('Computers', minimum) + actionWidth;
+  resize(narrow, actionWidth);
+  assert.equal(page.actionsBelowTitle(), true);
+  assert.equal(title().maxLines[0], 1);
+  assert.equal(all(page, 'GlassButton').filter(node => node.id?.[0] === 'computer-more').length, 1);
+  assert.equal(all(page, 'TitlePill').length, 1);
+  page.strings = stringsFor('zh-CN');
+  assert.equal(page.actionsBelowTitle(), false);
+  page.strings = stringsFor('en');
+  data.textSizeIndex = 2;
+  assert.equal(page.actionsBelowTitle(), false);
+  assert.equal(title().maxFontSize[0], metrics.TypeSize.tabTitle);
+  data.hosts = [{ ...host('a'), name: 'Studio computer with a very long name' }];
+  ui.getMeasureUtils = () => ({ measureTextSize: () => ({ width: 480 }) });
+  assert.equal(page.actionsBelowTitle(), true);
+  assert.equal(textNodes(page).find(node => node.text === data.hosts[0].name).set.maxLines, undefined);
+});
+
+test('computer activity shows one, many or no waiting sessions in both languages', () => {
+  const data = store([host('a'), host('b')]);
+  const page = mount(data);
+  const running = { hostId: 'a', phase: 'running' };
+  for (const [count, english] of [[0, '1 running'], [1, '1 needs you · 1 running'],
+    [2, '2 need you · 1 running'], [8, '8 need you · 1 running']]) {
+    data.sessions = [running, ...Array.from({ length: count }, (_, i) => ({
+      id: 'wait-' + i, hostId: 'a', phase: 'needs_you',
+    }))];
+    for (const choice of ['', 'a']) {
+      page.choice = choice;
+      page.strings = stringsFor('en');
+      assert.ok(textNodes(page).some(node => node.text === english), english);
+      page.strings = stringsFor('zh-CN');
+      const chinese = count ? count + ' 个等你处理 · 1 个运行中' : '1 个运行中';
+      assert.ok(textNodes(page).some(node => node.text === chinese), chinese);
+    }
   }
 });
 
