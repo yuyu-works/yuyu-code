@@ -2005,6 +2005,36 @@ describe('a job someone outside had handed to another Bot', { timeout: 30_000 },
   })
 })
 
+describe('work from a channel that the owner gives away', { timeout: 30_000 }, () => {
+  it.each([
+    ['only reads once its sender may only ask', { member: 'ask' }, 'read'],
+    ['keeps the level its sender still has', { member: 'act' }, 'full'],
+  ] as const)('%s', async (_what, access, level) => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.bots.update(botId, { chatLevel: 'full' })
+    const other = await h.bots.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'codex',
+      chatLevel: 'full',
+      grants: [grant('full')],
+    })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    await h.bots.bindChannel(botId, CHANNEL, { access })
+    const requestId = (await h.work(botId))[0]!.id
+    const target = { kind: 'bot' as const, botId: other.id }
+    const { handoff } = await h.bots.reassign({ requestId, target })
+    const [job] = await h.work(other.id)
+    const { request } = await h.bots.reassign({
+      handoffId: handoff!.id,
+      target: { kind: 'self', hostId: null, projectPath: repo },
+    })
+    expect([job!.level, request!.level]).toEqual([level, level])
+  })
+})
+
 /** The Bot's own steps behind its records. */
 const recordsOf = (h: Host) => (h.bots as unknown as Resumes).requests
 

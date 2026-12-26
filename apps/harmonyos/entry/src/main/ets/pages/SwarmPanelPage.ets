@@ -18,6 +18,7 @@ import {
   deriveSwarmLanes,
   extractSwarmFromHostEvent,
   registerSwarmFullSnapshot,
+  swarmEventSessionId,
 } from '../state/SwarmProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -33,6 +34,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 const DONE_FREEZE_GRACE_MS: number = 2 * 60_000;
 const LIVE_TICK_MS: number = 1_000;
+let swarmPanelSeq: number = 0;
 
 function splitFullSession(fullId: string): [string, string] {
   const idx = fullId.indexOf('/');
@@ -59,6 +61,7 @@ export struct SwarmPanelPage {
   @State private panelWidthVp: number = 360;
   @State private tapSyncRev: number = 0;
   private tickTimer: number = -1;
+  private followToken: string = '';
   private unsub: HostEventUnsubscribe | null = null;
   private secondTap: SecondTap = new SecondTap();
 
@@ -70,9 +73,14 @@ export struct SwarmPanelPage {
       const coordRaw = splitFullSession(coordFull)[1];
       const extracted = extractSwarmFromHostEvent(ev.type, ev.raw, coordRaw);
       if (extracted !== null) {
-        registerSwarmFullSnapshot(coordRaw, extracted);
-        registerSwarmFullSnapshot(coordFull, extracted);
+        // The store handles addressed events. Older hosts may omit the session ID.
+        if (swarmEventSessionId(ev.type, ev.raw).length === 0) {
+          registerSwarmFullSnapshot(coordRaw, extracted);
+          registerSwarmFullSnapshot(coordFull, extracted);
+          this.store.swarmRevision++;
+        }
         this.clockMs = Date.now();
+        this.syncLiveTicker();
       }
     });
     this.consumePendingApprovalOpen();
@@ -81,6 +89,8 @@ export struct SwarmPanelPage {
   }
 
   aboutToDisappear(): void {
+    this.store.unfollowSwarm(this.followToken);
+    this.followToken = '';
     clearInterval(this.tickTimer);
     this.tickTimer = -1;
     if (this.unsub !== null) {
@@ -102,17 +112,24 @@ export struct SwarmPanelPage {
   }
 
   private async reloadSwarm(): Promise<void> {
-    if (this.sessionId.length === 0) return;
-    const cached = this.store.swarmSnapshotFor(this.sessionId);
-    this.loading = cached === null;
+    this.store.unfollowSwarm(this.followToken);
+    this.followToken = '';
+    if (this.sessionId.length === 0 || this.unsub === null) {
+      this.loading = false;
+      return;
+    }
+    const token = `swarm-panel-${++swarmPanelSeq}`;
+    this.followToken = token;
+    this.loading = this.store.swarmSnapshotFor(this.sessionId) === null;
     try {
-      await this.store.ensureSwarmSnapshot(this.sessionId, true);
+      await this.store.followSwarm(token, this.sessionId);
+      if (token !== this.followToken) return;
       this.store.refreshSwarmMemberAsks(this.sessionId);
       this.clockMs = Date.now();
       this.consumePendingApprovalOpen();
       this.syncLiveTicker();
     } finally {
-      this.loading = false;
+      if (token === this.followToken) this.loading = false;
     }
   }
 

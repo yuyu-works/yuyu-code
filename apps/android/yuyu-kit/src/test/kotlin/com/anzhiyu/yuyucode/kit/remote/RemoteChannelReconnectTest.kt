@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -312,11 +315,17 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    @Test
+    fun `losing the session while waiting for rd prepared is a cut before the first picture`() = runBlocking {
+        exerciseViewer(host = 3, viewer = 3, cutDuringPrepare = true)
+    }
+
     private suspend fun exerciseViewer(
         host: Int,
         viewer: Int,
         consent: Boolean = true,
         multiple: Boolean = false,
+        cutDuringPrepare: Boolean = false,
         revoke: suspend (RdTestCatalog) -> Unit = { it.service.setOfficialOnly(true) },
     ): Unit = withTimeout(10_000L) {
         val fixture = RdTestCatalog("acct_1")
@@ -330,6 +339,7 @@ class RemoteChannelReconnectTest {
         val direct = AtomicBoolean(true)
         val opened = AtomicInteger()
         val prepared = AtomicInteger()
+        val probes = AtomicInteger()
         val relay = HostRelay("a".repeat(26), listOf(service.main))
         val channel = RemoteChannel(
             host = testHost(hostKey, listOf(DirectAddress("192.0.2.10", 4545))),
@@ -344,7 +354,7 @@ class RemoteChannelReconnectTest {
                 regions = service,
                 token = { service.token(it) },
                 open = { _, _ -> error("No ordinary cloud data socket expected") },
-                rdProbe = { _, _ -> true },
+                rdProbe = { _, _ -> probes.incrementAndGet(); true },
                 rdOpen = { url, _ ->
                     val origin = fixture.dedicated.replaceFirst("https:", "wss:")
                     assertEquals("$origin/v1/rd/hosts/${relay.id}/connect", url)
@@ -361,6 +371,24 @@ class RemoteChannelReconnectTest {
             val features = listOfNotNull(DATA_LANE_FEATURE, RD_RELAY_FEATURE.takeIf { host and 2 != 0 })
             sendJson(control, wire, welcomeJson(features = features, relay = relay))
             channel.connectionState.first { it == ConnectionState.Online }
+            if (cutDuringPrepare) {
+                val session = RemoteDesktopBinarySession.open(channel, RemoteDesktopBinaryOpenParams(confirmRdRelay = { true }))
+                try {
+                    while (true) {
+                        val message = (wire.open(control.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                        if (message.str("type") == "rd.prepare") break
+                    }
+                    control.close()
+                    val events = mutableListOf<RemoteDesktopBinaryInbound>()
+                    for (event in session.events) events += event
+                    assertEquals(RemoteDesktopBinaryInbound.Closed(null, true, null), events.last())
+                    assertFalse(events.any { it is RemoteDesktopBinaryInbound.Error })
+                    assertEquals(0, opened.get())
+                } finally {
+                    session.close()
+                }
+                return@withTimeout
+            }
             val binding = RdRelayBinding(fixture.id, fixture.generation, "rd_matrix")
             val replies = launch {
                 while (true) {
@@ -382,6 +410,9 @@ class RemoteChannelReconnectTest {
             }
             val lost = CompletableDeferred<HostRpcException>()
             val request = RdRelayRequest(binding.viewerId, {
+                assertEquals(0, probes.get())
+                assertEquals(0, prepared.get())
+                assertEquals(0, opened.get())
                 if (multiple) fixture.load = 100
                 consent
             }) { lost.complete(it) }
@@ -393,6 +424,7 @@ class RemoteChannelReconnectTest {
             }
             val expected = consent && viewer == 3 && host == 3
             assertEquals(if (consent && viewer == 3 && host and 2 != 0) 1 else 0, prepared.get(), "host=$host viewer=$viewer")
+            assertEquals(if (expected) 1 else 0, probes.get())
             assertEquals(if (expected) 1 else 0, opened.get(), "host=$host viewer=$viewer")
             assertEquals(if (expected) DataLaneRouteKind.RD_RELAY else null, lane?.routeKind)
             if (lane != null) {
