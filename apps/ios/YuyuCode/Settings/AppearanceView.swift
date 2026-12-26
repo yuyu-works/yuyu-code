@@ -1,11 +1,13 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Appearance on this device: light or dark, the theme as a strip of cards with what it lets you
 /// adjust, the text size and the app's icon.
 struct AppearanceView: View {
   @Environment(AppModel.self) private var app
   @AppStorage(TextSizeChoice.key) private var textSize = TextSizeChoice.followsIOS
+  @AppStorage(HomeDisplayStorageKeys.listMax) private var listMax = HomeListPlan.defaultMax
+  @AppStorage(HomeDisplayStorageKeys.listShort) private var listShort = HomeListPlan.defaultShort
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @AppStorage("appearance") private var appearance = Appearance.system
@@ -38,6 +40,16 @@ struct AppearanceView: View {
       } header: {
         Text("Text")
       }
+      Section {
+        rowCount(Text("Show at most", tableName: "Yuyu"), $listMax, choices: HomeListPlan.maxChoices)
+        rowCount(Text("Show when shortened", tableName: "Yuyu"), $listShort, choices: HomeListPlan.shortChoices)
+      } header: {
+        Text("Sessions on Home", tableName: "Yuyu")
+      } footer: {
+        Text(
+          "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.",
+          tableName: "Yuyu")
+      }
       if YuyuBrand.picksAppIcon {
         Section {
           SetLink(.you(.appIcon)) {
@@ -69,6 +81,16 @@ struct AppearanceView: View {
   }
 
   // MARK: Sections
+
+  private func rowCount(_ title: Text, _ selection: Binding<Int>, choices: [Int]) -> some View {
+    SetMenu(title, value: Text("\(selection.wrappedValue) rows", tableName: "Yuyu")) {
+      choices.map { count in
+        .row(String(localized: "\(count) rows", table: "Yuyu"), on: selection.wrappedValue == count) {
+          selection.wrappedValue = count
+        }
+      }
+    }
+  }
 
   private func brokenThemeSection(_ broken: BrokenThemeNotice) -> some View {
     Section {
