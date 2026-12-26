@@ -55,7 +55,8 @@ export struct YuyuYouPage {
   @Prop selected: string = '';
   // The parent measures storage and refreshes system authorization outside the drawing pass.
   @Prop storageBytes: number = -1;
-  @Prop notificationAccess: 'unknown' | 'on' | 'off' = 'unknown';
+  @Prop storageFailed: boolean = false;
+  @Prop notificationAccess: 'unknown' | 'on' | 'off' | 'failed' | 'unsupported' = 'unknown';
   @StorageProp(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageProp(INSTANCE_STATE_KEY) instance: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(RELAY_REGION_STATE_KEY) relay: RelayRegionSnapshot = emptyRelaySnapshot();
@@ -69,6 +70,7 @@ export struct YuyuYouPage {
   @State private compact: boolean = false;
   private scroller: Scroller = new Scroller();
 
+  onRefresh: () => void = () => {};
   onBack: () => void = () => {};
   onOpen: (target: YouTarget) => void = () => {};
   onAccount: (action: YouAccountAction) => void = () => {};
@@ -152,7 +154,8 @@ export struct YuyuYouPage {
       case 'notifications':
         item.icon = 'bell';
         item.title = s.youNotifications;
-        if (!this.instance.policy.allowVendorPush) item.detail = this.words().inApp;
+        if (!this.instance.policy.allowVendorPush || this.notificationAccess === 'unsupported') item.detail = this.words().inApp;
+        else if (this.notificationAccess === 'failed') item.detail = this.words().unread;
         else if (this.notificationAccess !== 'unknown') item.detail = this.notificationAccess === 'on' ? s.youOn : s.youOff;
         break;
       case 'appearance':
@@ -175,12 +178,14 @@ export struct YuyuYouPage {
       case 'security':
         item.icon = 'lock';
         item.title = this.words().lock;
-        item.detail = this.security.loaded ? (this.security.enabled ? s.youOn : s.youOff) : sessionStrings(s.language).loading;
+        item.detail = this.security.readFailed ? this.words().unread :
+          this.security.loaded ? (this.security.enabled ? s.youOn : s.youOff) : sessionStrings(s.language).loading;
         break;
       case 'storage':
         item.icon = 'database';
         item.title = s.youStorage;
-        if (Number.isFinite(this.storageBytes) && this.storageBytes >= 0) item.detail = formatBytes(this.storageBytes);
+        if (this.storageFailed) item.detail = this.words().unread;
+        else if (Number.isFinite(this.storageBytes) && this.storageBytes >= 0) item.detail = formatBytes(this.storageBytes);
         break;
       case 'server':
         item.icon = this.instance.policy.isPrivateInstance ? 'server-stack' : 'cloud';
@@ -436,6 +441,10 @@ export struct YuyuYouPage {
               }
               Text(this.strings.youThisDevice).fontColor(this.palette.ink2).fontSize(this.fontPoints(TypeSize.facts));
               this.SettingsCard('device');
+              if (this.storageFailed || this.notificationAccess === 'failed') {
+                GlassButton({ icon: 'refresh', label: this.strings.retry, palette: this.palette,
+                  isDark: this.isDark, onTap: this.onRefresh });
+              }
               Text(this.strings.youHelp).fontColor(this.palette.ink2).fontSize(this.fontPoints(TypeSize.facts));
               this.SettingsCard('help');
             }
