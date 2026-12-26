@@ -385,10 +385,9 @@ export function RemoteDesktopHub() {
 
                 {localStatus && localStatus.viewerCount > 0 && (
                   <div className="k-rd-hub__row">
-                    <span className="k-rd-hub__dot k-rd-hub__dot--live" aria-hidden />
                     <div className="k-rd-hub__row-main">
                       <div className="k-rd-hub__row-title">
-                        <span className="k-rd-hub__row-name">
+                        <span className="k-rd-hub__row-name k-rd-hub__pill k-rd-hub__pill--success">
                           {localStatus.activeController
                             ? t('hub.local.controlledBy', {
                                 device: localStatus.activeController.deviceName,
@@ -507,17 +506,7 @@ function ActiveSessionCard({
           </div>
         )}
         <span className="k-rd-hub__thumb-badge">
-          {isAgent ? (
-            <TurnDots phase="working" />
-          ) : (
-            <span
-              className={cn(
-                'k-rd-hub__dot',
-                isPaused ? 'k-rd-hub__dot--paused' : 'k-rd-hub__dot--live',
-              )}
-              aria-hidden
-            />
-          )}
+          {isAgent && <TurnDots phase="working" />}
           <span>
             {isPaused
               ? t('hub.active.pausedCountdown', {

@@ -1135,20 +1135,10 @@
   color: var(--tone-amber);
   white-space: nowrap;
 }
-.k-workflow-state::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--tone-amber-dot);
-}
 .k-workflow-state[data-tone='bad'] {
   background: var(--danger-tint);
   box-shadow: none;
   color: var(--danger);
-}
-.k-workflow-state[data-tone='bad']::before {
-  background: var(--danger);
 }
 .k-workflow-intro {
   max-width: calc(720px * var(--ui-scale));

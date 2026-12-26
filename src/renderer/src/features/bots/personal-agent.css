@@ -196,16 +196,8 @@
   max-width: 100%;
 }
 
-.kpa-state > svg,
-.kpa-state__dot {
+.kpa-state > svg {
   flex: none;
-}
-
-.kpa-state__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--attention);
 }
 
 .kpa-state__word {
