@@ -341,7 +341,8 @@ export struct UsageTabView {
 
   @Builder
   private Limits() {
-    UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+    UsageLimitsSection({ external: this.store.usageLimits.external ?? [],
+      cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
       subscriptionDates: SUBSCRIPTION_DATES, phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
       failedHosts: this.store.usageLimitsFailedHosts, onRetry: () => { void this.store.refreshUsageLimits(); },
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,

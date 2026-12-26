@@ -1,4 +1,4 @@
-import { usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
+import { ExternalQuotaAccounts, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
 import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
 import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
@@ -225,6 +225,7 @@ function externalSnapshot(value: Object | null, host: UsageHost): ExternalSnapsh
 
 /** Snapshots survive page/filter changes, while unpair invalidates pending responses. */
 export class UsageLimitsFeed {
+  private accounts: ExternalQuotaAccounts = new ExternalQuotaAccounts();
   private snapshots: Map<string, LimitsSnapshot> = new Map();
   private selected: string[] = [];
   private used: Record<string, string[]> = {};
@@ -386,6 +387,7 @@ export class UsageLimitsFeed {
     load.forcing = force;
     load.failure = undefined;
     void this.fetchExternal(saved, load);
+    if (changed) this.show();
   }
 
   private async fetchExternal(saved: LimitsSnapshot, load: ExternalLoad): Promise<void> {
@@ -658,7 +660,7 @@ export class UsageLimitsFeed {
       agents: saved.agents.slice(), usedAgentIds: this.used[saved.host.id] ?? [],
     }));
     const limits = usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads, this.subscriptions);
-    limits.external = this.externalReadings().map((reading: ExternalReading): UsageExternalCard => reading.card);
+    limits.external = this.accounts.cards(limits.cards, hosts, this.externalReadings(), this.now(), () => this.show());
     const online = Array.from(this.snapshots.values()).filter(saved =>
       saved.host.online && this.selected.includes(saved.host.id));
     const busy = this.active && (!this.subscriptions || online.length > 0) &&
