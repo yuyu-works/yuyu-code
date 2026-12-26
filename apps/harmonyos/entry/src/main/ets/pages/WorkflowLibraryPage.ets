@@ -1,19 +1,15 @@
-// Workflow Library screen, ported 1:1 from Kettu for iOS WorkflowLibrary.swift
-// & WorkflowTiles.swift. Lists workflows grouped by Official / Community / Added / Yours,
-// supports search filtering, host selection, and adding workflows from GitHub URL or YAML.
+// Preserve the order supplied by the selected computer, including during search.
 
 import {
   visibleInlineText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
-  workflowGroupOf,
 } from '@yuyu/kit';
 import type {
   HostSummary,
   UnreadableWorkflow,
   WorkflowEntry,
-  WorkflowGroupKind,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -21,9 +17,11 @@ import type { AppLanguage } from '../theme/Strings';
 import {
   workflowApprovalLabel,
   workflowCopy,
-  workflowGroupLabel,
 } from '../theme/WorkflowStrings';
-import { workflowLimitsText, workflowEndingsText, unreadableWorkflowText, workflowRetryText } from '../yuyu/YuyuWorkflowText';
+import {
+  noMatchingWorkflows, workflowUsage, workflowsReadFailed, workflowLimitsText,
+  workflowEndingsText, unreadableWorkflowText, workflowRetryText,
+} from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
@@ -31,16 +29,9 @@ import { Scrim } from '../components/Scrim';
 import { WorkflowRunSettings } from './WorkflowRunSettings';
 import { WorkflowFileProblem } from './WorkflowFileProblem';
 
-const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
-
 interface LibraryRow {
   entry?: WorkflowEntry;
   unreadable?: UnreadableWorkflow;
-}
-
-interface WorkflowGroup {
-  group: WorkflowGroupKind;
-  items: LibraryRow[];
 }
 
 @Component
@@ -99,20 +90,16 @@ export struct WorkflowLibraryPage {
     });
   }
 
-  private grouped(): WorkflowGroup[] {
-    const list = this.workflowsForHost();
-    const out: WorkflowGroup[] = [];
-    for (let s = 0; s < GROUP_ORDER.length; s++) {
-      const grp = GROUP_ORDER[s];
-      const matching = list.filter((row: LibraryRow): boolean => workflowGroupOf(row.entry ?? row.unreadable!) === grp);
-      if (matching.length > 0) out.push({ group: grp, items: matching });
-    }
-    return out;
+  private usage(wf: WorkflowEntry): string {
+    const uses = this.store.tasks.filter(task => task.hostId === wf.hostId && task.workflowId === wf.id).length;
+    return workflowUsage(this.lang, uses, wf.enabled !== false);
   }
 
-  /** Read again for the inner list, which would otherwise keep the workflows its heading was drawn with. */
-  private workflowsInGroup(group: string): LibraryRow[] {
-    return this.grouped().find((grp: WorkflowGroup): boolean => grp.group === group)?.items ?? [];
+  private readProblem(): string {
+    if (!this.store.isHostConnected(this.hostId)) return workflowCopy(this.lang).offline;
+    const reason = this.store.workflowsErrorByHost[this.hostId];
+    if (reason) return reason;
+    return this.store.workflowsLoadedByHost[this.hostId] === false ? workflowsReadFailed(this.lang) : '';
   }
 
   private async doRefresh(): Promise<void> {
@@ -254,7 +241,42 @@ export struct WorkflowLibraryPage {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
             Column({ space: 16 }) {
-              if (this.grouped().length === 0) {
+              if (this.readProblem().length > 0) {
+                Column({ space: 8 }) {
+                  Text(this.readProblem())
+                    .fontSize(14)
+                    .fontColor(this.palette.ink2)
+                    .textAlign(TextAlign.Center);
+                  if (this.store.isHostConnected(this.hostId)) {
+                    Button(workflowCopy(this.lang).retry)
+                      .enabled(!this.refreshing)
+                      .fontColor(this.palette.control)
+                      .backgroundColor(this.palette.controlTint)
+                      .onClick((): void => { void this.doRefresh(); });
+                  }
+                }
+                .padding(14)
+                .width('100%')
+                .borderRadius(12)
+                .backgroundColor(this.palette.card);
+              }
+              if (this.workflowsForHost().length > 0) {
+                ForEach(
+                  this.workflowsForHost(),
+                  (row: LibraryRow) => {
+                    if (row.entry !== undefined) {
+                      this.WorkflowTile(row.entry);
+                    } else if (row.unreadable !== undefined) {
+                      this.UnreadableTile(row.unreadable);
+                    }
+                  },
+                  (row: LibraryRow): string => JSON.stringify([row, row.entry ? this.usage(row.entry) : '', this.lang]),
+                );
+              } else if (this.readProblem().length === 0 && !this.store.workflowsLoadedByHost[this.hostId]) {
+                TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+              } else if (this.readProblem().length === 0 && this.searchText.trim().length > 0) {
+                Text(noMatchingWorkflows(this.lang)).fontSize(15).fontColor(this.palette.ink2).padding(16);
+              } else if (this.readProblem().length === 0) {
                 Column({ space: 8 }) {
                   Stack({ alignContent: Alignment.Center }) {
                     YuyuIcon({ icon: 'flowchart', iconSize: 24, tint: this.palette.ink3 });
@@ -279,39 +301,6 @@ export struct WorkflowLibraryPage {
                 .width('100%')
                 .padding({ top: 44 })
                 .alignItems(HorizontalAlign.Center);
-              } else {
-                ForEach(
-                  this.grouped(),
-                  (grp: WorkflowGroup) => {
-                    Column({ space: 8 }) {
-                      Text(workflowGroupLabel(grp.group, this.lang))
-                        .fontSize(12.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.ink3)
-                        .padding({ left: 4 });
-
-                      Column({ space: 8 }) {
-                        ForEach(
-                          this.workflowsInGroup(grp.group),
-                          (row: LibraryRow) => {
-                            if (row.entry !== undefined) {
-                              this.WorkflowTile(row.entry);
-                            } else if (row.unreadable !== undefined) {
-                              this.UnreadableTile(row.unreadable);
-                            }
-                          },
-                          (row: LibraryRow): string => row.entry !== undefined
-                            ? `${row.entry.hostId}/${row.entry.id}:${row.entry.hash}:${row.entry.approval}`
-                            : `unreadable:${row.unreadable!.hostId}:${row.unreadable!.index}:${row.unreadable!.id}:${row.unreadable!.name}`,
-                        );
-                      }
-                      .width('100%');
-                    }
-                    .width('100%')
-                    .alignItems(HorizontalAlign.Start);
-                  },
-                  (grp: WorkflowGroup): string => grp.group,
-                );
               }
             }
             .width('100%')
@@ -485,7 +474,9 @@ export struct WorkflowLibraryPage {
       parts.push(this.lang === 'zh-CN' ? `${wf.problems.length} 个问题` : `${wf.problems.length} problems`);
     }
     if (!workflowAwaitsApproval(wf)) {
-      parts.push(workflowApprovalLabel(wf.approval, this.lang));
+      const usage = this.usage(wf);
+      if (usage.length > 0) parts.push(usage);
+      else if (parts.length === 0) parts.push(workflowApprovalLabel(wf.approval, this.lang));
     }
     return parts.join(' · ');
   }

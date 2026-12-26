@@ -29,6 +29,7 @@ import type {
   PluginAllowanceRow,
   PluginPermission,
 } from '@yuyu/kit';
+import { McpImportSheet } from './McpImportSheet';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
@@ -43,6 +44,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
+  customizeMcpImport,
   yuyuPluginAllowsFrom,
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
@@ -109,6 +111,7 @@ export struct MarketplaceImportAllSheet {
   onImported: () => void = () => {};
   onClose: () => void = () => {};
 
+  @State private customizeHost: string = '';
   @State private mcpDrafts: McpImportDraftRow[] = [];
   @State private skillDrafts: SkillImportDraftRow[] = [];
   @State private submitting: boolean = false;
@@ -335,6 +338,24 @@ export struct MarketplaceImportAllSheet {
   }
 
   build() {
+    if (this.customizeHost.length > 0 && this.customizeHost === this.hostId) {
+      McpImportSheet({
+        store: this.store,
+        hostId: this.hostId,
+        rows: this.mcpRows,
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.textSizeIndex,
+        onImported: (): void => this.onImported(),
+        onClose: (): void => this.onClose(),
+      });
+    } else {
+      this.ImportChoices();
+    }
+  }
+
+  @Builder
+  private ImportChoices() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
         Column({ space: 2 }) {
@@ -400,6 +421,13 @@ export struct MarketplaceImportAllSheet {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3)
                   .padding({ left: 4 });
+
+                Button(customizeMcpImport(this.strings.language))
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.control)
+                  .backgroundColor(this.palette.controlTint)
+                  .enabled(!this.submitting)
+                  .onClick((): void => { this.customizeHost = this.hostId; });
 
                 Column({ space: 0 }) {
                   ForEach(this.mcpRows, (row: McpDiscoveryRowFull, idx: number) => {

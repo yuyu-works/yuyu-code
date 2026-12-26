@@ -2,6 +2,7 @@
 // HostSessions passes it on, and AppStore shows it (#214).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as settle } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -161,7 +162,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
 
 test('a list inside a group is read again, not kept from when the group was drawn', () => {
   assert.match(read('pages/ProjectPage.ets'), /ForEach\(this\.groupNodes\(group\.key\)/);
-  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsInGroup\(grp\.group\)/);
+  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsForHost\(\)/);
 });
 
 function storeClass() {
@@ -204,7 +205,6 @@ function connect(...ids) {
   }
   return { store, hosts };
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 test('app notices follow their host and ignore resource readings', () => {
   const { store, hosts } = connect('h1', 'h2');
