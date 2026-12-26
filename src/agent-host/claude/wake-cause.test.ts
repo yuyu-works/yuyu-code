@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { MapperEffect } from '../session-updates'
 import type { SdkMessage } from './sdk'
 import { WakeCause } from './wake-cause'
@@ -97,7 +97,7 @@ describe('what wakes Claude Code', () => {
     expect(q.start(listed(task), done, init)).toStrictEqual([started])
   })
 
-  it.each([undefined, 0, Number.NaN, Number.POSITIVE_INFINITY, Date.now() + 60_000])(
+  it.each([undefined, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER])(
     'requires every listed completion to have a local start (%s)',
     (start_time) => {
       const q = query()
@@ -105,6 +105,20 @@ describe('what wakes Claude Code', () => {
       expect(q.start(init)).toStrictEqual([started])
     },
   )
+
+  it.each(['listing', 'completion'])('checks the clock at %s for each task', (when) => {
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      const q = query()
+      const other = { task_id: 'second', start_time: time + 10 }
+      clock.mockReturnValue(when === 'listing' ? time : time + 20)
+      q.read(listed(task, other), done)
+      clock.mockReturnValue(when === 'completion' ? time : time + 20)
+      expect(q.start(notice('second'), init)).toStrictEqual([started])
+    } finally {
+      clock.mockRestore()
+    }
+  })
 
   it.each([time + 1, time - 1, undefined])('rejects conflicting starts (%s)', (start_time) => {
     const q = query()
