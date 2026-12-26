@@ -4,6 +4,7 @@
 import { useRef, useState } from 'react'
 import { Alert02Icon, CommandLineIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { PluginServer } from '@shared/plugins'
 import { markHidden } from '@shared/hidden-text'
 import { allowanceRows, type AllowanceRow, type PluginAllowance } from '@shared/plugin-allowances'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -43,6 +44,29 @@ export function ConsentText({ text }: { text: string }) {
       )}
     </span>
   )
+}
+
+/** The same disclosure on an install sheet, an update and a chat approval. */
+export function ServerInputNotes({ server }: { server: PluginServer }) {
+  const { t } = useTranslation('marketplace')
+  const variables = server.variables?.join(', ')
+  const host = server.type === 'stdio' ? undefined : URL.parse(server.runs)?.host
+  const notes: string[] = []
+  if (variables) {
+    notes.push(
+      host
+        ? t('plugin.holds.sendsVariables', { variables, host })
+        : t('plugin.holds.localVariables', { variables }),
+    )
+  }
+  if (server.usesSecrets) {
+    notes.push(host ? t('plugin.holds.sendsSecrets', { host }) : t('plugin.holds.localSecrets'))
+  }
+  return notes.map((text) => (
+    <span key={text} className="block text-danger">
+      <ConsentText text={text} />
+    </span>
+  ))
 }
 
 function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {

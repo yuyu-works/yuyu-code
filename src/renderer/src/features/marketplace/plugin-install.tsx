@@ -81,7 +81,7 @@ import {
 import { useMarketplaceScopeInfo } from './multi-host'
 import { DeclarationChanges, Group, Line, PermissionLine, PluginAccess } from './plugin-consent'
 import { pluginSourceLabel } from './plugin-consent-model'
-import { AllowanceGroup, AllowanceLines, ConsentText } from './plugin-allowances'
+import { AllowanceGroup, AllowanceLines, ConsentText, ServerInputNotes } from './plugin-allowances'
 import { landOnPlugin } from './plugin-landing'
 import { RecallWarning } from './plugin-recall'
 import { pluginReady } from './ready'
@@ -352,26 +352,14 @@ function ServerLine({
 }) {
   const { t } = useTranslation('marketplace')
   const url = server.type === 'stdio' ? null : URL.parse(server.runs)
-  const variables = server.variables?.join(', ')
-  const high = !!(variables || server.usesSecrets || server.type === 'stdio')
+  const high = !!(server.variables?.length || server.usesSecrets || server.type === 'stdio')
   const host = url?.host
-  const notes = [
+  const destination =
     url && previousUrl && previousUrl !== server.runs
       ? `${previousUrl} → ${server.runs}`
       : host
         ? t('plugin.holds.connectsTo', { host })
-        : t('plugin.holds.runs', { command: server.runs }),
-  ]
-  if (variables) {
-    notes.push(
-      host
-        ? t('plugin.holds.sendsVariables', { variables, host })
-        : t('plugin.holds.localVariables', { variables }),
-    )
-  }
-  if (server.usesSecrets) {
-    notes.push(host ? t('plugin.holds.sendsSecrets', { host }) : t('plugin.holds.localSecrets'))
-  }
+        : t('plugin.holds.runs', { command: server.runs })
   return (
     <Line
       icon={PlugSocketIcon}
@@ -385,11 +373,12 @@ function ServerLine({
             : 'plugin.holds.server',
         { name: markHidden(server.name) },
       )}
-      note={notes.map((text) => (
-        <div key={text}>
-          <ConsentText text={text} />
-        </div>
-      ))}
+      note={
+        <>
+          <ConsentText text={destination} />
+          <ServerInputNotes server={server} />
+        </>
+      }
     />
   )
 }

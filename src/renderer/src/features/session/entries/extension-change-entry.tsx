@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -12,6 +12,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { ConsentText, ServerInputNotes } from '@renderer/features/marketplace/plugin-allowances'
+import { RequestFoldsContext, useCardRequestFolds } from './request-folds'
 import { Trans } from '@renderer/components/trans'
 import { markHidden } from '@shared/hidden-text'
 import { describePermission } from '@shared/plugins'
@@ -197,7 +199,7 @@ function InstallRows({
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'marketplace'])
-  const rows: { label: string; value: string; mono?: boolean }[] = [
+  const rows: { label: string; value: ReactNode; mono?: boolean }[] = [
     {
       label: t('session:extensionChange.name'),
       value: `${markHidden(install.title)} · ${t(`session:extensionChange.kind_${install.kind}`)}`,
@@ -273,7 +275,12 @@ function InstallRows({
       for (const server of install.servers) {
         rows.push({
           label: t('session:extensionChange.mcpServer', { name: markHidden(server.name) }),
-          value: markHidden(server.runs),
+          value: (
+            <span className="min-w-0">
+              <ConsentText text={server.runs} />
+              <ServerInputNotes server={server} />
+            </span>
+          ),
           mono: true,
         })
       }
@@ -392,6 +399,7 @@ function ExtensionCard({
   const { hostId, name } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
   const [doing, setDoing] = useState(false)
+  const folds = useCardRequestFolds()
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -399,6 +407,7 @@ function ExtensionCard({
 
   const answer = async (decision: 'confirm' | 'decline'): Promise<void> => {
     if (away || answering !== null || doing) return
+    if (decision === 'confirm' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const shown = decision === 'confirm' ? partsOf(entry) : []
     const sent = await send(decision, () =>
@@ -464,6 +473,7 @@ function ExtensionCard({
           risk="risky"
           scopes={['once']}
           decision={null}
+          onAllowIntercept={() => folds.interceptAllow(true)}
           onDecisionChange={(next) => {
             if (next) void answer(next.allow ? 'confirm' : 'decline')
           }}
@@ -502,7 +512,9 @@ function ExtensionCard({
         >
           {hiddenDetected && <HiddenTextNotice />}
           {isInstall && install ? (
-            <InstallRows install={install} bot={entry.bot} hostId={hostId} />
+            <RequestFoldsContext value={folds}>
+              <InstallRows install={install} bot={entry.bot} hostId={hostId} />
+            </RequestFoldsContext>
           ) : (
             <SwitchRows items={entry.items} />
           )}

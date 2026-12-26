@@ -832,7 +832,11 @@ export function marketValidators(
         ...optionalShown(o),
       }
     },
-    'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
+    'plugins.install': (params) => ({
+      ...pluginInstall(params),
+      ...acceptedRecall(params),
+      ...optionalShown(fields(params)),
+    }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
       const { pluginId } = installedPlugin(params)

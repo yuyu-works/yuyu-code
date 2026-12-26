@@ -1879,6 +1879,46 @@ describe('updating a plugin', () => {
     for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
   })
 
+  it.each([false, true])(
+    'follows the client server-input review on install and update (%s)',
+    async (current) => {
+      const h = await host()
+      const files = (host: string) =>
+        packageFiles({
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              tracker: {
+                type: 'sse',
+                url: 'https://' + host + '/mcp',
+                headers: { Team: '${TEAM_TOKEN}' },
+              },
+            },
+          }),
+        })
+      h.market.files = files('one.example.com')
+      const plan = await h.plugins.inspect(fromMarket, false, ['access'])
+      const { id } = await h.plugins.install(
+        plan.token,
+        undefined,
+        [],
+        current ? ['serverInputs'] : undefined,
+      )
+      const expected = current ? [] : ['${TEAM_TOKEN}']
+      const waiting = () => heldKeys(h.settings.servers[0]!, undefined)
+      expect(waiting()).toEqual(expected)
+      next(h, '1.1.0', files('two.example.com'))
+      const [update] = await h.plugins.checkUpdates(id)
+      const result = await h.plugins.applyUpdate(
+        id,
+        update!.held!.updateToken,
+        current ? ['access', 'serverInputs'] : ['access'],
+      )
+      expect(result.revision).toBe('1.1.0')
+      expect(waiting()).toEqual(expected)
+    },
+  )
+
   it('binds each server review to the displayed package across reloads', async () => {
     const { h, id } = await installed()
     const update = (team: string) =>

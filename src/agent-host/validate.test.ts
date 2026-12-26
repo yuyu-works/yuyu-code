@@ -918,6 +918,10 @@ describe('createValidators', () => {
     rejects(() => inspect('https://github.com/a/b'))
     const token = '00000000-0000-4000-8000-000000000000'
     expect(posix['plugins.install']({ token })).toEqual({ token })
+    expect(posix['plugins.install']({ token, shown: ['serverInputs', 'unknown'] })).toEqual({
+      token,
+      shown: ['serverInputs'],
+    })
     rejects(() => posix['plugins.install']({ token: '../x' }))
     rejects(() => posix['plugins.discard']({}))
     const pluginId = 'p0123456789ab'

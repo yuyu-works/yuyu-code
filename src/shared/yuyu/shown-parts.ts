@@ -99,10 +99,14 @@ export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
       return entry.handoff ? ['handoff'] : []
     case 'project_mcp':
       return entry.folderTrust === true ? ['folderTrust'] : []
-    case 'extension_change':
-      return entry.install?.kind === 'plugin' && (entry.install.allowedTools?.length ?? 0) > 0
-        ? ['allowedTools']
-        : []
+    case 'extension_change': {
+      if (entry.install?.kind !== 'plugin') return []
+      const parts: ShownPart[] = []
+      if (entry.install.allowedTools?.length) parts.push('allowedTools')
+      if (entry.install.servers?.some((server) => server.variables?.length || server.usesSecrets))
+        parts.push('serverInputs')
+      return parts
+    }
     default:
       return []
   }
