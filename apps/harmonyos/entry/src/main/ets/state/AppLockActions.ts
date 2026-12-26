@@ -10,6 +10,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
   'devices.forget', 'settings.update', 'market.acceptMcpTools', 'market.bundleCommit',
   'market.withdrawVersion', 'plugins.install', 'agents.clearApiKey', 'usage.clearRecord',
+  'worktrees.retrySetup', 'worktrees.skipSetup',
   'sessions.setConfigOption', 'sessions.sideClear', 'git.publish', 'git.publishBranch',
 ]);
 
