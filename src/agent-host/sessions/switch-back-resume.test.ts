@@ -717,6 +717,109 @@ async function pendingRetry(onPiCheck?: () => Promise<void>) {
   return { h, id, revoke: () => h.sessions.delete(parent, true) }
 }
 
+describe('retrying a pending first message', () => {
+  async function blockedStart(
+    options: Record<string, string>,
+    limits?: Pick<
+      Parameters<SessionManager['create']>[0],
+      'scope' | 'remoteStartedBy' | 'permissionMode'
+    >,
+  ) {
+    let signedIn = false
+    const h = await createSwitchBackHarness({
+      piPermissionModes: true,
+      onCodexNew: async () => {
+        if (!signedIn) throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    const { id } = await h.sessions.create(
+      { agentId: 'codex', projectPath: h.repoDir, prompt: message('pending'), options, ...limits },
+      'win',
+    )
+    expect(h.sessions.summary(id).status).toBe('auth_required')
+    signedIn = true
+    return { h, id }
+  }
+
+  it('sends once with the new model without pausing the queue', async () => {
+    const { h, id } = await blockedStart({ model: 'gpt-5.4' })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { model: 'example/opus' } })
+    await h.ready(id)
+    const { session } = await h.sessions.snapshot(id)
+    expect(session.queuePaused).toBe(false)
+    expect(session.queue).toHaveLength(0)
+    expect(h.piPrompts).toHaveLength(1)
+    expect(h.piPrompts[0]?.text.match(/pending/g)).toHaveLength(1)
+    expect(h.piPrompts[0]?.model).toBe('example/opus')
+    expect((await h.saved(id))?.carried).toBeUndefined()
+  })
+
+  it('starts in the selected plan mode after full access', async () => {
+    const { h, id } = await blockedStart({ mode: 'agent-full-access' })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
+    await h.ready(id)
+    expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(h.piPrompts[0]?.mode).toBe('plan')
+  })
+
+  it('uses the latest choices when a replacement fails to start', async () => {
+    const h = await createSwitchBackHarness({
+      onEnsureReady: async (agent) => {
+        if (agent === 'pi') throw new AgentRequestError('auth_required', 'Sign in first')
+        if (agent === 'claude-code') throw new Error('Install failed')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'pi',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+    })
+    await h.sessions.retry(id, 'win', { ...claude, options: { mode: 'default' } })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    expect((await h.saved(id))?.carry?.values).toBeUndefined()
+    const options = { mode: 'read-only', model: 'gpt-5.4' }
+    await h.sessions.retry(id, 'win', { agentId: 'codex', options })
+    await h.ready(id)
+    expect(h.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(h.codexPrompts).toHaveLength(1)
+    expect(h.codexPrompts[0]).toMatchObject(options)
+  })
+
+  it('keeps the original choices when signing in without switching', async () => {
+    const options = { model: 'gpt-5.4', mode: 'read-only' }
+    const { h, id } = await blockedStart(options)
+    await h.sessions.retry(id, 'win')
+    await h.ready(id)
+    expect(h.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(h.codexPrompts[0]).toMatchObject(options)
+  })
+
+  it.each([
+    ['ask', 'full-access', 'default'],
+    ['full-access', 'plan', 'plan'],
+  ] as const)(
+    'respects the remote %s ceiling and the requested %s mode',
+    async (level, mode, expected) => {
+      const { h, id } = await blockedStart(
+        { mode: 'agent-full-access' },
+        { remoteStartedBy: { hostId: 'peer', sessionId: 'parent' }, permissionMode: level },
+      )
+      await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode } })
+      await h.ready(id)
+      expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+      expect(h.piNewCalls[0]?.options.enforcedPermissionMode).toBe('ask')
+      expect(h.piPrompts[0]?.mode).toBe(expected)
+    },
+  )
+
+  it('maps a read-only scope to the new agent before sending', async () => {
+    const { h, id } = await blockedStart({}, { scope: { level: 'read', web: false } })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'full-access' } })
+    expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    await vi.waitFor(() => expect(h.piPrompts[0]?.mode).toBe('default'))
+  })
+})
+
 describe('switching back to an earlier agent', () => {
   it('honors a ceiling lowered while the Pi session is being checked', async () => {
     const checking = Promise.withResolvers<void>()
