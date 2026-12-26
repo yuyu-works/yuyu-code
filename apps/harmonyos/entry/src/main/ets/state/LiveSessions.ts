@@ -503,6 +503,12 @@ export interface TaskWorktreeRemoved {
   saved: WorktreeSavedCommits[];
 }
 
+export interface WorktreeSetupLog {
+  log: string;
+  start?: number;
+  end?: number;
+}
+
 export interface LiveSessionUpdate {
   result?: unknown;
   publishes?: boolean;
@@ -645,6 +651,7 @@ export interface LiveSessionUpdate {
   sessionFind?: SessionFindResult;
   sideAgents?: SideChatAgent[];
   worktreeInspection?: WorktreeInspection;
+  worktreeSetupLog?: WorktreeSetupLog;
   taskWorktreeRemoved?: TaskWorktreeRemoved;
   savedCommits?: WorktreeSavedCommits[];
   taskOutput?: TaskOutputResult;
@@ -1020,6 +1027,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     baseOid: text(raw.baseOid),
     state,
   };
+  if (raw.externalWorktree === true) wt.externalWorktree = true;
   const rawFail = optionalObject(raw.failure);
   if (rawFail !== undefined) {
     const failure: WorktreeFailure = {
@@ -1028,6 +1036,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     };
     const code = optionalNumber(rawFail.exitCode);
     if (code !== undefined) failure.exitCode = Math.round(code);
+    if (rawFail.timedOut === true) failure.timedOut = true;
     wt.failure = failure;
   }
   const kept = parseWorktreeKept(raw.kept);
@@ -3319,6 +3328,20 @@ export class LiveSessions {
 
   sideAgents(sessionId: string): LiveSessionRequest {
     return this.request('sessions.sideAgents', { sessionId: identifier(sessionId) });
+  }
+
+  worktreeSetupLog(sessionId: string, from?: number): LiveSessionRequest {
+    const params: WireObject = { sessionId: identifier(sessionId) };
+    if (from !== undefined) params.from = sequence(from);
+    return this.request('worktrees.setupLog', params);
+  }
+
+  retryWorktreeSetup(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.retrySetup', { sessionId: identifier(sessionId) });
+  }
+
+  skipWorktreeSetup(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.skipSetup', { sessionId: identifier(sessionId) });
   }
 
   inspectWorktree(sessionId: string): LiveSessionRequest {
@@ -5787,6 +5810,14 @@ export class LiveSessions {
     }
     if (request.method === 'sessions.summary') {
       return { savedCommits: parseSummarySavedCommits(result) };
+    }
+    if (request.method === 'worktrees.setupLog') {
+      const raw = object(result);
+      if (typeof raw.log !== 'string') throw new Error('Invalid worktree setup log');
+      const log: WorktreeSetupLog = { log: raw.log };
+      if (raw.start !== undefined) log.start = sequence(raw.start);
+      if (raw.end !== undefined) log.end = sequence(raw.end);
+      return { worktreeSetupLog: log };
     }
     if (request.method === 'worktrees.inspect' || request.method === 'tasks.inspectWorktree') {
       return { worktreeInspection: parseWorktreeInspection(result) };

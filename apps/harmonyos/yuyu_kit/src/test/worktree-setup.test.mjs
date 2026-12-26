@@ -1,0 +1,294 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { setImmediate as settle } from 'node:timers/promises';
+import { all, controls, load, open, textOn } from './ets-page.mjs';
+import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
+import * as copy from '../../../entry/src/main/ets/yuyu/YuyuWorktreeText.ts';
+
+const source = readFileSync(new URL('../../../entry/src/main/ets/state/AppStore.ets', import.meta.url), 'utf8');
+const storeCode = stripTypeScriptTypes(source.replace(/^@Observed\r?\n/gm, ''))
+  .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+const Store = new Function('HostCallError', 'withSessionChanges', storeCode + '\nreturn AppStore;')(HostCallError, withSessionChanges);
+
+// Exercise the real store, wire and card, with a computer whose replies can overtake its events.
+function phone(t, state = 'setup-failed') {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const cancelled = [];
+  const store = Object.assign(Object.create(Store.prototype), {
+    activeSessionId: 'mac/a', readySession: 'mac/a', hosts: [{ id: 'mac', signal: 'connected' }],
+    foreground: true, desktopLocked: false, accountConnectionEpoch: 0, connections: new Map(),
+    activeThread: { sessionId: 'mac/a', entries: [] }, sessions: [], subSessions: [], botSessions: [], taskSessions: [],
+  });
+  const client = new HostSessions('mac', 'Mac', async (raw) => {
+    sent.push(JSON.parse(raw));
+    if (store.failSend) throw new Error('offline');
+  }, (update) => {
+    if (update.sessions) {
+      store.sessions = update.sessions.map(s => store.qualifySession('mac', s));
+      store.syncSelection();
+    }
+  }, id => cancelled.push(id));
+  store.clients = new Map([['mac', client]]);
+  function push(next, id = 'a', message = 'initial failure', extra = {}) {
+    const failure = next === 'setup-failed' ? { stage: 'setup', message, exitCode: 17 } : undefined;
+    client.receive({ type: 'session.summary', summary: {
+      id, projectPath: '/p', agentId: 'agent', status: 'ready', createdAt: 1, updatedAt: 2,
+      worktree: { path: '/w/' + id, branch: id, state: next, failure, ...extra },
+    } });
+  }
+  push(state);
+  const f = { store, sent, cancelled, push, client };
+  t.after(() => { f.card?.aboutToDisappear(); client.close(); });
+  f.reply = async (result, req = sent.at(-1)) => {
+    client.receive({ type: 'response', id: req.id, result });
+    await settle();
+  };
+  f.refuse = async code => {
+    client.receive({ type: 'error', id: sent.at(-1).id, error: { code, message: 'refused' } });
+    await settle();
+  };
+  f.show = (parts = {}) => {
+    const { WorktreeSetupCard } = load('components/WorktreeSetupCard.ets', {
+      ...copy, HostCallError, scaledFont: n => n, ...parts,
+    });
+    f.card = open(WorktreeSetupCard, {
+      store, sessionId: store.activeSessionId, palette: {}, lang: 'en', textSizeIndex: 2,
+      getUIContext: () => ({ showAlertDialog: dialog => { f.dialog = dialog; } }),
+    });
+    textOn(f.card);
+    return f.card;
+  };
+  f.button = label => controls(f.card).find(b => b.label === label);
+  f.press = label => {
+    const button = f.button(label);
+    assert.ok(button, label + ' missing from ' + textOn(f.card));
+    button.press();
+  };
+  return f;
+}
+
+test('setup log reads use the local session id and reject a malformed answer', async t => {
+  const f = phone(t);
+  const read = f.store.worktreeSetupLog('mac/a', 9);
+  assert.equal(f.sent[0].method, 'worktrees.setupLog');
+  assert.deepEqual(f.sent[0].params, { sessionId: 'a', from: 9 });
+  await Promise.all([assert.rejects(read), f.reply({ log: false })]);
+});
+
+test('retry sends once and waits for the computer even after the void reply', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: 'failed to install' });
+  assert.match(textOn(card), /failed to install/);
+  const retry = f.button('Retry');
+  retry.press();
+  retry.press();
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.retrySetup']);
+  assert.deepEqual(f.sent[1].params, { sessionId: 'a' });
+  await f.reply(null);
+  assert.match(textOn(card), /Couldn't prepare/);
+  assert.equal(f.button('Retry'), undefined);
+  f.push('setup');
+  assert.match(textOn(card), /Preparing the worktree/);
+  f.push('ready');
+  assert.doesNotMatch(textOn(card), /Preparing|Retry|Skip/);
+});
+
+test('a second failure replaces the first even before the retry reply', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: 'old error' });
+  f.press('Retry');
+  const retry = f.sent.at(-1);
+  f.push('setup-failed', 'a', 'second error');
+  assert.match(textOn(card), /second error/);
+  await f.reply({ log: '' });
+  await f.reply(null, retry);
+  assert.doesNotMatch(textOn(card), /old error|confirm|Waiting/);
+  assert.ok(f.button('Retry'));
+});
+
+test('another device can retry and fail again while the previous log is in flight', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: 'old' });
+  f.push('setup');
+  assert.match(textOn(card), /Preparing/);
+  const preparing = f.sent.at(-1);
+  f.push('setup-failed', 'a', 'second failure');
+  assert.match(textOn(card), /second failure/);
+  await f.reply({ log: 'final error' });
+  await f.reply({ log: 'stale' }, preparing);
+  assert.match(textOn(card), /final error/);
+  assert.doesNotMatch(textOn(card), /old|stale/);
+  assert.ok(f.button('Retry'));
+});
+
+test('skip requires confirmation for this failure and waits for the ready event', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: '' });
+  f.press('Skip');
+  assert.ok(f.dialog, 'Skip must ask for confirmation');
+  assert.match(f.dialog.message, /waiting.*sent/i);
+  f.dialog.primaryButton.action();
+  assert.equal(f.sent.length, 1);
+  f.press('Skip');
+  f.dialog.secondaryButton.action();
+  f.dialog.secondaryButton.action();
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.skipSetup']);
+  assert.deepEqual(f.sent[1].params, { sessionId: 'a' });
+  f.push('ready');
+  assert.doesNotMatch(textOn(card), /Couldn't prepare|Skip/);
+  await f.refuse('restricted');
+  assert.equal(textOn(card), '');
+});
+
+for (const reason of ['offline', 'timeout', 'refused', 'no state change']) {
+  test('no optimistic retry and controls recover after ' + reason, async t => {
+    const f = phone(t);
+    const card = f.show();
+    await f.reply({ log: '' });
+    f.store.failSend = reason === 'offline';
+    f.press('Retry');
+    if (reason === 'refused') await f.refuse('restricted');
+    if (reason === 'no state change') await f.reply(null);
+    t.mock.timers.tick(61000);
+    await settle();
+    if (reason === 'timeout') assert.deepEqual(f.cancelled, [f.sent[1].id]);
+    assert.match(textOn(card), /Couldn't prepare/);
+    assert.match(textOn(card), reason === 'refused' ? /computer refused/ : /Couldn't confirm/);
+    assert.ok(f.button('Retry'));
+    assert.equal(f.sent.length, 2);
+  });
+}
+
+test('late output and a pending skip confirmation cannot follow a session switch', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: 'first session' });
+  f.press('Skip');
+  const confirm = f.dialog.secondaryButton.action;
+  f.push('setup');
+  textOn(card);
+  const late = f.sent.at(-1);
+  f.push('setup-failed', 'b');
+  card.sessionId = f.store.activeSessionId = f.store.readySession = 'mac/b';
+  f.store.syncSelection();
+  textOn(card);
+  await f.reply({ log: 'new session' });
+  await f.reply({ log: 'late answer' }, late);
+  confirm();
+  assert.match(textOn(card), /new session/);
+  assert.doesNotMatch(textOn(card), /first session|late answer/);
+  assert.deepEqual(f.sent.map(r => r.params.sessionId), ['a', 'a', 'b']);
+  card.aboutToDisappear();
+  f.show();
+  assert.deepEqual(f.sent.at(-1).params, { sessionId: 'b' });
+  assert.equal(f.sent.length, 4);
+});
+
+test('older computers show the failure tail without any unsupported buttons', async t => {
+  const f = phone(t);
+  const card = f.show();
+  assert.equal(controls(card).length, 0);
+  await f.refuse('unknown_method');
+  card.lang = 'zh-CN';
+  assert.match(textOn(card), /工作树.*失败/);
+  assert.match(textOn(card), /initial failure/);
+  assert.equal(controls(card).length, 0);
+  t.mock.timers.tick(6000);
+  assert.equal(f.sent.length, 1);
+});
+
+test('reconnecting rechecks support without resending an unconfirmed skip', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.reply({ log: '' });
+  f.press('Skip');
+  f.dialog.secondaryButton.action();
+  const skip = f.sent.at(-1);
+  f.store.hosts = [{ id: 'mac', signal: 'reconnecting' }];
+  assert.match(textOn(card), /Couldn't confirm/);
+  assert.equal(controls(card).length, 0);
+  f.store.hosts = [{ id: 'mac', signal: 'connected' }];
+  textOn(card);
+  await f.reply({ log: 'still failed' });
+  await f.reply(null, skip);
+  assert.match(textOn(card), /still failed/);
+  assert.ok(f.button('Retry'));
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.skipSetup', 'worktrees.setupLog']);
+});
+
+test('a failed log read can be retried without running setup, external worktrees stay read only', async t => {
+  const f = phone(t, 'creating');
+  const card = f.show();
+  assert.match(textOn(card), /Creating/);
+  assert.equal(f.sent.length, 0);
+  f.push('setup-failed', 'a', '', { externalWorktree: true, failure: { stage: 'setup', timedOut: true } });
+  assert.match(textOn(card), /timed out/);
+  await f.refuse('busy');
+  f.press('Reload output');
+  await f.reply({ log: '' });
+  assert.equal(f.button('Retry'), undefined);
+  f.press('Show output');
+  assert.match(textOn(card), /No output yet/);
+  assert.doesNotMatch(textOn(card), /Preparing/);
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog']);
+});
+
+test('a copy failure shows its own detail instead of the previous command log', async t => {
+  const f = phone(t);
+  f.push('setup-failed', 'a', '', { failure: { stage: 'copy', message: 'missing local file' } });
+  const card = f.show();
+  await f.reply({ log: 'previous command failed' });
+  assert.match(textOn(card), /missing local file/);
+  assert.doesNotMatch(textOn(card), /previous command/);
+  assert.ok(f.button('Retry'));
+});
+
+test('a stale dialog cannot skip a newer failure before the next render', async t => {
+  const f = phone(t);
+  f.show();
+  await f.reply({ log: 'failed' });
+  f.press('Skip');
+  f.push('setup-failed', 'a', 'new failure');
+  f.dialog.secondaryButton.action();
+  assert.equal(f.sent.some(r => r.method === 'worktrees.skipSetup'), false);
+});
+
+test('only visible rows of a long log are built and polling uses the returned offset', async t => {
+  const f = phone(t, 'setup');
+  const drawn = [];
+  let start = 0;
+  const scrolled = [];
+  const card = f.show({ Scroller: class { scrollToIndex(index) { scrolled.push(index); } }, LazyForEach: (data, draw) => {
+    for (let i = start; i < Math.min(start + 12, data.totalCount()); i++) {
+      drawn.push(data.getData(i));
+      draw(data.getData(i), i);
+    }
+  } });
+  const log = Array.from({ length: 6000 }, (_, i) => 'line ' + i).join('\n') + '\n';
+  await f.reply({ log, start: 0, end: log.length });
+  f.press('Show output');
+  assert.equal(all(card, 'ListItem').length, 12);
+  assert.deepEqual(drawn, Array.from({ length: 12 }, (_, i) => 'line ' + i));
+  start = 5989;
+  t.mock.timers.tick(2000);
+  assert.deepEqual(f.sent[1].params, { sessionId: 'a', from: log.length });
+  await f.reply({ log: 'last', start: log.length, end: log.length + 4 });
+  assert.deepEqual(scrolled, [6000]);
+  assert.match(textOn(card), /line 5989.*line 5999 last/);
+  t.mock.timers.tick(2000);
+  await f.reply({ log: 'replacement', start: 0, end: 11 });
+  start = 0;
+  assert.match(textOn(card), /replacement/);
+  assert.doesNotMatch(textOn(card), /line 0/);
+  card.aboutToDisappear();
+  t.mock.timers.tick(6000);
+  assert.equal(f.sent.length, 3);
+});

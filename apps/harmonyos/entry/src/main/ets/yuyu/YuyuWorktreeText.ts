@@ -58,3 +58,91 @@ export function createBranchActionText(language: string): string {
 export function cancelActionText(language: string): string {
   return isZh(language) ? '取消' : 'Cancel';
 }
+
+interface SetupText {
+  creating: string;
+  preparing: string;
+  failed: string;
+  copyFailed: string;
+  timedOut: string;
+  stopped: string;
+  exitCode: string;
+  retry: string;
+  skip: string;
+  cancel: string;
+  question: string;
+  consequence: string;
+  confirm: string;
+  waiting: string;
+  refused: string;
+  unconfirmed: string;
+  offline: string;
+  unsupported: string;
+  output: string;
+  outputTitle: string;
+  loading: string;
+  empty: string;
+  readError: string;
+  reload: string;
+  done: string;
+}
+
+const setupEn: SetupText = {
+  creating: 'Creating the worktree…',
+  preparing: 'Preparing the worktree…',
+  failed: "Couldn't prepare the worktree",
+  copyFailed: 'Copying local files failed.',
+  timedOut: 'The setup command timed out.',
+  stopped: 'The setup command stopped before finishing.',
+  exitCode: 'The setup command exited with code {code}.',
+  retry: 'Retry',
+  skip: 'Skip',
+  cancel: 'Cancel',
+  question: 'Skip worktree setup?',
+  consequence: 'The session will continue without finishing setup. Any waiting messages will be sent. Missing files or dependencies may cause errors.',
+  confirm: 'Skip and continue',
+  waiting: 'Waiting for the computer…',
+  refused: 'The computer refused the request.',
+  unconfirmed: "Couldn't confirm the request. Check the worktree before trying again.",
+  offline: 'Computer disconnected.',
+  unsupported: 'Update the computer to manage setup here.',
+  output: 'Show output',
+  outputTitle: 'Worktree setup output',
+  loading: 'Loading output…',
+  empty: 'No output yet.',
+  readError: "Couldn't load the output.",
+  reload: 'Reload output',
+  done: 'Done',
+};
+
+const setupZh: SetupText = {
+  creating: '正在创建工作树…',
+  preparing: '正在准备工作树…',
+  failed: '工作树准备失败',
+  copyFailed: '复制本地文件失败。',
+  timedOut: '准备命令运行超时。',
+  stopped: '准备命令在完成前停止了。',
+  exitCode: '准备命令的退出码为 {code}。',
+  retry: '重试',
+  skip: '跳过',
+  cancel: '取消',
+  question: '跳过工作树准备？',
+  consequence: '会话将直接继续，等待中的消息会立即发出。缺少文件或依赖可能导致后续操作失败。',
+  confirm: '跳过并继续',
+  waiting: '正在等待电脑确认…',
+  refused: '电脑拒绝了请求，操作未完成。',
+  unconfirmed: '未能确认操作结果，请先检查工作树状态再试。',
+  offline: '与电脑的连接已断开。',
+  unsupported: '更新电脑端后，可在这里查看输出和处理准备失败。',
+  output: '查看输出',
+  outputTitle: '工作树准备输出',
+  loading: '正在读取输出…',
+  empty: '暂无输出。',
+  readError: '无法读取输出。',
+  reload: '重新读取输出',
+  done: '完成',
+};
+
+export function worktreeSetupText(language: string): SetupText {
+  return isZh(language) ? setupZh : setupEn;
+}

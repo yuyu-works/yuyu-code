@@ -110,6 +110,10 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
   }
 }
 
+function isSetupAction(message: DesktopEvent): boolean {
+  return message.method === 'worktrees.retrySetup' || message.method === 'worktrees.skipSetup';
+}
+
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
@@ -625,6 +629,7 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
+    if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, wire: 0, sentOn: null, resolve, reject });
@@ -1149,7 +1154,15 @@ export class HostLink {
     return link;
   }
 
+  // A retry or skip applies to the failure the user saw. Never queue it for another connection.
+  private cancelSetupActions(): void {
+    for (const [id, request] of this.requests) {
+      if (isSetupAction(request.message)) this.cancelRequest(id);
+    }
+  }
+
   private connected(link: HostConnection, next: PairedHost): void {
+      this.cancelSetupActions();
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -1951,6 +1964,7 @@ export class HostLink {
 
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
+    this.cancelSetupActions();
     this.retireDesktop();
     this.retireComputerLive();
     const wasLocalDisconnect = this.localDisconnect === link;
