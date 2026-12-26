@@ -56,7 +56,10 @@ import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.addAttachment
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.ContentRef
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
@@ -1827,6 +1830,9 @@ class AppModel(val context: Context) {
     }
 
     fun hostById(id: String): HostModel? = hostModels[id]
+
+    fun pairedBotHomeHostById(id: String): HostModel? =
+        hostModels[id]?.takeIf { it.isPairedBotHomeHost }
 
     fun finishWelcome() {
         _state.update { it.copy(phase = AppPhase.Main, scannerRequest = null) }
@@ -4789,17 +4795,14 @@ internal fun resolveExternalSessionContext(
     val parentId = summary?.parentId ?: view?.parentId
     val taskId = summary?.task?.taskId
     val botRef = summary?.bot ?: view?.bot
-    val requestedBotHomeId = botRef?.homeHostId ?: hostId
+    val requestedBotHomeId = resolveBotHomeHostId(hostId, botRef, hostStatesById)
     val requestedBotId = botRef?.botId
     val (resolvedBotHomeId, resolvedBot) = when {
         !requestedBotId.isNullOrEmpty() -> {
-            val onHome = hostStatesById[requestedBotHomeId]?.bot(requestedBotId)
-            if (onHome != null) {
-                requestedBotHomeId to onHome
-            } else {
-                val onLocal = hostState?.bot(requestedBotId)
-                if (onLocal != null) hostId to onLocal else requestedBotHomeId to null
-            }
+            val onHome = hostStatesById[requestedBotHomeId]
+                ?.takeIf { it.isPairedBotHomeHost }
+                ?.bot(requestedBotId)
+            requestedBotHomeId to onHome
         }
         origin == SessionOrigin.BOT_MAIN && matchedBotBySession != null -> hostId to matchedBotBySession
         else -> requestedBotHomeId to null
@@ -4834,6 +4837,31 @@ internal fun resolveExternalSessionContext(
         projectKnown = projectKnown,
         botKnown = botKnown,
     )
+}
+
+internal fun buildBotHomeHostSnapshots(
+    hostStatesById: Map<String, HostUiState>,
+): List<BotHomeHostSnapshot> = hostStatesById.mapNotNull { (id, st) ->
+    if (!st.isPairedBotHomeHost) return@mapNotNull null
+    BotHomeHostSnapshot(
+        hostId = id,
+        pairedDeviceHostIds = st.pairedDeviceHostIds,
+        botIds = st.bots.mapTo(HashSet()) { it.id },
+        botRequestIds = st.botRequests.mapTo(HashSet()) { it.id },
+        workBotRefs = st.sessions.mapNotNull { s -> s.bot?.takeIf { s.isBotWork } },
+    )
+}
+
+internal fun resolveBotHomeHostId(
+    sessionHostId: String,
+    botRef: BotSessionRef?,
+    hostStatesById: Map<String, HostUiState>,
+    snapshots: List<BotHomeHostSnapshot>? = null,
+): String = resolveBotHomeHost(
+    sessionHostId = sessionHostId,
+    bot = botRef,
+) {
+    snapshots ?: buildBotHomeHostSnapshots(hostStatesById)
 }
 
 internal fun AppRoute.toExternalRoute(

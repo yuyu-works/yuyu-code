@@ -56,6 +56,23 @@ enum LiveActivityPicker {
       }
     }
 
+    var cachedBotHomeSnapshots: [BotHomeHostSnapshot]?
+    let botHomeHostSnapshots: () -> [BotHomeHostSnapshot] = {
+      if let cachedBotHomeSnapshots { return cachedBotHomeSnapshots }
+      let built = hosts.compactMap { h -> BotHomeHostSnapshot? in
+        guard h.isPairedBotHomeHost else { return nil }
+        return BotHomeHostSnapshot(
+          hostId: h.id,
+          pairedDeviceHostIds: h.pairedDeviceHostIds,
+          botIds: Set(h.bots.map(\.id)),
+          botRequestIds: Set(h.botRequests.map(\.id)),
+          workBotRefs: h.summaries.values.compactMap { $0.origin == .botWork ? $0.bot : nil }
+        )
+      }
+      cachedBotHomeSnapshots = built
+      return built
+    }
+
     var best: LocalActivityDraft?
     for host in liveHosts {
       let choices = states[host.id]?.choices ?? NotificationChoices()
@@ -70,6 +87,7 @@ enum LiveActivityPicker {
           showDetails: showDetails,
           includeProgress: includeProgress,
           carded: carded,
+          botHomeHostSnapshots: botHomeHostSnapshots,
           requireFaceIDToAllow: requireFaceIDToAllow,
           blockQuestionOptions: blockQuestionOptions,
           dismissed: dismissed,
@@ -114,6 +132,7 @@ enum LiveActivityPicker {
     showDetails: Bool,
     includeProgress: Bool,
     carded: [Follow.Subject],
+    botHomeHostSnapshots: () -> [BotHomeHostSnapshot],
     requireFaceIDToAllow: Bool,
     blockQuestionOptions: Bool,
     dismissed: LocalActivitySnapshot,
@@ -319,7 +338,9 @@ enum LiveActivityPicker {
 
     // P3: running session (prefer focused session or its running child, then top-level session).
     let running = visible.filter { $0.work == .running }
-    let uncarded = running.filter { summary in !carded.contains { $0.covers(summary, on: host.id) } }
+    let uncarded = running.filter { summary in
+      !carded.contains { $0.covers(summary, on: host.id, botHomeHostSnapshots: botHomeHostSnapshots) }
+    }
     if let picked = LiveActivitySessionPicker.pickRunning(
       uncarded, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
       timestamp: { $0.turnStartedAt ?? $0.updatedAt })
@@ -455,7 +476,8 @@ enum LiveActivityPicker {
     let background = visible.filter { summary in
       guard summary.work.isBackground else { return false }
       if summary.lastTurn != nil { return replied.contains { $0.id == summary.id } }
-      return summary.status.isRunning && !carded.contains { $0.covers(summary, on: host.id) }
+      return summary.status.isRunning
+        && !carded.contains { $0.covers(summary, on: host.id, botHomeHostSnapshots: botHomeHostSnapshots) }
     }
     if let picked = LiveActivitySessionPicker.pickByTimestamp(
       background, focusedSessionId: focusedSessionId, id: \.id, timestamp: doneAt)

@@ -115,6 +115,7 @@ export interface RemotePairedDevice {
   isCurrent: boolean;
   addedAt?: number;
   lastSeenAt?: number;
+  twoWayHostId?: string;
 }
 
 export interface RemoteOfficialRegionItem {
@@ -851,6 +852,10 @@ export function parseRemoteStatus(
       const lastSeenAt: JsonLikeValue = item['lastSeenAt'];
       if (typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt)) {
         device.lastSeenAt = lastSeenAt;
+      }
+      const twoWayHostId = asString(item['twoWayHostId']);
+      if (twoWayHostId.length > 0) {
+        device.twoWayHostId = twoWayHostId;
       }
       devices.push(device);
     }

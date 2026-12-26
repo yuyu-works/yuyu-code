@@ -800,8 +800,8 @@ export struct OverviewPanoramaView {
         this.onOpenTask(job.hostId, job.taskId);
       } else if (job.sessionId !== undefined) {
         this.onOpenSession(job.sessionId);
-      } else if (job.botId.length > 0) {
-        this.onOpenBot(job.botHostId ?? job.hostId, job.botId);
+      } else if (job.botId.length > 0 && job.botHostId !== undefined && this.store.hasPairedHost(job.botHostId)) {
+        this.onOpenBot(job.botHostId, job.botId);
       }
     });
   }

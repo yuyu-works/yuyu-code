@@ -318,19 +318,22 @@ struct SessionScreen: View {
   private var botWorkHeaderPillView: AnyView? {
     guard showsBotWorkPill else { return nil }
     let botRef = summary?.bot
-    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let homeHost = botRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-    let openChat: (() -> Void)? = botRef.map { ref in
-      let target = BotRef(hostId: homeHost.id, botId: ref.botId)
-      return {
-        if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
-          dismiss()
-        } else {
-          app.open(target)
+    let openChat: (() -> Void)? =
+      if let ref = botRef, let homeHost {
+        {
+          let target = BotRef(hostId: homeHost.id, botId: ref.botId)
+          if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
+            dismiss()
+          } else {
+            app.open(target)
+          }
         }
+      } else {
+        nil
       }
-    }
     return AnyView(
       BotWorkHeaderPill(bot: bot, botName: botName, homeHost: homeHost, openBotChat: openChat)
         .transition(.opacity)
@@ -1669,11 +1672,12 @@ struct SessionScreen: View {
     if let task = step?.summary {
       items.append(.row(String(localized: "Open task"), icon: .flowchart) { openTask(task.id) })
     } else if summary.isBotWork {
-      if let botId = summary.bot?.botId, case let home = summary.bot?.homeHostId ?? model.host.id,
-        app.host(home)?.bot(botId) != nil
+      if let ref = summary.bot,
+        case let home = app.resolveBotHomeHost(for: ref, on: model.host.id),
+        app.pairedBotHomeHost(home)?.bot(ref.botId) != nil
       {
         items.append(
-          .row(String(localized: "Open Bot chat"), icon: .bot) { goTo(.bot(BotRef(hostId: home, botId: botId))) })
+          .row(String(localized: "Open Bot chat"), icon: .bot) { goTo(.bot(BotRef(hostId: home, botId: ref.botId))) })
       }
       items.append(
         .row(String(localized: "Move to regular session"), icon: .unlink) {
