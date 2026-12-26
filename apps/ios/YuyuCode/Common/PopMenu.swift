@@ -73,7 +73,9 @@ struct PopItem {
 @MainActor @Observable
 final class PopState {
   fileprivate(set) var items: () -> [PopItem] = { [] }
+  /// Keep the source and its rows mounted while the menu returns to the button.
   fileprivate(set) var from: UUID?
+  fileprivate(set) var presentation = UUID()
   fileprivate(set) var frame = CGRect.zero
   fileprivate(set) var open = false
   /// The way into the rows' further levels, by index.
@@ -83,15 +85,22 @@ final class PopState {
 
   fileprivate func show(_ items: @escaping () -> [PopItem], from id: UUID, at frame: CGRect) {
     self.items = items
+    if from != id { level = [] }
+    presentation = UUID()
     from = id
     self.frame = frame
-    level = []
-    withAnimation(.spring(duration: 0.3, bounce: 0.18)) { open = true }
+    open = true
   }
 
   func close() {
-    guard open else { return }
-    withAnimation(.easeOut(duration: 0.16)) { open = false }
+    open = false
+  }
+
+  fileprivate func finishClosing(_ presentation: UUID) {
+    guard !open, self.presentation == presentation else { return }
+    from = nil
+    items = { [] }
+    level = []
   }
 }
 
@@ -149,6 +158,7 @@ struct PopButton<Label: View>: View {
       $0.frame(in: .global)
     } action: { next in
       frame = next
+      if pop?.from == id { pop?.frame = next }
     }
     .sensoryFeedback(.selection, trigger: held) { _, now in now }
     .accessibilityAction(named: Text("Show menu")) { toggle() }
@@ -178,65 +188,145 @@ private struct PopHost: ViewModifier {
       side = $0
     }
     .overlay {
-      if pop.open {
-        GeometryReader { proxy in card(in: proxy.frame(in: .global)) }
-          .ignoresSafeArea()
+      if let id = pop.from {
+        GeometryReader { proxy in
+          PopOverlay(pop: pop, window: proxy.frame(in: .global), margin: max(10, side))
+        }
+        .ignoresSafeArea()
+        .id(id)
+        .transition(.identity)
+        .allowsHitTesting(pop.open)
+        .accessibilityHidden(!pop.open)
       }
     }
     // Drawers and sheets presented by the window do not inherit its progress style.
     .progressViewStyle(.dots)
   }
+}
 
-  private func card(in window: CGRect) -> some View {
+private struct PopOverlay: View {
+  let pop: PopState
+  let window: CGRect
+  let margin: CGFloat
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var expanded = false
+  @State private var arrived = false
+
+  private var fade: Animation {
+    if reduceMotion { return .easeOut(duration: expanded ? 0.15 : 0.12) }
+    return expanded ? .easeOut(duration: 0.07) : .easeOut(duration: 0.09).delay(0.13)
+  }
+
+  var body: some View {
     let button = pop.frame.offsetBy(dx: -window.minX, dy: -window.minY)
     let up = button.midY > window.height / 2
-    // A whole row's menu opens under its value, at the row's end.
-    let trailing = button.midX > window.width / 2 || button.width > 280
-    let room = (up ? button.minY : window.height - button.maxY) - 6 - 56
-    let margin = max(10, side)
+    let room = max(160, (up ? button.minY : window.height - button.maxY) - 6 - 56)
+    let bounds = PopBounds(
+      button: button, up: up, width: window.width, margin: margin, progress: reduceMotion || expanded ? 1 : 0)
     return ZStack {
       Color.clear.contentShape(Rectangle()).onTapGesture { pop.close() }
         .accessibilityLabel("Close menu").accessibilityAddTraits(.isButton)
-      PopPlace(button: button, up: up, trailing: trailing, margin: margin, room: max(160, room)) {
-        PopCard(pop: pop, room: max(160, room), widest: max(0, window.width - margin * 2))
+      PopPlace(bounds: bounds, room: room) {
+        Color.clear
+          .background(Palette.raised.opacity(0.72), in: bounds.shape)
+          .yuyuGlass(in: bounds.shape)
+          .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.14), radius: 24, y: 8)
+          .allowsHitTesting(false)
+        PopCard(
+          pop: pop, widest: max(0, window.width - margin * 2), up: up,
+          expanded: reduceMotion || expanded, arrived: reduceMotion || arrived
+        )
+        .clipShape(bounds)
+        .contentShape(bounds)
       }
+      .animation(fade) { $0.opacity(expanded ? 1 : 0) }
     }
-    .transition(
-      .scale(
-        scale: 0.6,
-        anchor: UnitPoint(
-          x: window.width > 0 ? button.midX / window.width : 0.5,
-          y: window.height > 0 ? (up ? button.minY : button.maxY) / window.height : 0.5)
-      )
-      .combined(with: .opacity)
-    )
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { pop.close() }
+    .onChange(of: pop.open, initial: true) { _, open in
+      let presentation = pop.presentation
+      let spring: Animation = open ? .spring(duration: 0.34, bounce: 0.12) : .spring(duration: 0.24, bounce: 0)
+      withAnimation(reduceMotion ? .easeOut(duration: open ? 0.15 : 0.12) : spring, completionCriteria: .removed) {
+        expanded = open
+        // Rows fade in place on the way back, even when interrupted mid-flight.
+        if open { arrived = true }
+      } completion: {
+        if !open { pop.finishClosing(presentation) }
+      }
+    }
   }
 }
 
-/// Puts the card over or under its button, lined up with the button's near end and moved in from
-/// there as far as it takes to keep both of the card's sides on the screen.
-private struct PopPlace: Layout {
+/// Both the glass and the clip use the same rectangle, in window and card coordinates respectively.
+private nonisolated struct PopBounds: Shape {
   let button: CGRect
   let up: Bool
-  let trailing: Bool
+  let width: CGFloat
   let margin: CGFloat
+  var progress: CGFloat
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  private var source: CGRect {
+    guard button.width > 280 else { return button }
+    return CGRect(x: button.maxX - 44, y: button.minY, width: 44, height: button.height)
+  }
+
+  var shape: RoundedRectangle {
+    let radius = min(source.width, source.height) / 2
+    return RoundedRectangle(cornerRadius: radius + (22 - radius) * progress, style: .continuous)
+  }
+
+  func card(_ size: CGSize) -> CGRect {
+    let trailing = button.midX > width / 2 || button.width > 280
+    let x = FloatingMenuLayout.leadingOffset(
+      anchorMinX: trailing ? button.maxX + 4 - size.width : button.minX - 8, anchorLeadInset: 0,
+      menuWidth: size.width, containerWidth: width, horizontalMargin: margin)
+    let y = up ? button.minY - 6 - size.height : button.maxY + 6
+    return CGRect(origin: CGPoint(x: x, y: y), size: size)
+  }
+
+  func plate(_ card: CGRect) -> CGRect {
+    let start = source
+    return CGRect(
+      x: start.minX + (card.minX - start.minX) * progress,
+      y: start.minY + (card.minY - start.minY) * progress,
+      width: start.width + (card.width - start.width) * progress,
+      height: start.height + (card.height - start.height) * progress)
+  }
+
+  func path(in rect: CGRect) -> Path {
+    let target = card(rect.size)
+    return shape.path(in: plate(target).offsetBy(dx: rect.minX - target.minX, dy: rect.minY - target.minY))
+  }
+}
+
+/// Measure the rows once at their final size. Only the glass takes the changing proposal.
+private struct PopPlace: Layout {
+  var bounds: PopBounds
   let room: CGFloat
+
+  var animatableData: CGFloat {
+    get { bounds.progress }
+    set { bounds.progress = newValue }
+  }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     proposal.replacingUnspecifiedDimensions()
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    guard let card = subviews.first else { return }
-    let offer = ProposedViewSize(width: bounds.width, height: room)
-    let size = card.sizeThatFits(offer)
-    let x = FloatingMenuLayout.leadingOffset(
-      anchorMinX: trailing ? button.maxX + 4 - size.width : button.minX - 8, anchorLeadInset: 0,
-      menuWidth: size.width, containerWidth: bounds.width, horizontalMargin: margin)
-    let y = up ? button.minY - 6 - size.height : button.maxY + 6
-    card.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), anchor: .topLeading, proposal: offer)
+  func placeSubviews(in rect: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 2 else { return }
+    let offer = ProposedViewSize(width: rect.width, height: room)
+    let card = bounds.card(subviews[1].sizeThatFits(offer))
+    let plate = bounds.plate(card)
+    subviews[0].place(
+      at: CGPoint(x: rect.minX + plate.minX, y: rect.minY + plate.minY), proposal: ProposedViewSize(plate.size))
+    subviews[1].place(at: CGPoint(x: rect.minX + card.minX, y: rect.minY + card.minY), proposal: offer)
   }
 }
 
@@ -293,11 +383,11 @@ private struct PopWords: Layout {
 
 private struct PopCard: View {
   let pop: PopState
-  let room: CGFloat
   /// The most the card may take of the window's width.
   let widest: CGFloat
-  @State private var natural: CGFloat = 0
-  @Environment(\.colorScheme) private var scheme
+  let up: Bool
+  let expanded: Bool
+  let arrived: Bool
 
   /// The level shown, with the name of the row it came from.
   private var shown: (title: String?, items: [PopItem]) {
@@ -312,9 +402,8 @@ private struct PopCard: View {
   }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
     let shown = shown
-    ScrollView {
+    MenuAdaptiveScroll {
       PopWidth(widest: widest) {
         VStack(alignment: .leading, spacing: 0) {
           if let title = shown.title {
@@ -332,27 +421,23 @@ private struct PopCard: View {
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .opacity(expanded ? 1 : 0)
+            .animation(.easeOut(duration: 0.08), value: expanded)
           }
           ForEach(Array(shown.items.enumerated()), id: \.offset) { index, item in
+            let order = up ? shown.items.count - 1 - index : index
+            let delay = min(0.12, 0.03 + 0.016 * Double(order))
             line(item, at: index)
+              .offset(y: arrived ? 0 : up ? 8 : -8)
+              .opacity(expanded ? 1 : 0)
+              .animation(expanded ? .easeOut(duration: 0.16).delay(delay) : .easeOut(duration: 0.08), value: expanded)
           }
         }
         .padding(6)
       }
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        natural = $0
-      }
     }
-    .scrollBounceBehavior(.basedOnSize)
     .scrollIndicators(.hidden)
     .fixedSize(horizontal: true, vertical: false)
-    .frame(height: natural == 0 ? nil : min(natural, room))
-    .clipShape(shape)
-    .background(Palette.raised.opacity(0.72), in: shape)
-    .yuyuGlass(in: shape)
-    .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.14), radius: 24, y: 8)
     .accessibilityElement(children: .contain)
   }
 
@@ -424,6 +509,7 @@ private struct PopCard: View {
   }
 
   private func pick(_ item: PopItem, at index: Int) {
+    guard pop.open else { return }
     if item.more != nil {
       withAnimation(.snappy(duration: 0.2)) { pop.level.append(index) }
       return
