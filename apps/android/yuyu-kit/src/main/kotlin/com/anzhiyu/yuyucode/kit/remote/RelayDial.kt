@@ -181,6 +181,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     autoStaggerMs: Long = staggerMs,
     tierStaggerMs: Long = Relay.PRIORITY_TIER_STAGGER_MS,
     isCoolingDown: (String) -> Boolean = { false },
+    allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     attempted: (String, RelayAttempt, Boolean) -> Unit = { _, _, _ -> },
 ): RelayDialOutcome {
     fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
@@ -195,7 +196,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         val result = RelayDial.dial(
             relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs,
             staggerMs = autoStaggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
-            expiredResult = expiredResult,
+            expiredResult = expiredResult, allowAfterToken = allowAfterToken,
             isCoolingDown = isCoolingDown, allowed = { canUseOfficial }, regions = regions, open = open,
             attempted = { origin, attempt -> attempted(origin, attempt, endpoints.any { it.origin == origin && it.sendsToken }) },
         )
@@ -299,6 +300,7 @@ object RelayDial {
         open: (String, String?) -> RelaySocket,
         attempted: (String, RelayAttempt) -> Unit,
         expiredResult: RelayDialResult = RelayDialResult.Unreachable,
+        allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     ): RelayDialResult {
         if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
         if (relays.isEmpty()) return RelayDialResult.Unreachable
@@ -377,6 +379,7 @@ object RelayDial {
                         if (endpoint.startsLate) {
                             shared.delaySponsor(scheduled, mixed, needsGrant = regions != null && endpoint.token == null)
                         }
+                        if (!allowAfterToken(endpoint)) return@launch skip()
                         token
                     } else {
                         null
