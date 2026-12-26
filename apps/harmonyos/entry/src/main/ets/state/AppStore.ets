@@ -5846,7 +5846,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ids = draft.sharedFileIds?.slice() ?? [];
       if (ids[index] !== fileId) throw new Error('stale');
       ids[index] = records[0].id;
-      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
+      // A fresh upload of the same staged file still belongs to the unanswered session request.
+      let shareSend = draft.shareSend;
+      if (draft.shareUnconfirmed && shareSend && shareSend.message === sentMessage(draft.text, draft.attachments)) {
+        const attachments = draft.attachments?.map((record: AttachmentRecord): AttachmentRecord =>
+          record.id === fileId ? records[0] : record);
+        shareSend = withSessionChanges(shareSend, { message: sentMessage(draft.text, attachments) });
+      }
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids, shareSend }));
       box.replaceExpired(fileId, records[0]);
       if (!await this.persistDraft(key)) throw new Error('share_draft_write');
     } finally {

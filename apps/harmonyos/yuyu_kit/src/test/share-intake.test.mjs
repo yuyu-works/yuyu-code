@@ -152,7 +152,7 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
 
-function computers(records = [photo], disk = new Map()) {
+function computers(records = [photo], disk = new Map(), previousUploads = 0) {
   const lock = { isLocked: false, lockCount: 0 };
   const payload = kit.normalizeIncomingShareRecords('share-one', 1, records);
   const record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
@@ -163,6 +163,7 @@ function computers(records = [photo], disk = new Map()) {
     pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
     removePendingShare: (id) => { state.removed = id; return true; },
   });
+  app.uploads = previousUploads;
   const { store } = app;
   store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
   store.connections.set('h2', { carriesBytes: true });
@@ -316,6 +317,52 @@ test('a failed pending write cannot start a shared session', async () => {
   assert.equal(app.removed, undefined);
   assert.equal(page.shareWriteFailed, true);
   assert.equal(app.store.sharedSendUnconfirmed(page.shareId), false);
+});
+
+test('reuploading the original expired file keeps the unanswered create request across restarts', async () => {
+  const { app, page, sent, reply } = await sendingShare();
+  const first = app.writes.at(-1)[2].requestId;
+  assert.ok(first);
+  reply.reject(new Error('host_restarted'));
+  await sent;
+  page.aboutToDisappear();
+  await tick();
+
+  const records = [photo, { content: 'first' }];
+  for (const action of ['reupload', 'edit during upload', 'remove']) {
+    const again = computers(records, structuredClone(app.disk), 1);
+    again.expired = true;
+    await choose(again);
+    const draft = again.editor();
+    await tick();
+    const tile = draft.tiles()[0];
+    assert.equal(tile.error, 'attachment_expired');
+    assert.equal(draft.shareUnconfirmed, true);
+    if (action === 'remove') {
+      again.store.removeAttachment(draft.draftId(), tile.key);
+    } else {
+      if (action === 'edit during upload') again.upload = () => draft.editPrompt('changed');
+      await draft.reuploadSharedFile(tile.key);
+      assert.notEqual(draft.tiles()[0].record.id, tile.expired.id);
+    }
+    const unchanged = action === 'reupload';
+    const warned = again.store.sharedSendUnconfirmed(draft.shareId);
+    draft.aboutToDisappear();
+    await tick();
+    const retry = computers(records, again.disk);
+    await choose(retry);
+    const reopened = retry.editor();
+    await tick();
+    const warnedOnRestart = reopened.shareUnconfirmed;
+    await reopened.start();
+    const [, method, params] = retry.writes.at(-1);
+    assert.equal(method, 'sessions.create');
+    assert.ok(params.requestId);
+    if (unchanged) assert.equal(params.requestId, first);
+    else assert.notEqual(params.requestId, first);
+    assert.equal(warned, unchanged);
+    assert.equal(warnedOnRestart, unchanged);
+  }
 });
 
 test('a shared session retry after a restart reuses the id until its content changes', async () => {
