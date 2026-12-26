@@ -179,6 +179,8 @@ For isolated macOS tests and screenshots, run `YUYU_ISOLATED_USER_DATA="$(mktemp
 - **Delete data only when the user asked for it.** Clean-ups, sync, caps and expiry that run on their own keep whatever is in use or cannot be read, and delete only by a setting the user chose (#1021, #1310).
 - **Tell which is newer before applying it.** An answer and an event can arrive in either order. Compare them by revision or by when each was asked for, and never let the older one overwrite the newer (#669, #1149).
 - **See the test fail.** When a fix has a test, take the fix out once, check that the test fails for the reason you fixed, and put the fix back. Name that test in the pull request.
+- **Before rerunning a failed check**, read the first attempt's logs and record which test or step failed and why, if known.
+- **Before merging a new check**, run it on the repository as it stands or on the last 20 merged pull requests and inspect everything it flags.
 - **Name the implementations you checked.** When changing shared behavior or a host contract, check the clients that use it. When nearby code implements the same behavior, check it too. Say in the pull request which implementations you checked and what you verified, as with iOS and Android decoding of host forwarding and file inbox data (#305). For a client-specific fix, name the client whose behavior changes and describe any checks on other clients. The workflow card fix changed iOS behavior and used shared fixtures to verify Android's existing decoding (#297).
 
 ## Gotchas
