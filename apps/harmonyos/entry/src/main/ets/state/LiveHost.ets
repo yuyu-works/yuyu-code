@@ -1,7 +1,7 @@
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
-  CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
+  CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, encodeBase64Url, DelegatedDaemon,
   EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
   HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
   keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
@@ -79,6 +79,7 @@ interface PairingReceipt {
 /** The paired computers of this device, and the ones whose stored record could not be read. */
 export interface StoredHosts {
   hosts: PairedHost[];
+  reviews?: string[];
   unreadable: string[];
   /** The unreadable ones a copy was stored of, which can be removed. */
   copied: string[];
@@ -136,8 +137,102 @@ async function copyDamaged(id: string, row: asset.AssetMap, scopeKey: string = a
   await asset.add(copy);
 }
 
+// A review alias is random and unrelated to any key, account, address or code.
+const REVIEW_GROUP = 'yuyu.pairing-review.v1';
+const REVIEW_PREFIX = 'yuyu.review.';
+let hostWrites: Promise<void> = Promise.resolve();
+const hostVersions = new Map<string, number>();
+
+function serializeHostWrite(write: () => Promise<void>): Promise<void> {
+  const next = hostWrites.then(write);
+  hostWrites = next.catch((): void => {});
+  return next;
+}
+
+export interface PairingWrite {
+  review: string;
+  current: () => boolean;
+  committed?: () => void;
+}
+
+// Older builds put the review id in the live record. A surviving reminder cannot
+// distinguish a cancelled save from a failed cleanup, so keep that key inactive.
+interface LegacyPairing extends PairedHost {
+  review?: string;
+  needsPairing?: boolean;
+}
+
+function pendingQuery(review?: string): asset.AssetMap {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode('yuyu.pending-pairing.v1'));
+  if (review !== undefined) query.set(asset.Tag.ALIAS, utf8Encode('yuyu.pending.' + review));
+  return query;
+}
+
+async function discardPending(review?: string): Promise<void> {
+  try {
+    await asset.remove(pendingQuery(review));
+  } catch (error) {
+    if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+  }
+}
+
+function reviewQuery(id?: string): asset.AssetMap {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(REVIEW_GROUP));
+  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(REVIEW_PREFIX + id));
+  return query;
+}
+
+async function findAssets(query: asset.AssetMap, secret: boolean): Promise<asset.AssetMap[]> {
+  query.set(asset.Tag.RETURN_TYPE, secret ? asset.ReturnType.ALL : asset.ReturnType.ATTRIBUTES);
+  try {
+    return await asset.query(query);
+  } catch (error) {
+    if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) return [];
+    throw error as Error;
+  }
+}
+
+function pairingAsset(attributes: asset.AssetMap, data: Uint8Array, key: Uint8Array, replace: boolean): asset.AssetMap {
+  attributes.set(asset.Tag.SECRET, key);
+  attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, data);
+  attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+  attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+  attributes.set(asset.Tag.CONFLICT_RESOLUTION, replace ? asset.ConflictResolution.OVERWRITE : asset.ConflictResolution.THROW_ERROR);
+  return attributes;
+}
+
+async function writePairing(host: PairedHost, privateKey: Uint8Array, scope: string,
+  guard: PairingWrite): Promise<void> {
+  if (scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
+  const data = utf8Encode(JSON.stringify(host));
+  await asset.add(pairingAsset(pendingQuery(guard.review), data, privateKey, false));
+  try {
+    let replace = false;
+    try {
+      replace = (await findAssets(assetQuery(host.id, scope), true)).length === 1;
+    } catch {
+      // An unreadable entry must still be protected by the atomic create-only check.
+    }
+    // No await between checking both approvals and atomically replacing the live credential.
+    if (scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
+    asset.addSync(pairingAsset(assetQuery(host.id, scope), data, privateKey, replace));
+    const alias = hostAssetAliasForScope(scope, host.id);
+    hostVersions.set(alias, (hostVersions.get(alias) ?? 0) + 1);
+    guard.committed?.();
+  } finally {
+    // A crash or an unavailable store leaves only a disposable staging slot.
+    void discardPending(guard.review).catch((): void => {});
+  }
+}
+
 /** Native host service. Credentials are retained in the OS Asset Store after approval. */
 export class LiveHost {
+  private pendingReview = '';
+  private reviewWarning: (id: string, uncertain: boolean) => void = () => {};
+  private committed = false;
+  private discarding: Promise<void> | null = null;
   private connection: HostConnection | null = null;
   private pairingCalls: HostSessions | null = null;
   private attachState: 'idle' | 'checking' | 'verified' | 'sent' = 'idle';
@@ -159,6 +254,8 @@ export class LiveHost {
   /** Each computer has a record of its own: one that cannot be read is left as it is, and the
    * others are listed. Throws when the store itself cannot be read. */
   static async loadPairedHosts(): Promise<StoredHosts> {
+    // Only the pending group is disposable. Review reminders are never commit tokens.
+    await serializeHostWrite(() => discardPending());
     return LiveHost.loadScopeStoredHosts(activeHostScopeKey);
   }
 
@@ -169,21 +266,15 @@ export class LiveHost {
   }
 
   private static async loadScopeStoredHosts(scopeKey: string): Promise<StoredHosts> {
-    const query = assetQuery(undefined, scopeKey);
-    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
-    let rows: asset.AssetMap[];
-    try {
-      rows = await asset.query(query);
-    } catch (error) {
-      if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) {
-        return { hosts: [], unreadable: [], copied: [], copyProblem: '' };
-      }
-      throw error as Error;
-    }
-    const stored: StoredHosts = { hosts: [], unreadable: [], copied: [], copyProblem: '' };
+    await hostWrites;
+    const rows = await findAssets(assetQuery(undefined, scopeKey), false);
+    const reviews = (await findAssets(reviewQuery(), false)).map((row: asset.AssetMap): string =>
+      utf8Decode(row.get(asset.Tag.ALIAS) as Uint8Array).substring(REVIEW_PREFIX.length));
+    const stored: StoredHosts = { hosts: [], unreadable: [], copied: [], copyProblem: '', reviews };
     for (const row of rows) {
+      let host: LegacyPairing;
       try {
-        stored.hosts.push(storedHost(row));
+        host = storedHost(row) as LegacyPairing;
       } catch {
         const id = storedHostId(row, scopeKey);
         stored.unreadable.push(id);
@@ -193,14 +284,29 @@ export class LiveHost {
         } catch (error) {
           stored.copyProblem = (error as Error).message;
         }
+        continue;
       }
+      if (host.needsPairing) continue;
+      if (host.review && reviews.includes(host.review)) {
+        // Mark only the exact old record before the reminder can be acknowledged.
+        // A new pairing replaces it normally, without deleting an ambiguous old key.
+        const query = assetQuery(storedHostId(row, scopeKey), scopeKey);
+        query.set(asset.Tag.DATA_LABEL_NORMAL_2, row.get(asset.Tag.DATA_LABEL_NORMAL_2) as Uint8Array);
+        const disabled: asset.AssetMap = new Map();
+        host.needsPairing = true;
+        disabled.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+        await serializeHostWrite(() => asset.update(query, disabled));
+        continue;
+      }
+      stored.hosts.push(host);
     }
     return stored;
   }
 
   static async forgetHost(id: string): Promise<void> {
     try {
-      await asset.remove(assetQuery(id));
+      const query = assetQuery(id);
+      await serializeHostWrite(() => asset.remove(query));
     } catch (error) {
       if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
     }
@@ -213,7 +319,7 @@ export class LiveHost {
       return;
     }
     try {
-      await asset.remove(assetQuery(undefined, normalized));
+      await serializeHostWrite(() => asset.remove(assetQuery(undefined, normalized)));
     } catch (error) {
       if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
         // Best-effort purge when removing a company server.
@@ -221,37 +327,76 @@ export class LiveHost {
     }
   }
 
-  /** Persists a paired host and the private key its connections use, the same
-   * store write `pair` does; account discovery pairing saves its host through it. */
-  static async savePairedHost(host: PairedHost, privateKey: Uint8Array): Promise<void> {
-    const attributes = assetQuery(host.id);
-    attributes.set(asset.Tag.SECRET, privateKey);
-    attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+  static async beginPairingReview(): Promise<string> {
+    const id = encodeBase64Url(currentCryptoPrimitives().randomBytes(16));
+    const attributes = reviewQuery(id);
+    attributes.set(asset.Tag.SECRET, utf8Encode('review'));
     attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
     attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
-    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
     await asset.add(attributes);
+    return id;
+  }
+
+  static async clearPairingReview(id: string): Promise<void> {
+    try {
+      await asset.remove(reviewQuery(id));
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+    }
+  }
+
+  static savePairedHost(host: PairedHost, privateKey: Uint8Array, guard: PairingWrite): Promise<void> {
+    const scope = activeHostScopeKey;
+    return serializeHostWrite(() => writePairing(host, privateKey, scope, guard));
   }
 
   /** Updates stored metadata for an already-paired host without touching its private key. */
   static async updatePairedHost(host: PairedHost): Promise<void> {
     const attributes: asset.AssetMap = new Map();
     attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
-    await asset.update(assetQuery(host.id), attributes);
+    const query = assetQuery(host.id);
+    const alias = hostAssetAliasForScope(activeHostScopeKey, host.id);
+    const version = hostVersions.get(alias);
+    await serializeHostWrite(async (): Promise<void> => {
+      if (hostVersions.get(alias) === version) await asset.update(query, attributes);
+    });
   }
 
   /** `previous`: what this device already keeps for the computer the link names. */
-  async pair(link: string, previous?: PairedHost): Promise<PairedHost> {
+  async pair(link: string, previous: PairedHost | undefined, current: () => boolean,
+    warn: (id: string, uncertain: boolean) => void): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
     const generation = this.begin();
     try {
       const key = await currentCryptoPrimitives().generateX25519KeyPair();
       const connection = this.createConnection(generation);
-      const host = await connection.pair(payload, key);
+      this.reviewWarning = warn;
+      const active = (): boolean => this.generation === generation && this.busy && current();
+      const host = await connection.pair(payload, key, async (): Promise<void> => {
+        if (!active()) throw new Error('Pairing cancelled');
+        const id = await LiveHost.beginPairingReview();
+        if (!active()) {
+          await LiveHost.clearPairingReview(id).catch((): void => warn(id, false));
+          throw new Error('Pairing cancelled');
+        }
+        this.pendingReview = id;
+      });
+      if (!active() || host.id !== encodeBase64Url(payload.hostKey) || host.hostKey !== host.id) {
+        throw new Error('Pairing cancelled');
+      }
       this.checkActive(generation);
       keepDeviceLocalState(host, previous);
-      await LiveHost.savePairedHost(host, key.privateKey);
+      await LiveHost.savePairedHost(host, key.privateKey, {
+        review: this.pendingReview, current: active,
+        committed: (): void => {
+          this.committed = true;
+          connection.commitPairing();
+          const id = this.pendingReview;
+          this.pendingReview = '';
+          void LiveHost.clearPairingReview(id).catch((): void => warn(id, false));
+        },
+      });
       this.checkActive(generation);
       if (connection.pairingDaemon !== null) {
         // The pairing socket owns both calls. A HostLink could replay them on a later connection.
@@ -261,7 +406,7 @@ export class LiveHost {
       }
       return host;
     } catch (error) {
-      this.fail(generation, error as Error);
+      await this.discardPairing();
       throw error as Error;
     }
   }
@@ -269,6 +414,8 @@ export class LiveHost {
   async connect(host: PairedHost): Promise<void> {
     const generation = this.begin();
     try {
+      await hostWrites;
+      this.checkActive(generation);
       const query = assetQuery(host.id);
       query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
       const rows = await asset.query(query);
@@ -323,9 +470,9 @@ export class LiveHost {
           const encoded = JSON.stringify(next);
           if (known === encoded) return;
           known = encoded;
-          const attributes: asset.AssetMap = new Map();
-          attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(encoded));
-          void asset.update(assetQuery(host.id), attributes).catch((): void => {});
+          if (this.generation === generation && this.busy) {
+            void LiveHost.updatePairedHost(next).catch((): void => {});
+          }
         },
         onComputerLiveReady: (): void => {
           this.callbacks.onComputerLiveReady?.();
@@ -524,6 +671,30 @@ export class LiveHost {
 
   retry(): void {
     this.link?.retry();
+  }
+
+  discardPairing(): Promise<void> {
+    if (this.discarding !== null) return this.discarding;
+    this.discarding = this.discardOriginal();
+    return this.discarding;
+  }
+
+  private async discardOriginal(): Promise<void> {
+    const connection = this.connection;
+    if (connection === null || this.committed) {
+      this.disconnect();
+      return;
+    }
+    this.generation++;
+    this.busy = false;
+    const result = await connection.abandonPairing(this.attachState === 'sent');
+    this.disconnect();
+    await hostWrites;
+    const id = this.pendingReview;
+    this.pendingReview = '';
+    if (id.length === 0) return;
+    if (result === 'unknown') this.reviewWarning(id, true);
+    else await LiveHost.clearPairingReview(id).catch((): void => this.reviewWarning(id, false));
   }
 
   disconnect(): void {

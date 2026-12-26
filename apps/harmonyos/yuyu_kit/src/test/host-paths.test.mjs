@@ -2440,6 +2440,8 @@ test('only the negotiated trial answers precede hello on the prepared encrypted 
   const round = f.rounds.at(-1);
   assert.deepEqual(round.messages, []);
   await candidate.openTrial();
+  assert.equal(await candidate.abandonPairing(false), 'clear');
+  assert.equal(candidate.trialClosed.aborted, false);
   let answered = false;
   await candidate.padded.ask(1, current.trialClosed, () => { answered = true; });
   await until(() => answered);
