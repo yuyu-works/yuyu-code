@@ -147,7 +147,7 @@ test('installed search keeps nested plugin names and shows the same review requi
   const find = (id) => summary.items.find((item) => item.id === id);
   assert.deepEqual(plugins.map(({ id }) => find(id)?.name), ['Full', 'Phone', 'Title', 'Both', 'Auto']);
   const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    effectiveHostId: () => 'host', installedSummary: summary,
+    installedState: () => 'ready', effectiveHostId: () => 'host', installedSummary: summary,
     store: { hostPlugins: () => plugins.map(parseInstalledPlugin) },
   });
   for (const language of ['en', 'zh-CN']) {
@@ -174,7 +174,7 @@ test('Update All rechecks each available plugin before sending it', async () => 
   let cache = plugins.map(parseInstalledPlugin);
   const applied = [];
   const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    installedSummary: buildInstalledSummary({ plugins }), effectiveHostId: () => 'host',
+    installedState: () => 'ready', installedSummary: buildInstalledSummary({ plugins }), effectiveHostId: () => 'host',
     loadInstalled: async () => {}, strings: { language: 'en' },
     store: {
       hostPlugins: () => cache,

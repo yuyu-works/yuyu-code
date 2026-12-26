@@ -16,6 +16,7 @@ const parts = {
     installedUpdateFoundToast: 'Found {version}', installedUpdateCheckFailedToast: 'Check failed',
     installedStatusUpdateAvailable: 'Available', installedStatusReady: 'Ready',
   }),
+  themeStore: { applyHostThemes() {} }, parseHostThemes: raw => raw,
   emptyInstanceSnapshot: () => ({ policy: {} }),
 };
 const { SearchMarketplace } = load('pages/SearchMarketplace.ets', parts);
@@ -24,12 +25,13 @@ const skill = { id: 'kettu:skill', name: 'Example', source: 'kettu', version: '1
 function listing(plugins = []) {
   const messages = [];
   const store = {
+    marketInstalledByHost: new Map(),
     hosts: ['A', 'B'].map(id => ({ id, name: id, connection: 'direct' })),
     hostPlugins: () => plugins.map(plugin.parseInstalledPlugin),
     showToast: text => messages.push(text),
   };
   const page = Object.assign(new SearchMarketplace.struct(), {
-    activeHostId: 'A', hostId: 'A', strings: { language: 'en' }, store,
+    installedLoading: false, activeHostId: 'A', hostId: 'A', strings: { language: 'en' }, store,
   });
   return { store, messages, page };
 }
@@ -163,4 +165,67 @@ test('a missing check reply requires a fresh plugin list and propagates read fai
   assert.deepEqual(await store.checkHostPluginUpdates('h1'), list);
   client.call = async () => ({});
   await assert.rejects(store.checkHostPluginUpdates('h1'), /offline/);
+});
+
+function installedReplies(plugins) {
+  const replies = {
+    'settings.get': { marketplace: { skills: [skill], mcp: [] } },
+    'mcp.status': { servers: [] }, 'market.discoverMcp': { servers: [] },
+    'plugins.list': plugins, 'market.skills': { own: [] }, 'workflows.list': [],
+    'market.ownPlugins': { plugins: [] }, 'themes.get': { installed: [] },
+  };
+  return async (_, method) => replies[method] ?? null;
+}
+
+test('a failed plugin read keeps the current list until a successful empty retry', async () => {
+  const { store, page } = listing([offer]);
+  store.requestHost = installedReplies([offer]);
+  await page.loadInstalled();
+  assert.equal(page.installedCountForCategory('plugin'), 1);
+  store.requestHost = installedReplies(null);
+  await page.loadInstalled();
+  assert.equal(page.installedCountForCategory('plugin'), 1);
+  assert.equal(page.installedState('plugin'), 'failed');
+  assert.equal(page.installedState('skill'), 'ready');
+  assert.equal(page.installedState('all'), 'failed');
+  assert.deepEqual(page.updatableItems(), []);
+  store.requestHost = installedReplies({ plugins: [] });
+  await page.retryInstalled();
+  assert.equal(page.installedState('all'), 'ready');
+  assert.equal(page.installedCountForCategory('plugin'), 0);
+});
+
+test('offline re-entry restores only the selected computer and retries that computer', async () => {
+  const { store, page } = listing([offer]);
+  store.requestHost = installedReplies([offer]);
+  await page.loadInstalled();
+  store.hosts.forEach(host => { host.connection = 'offline'; });
+  const reopened = Object.assign(listing().page, { store, activeHostId: 'B', hostId: 'B' });
+  await reopened.reloadAllSpaces();
+  assert.equal(reopened.installedCountForCategory('plugin'), 0);
+  reopened.activeHostId = reopened.hostId = 'A';
+  await reopened.reloadAllSpaces();
+  assert.equal(reopened.installedCountForCategory('plugin'), 1);
+  assert.equal(reopened.installedState('plugin'), 'offline');
+  assert.deepEqual(reopened.updatableItems(), []);
+  const calls = [];
+  store.reconnect = async id => calls.push(id);
+  await reopened.retryInstalled();
+  assert.deepEqual(calls, ['A']);
+});
+
+test('an older installed reply cannot replace a newer list in the cache', async () => {
+  const { store, page } = listing();
+  let finish;
+  store.requestHost = installedReplies(new Promise(resolve => { finish = resolve; }));
+  const first = page.loadInstalled();
+  await settle();
+  store.requestHost = installedReplies([offer]);
+  await page.loadInstalled();
+  finish([]);
+  await first;
+  store.requestHost = installedReplies({});
+  await page.loadInstalled();
+  assert.equal(page.installedCountForCategory('plugin'), 1);
+  assert.equal(page.installedState('plugin'), 'failed');
 });
