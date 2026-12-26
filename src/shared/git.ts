@@ -1178,6 +1178,8 @@ export interface WorktreeHold {
 
 /** A worktree's state when the user is asked what to remove. */
 export interface WorktreeInspection {
+  /** Omitted by older clients, empty to request a warning, then its token after confirmation. */
+  hiddenWork?: string
   /** The folder is there and git lists it as a worktree of the project. */
   exists: boolean
   /** The branch is still there. */

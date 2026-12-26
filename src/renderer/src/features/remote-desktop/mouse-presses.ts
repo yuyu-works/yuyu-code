@@ -19,9 +19,22 @@ export class RemoteDesktopMousePresses {
   private clicks: number | undefined
 
   /** Returns null when the `mousedown` that follows has to say what to send. Let it come then. */
-  pointerDown(pointerType: string, hostTakesClicks: boolean): RemoteDesktopPress | null {
+  pointerDown(
+    event: {
+      pointerType: string
+      pointerId: number
+      currentTarget: Pick<Element, 'setPointerCapture'>
+    },
+    hostTakesClicks: boolean,
+  ): RemoteDesktopPress | null | undefined {
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // The pointer is no longer active. Do not send a down we cannot pair with an up.
+      return undefined
+    }
     this.clicks = undefined
-    this.awaitsMouseDown = hostTakesClicks && pointerType === 'mouse'
+    this.awaitsMouseDown = hostTakesClicks && event.pointerType === 'mouse'
     return this.awaitsMouseDown ? null : { action: 'down' }
   }
 

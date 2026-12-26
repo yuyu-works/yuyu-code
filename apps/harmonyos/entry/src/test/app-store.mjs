@@ -14,6 +14,8 @@ import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
@@ -60,6 +62,9 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
+    fullAccessVerifyPrompt, yuyuSecurityText,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
   };
   const store = new Function(...Object.keys(deps), `${SOURCE}\nreturn new AppStore();`)(...Object.values(deps));

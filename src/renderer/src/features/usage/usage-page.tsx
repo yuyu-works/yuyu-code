@@ -46,6 +46,7 @@ import {
   type UsageSource,
 } from '@shared/usage'
 import { currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
+import { usageLogHarnesses } from '@shared/usage-merge'
 import { countedSpan } from '@shared/plan-quota'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -82,6 +83,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import {
   cachedHostScopeOf,
@@ -1752,8 +1754,10 @@ function ImportProgress({ alone }: { alone: boolean }) {
     null,
   )
   const agents =
-    found.length > 0
-      ? new Intl.ListFormat(currentLocale()).format(found.map((log) => usageAgentName(log.agentId)))
+    alone && found.length > 0
+      ? new Intl.ListFormat(currentLocale()).format(
+          usageLogHarnesses(found.map((log) => log.agentId)).map((id) => AGENT_NAMES[id] ?? id),
+        )
       : null
   return (
     <div role="status" className="k-u-card k-u-import" data-alone={alone || undefined}>
