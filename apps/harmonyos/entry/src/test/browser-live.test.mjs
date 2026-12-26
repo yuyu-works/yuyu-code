@@ -70,7 +70,7 @@ async function surfaces(t, props = {}, terminals = []) {
     loadStoredNumberPref: (_, n) => n, writeAppearancePref() {},
     emptySecuritySnapshot: () => ({ loaded: true }),
     securityLock: { lockCount: 0, snapshot: () => ({ loaded: true }), lockIfDue() {} },
-    askLinkConfirmation: url => calls.push(['confirm', url]),
+    askLinkConfirmation: url => { calls.push(['confirm', url]); return true; },
     pasteboard: { createData: (_, text) => text, getSystemPasteboard: () => ({ setData: async text => calls.push(['copy', text]) }) },
   };
   const { YuyuBrowserTabs } = load('yuyu/YuyuBrowserTabs.ets', { ...parts, browserTabsText });
@@ -81,8 +81,26 @@ async function surfaces(t, props = {}, terminals = []) {
   });
   t.after(() => page.aboutToDisappear());
   await new Promise(setImmediate);
-  return { page, store, calls, action: label => controls(page).find(c => c.label.includes(label))?.press };
+  return { page, store, calls, SurfacesPage, action: label => controls(page).find(c => c.label.includes(label))?.press };
 }
+
+test('opening a browser tab from the session sheet uncovers the link confirmation', async t => {
+  const { store, calls, SurfacesPage } = await surfaces(t);
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    SurfacesPage, sessionStrings: () => ({ panelSurfaces: 'Tools' }), scaledFont: size => size,
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    store, panel: 'surfaces', sessionId: 'mac/s', projectPathOverride: '/project',
+    palette: {}, strings: { language: 'en' }, onClose: () => calls.push(['close']),
+  });
+  textOn(sheet);
+  await new Promise(setImmediate);
+  const menu = controls(sheet);
+  menu.find(c => c.label === 'Copy link').press();
+  assert.equal(calls.some(([kind]) => kind === 'close'), false);
+  menu.find(c => c.label === 'Open in browser').press();
+  assert.deepEqual(calls.slice(-2), [['confirm', docs.url], ['close']]);
+});
 
 test('session tools show the current web tabs inline and follow changes without opening another view', async t => {
   const { page, store, action, calls } = await surfaces(t);

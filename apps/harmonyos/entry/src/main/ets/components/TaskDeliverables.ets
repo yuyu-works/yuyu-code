@@ -1,6 +1,7 @@
 // Task deliverables list and `task_delivery` thread entry card,
 // ported 1:1 from Kettu for iOS TaskDeliverables.swift and TaskDelivery.swift.
 
+import { pasteboard } from '@kit.BasicServicesKit';
 import { parseGitHubPrUrl, resolveRelativeMediaPath } from '@yuyu/kit';
 import type {
   TaskDeliverable,
@@ -16,7 +17,7 @@ import {
   formatCompactDuration,
   workflowCopy,
 } from '../theme/WorkflowStrings';
-import { copyArtifactText } from './ArtifactExportHelper';
+import { deliveryPathCopyFailed } from '../yuyu/YuyuWorkflowText';
 import { LocalFilePreviewSheet } from './MediaViewerSheet';
 import { YuyuIcon } from './YuyuIcon';
 
@@ -96,6 +97,17 @@ export struct TaskDeliverablesList {
     return item.detail ?? item.url ?? '';
   }
 
+  private async copyPath(path: string): Promise<void> {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, path);
+      await pasteboard.getSystemPasteboard().setData(data);
+    } catch {
+      this.store.showToast(deliveryPathCopyFailed(this.lang), '', undefined, 'alert');
+      return;
+    }
+    this.store.showToast(artifactCopy(this.lang).copiedPath);
+  }
+
   private handleTap(item: TaskDeliverable): void {
     if (item.kind === 'document' && this.onOpenDocument !== undefined && item.artifactId !== undefined) {
       this.onOpenDocument(item.artifactId, item.version ?? 1, item.title ?? '');
@@ -106,8 +118,8 @@ export struct TaskDeliverablesList {
       if (target !== undefined) {
         this.preview = target;
         this.showingFile = true;
-      } else if (copyArtifactText(item.path)) {
-        this.store.showToast(artifactCopy(this.lang).copiedPath);
+      } else {
+        void this.copyPath(item.path);
       }
     }
   }
