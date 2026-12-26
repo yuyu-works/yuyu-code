@@ -19,9 +19,10 @@ async function renderShot(source: image.ImageSource, stripe: number): Promise<Re
     const width = info.size.width;
     const height = info.size.height;
     if (!['image/jpeg', 'image/png', 'image/heif', 'image/heic', 'image/webp'].includes(info.mimeType) ||
-      width < 1 || height < 1 || width * height > 32000000 || Math.max(width, height) > 16000) {
+      width < 1 || height < 1) {
       throw new Error('invalid_image');
     }
+    if (width * height > 32000000 || Math.max(width, height) > 16000) throw new Error('image_too_large');
     const scale = Math.min(1, 2400 / Math.max(width, height));
     const size: image.Size = {
       width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)),
@@ -34,7 +35,8 @@ async function renderShot(source: image.ImageSource, stripe: number): Promise<Re
       const actual = await pixels.getImageInfo();
       const w = actual.size.width;
       const h = actual.size.height;
-      if (w < 1 || h < 1 || Math.max(w, h) > 2400) throw new Error('invalid_image');
+      if (w < 1 || h < 1) throw new Error('invalid_image');
+      if (Math.max(w, h) > 2400) throw new Error('image_too_large');
       if (stripe >= 0) {
         const buffer = new ArrayBuffer(pixels.getPixelBytesNumber());
         await pixels.readPixelsToBuffer(buffer);
@@ -49,7 +51,8 @@ async function renderShot(source: image.ImageSource, stripe: number): Promise<Re
         const bytes = new Uint8Array(await packer.packToData(pixels, {
           format: 'image/jpeg', quality: 90, needsPackProperties: false,
         }));
-        if (bytes.length < 5 || bytes.length > 4 * 1024 * 1024) throw new Error('invalid_image');
+        if (bytes.length < 5) throw new Error('invalid_image');
+        if (bytes.length > 4 * 1024 * 1024) throw new Error('image_too_large');
         const preview = 'data:image/jpeg;base64,' + new util.Base64Helper().encodeToStringSync(bytes);
         return { bytes, preview, width: w, height: h };
       } finally {
@@ -77,7 +80,8 @@ export async function pickReportShots(context: common.UIAbilityContext, room: nu
     const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
     try {
       const size = (await fileIo.stat(file.fd)).size;
-      if (size <= 0 || size > 20 * 1024 * 1024) throw new Error('invalid_image');
+      if (size <= 0) throw new Error('invalid_image');
+      if (size > 20 * 1024 * 1024) throw new Error('image_too_large');
       result.push(await renderShot(image.createImageSource(file.fd), -1));
     } finally {
       await fileIo.close(file);

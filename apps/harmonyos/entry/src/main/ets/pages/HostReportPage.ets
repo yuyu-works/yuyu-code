@@ -239,8 +239,11 @@ export struct HostReportPage {
       this.invalidatePhone();
       this.checking = this.shots.length;
       this.shots = this.shots.concat(shots);
-    } catch {
-      if (this.current()) this.errorText = this.words().photoFailed;
+    } catch (err) {
+      if (this.current()) {
+        this.errorText = err instanceof Error && err.message === 'image_too_large' ?
+          this.words().photoTooLarge : this.words().photoFailed;
+      }
     } finally {
       this.processing = false;
     }
