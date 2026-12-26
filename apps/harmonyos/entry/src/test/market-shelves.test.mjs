@@ -138,20 +138,39 @@ test('pulling either shelf refreshes its data without changing the search', asyn
   }
 });
 
-test('custom import uses the selected MCP source and edited server name', async () => {
+function importServers(mcpRows) {
   const parts = { ...kit, ...copy, ...load('theme/McpStrings.ets'), ...load('theme/MarketplaceStrings.ets'),
     scaledFont: n => n, DARK_PALETTE: {} };
   const { McpImportSheet } = load('components/McpImportSheet.ets', parts);
   const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, McpImportSheet });
   const calls = [];
   const page = open(MarketplaceImportAllSheet, {
-    store: { importMcp: async (...args) => calls.push(args) }, hostId: 'A', hostName: 'Work',
-    mcpRows: [{ id: 'one', name: 'local', existing: [], spec: { type: 'stdio', command: 'example', args: [] },
-      sources: [{ id: 'a', app: 'First' }, { id: 'b', app: 'Second' }] }],
-    strings: { language: 'en' }, palette: {},
+    store: { importMcp: async (...args) => calls.push(args), hostWriteGuard: () => () => true, showToast() {} },
+    hostId: 'A', hostName: 'Work', mcpRows, strings: { language: 'en' }, palette: {},
   });
-  controls(page).find(c => c.label.includes('Customize')).press();
-  controls(page).find(c => c.label === 'Second').press();
+  const press = label => controls(page).find(c => c.label.includes(label)).press();
+  return { page, calls, press };
+}
+
+function server(id) {
+  return { id, name: id, existing: [], spec: { type: 'stdio', command: 'example', args: [] },
+    differentKeys: [], sources: [{ id: 'a', app: 'First' }, { id: 'b', app: 'Second' }] };
+}
+
+test('customizing an import keeps unchecked servers out of the request', () => {
+  const { page, calls, press } = importServers([server('docs'), server('private')]);
+  press('private');
+  assert.equal(page.totalSelected(), 1);
+  press('Customize');
+  press('Second');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+test('custom import uses the selected MCP source and edited server name', () => {
+  const { page, calls, press } = importServers([{ ...server('one'), name: 'local' }]);
+  press('Customize');
+  press('Second');
   all(page, 'TextInput')[0].onChange[0]('renamed');
   assert.deepEqual(calls, []);
   controls(page).find(c => c.label.startsWith('Import selected')).press();
@@ -214,4 +233,36 @@ test('installed attention puts MCP sign-in ahead of tools, plugins and workflows
   ].map(item => ({ ...item, isProblem: true }));
   assert.deepEqual(page.problemItems().map(item => item.id), ['login', 'tools', 'setup', 'approve']);
   assert.equal(page.installedSummary.items[0].id, 'approve');
+});
+
+test('quick import skips servers with different keys and keeps ordinary servers selected', async () => {
+  const { page, calls } = importServers([{ ...server('docs'), differentKeys: ['KEY'] }, server('other')]);
+  await page.submitImportAll();
+  assert.deepEqual(calls, [['A', [{ id: 'other', name: 'other', sourceId: 'a', agents: 'all', another: undefined }]]]);
+});
+
+test('different keys require a source even after checking a server in the custom sheet', () => {
+  const { page, calls, press } = importServers([{ ...server('docs'), differentKeys: ['KEY'] }]);
+  assert.match(textOn(page), /Keys differ/);
+  assert.equal(page.canSubmit(), false);
+  press('docs');
+  assert.match(textOn(page), /Choose a source/);
+  all(page, 'Stack').find(node => node.onClick).onClick[0]();
+  assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+  press('Second');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+test('choosing a key source selects just that server and preserves legacy discoveries', () => {
+  const legacy = server('older');
+  delete legacy.differentKeys;
+  const { page, calls, press } = importServers([{ ...server('docs'), differentKeys: ['KEY'] }, legacy]);
+  assert.equal(page.totalSelected(), 1);
+  press('older');
+  press('Customize');
+  assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+  press('Second');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
 });
