@@ -363,7 +363,7 @@ test('Own relay discovery works while signed out and respects read-only discover
   assert.match(section, /if\s*\(this\.ownSummary\.configured\)/);
 
   const appStore = readEts('state/AppStore.ets');
-  assert.match(appStore, /dialOwnRelayHost\(target,\s*dialer\)/);
+  assert.match(appStore, /dialOwnRelayHost\(target,\s*dialer,\s*\{\s*signal\s*\}\)/);
   assert.match(appStore, /if\s*\(isOwnRelayDiscoveredHost\(discovered\)\)/);
 
   const remotePage = readEts('pages/RemoteAccessPage.ets');
