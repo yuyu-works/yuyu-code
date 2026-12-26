@@ -1,4 +1,4 @@
-// Lowers a Bot's session for good once it may not go as far as before: a group's chat whose channel
+// Puts a Bot's session at another level for good: a chat whose level the owner sets or whose channel
 // is on hold, and a work session whose work goes on at a lower level. What someone outside sends runs
 // at its own level instead, turn by turn: see `outside-turns.ts`.
 
@@ -10,15 +10,19 @@ import type { PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import type { SessionRecord } from '../storage'
+import { KeyedTurns } from '../project-duplicates'
+import type { BotTurnRestore, SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import type { OutsideTurns } from './outside-turns'
 import { isOutsideWork } from './read-hold'
 
 /** What it needs of the session manager. */
 export interface BotLevelsHost {
   readonly deps: SessionManagerDeps
   readonly live: Map<string, Live>
+  readonly records: ReadonlyMap<string, SessionRecord>
+  readonly outsideTurns: OutsideTurns
   recordOf(sessionId: string): SessionRecord
   revive(sessionId: string): Promise<Live>
   botChatLevelPlan(
@@ -26,13 +30,15 @@ export interface BotLevelsHost {
     level: BotGrantLevel,
   ): { scope: PermissionScope | null; mode: string | null }
   workflowPermissionOfBotLevel(level: BotGrantLevel): WorkflowPermissionMode
-  setBotChatLevel(sessionId: string, level: BotGrantLevel): Promise<void>
+  /** What the session is being set to by now, until it is over; null when nothing is. */
+  changing(live: Live): Promise<unknown> | null
   setConfigOptionInternal(
     sessionId: string,
     optionId: string,
     value: string,
     opts: { remember: boolean; fromBotLevel?: boolean },
   ): Promise<void>
+  showNextMode(live: Live, optionId: string, mode: string | null): void
   save(live: Live): void
   persist(live: Live): void
   touch(sessionId: string): void
@@ -47,11 +53,17 @@ function modeOptionOf(live: Live): ConfigOption | undefined {
   )
 }
 
+/** The mode the agent goes to by itself once it can, such as after its turn; null for none. */
+export function nextModeOf(live: Live): string | null {
+  return live.connection?.nextModeOf?.(live.record.acpSessionId) ?? null
+}
+
 /** The session's own mode, also while a turn at a lower level has another one set. */
 export function ownModeOf(live: Live): string | null {
   const option = modeOptionOf(live)
   const restore = live.record.botTurnRestore
-  const mode = restore && restore.optionId === option?.id ? restore.value : option?.value
+  if (restore && restore.optionId === option?.id) return restore.value
+  const mode = nextModeOf(live) ?? option?.value
   return typeof mode === 'string' ? mode : null
 }
 
@@ -61,7 +73,94 @@ export function ownScopeOf(live: Live): PermissionScope | null {
 }
 
 export class BotLevels {
+  /** The changes of a chat's level, one after another, so that the last one set holds. */
+  private readonly changes = new KeyedTurns()
+  /** The modes of a new level that the agent has yet to take. */
+  private readonly arriving = new WeakSet<BotTurnRestore>()
+
   constructor(private readonly host: BotLevelsHost) {}
+
+  /**
+   * Puts one of a Bot's chats at another level while it lives: Kettu answers inside the new scope
+   * from the next request on, and the agent's mode follows, so a closed chat never comes back in
+   * a wider mode than its level.
+   */
+  setChatLevel(sessionId: string, level: BotGrantLevel): Promise<void> {
+    const live = this.host.live.get(sessionId)
+    if (live?.record.origin === 'bot_main') this.narrow(live, level)
+    return this.changes.run(sessionId, () => this.changeChatLevel(sessionId, level))
+  }
+
+  /** The levels a chat was put at by now, until the last one is over; undefined for none. */
+  pending(sessionId: string): Promise<void> | undefined {
+    return this.changes.pending(sessionId)
+  }
+
+  /** Has Kettu answer no more than `level` lets it, before the agent's mode can follow. */
+  private narrow(live: Live, level: BotGrantLevel): void {
+    const { scope } = this.host.botChatLevelPlan(live.record.agentId, level)
+    this.host.outsideTurns.narrow(live, scope)
+  }
+
+  private async changeChatLevel(sessionId: string, level: BotGrantLevel): Promise<void> {
+    for (;;) {
+      const live = this.host.live.get(sessionId)
+      const record = live?.record ?? this.host.records.get(sessionId)
+      if (!record || record.origin !== 'bot_main') return
+      const { scope, mode } = this.host.botChatLevelPlan(record.agentId, level)
+      if (!live && mode === null) return
+      // Nothing may come between the last look and the change: what is on its way, such as a mode
+      // that comes back after a turn, would go over it.
+      const next = live ? this.host.changing(live) : this.host.revive(sessionId)
+      if (live && !next) return this.takeChatLevel(live, scope, mode)
+      await next
+    }
+  }
+
+  private async takeChatLevel(
+    live: Live,
+    scope: PermissionScope | null,
+    wanted: string | null,
+  ): Promise<void> {
+    const { record } = live
+    if (this.host.outsideTurns.keepOwn(live, scope, wanted)) {
+      return this.host.outsideTurns.lower(live)
+    }
+    live.routineScope = scope
+    live.routineMode = null
+    live.startedMode = null
+    const option = modeOptionOf(live)
+    if (wanted === null || typeof option?.value !== 'string') return
+    const lent = record.botTurnRestore?.optionId === option.id
+    if (option.value !== wanted || (nextModeOf(live) ?? wanted) !== wanted) {
+      if (!option.choices?.some((choice) => choice.value === wanted)) return
+      // Until the agent takes it, this is what comes back before a turn, not the mode from before.
+      const next = { optionId: option.id, value: wanted, applied: option.value }
+      record.botTurnRestore = next
+      this.arriving.add(next)
+      this.host.persist(live)
+      try {
+        await this.host.setConfigOptionInternal(live.id, option.id, wanted, {
+          remember: false,
+          fromBotLevel: true,
+        })
+      } catch (error) {
+        // The chat stays as it was, unless it was in a mode that was not its own.
+        if (!lent && record.botTurnRestore === next) {
+          delete record.botTurnRestore
+          this.host.persist(live)
+        }
+        throw error
+      } finally {
+        this.arriving.delete(next)
+      }
+      // One the agent did not take after all is tried again before the next turn.
+      if (record.botTurnRestore !== next || modeOptionOf(live)?.value !== wanted) return
+    } else if (!lent) return
+    delete record.botTurnRestore
+    this.host.showNextMode(live, option.id, null)
+    this.host.persist(live)
+  }
 
   /** Whether a group's chat itself goes further than its channel lets it now, in mode or scope. */
   isChatAboveCeiling(live: Live): boolean {
@@ -74,7 +173,9 @@ export class BotLevels {
     const scope = own && grantLevelOfScope(own.level)
     if (scope && grantLevelRank(scope) > grantLevelRank(ceiling)) return true
     const option = modeOptionOf(live)
-    const mode = ownModeOf(live)
+    // A new level's mode is not the chat's before the agent took it, as it may refuse to.
+    const arriving = record.botTurnRestore && this.arriving.has(record.botTurnRestore)
+    const mode = arriving ? record.botTurnRestore!.applied : ownModeOf(live)
     if (mode === null || botModeAllowedByCeiling(record.agentId, mode, ceiling)) {
       return false
     }
@@ -93,7 +194,7 @@ export class BotLevels {
     const live = this.host.live.get(sessionId)
     if (!live?.record.bot || !this.isChatAboveCeiling(live)) return
     const level = this.host.deps.botChatLevel?.(live.record.bot.botId, sessionId) ?? 'read'
-    await this.host.setBotChatLevel(sessionId, level)
+    await this.setChatLevel(sessionId, level)
     const now = this.host.live.get(sessionId)
     if (now && this.isChatAboveCeiling(now)) {
       throw new HostError('forbidden', t('bot.channel.levelAboveCeiling'))
@@ -143,14 +244,21 @@ export class BotLevels {
    */
   async lowerWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
     if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
-    const live = await this.host.revive(sessionId)
+    let live = await this.host.revive(sessionId)
+    // Its work may still run, and the agent takes a while to follow.
+    this.narrow(live, level)
+    for (let next = this.host.changing(live); next; next = this.host.changing(live)) {
+      await next
+      live = await this.host.revive(sessionId)
+    }
     const { record } = live
     const { scope, mode: wanted } = this.host.botChatLevelPlan(record.agentId, level)
     const option = modeOptionOf(live)
     const own = ownModeOf(live)
     if (typeof option?.value !== 'string' || own === null) return false
-    const within = botModeAllowedByCeiling(record.agentId, own, level)
-    if (!within && !botModeAllowedByCeiling(record.agentId, option.value, level)) {
+    const allows = (mode: string) => botModeAllowedByCeiling(record.agentId, mode, level)
+    const within = allows(own)
+    if (!within && ![option.value, nextModeOf(live) ?? option.value].every(allows)) {
       if (wanted === null || !option.choices?.some((choice) => choice.value === wanted)) {
         return false
       }
