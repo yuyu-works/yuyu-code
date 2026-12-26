@@ -485,6 +485,7 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
   });
   Object.assign(page, {
     pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
+    consumeTeamInvite() {},
     onSecurityChange: Page.prototype.onSecurityChange, consumePairingLink: Pairing.prototype.consumePairingLink,
   });
   app.store.openPairingSheet = () => {};

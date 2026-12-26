@@ -403,6 +403,7 @@ export struct InstanceCertVerifyPage {
   private signInTimeoutTimer: number = -1;
   private fingerprintValidateTimer: number = -1;
   private lastAnnouncedFingerprintStatus: string = '';
+  private isClosed: boolean = false;
   private readonly backHandler = (): boolean => {
     this.handleStepBack();
     return true;
@@ -426,6 +427,7 @@ export struct InstanceCertVerifyPage {
   }
 
   aboutToDisappear(): void {
+    this.isClosed = true;
     if (activeCertVerifyBackHandler === this.backHandler) {
       activeCertVerifyBackHandler = null;
     }
@@ -933,7 +935,8 @@ export struct InstanceCertVerifyPage {
   }
 
   private isProblemActionEnabled(action: ProblemAction): boolean {
-    return !this.probing || (action !== 'tryAgain' && action !== 'checkAgain');
+    return this.instanceState.leavingId.length === 0 &&
+      (!this.probing || (action !== 'tryAgain' && action !== 'checkAgain'));
   }
 
   private runProblemAction(action: ProblemAction): void {
@@ -1361,7 +1364,8 @@ export struct InstanceCertVerifyPage {
           fontColor: this.palette().danger,
           action: (): void => {
             void instanceStore.removeCompanyServer(target.id).then((removed: boolean): void => {
-              if (removed) {
+              // Removing it takes a few seconds, and the user may have left before.
+              if (removed && !this.isClosed) {
                 this.onBack();
               }
             });

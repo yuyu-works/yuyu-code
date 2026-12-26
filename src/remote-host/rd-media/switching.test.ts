@@ -141,8 +141,15 @@ function setup(initial = 0) {
   const shown: { at: number; seq: number; display: number; key: boolean }[] = []
   let config: RemoteDesktopVideoPacket | undefined
   const reasons: string[] = []
+  let viewerTimers = 0
   const viewer = new MediaViewer({
-    clock: timer,
+    clock: {
+      ...timer,
+      after(ms, run) {
+        viewerTimers++
+        return timer.after(ms, run)
+      },
+    },
     back(reason) {
       reasons.push(reason)
     },
@@ -230,6 +237,7 @@ function setup(initial = 0) {
     now,
     timer,
     scheduled,
+    viewerTimers: () => viewerTimers,
     link,
     tracks,
     stream,
@@ -507,10 +515,15 @@ it('resumes with a fresh key after a partial key and a hidden outage', () => {
   s.advance(1000)
   s.link.loss = 0
   // Capture stays paused while the window is hidden.
-  s.advance(10_000)
+  s.advance(8500)
+  const timers = s.viewerTimers()
+  s.advance(1500)
+  expect(s.viewerTimers() - timers).toBeLessThanOrEqual(40)
   expect(s.reasons).toEqual([])
   expect(s.shown).toEqual([])
+  s.scheduled.clear()
   s.viewer.setHidden(false)
+  expect(s.scheduled.get(8)).toBe(1)
   const before = s.events.length
   s.advance(600)
   expect(s.events.slice(before).some((event) => event.kind === 'key')).toBe(true)

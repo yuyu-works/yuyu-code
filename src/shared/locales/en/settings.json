@@ -6028,6 +6028,7 @@
         "keyUnlimitedShort": "No limit",
         "keyUnlimitedHint": "Uses account balance",
         "keyUnlimitedTooltip": "This API key has no per-key cap; spending still draws from your account balance.",
+        "newApiQuotaHint": "To see your account balance, turn on “Allow user quota queries” in the site's token settings.",
         "viewAccountBalance": "View balance",
         "openDashboard": "Open {{name}}"
       },

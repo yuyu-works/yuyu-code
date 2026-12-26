@@ -42,7 +42,13 @@ export async function pluginComputer(
     },
   })
   if (first) await base.keys.saveKey('acc', (await first.keys.loadKey('acc'))!.masterKey)
-  const sync = manager({ ...base, adapter }, gateway, deviceId, { enabledDomains: ['plugins'] })
+  const clock = { offset: 0 }
+  const open = () =>
+    manager({ ...base, adapter }, gateway, deviceId, {
+      enabledDomains: ['plugins'],
+      now: () => Date.now() + clock.offset,
+    })
+  const sync = open()
   if (!first) await sync.initializeNewKey()
   return {
     keys: base.keys,
@@ -51,6 +57,8 @@ export async function pluginComputer(
     removed,
     reads,
     sync,
+    clock,
+    open,
     host: () => host,
     /** Starts the app again on what is on the disk. */
     restart: async () => {

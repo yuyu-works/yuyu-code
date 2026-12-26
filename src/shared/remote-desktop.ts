@@ -202,8 +202,8 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
 }
 
 /** An unset switch cannot be turned on until the local settings have been read and migrated. */
-export function remoteDesktopSwitch(settings: SettingsFile): boolean | undefined {
-  return !settings.unread && settings.remoteDesktopVersion === 1
+export function remoteDesktopSwitch(settings: SettingsFile | undefined): boolean | undefined {
+  return settings && !settings.unread && settings.remoteDesktopVersion === 1
     ? settings.remoteDesktop.enabled
     : undefined
 }

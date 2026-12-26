@@ -320,7 +320,6 @@ struct DockScroll<Content: View>: View {
 
   var scrollKey: String = ""
   @ViewBuilder var content: Content
-  @Environment(\.requestFoldGate) private var foldGate
 
   init(scrollKey: String = "", @ViewBuilder content: () -> Content) {
     self.scrollKey = scrollKey
@@ -330,10 +329,6 @@ struct DockScroll<Content: View>: View {
   var body: some View {
     DockScrollBody(scrollKey: scrollKey, maxHeight: Self.maxHeight, content: content)
       .id(scrollKey)
-      .onChange(of: scrollKey) { oldKey, _ in
-        let oldId = oldKey.isEmpty ? "dock-scroll" : "dock-scroll:\(oldKey)"
-        foldGate?.remove(oldId)
-      }
   }
 }
 
@@ -342,6 +337,7 @@ private struct DockScrollBody<Content: View>: View {
   let maxHeight: CGFloat
   let content: Content
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var height: CGFloat = 0
   @State private var review: DockScrollReview
   @State private var scrollPosition = ScrollPosition(edge: .top)
@@ -368,10 +364,9 @@ private struct DockScrollBody<Content: View>: View {
           height = nextHeight
           let measured = Double(nextHeight)
           let viewport = min(measured, Double(maxHeight))
-          let visibleBottom =
-            measured <= Double(maxHeight) + DockScrollReview.overflowThreshold
-            ? measured
-            : max(viewport, review.key == scrollKey ? review.visibleBottom : viewport)
+          // A height sample alone cannot tell where the user is after reflow.
+          let reuseBottom = review.key == scrollKey && measured >= review.contentHeight
+          let visibleBottom = reuseBottom ? max(viewport, review.visibleBottom) : viewport
           review.update(
             key: scrollKey,
             contentHeight: measured,
@@ -428,13 +423,13 @@ private struct DockScrollBody<Content: View>: View {
       reportScrollState()
     }
     .onDisappear {
-      foldGate?.remove(scrollId)
+      foldGate?.remove(scrollId, owner: foldOwner)
     }
   }
 
   private func reportScrollState() {
     guard let foldGate else { return }
-    foldGate.reportScroll(scrollId, reviewed: review.isReviewedToBottom) {
+    foldGate.reportScroll(scrollId, owner: foldOwner, reviewed: review.isReviewedToBottom) {
       scrollDownOneStep()
     }
   }

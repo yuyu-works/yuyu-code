@@ -19,6 +19,14 @@ import com.anzhiyu.yuyucode.android.system.buildLiveUpdateContent
 import com.anzhiyu.yuyucode.android.system.resolveApprovalNotificationContent
 import com.anzhiyu.yuyucode.android.system.resolveLiveActiveNotificationStyle
 import com.anzhiyu.yuyucode.android.system.resolveLiveNotificationActions
+import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
+import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.android.ui.routines.routineCardSummary
+import com.anzhiyu.yuyucode.android.ui.routines.routineChangeTargetSummary
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.android.ui.session.visibleMcpFactLabel
 import com.anzhiyu.yuyucode.kit.push.HostAttention
@@ -37,6 +45,61 @@ class VisibleRequestTextTest {
     @AfterEach
     fun tearDown() {
         YuyuStrings.currentLocale = prevLocale
+    }
+
+    @Test
+    fun approvalTitlesMarkHiddenNames() {
+        val raw = "safe\n\u202Ehidden"
+        val marked = "safe ↵ [U+202E]hidden"
+        val add = McpChangeEntry(
+            id = "add",
+            action = McpChangeEntry.Action.ADD,
+            server = McpChangeEntry.Server("server", raw, raw, "stdio", target = "tool"),
+            expiresAt = 1.0,
+        )
+        val toggle = McpChangeEntry(
+            id = "switch",
+            action = McpChangeEntry.Action.SWITCH,
+            items = listOf(McpChangeEntry.Switch("server", raw, McpChangeEntry.Target.Server, false, true)),
+            expiresAt = 1.0,
+        )
+        val form = ThreadRequest.Elicitation(
+            ToolEntry(id = "tool", title = "Ask"),
+            PendingPermission("request"),
+            PendingElicitation.Form(raw, "Question", emptyList()),
+        )
+        val titles = listOf(
+            requestHeadline(ThreadRequest.McpChange(add)),
+            requestHeadline(ThreadRequest.McpChange(toggle)),
+            requestHeadline(form),
+            requestHeadline(form.copy(elicitation = PendingElicitation.Url(raw, "Sign in", "https://example.org"))),
+            routineChangeTargetSummary(RoutineChangeEntry.Action.CREATE, raw),
+            routineCardSummary(RoutineChangeEntry.Action.RUN, raw, "daily"),
+            MarketPublishEntry.Item(raw).visibleName,
+        )
+        titles.forEach { assertTrue(marked in it, it) }
+        assertEquals(raw, add.server?.name)
+    }
+
+    @Test
+    fun displayOnlyEmojiDoNotUnlockQuickApproval() {
+        for (emoji in listOf("ℹ️", "‼️", "↔️", "↔‍💻", "👩‍ℹ")) {
+            val text = "echo $emoji"
+            assertEquals(text, command(text).line)
+            assertFalse(saysRequestWhole(text), text)
+            assertFalse(command(text).offersAllowOnce, text)
+        }
+    }
+
+    @Test
+    fun selectorsBelongOnlyToEmoji() {
+        val emoji = "ℹ️ ‼️ ↔️ ⁉️ 1️⃣ #️⃣ *️⃣ 👩‍💻"
+        assertEquals(emoji, visibleRequestText(emoji))
+        assertEquals("ℹ️[U+FE0F]", visibleRequestText("ℹ️\uFE0F"))
+        assertMarked("a\uFE0Fb", "a[U+FE0F]b")
+        assertMarked("a\uFE0F\u20E3", "a[U+FE0F]\u20E3")
+        assertMarked("a\uFE0F\u200D💻", "a[U+FE0F][U+200D]💻")
+        assertMarked("ℹ️\u202Eend", "ℹ️[U+202E]end")
     }
 
     private fun command(input: String) = buildPermissionRequestPresentation(

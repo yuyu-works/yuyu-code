@@ -63,7 +63,7 @@ export class MediaViewer {
           receiver.receive(bytes)
           if (
             this.receiver === receiver &&
-            (bytes.length > HEADER || receiver.waitingSince !== null)
+            (bytes.length > HEADER || (!this.hidden && receiver.waitingSince !== null))
           )
             this.ticks.wake()
         },
@@ -110,23 +110,27 @@ export class MediaViewer {
   }
 
   setHidden(hidden: boolean): void {
-    if (this.hidden && !hidden) this.visibleSince = this.clock.now()
+    if (this.hidden && !hidden) {
+      this.visibleSince = this.clock.now()
+      if (this.receiver && this.receiver.waitingSince !== null) this.ticks.wake()
+    }
     this.hidden = hidden
   }
 
   private tick(): boolean {
     const receiver = this.receiver
-    if (!receiver || !this.line) return false
+    if (!receiver) return false
     const now = this.clock.now()
-    if (now - (receiver.lastReceived ?? this.openedAt) >= MEDIA_SILENCE_MS) this.line.back('silent')
+    if (now - (receiver.lastReceived ?? this.openedAt) >= MEDIA_SILENCE_MS)
+      this.line?.back('silent')
     else if (
       !this.hidden &&
       receiver.waitingSince !== null &&
       now - Math.max(this.visibleSince, receiver.waitingSince) >= 5000
     )
-      this.line.back('stuck')
+      this.line?.back('stuck')
     else receiver.tick(this.hidden)
-    return receiver.waitingSince !== null
+    return !this.hidden && receiver.waitingSince !== null
   }
 
   private disconnect(): void {
