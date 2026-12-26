@@ -2,8 +2,9 @@ import { formBindingData } from '@kit.FormKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { i18n } from '@kit.LocalizationKit';
 import { homeData } from './HomeData';
-import { readHome } from './HomeSnapshot';
-import type { HomeSnapshot } from './HomeSnapshot';
+import { utf8Encode } from '@yuyu/kit';
+import { readChoice, readHome } from './HomeSnapshot';
+import type { CardChoice, HomeSnapshot } from './HomeSnapshot';
 import { readSnapshot } from './SessionSnapshot';
 import { cardHint, cardLabel, cardUpdated, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionSnapshot } from './SessionSnapshot';
@@ -12,27 +13,75 @@ export function snapshotPath(filesDir: string, name: string = 'Sessions'): strin
   return filesDir + (name === 'Sessions' ? '/session-card.json' : '/' + name + '-card.json');
 }
 
+function choicePath(filesDir: string, formId: string): string {
+  return filesDir + '/card-choice-' + formId + '.json';
+}
+
+export function selection(filesDir: string, formId: string): CardChoice | null {
+  if (!/^[0-9]{1,20}$/.test(formId)) return null;
+  try {
+    return readChoice(fileIo.readTextSync(choicePath(filesDir, formId)));
+  } catch { return null; }
+}
+
+export function removeSelection(filesDir: string, formId: string): boolean {
+  if (!/^[0-9]{1,20}$/.test(formId)) return false;
+  const path = choicePath(filesDir, formId);
+  try {
+    if (fileIo.accessSync(path)) fileIo.unlinkSync(path);
+    return true;
+  } catch { return false; }
+}
+
+export function writeSelection(filesDir: string, formId: string, choice: CardChoice): boolean {
+  if (!/^[0-9]{1,20}$/.test(formId)) return false;
+  const path = choicePath(filesDir, formId);
+  const next = path + '.tmp';
+  try {
+    const bytes = utf8Encode(JSON.stringify(choice));
+    const file = fileIo.openSync(next, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+    try {
+      if (fileIo.writeSync(file.fd, bytes.buffer as ArrayBuffer) !== bytes.length) return false;
+    } finally {
+      fileIo.closeSync(file);
+    }
+    fileIo.renameSync(next, path);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { if (fileIo.accessSync(next)) fileIo.unlinkSync(next); } catch { /* No pending write. */ }
+  }
+}
+
 function homeForm(name: string): boolean {
-  return name === 'Usage' || name === 'PlanLimits' || name === 'Overview';
+  return name === 'Usage' || name === 'PlanLimits' || name === 'Overview' ||
+    name === 'Bot' || name === 'Bots' || name === 'Project' || name === 'Projects';
 }
 
 export function formData(name: string, value: Object | null, dimension: number = 3,
-  scale: number = 1): formBindingData.FormBindingData | null {
+  scale: number = 1, choice: CardChoice | null = null): formBindingData.FormBindingData | null {
   if (name === 'Sessions') return cardData(value as SessionSnapshot | null);
   if (!homeForm(name)) return null;
   return formBindingData.createFormBindingData(homeData(name, value as HomeSnapshot | null, cardUsesChinese(),
-    Date.now(), dimension, scale));
+    Date.now(), dimension, scale, choice));
+}
+
+function storedText(filesDir: string, name: string): string {
+  try { return fileIo.readTextSync(snapshotPath(filesDir, name)); } catch { return ''; }
+}
+
+export function storedHome(filesDir: string, name: string): HomeSnapshot | null {
+  const raw = storedText(filesDir, name);
+  return raw ? readHome(raw) : null;
 }
 
 export function storedSessionCard(filesDir: string, name: string = 'Sessions', dimension: number = 3,
-  scale: number = 1): formBindingData.FormBindingData {
+  scale: number = 1, formId: string = ''): formBindingData.FormBindingData {
   if (name !== 'Sessions' && !homeForm(name)) return formBindingData.createFormBindingData({});
-  let raw = '';
-  try {
-    raw = fileIo.readTextSync(snapshotPath(filesDir, name));
-  } catch { /* No reading for this owner yet. */ }
-  if (name === 'Sessions') return cardData(readSnapshot(raw));
-  return formBindingData.createFormBindingData(homeData(name, readHome(raw), cardUsesChinese(), Date.now(), dimension, scale));
+  if (name === 'Sessions') return cardData(readSnapshot(storedText(filesDir, name)));
+  return formBindingData.createFormBindingData(homeData(name, storedHome(filesDir, name), cardUsesChinese(), Date.now(),
+    dimension, scale, selection(filesDir, formId)));
 }
 
 interface DisplayRow {
