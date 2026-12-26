@@ -1,3 +1,4 @@
+import type { InspectedServerTarget } from '@yuyu/kit';
 import { marketControls } from '../yuyu/YuyuMarketText';
 import type { PluginTarget } from '../state/PluginInstallBatch';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
@@ -7,6 +8,8 @@ import { scaledFont } from '../theme/Typography';
 
 @Component
 export struct PluginInstallTargets {
+  @Prop servers: InspectedServerTarget[] = [];
+  @Prop incompleteServers: boolean = false;
   @Prop targets: PluginTarget[] = [];
   @Prop replaces: string = '';
   @Prop busy: boolean = false;
@@ -23,6 +26,7 @@ export struct PluginInstallTargets {
     const ms = this.ms();
     switch (status) {
       case 'done': return ms.actionInstalled;
+      case 'unconfirmed': return marketControls(this.language).installUnconfirmed;
       case 'checking': return ms.actionInstalling;
       case 'changed': return marketControls(this.language).installDifferent;
       case 'blocked': return ms.installSheetPluginBlocked;
@@ -35,6 +39,23 @@ export struct PluginInstallTargets {
 
   build() {
     Column({ space: 10 }) {
+      ForEach(this.servers, (server: InspectedServerTarget) => {
+        Column({ space: 3 }) {
+          Text('MCP · ' + server.name)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+          Text((server.command ? marketControls(this.language).serverRuns :
+            marketControls(this.language).serverConnects) + ' · ' + server.target)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink2);
+        }.width('100%').alignItems(HorizontalAlign.Start);
+      }, (server: InspectedServerTarget, index: number): string => JSON.stringify([index, server]));
+      if (this.incompleteServers) {
+        Text(marketControls(this.language).incompleteServers)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.att);
+      }
       Text(marketControls(this.language).installComputers)
         .fontSize(scaledFont(14, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -59,7 +80,7 @@ export struct PluginInstallTargets {
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           Checkbox()
             .select(target.selected)
-            .enabled(!this.busy && target.status !== 'done' && (index > 0 || this.replaces.length > 0))
+            .enabled(!this.busy && target.status !== 'done' && target.status !== 'unconfirmed' && (index > 0 || this.replaces.length > 0))
             .selectedColor(this.palette.control)
             .accessibilityText(target.name)
             .onChange((checked: boolean): void => {

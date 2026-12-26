@@ -145,3 +145,101 @@ test('folder inspection and cleanup stay on the original computer after a switch
   assert.deepEqual(discarded, [['A', 'local']]);
   assert.deepEqual(installed, []);
 });
+
+test('a lost replacement reply is checked on its own computer and never replayed on retry', async () => {
+  for (const error of ['host_restarted', 'Request cancelled', 'offline']) {
+    const { store, installed } = setup('AB');
+    const git = { kind: 'github', url: 'https://github.com/example/example' };
+    const batch = new market.PluginInstallBatch(store, 'A', git.kind, git.url);
+    const before = { source: git, id: 'existing', updatedAt: 10, contents };
+    let current = before;
+    let readable = true;
+    store.refreshHostPlugins = async id => {
+      if (id !== 'A') return [];
+      if (!readable) throw new Error('offline');
+      return [current];
+    };
+    store.inspectPluginSource = async id => plan(id, { source: git, replaces: id === 'A' ? 'existing' : null });
+    store.installInspectedPlugin = async id => {
+      installed.push(id);
+      if (id === 'A') {
+        readable = false;
+        throw new Error(error);
+      }
+    };
+    const accepted = await batch.prepare();
+    batch.toggle('A');
+    batch.toggle('B');
+    await batch.submit(accepted);
+    assert.deepEqual(batch.targets.map(t => t.status), ['unconfirmed', 'done']);
+    assert.equal(market.pendingTargets(batch.targets), false);
+    await batch.submit(accepted);
+    readable = true;
+    await batch.submit(accepted);
+    assert.equal(batch.targets[0].status, 'unconfirmed', 'the old copy has the same id and version');
+    current = { ...before, updatedAt: 20 };
+    await batch.submit(accepted);
+    assert.deepEqual(batch.targets.map(t => t.status), ['done', 'done']);
+    assert.deepEqual(installed.sort(), ['A', 'B']);
+  }
+});
+
+test('a missing installation must be confirmed before a separate retry', async () => {
+  const { batch, store } = setup('AB');
+  const accepted = await batch.prepare();
+  batch.toggle('B');
+  const writes = [];
+  store.installInspectedPlugin = async id => {
+    writes.push(id);
+    if (id === 'B' && writes.length === 2) {
+      store.hosts[1].connection = 'offline';
+      throw new Error('Request cancelled');
+    }
+  };
+  await batch.submit(accepted);
+  assert.equal(batch.targets[1].status, 'unconfirmed');
+  store.hosts[1].connection = 'direct';
+  await batch.submit(accepted);
+  assert.equal(batch.targets[1].status, 'failed');
+  assert.deepEqual(writes, ['A', 'B']);
+  await batch.submit(accepted);
+  assert.deepEqual(writes, ['A', 'B', 'B']);
+});
+
+test('incomplete MCP destinations limit a plan to the inspecting computer', async () => {
+  for (const server of [
+    { name: 'named' }, { name: 'demo', type: 'stdio', runs: '  ' },
+    { name: 'remote', type: 'sse', runs: 'https://bad host/path' },
+    { name: 'remote', type: 'streamable-http', runs: 'https://user@host.example/path' },
+    { name: 'remote', type: 'unknown', runs: 'missing' }, null,
+  ]) {
+    const { batch, store } = setup();
+    store.inspectPluginSource = async id => plan(id, { contents: { ...contents, servers: [server] } });
+    const inspected = await batch.prepare();
+    assert.equal(inspected.consent, null);
+    assert.deepEqual(batch.targets.map(t => t.id), ['A']);
+  }
+});
+
+test('the GitHub consent screen displays MCP commands and hosts before computer selection', async () => {
+  const { load, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const copy = await import('../main/ets/yuyu/YuyuMarketText.ts');
+  const parts = {
+    ...market, ...kit, ...copy, scaledFont: n => n,
+    marketplaceStrings: () => new Proxy({}, { get: (_, name) => name }),
+  };
+  const { PluginInstallTargets } = load('components/PluginInstallTargets.ets', parts);
+  const { MarketplaceAddGitHubSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, PluginInstallTargets });
+  const pluginPlan = plan('sample', { contents: { ...contents, permissions: [], servers: [
+    { name: 'files', type: 'stdio', runs: 'node server.js --tools' },
+    { name: 'docs', type: 'streamable-http', runs: 'https://docs.example:8443/path?secret' },
+  ] } });
+  const page = Object.assign(new MarketplaceAddGitHubSheet.struct(), {
+    strings: { language: 'en' }, kind: 'plugin', pluginPlan, palette: {},
+    pluginTargets: [{ id: 'A', name: 'Office', status: '', selected: true }],
+  });
+  const shown = textOn(page);
+  assert.match(shown, /files.*Runs.*node server.js --tools.*docs.*Connects to.*docs.example:8443.*Install on/);
+  assert.doesNotMatch(shown, /secret|installSheetPluginNoScript/);
+});

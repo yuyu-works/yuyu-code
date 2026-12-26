@@ -34,7 +34,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
-import { PluginInstallBatch, PluginTarget, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -529,7 +529,7 @@ export struct MarketplaceAddGitHubSheet {
     try {
       const batch = this.batch;
       if (batch === null) return;
-      if (!this.pluginPlan.consent && this.pluginTargets[0]?.status) {
+      if (!this.pluginPlan.consent && this.pluginTargets[0]?.status && !needsInstallCheck(this.pluginTargets)) {
         this.busy = false;
         await this.handleContinue();
         return;
@@ -626,6 +626,8 @@ export struct MarketplaceAddGitHubSheet {
                 .alignItems(HorizontalAlign.Start);
               }
               PluginInstallTargets({
+                servers: this.pluginPlan.serverTargets,
+                incompleteServers: this.pluginPlan.incompleteServers,
                 targets: this.pluginTargets,
                 replaces: this.pluginPlan.replaces ?? '',
                 busy: this.busy,
@@ -668,7 +670,8 @@ export struct MarketplaceAddGitHubSheet {
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start);
-              } else if (!this.pluginPlan.hasScript && !this.pluginPlan.native) {
+              } else if (!this.pluginPlan.hasScript && !this.pluginPlan.native &&
+                !this.pluginPlan.incompleteServers && this.pluginPlan.serverTargets.length === 0) {
                 Text(this.ms().installSheetPluginNoScript)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontColor(this.palette.ink3);
@@ -802,6 +805,7 @@ export struct MarketplaceAddGitHubSheet {
       Column({ space: 10 }) {
         if (this.pluginPlan !== null) {
           Button(this.busy ? this.ms().actionInstalling :
+            needsInstallCheck(this.pluginTargets) ? marketControls(this.strings.language).installCheck :
             this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)
               ? (pendingTargets(this.pluginTargets) ? marketControls(this.strings.language).installRetry : this.ms().actionInstalled)
               : this.ms().installSheetPluginInstallCta)
@@ -811,8 +815,8 @@ export struct MarketplaceAddGitHubSheet {
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .backgroundColor(!this.busy && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets) ? this.palette.control : this.palette.disabled)
-            .enabled(!this.busy && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets))
+            .backgroundColor(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)) ? this.palette.control : this.palette.disabled)
+            .enabled(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)))
             .onClick((): void => {
               void this.confirmPluginInstall();
             });

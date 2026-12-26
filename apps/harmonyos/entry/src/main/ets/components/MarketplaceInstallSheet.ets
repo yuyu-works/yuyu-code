@@ -41,7 +41,7 @@ import { TurnDots } from './TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { parseMarketWireEvent } from '../state/McpProtocol';
-import { PluginInstallBatch, PluginTarget, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -461,7 +461,7 @@ export struct MarketplaceInstallSheet {
   private canSubmitForm(): boolean {
     if (this.submitting) return false;
     if (this.mode === 'plugin_consent') {
-      return this.pluginPlan !== null && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets);
+      return this.pluginPlan !== null && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets));
     }
     if (this.mode === 'mcp_bundle') {
       if (this.bundlePlan === null || this.bundlePlan.token === null || this.bundlePlan.blocked !== null) {
@@ -496,7 +496,7 @@ export struct MarketplaceInstallSheet {
         if (batch === null) return;
         const plan = this.pluginPlan;
         const host = this.selectedHostId;
-        if (!plan.consent && this.pluginTargets[0]?.status) {
+        if (!plan.consent && this.pluginTargets[0]?.status && !needsInstallCheck(this.pluginTargets)) {
           await this.loadPluginPlan();
           return;
         }
@@ -1032,7 +1032,8 @@ export struct MarketplaceInstallSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
         }
-        if (!plan.hasScript && plan.permissions.length === 0 && !plan.native) {
+        if (!plan.hasScript && plan.permissions.length === 0 && !plan.native &&
+          !plan.incompleteServers && plan.serverTargets.length === 0) {
           Text(this.ms().installSheetPluginNoScript)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink2);
@@ -1322,6 +1323,7 @@ export struct MarketplaceInstallSheet {
   private primaryButtonLabel(): string {
     if (this.submitting) return this.ms().actionInstalling;
     if (this.mode === 'plugin_consent') {
+      if (needsInstallCheck(this.pluginTargets)) return marketControls(this.lang).installCheck;
       if (this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)) {
         return this.pluginTargets.every((t: PluginTarget): boolean => !t.selected || t.status === 'done')
           ? this.ms().actionInstalled : marketControls(this.lang).installRetry;
@@ -1674,6 +1676,8 @@ export struct MarketplaceInstallSheet {
               this.HostPickerCard();
               if (this.pluginPlan !== null) {
                 PluginInstallTargets({
+                  servers: this.pluginPlan.serverTargets,
+                  incompleteServers: this.pluginPlan.incompleteServers,
                   targets: this.pluginTargets,
                   replaces: this.pluginPlan.replaces ?? '',
                   busy: this.submitting,

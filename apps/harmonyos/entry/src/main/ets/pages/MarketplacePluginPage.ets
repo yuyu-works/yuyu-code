@@ -65,7 +65,6 @@ function setDraftMap(src: Record<string, string>, key: string, val: string): Rec
 interface NoticeWrite {
   confirmed: string[];
   desired: string[];
-  saving: boolean;
 }
 
 interface ChannelKindsParams {
@@ -78,6 +77,7 @@ interface ChannelKindsParams {
 export struct MarketplacePluginPage {
   @State private noticeRevision: number = 0;
   private noticeWrites: Map<string, NoticeWrite> = new Map();
+  private unconfirmedNotices: Set<string> = new Set();
   private unsupportedNotices: Set<string> = new Set();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
@@ -152,17 +152,24 @@ export struct MarketplacePluginPage {
     const stored = this.channelKinds(channel);
     const desired = PLUGIN_NOTICE_KINDS.filter((k: string): boolean => k === kind ? on : stored.includes(k));
     if (desired.join() === stored.join()) return;
-    if (previous?.saving) {
+    if (previous !== undefined) {
       previous.desired = desired;
       this.noticeRevision++;
       return;
     }
-    const write: NoticeWrite = { confirmed: stored, desired, saving: true };
+    if (this.unconfirmedNotices.has(key)) {
+      // Never send a full selection based on an uncertain previous write.
+      await this.readNoticeChoice(host, pluginId, channel, key);
+      this.noticeRevision++;
+      return;
+    }
+    const write: NoticeWrite = { confirmed: stored, desired };
     this.noticeWrites.set(key, write);
     this.noticeRevision++;
     while (true) {
       const kinds = write.desired;
       try {
+        const before = this.currentPlugin();
         const params: ChannelKindsParams = { pluginId, channel, kinds };
         const updated = parseInstalledPlugin(await this.store.requestHost(host, 'plugins.setChannelKinds', params));
         if (!updated || updated.id !== pluginId || !Array.isArray(updated.channelKinds[channel])) {
@@ -170,20 +177,48 @@ export struct MarketplacePluginPage {
         }
         // A full plugin from another channel's earlier request may arrive last.
         write.confirmed = updated.channelKinds[channel];
+        if (key !== this.noticeKey(channel)) break;
+        if (before === null || before !== this.currentPlugin()) {
+          // A list update arrived during the write. Resolve the ordering on the computer.
+          await this.readNoticeChoice(host, pluginId, channel, key);
+          break;
+        }
+        before.channelKinds[channel] = write.confirmed;
       } catch (err) {
         if (err instanceof HostCallError && err.code === 'unknown_method') {
           this.unsupportedNotices.add(host);
           break;
         }
-        if (kinds === write.desired && key === this.noticeKey(channel)) {
+        if (key !== this.noticeKey(channel)) break;
+        const actual = await this.readNoticeChoice(host, pluginId, channel, key);
+        if (actual !== null && key === this.noticeKey(channel) && actual.join() !== write.desired.join()) {
           this.store.showToast(marketNotices(this.strings.language).failed, '', undefined, 'alert');
         }
+        break;
       }
       if (kinds === write.desired || write.desired.join() === write.confirmed.join()) break;
     }
-    write.desired = write.confirmed;
-    write.saving = false;
+    this.noticeWrites.delete(key);
     this.noticeRevision++;
+  }
+
+  private async readNoticeChoice(host: string, pluginId: string, channel: string, key: string): Promise<string[] | null> {
+    try {
+      const list = await this.store.refreshHostPlugins(host, true);
+      const plugin = list.find((p: InstalledYuyuPlugin): boolean => p.id === pluginId);
+      const actual = plugin?.channelKinds[channel];
+      if (actual !== undefined) {
+        this.unconfirmedNotices.delete(key);
+        return actual;
+      }
+    } catch {
+      // No reply and no fresh list. Keep the channel out of further writes until a read succeeds.
+    }
+    this.unconfirmedNotices.add(key);
+    if (key === this.noticeKey(channel)) {
+      this.store.showToast(marketNotices(this.strings.language).unconfirmed, '', undefined, 'alert');
+    }
+    return null;
   }
 
   private pluginTitle(p: InstalledYuyuPlugin): string {
