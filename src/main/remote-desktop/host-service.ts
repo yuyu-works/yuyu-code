@@ -81,7 +81,7 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
-import { CursorCopies, InputGate, usesInputSequence } from '@shared/remote-desktop-copies'
+import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { systemClock } from '../../remote-host/rd-media/line'
@@ -2233,8 +2233,9 @@ export class RemoteDesktopHostService {
     const parsed = parseRemoteDesktopViewerControl(msg)
     if (!parsed) return
 
-    // Resume in arrival order on the same promise. Clipboard writes extend the chain below.
-    if (this.clipboardWork && parsed.type !== 'clipboard' && usesInputSequence(parsed.type)) {
+    // Keep releases behind presses waiting for a paste. Delaying session or display changes
+    // could undo a later owner decision or wake a disconnected host.
+    if (this.clipboardWork && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       await this.clipboardWork
     }
 

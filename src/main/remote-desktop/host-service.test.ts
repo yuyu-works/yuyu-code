@@ -7349,6 +7349,15 @@ describe('media controls on the video port', () => {
 
 describe('input and cursor copies across the desktop bridge', () => {
   const key = { type: 'input', event: { kind: 'key', action: 'press', code: 'Enter' } } as const
+  const pressA = { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'down' } } as const
+  const pasteText = {
+    type: 'clipboard',
+    id: 1,
+    part: 0,
+    parts: 1,
+    text: 'paste',
+    paste: true,
+  } as const
   const down = {
     type: 'input',
     event: { kind: 'mouseButton', action: 'down', button: 'left' },
@@ -7357,15 +7366,22 @@ describe('input and cursor copies across the desktop bridge', () => {
   const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
   const encode = encodeRemoteDesktopControlMessage
 
-  async function setup(mode: 'control' | 'view' = 'control', rpc = false) {
+  async function setup(
+    mode: 'control' | 'view' = 'control',
+    rpc = false,
+    platform: NodeJS.Platform = 'win32',
+  ) {
     const bridge = new MockPluginBridge()
     bridge.state.version = '1.2.0' // Supports input.releaseAll.
     bridge.state.capabilities = ['video.rate', 'cursor.image']
     const paste = Promise.withResolvers<void>()
     const writing = Promise.withResolvers<void>()
+    const wakeDisplay = vi.fn(async () => true)
     const service = new RemoteDesktopHostService({
       supported: true,
-      platform: 'win32',
+      platform,
+      wakeDisplay,
+      wakeRetryDelaysMs: [0],
       program: '/mock/bin',
       bridge,
       getSettings: () => ({
@@ -7529,6 +7545,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       resume,
       paste,
       writing,
+      wakeDisplay,
       stall: () => {
         stalled = true
       },
@@ -7642,7 +7659,7 @@ describe('input and cursor copies across the desktop bridge', () => {
   it('keeps a copied Enter behind an unfinished clipboard paste', async () => {
     const s = await setup()
     await s.connect()
-    s.viewer.write({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'paste', paste: true })
+    s.viewer.write(pasteText)
     await s.writing.promise
     s.stall()
     s.viewer.write(key)
@@ -7663,30 +7680,22 @@ describe('input and cursor copies across the desktop bridge', () => {
   })
 
   it.each(['reliable', 'copied'])(
-    'keeps a %s key and later controls in order behind an unfinished paste',
+    'keeps a %s key and releaseAll in order behind an unfinished paste',
     async (route) => {
       const s = await setup()
       if (route === 'copied') await s.connect()
-      s.viewer.write({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'paste', paste: true })
+      s.viewer.write(pasteText)
       await s.writing.promise
       const from = s.capture.sentControls.length
       const writes = () => s.capture.sentControls.slice(from).filter((m) => m.type !== 'video.rate')
-      const press = { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'down' } } as const
       if (route === 'copied') s.stall()
-      s.viewer.write(press)
+      s.viewer.write(pressA)
       if (route === 'copied') {
         s.deliver()
         expect(s.copies()).toBeGreaterThan(0)
         s.resume()
       }
-      const later = [
-        { type: 'input.releaseAll' },
-        { type: 'session.selectDisplay', displayIndex: 1 },
-        { type: 'video.pause', paused: true },
-        { type: 'session.setMode', mode: 'view' },
-      ] as const
-      for (const message of later) s.viewer.write(message)
-      s.viewer.write({ type: 'session.takeOver' })
+      s.viewer.write({ type: 'input.releaseAll' })
       expect(await s.viewer.readUp(1000)).toBe(true)
       expect(writes()).toEqual([])
       s.paste.resolve()
@@ -7696,13 +7705,77 @@ describe('input and cursor copies across the desktop bridge', () => {
             type: 'input',
             event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
           },
-          press,
-          ...later,
-          { type: 'session.setMode', mode: 'control' },
+          pressA,
+          { type: 'input.releaseAll' },
         ]),
       )
     },
   )
+
+  it('applies display, pause and mode changes during an unfinished paste', async () => {
+    const s = await setup()
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    const from = s.capture.sentControls.length
+    const changes = [
+      { type: 'session.selectDisplay', displayIndex: 1 },
+      { type: 'video.pause', paused: true },
+      { type: 'session.setMode', mode: 'view' },
+    ] as const
+    for (const message of changes) s.viewer.write(message)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    expect(s.capture.sentControls.slice(from)).toEqual(changes)
+  })
+
+  it('honors the owner setting read-only after a second viewer takes over during a paste', async () => {
+    const s = await setup()
+    const { client, host } = createMemoryPortPair()
+    const viewerId = 'rd_other'
+    const ready = Promise.withResolvers<void>()
+    client.onMessage((raw) => {
+      const msg = raw as RemoteDesktopLanePortMessage
+      if (msg.type === 'lane.ack') {
+        if (msg.ok) ready.resolve()
+        else ready.reject(new Error(msg.error.message))
+      }
+    })
+    s.service.connectDataLanePort(
+      { deviceId: 'other', deviceName: 'Other', via: 'p2p', role: 'owner' },
+      'rd/control',
+      { viewerId, mode: 'view' },
+      host,
+    )
+    await ready.promise
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    client.send({ type: 'lane.data', data: encode({ type: 'session.takeOver' }) })
+    const controller = s.service.getStatus().activeController
+    await s.service.demoteActiveControllerToReadOnly()
+    s.paste.resolve()
+    await s.service['clipboardWork']
+    client.send({ type: 'lane.data', data: encode(key) })
+    const other = s.bridge.viewerHandles.get(viewerId)!
+    expect.soft(s.service.getStatus().activeController).toBeNull()
+    expect.soft(other.sentControls).not.toContainEqual(key)
+    expect(controller?.viewerId).toBe(viewerId)
+  })
+
+  it('never probes or wakes a disconnected Mac when an unfinished paste ends', async () => {
+    const s = await setup('control', false, 'darwin')
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    s.viewer.write({ type: 'video.pause', paused: true })
+    s.viewer.write({ type: 'video.pause', paused: false })
+    await s.service.disconnectByOwner()
+    const probe = vi
+      .spyOn(s.bridge, 'probe')
+      .mockResolvedValueOnce({ ...s.bridge.state, displays: [] })
+    s.paste.resolve()
+    await s.service['clipboardWork']
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect.soft(probe).not.toHaveBeenCalled()
+    expect(s.wakeDisplay).not.toHaveBeenCalled()
+  })
 
   it('ignores late copies after control ends while the RPC viewer and video survive', async () => {
     const s = await setup('control', true)

@@ -67,10 +67,6 @@ const barriers = new Set<Control['type']>([
   'video.pause',
 ])
 
-export function usesInputSequence(type: Control['type']): boolean {
-  return type === 'input' || barriers.has(type)
-}
-
 type Copy = { n: number; after: number; event: unknown }
 
 export class InputCopies extends Copies {
@@ -80,7 +76,7 @@ export class InputCopies extends Copies {
 
   /** Pass the result to the reliable writer, even when it will coalesce moves. */
   take(message: Control): Control & { n?: number } {
-    if (!usesInputSequence(message.type)) return message
+    if (message.type !== 'input' && !barriers.has(message.type)) return message
     const event = message.type === 'input' ? message.event : undefined
     if (message.type === 'input.releaseAll') this.buttons.clear()
     if (event?.kind === 'mouseButton') {
