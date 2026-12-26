@@ -267,6 +267,13 @@ describe('agent install location', () => {
       expect(agents.status('codex').cli?.method).toBe('npm')
       settings.agentInstall = { location: null, previous: [root] }
       await agents.redetect()
+      await rm(path.join(root, ROOT_MARKER))
+      await expect(agents.updateCli('codex')).rejects.toThrow()
+      expect(calls).toHaveLength(1)
+      await agents.redetect()
+      expect(agents.status('codex').binaryPath).toBeNull()
+      await writeFile(path.join(root, ROOT_MARKER), INSTALL_FOLDER)
+      await agents.redetect()
       await agents.updateCli('codex')
       expect(calls[0]?.slice(0, 5)).toEqual(['install', '-g', '--prefix', prefix, '@openai/codex'])
       expect(calls[1]?.slice(0, 5)).toEqual([

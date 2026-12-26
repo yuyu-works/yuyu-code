@@ -1,8 +1,6 @@
 // Installing a harness's program such as OpenCode, Claude Code or Codex: by one of its vendor's
 // routes (Homebrew, the install script, WinGet or npm), or by downloading the release archive the
-// ACP Registry lists; and updating it by the route it was installed with. Every word of a route
-// comes from the catalog, so nothing typed reaches a command line and an `npm.cmd` may run through
-// cmd.exe.
+// ACP Registry lists; and updating it by the route it was installed with.
 
 import path from 'node:path'
 import type { AgentInstallMethod, ProgramMethod } from '@shared/agent-host'
@@ -217,6 +215,8 @@ export interface InstallPlan extends AgentInstallMethod {
   run: { program: string; args: string[] } | null
   /** The tool found for it: brew, bash, PowerShell or npm. */
   tool: string | null
+  /** The explicit prefix, when the install does not use npm's global default. */
+  npmPrefix?: string
   archive?: ArchivePlan
   /** Direct release-manifest installation when no shell script route applies (e.g. Windows). */
   manifest?: { spec: ManifestBinarySpec; url: string; targetPath?: string }
@@ -235,8 +235,9 @@ export interface PlanContext {
   env: Env
   /** npm as the Node.js probe found it. */
   npm: string | null
-  /** `<userData>/agents`, where the archive route installs. */
+  /** Where the archive route installs, also used for npm when the user chose the location. */
   root: string
+  customRoot?: boolean
   agentId: AgentId
   /** The archive a first install takes on this platform, at the version a start wants. */
   archive?: { version: string; entry: ArchiveEntry } | null
@@ -255,6 +256,11 @@ export function archiveFileName(url: string): string {
 
 const platformPath = (platform: Platform): typeof path.posix =>
   platform === 'win32' ? path.win32 : path.posix
+
+/** npm links global programs into the prefix itself on Windows, and into its bin elsewhere. */
+export function npmBin(prefix: string, platform: Platform): string {
+  return platform === 'win32' ? prefix : path.posix.join(prefix, 'bin')
+}
 
 /**
  * yuyu: What keeps WinGet from stopping to ask, since it runs without a terminal: the Store's source,
@@ -491,19 +497,15 @@ export async function installPlans(
     })
   }
   if (installs.npm && !(platform === 'win32' && installs.npmUnsupportedOnWindows)) {
-    const npmArgs = [
-      'install',
-      '-g',
-      ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-      ...allowScripts(installs),
-      npmSpec(installs),
-    ]
+    const prefix = ctx.customRoot ? platformPath(platform).join(ctx.root, ctx.agentId) : null
+    const npmArgs = npmInstallArgs(installs, prefix, installs.npmTag)
     const command = formatCommand({ command: 'npm', args: npmArgs }, platform)
     plans.push({
       id: 'npm',
       label: command,
       command,
       available: !!ctx.npm,
+      ...(prefix ? { npmPrefix: prefix } : {}),
       run: ctx.npm ? { program: ctx.npm, args: [...npmArgs, ...NPM_GLOBAL_FLAGS] } : null,
       tool: ctx.npm,
     })
@@ -526,7 +528,7 @@ export async function installedFolder(
   installs: BinaryInstalls,
   ctx: { platform: Platform; home: string; npmPrefix(): Promise<string | null> },
 ): Promise<string | null> {
-  const npmPrefix = plan.id === 'npm' ? await ctx.npmPrefix() : null
+  const npmPrefix = plan.id === 'npm' && !plan.npmPrefix ? await ctx.npmPrefix() : null
   return routeFolder(plan, installs, { ...ctx, npmPrefix })
 }
 
@@ -554,10 +556,10 @@ export function routeFolder(
           : installs.scriptBin
       return folder ? p.join(ctx.home, ...folder) : null
     }
-    case 'npm':
-      if (!ctx.npmPrefix) return null
-      // npm links global programs into the prefix itself on Windows, and into its bin elsewhere.
-      return ctx.platform === 'win32' ? ctx.npmPrefix : p.join(ctx.npmPrefix, 'bin')
+    case 'npm': {
+      const prefix = plan.npmPrefix ?? ctx.npmPrefix
+      return prefix ? npmBin(prefix, ctx.platform) : null
+    }
     case 'winget':
       return null
   }
@@ -956,11 +958,11 @@ export function npmPrefixOf(
   return at > 0 ? file.slice(0, at) : null
 }
 
-/** The words after `npm` that update a global package, in the prefix it was installed under. */
-function npmUpdateArgs(
+/** The words after `npm` for a first install or an update in the original prefix. */
+function npmInstallArgs(
   installs: BinaryInstalls,
-  prefix?: string | null,
-  version?: string,
+  prefix: string | null | undefined,
+  version: string | undefined,
 ): string[] {
   return [
     'install',
@@ -968,7 +970,7 @@ function npmUpdateArgs(
     ...(prefix ? ['--prefix', prefix] : []),
     ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
     ...allowScripts(installs),
-    npmSpec(installs, version ?? installs.npmTag ?? 'latest'),
+    npmSpec(installs, version),
   ]
 }
 
@@ -987,7 +989,8 @@ export function npmShimUpdateCommand(
   if (global?.manager !== 'npm' || !global.dir) return null
   const folder = path.win32.resolve(path.win32.dirname(shim)).toLowerCase()
   if (folder !== path.win32.resolve(global.dir).toLowerCase()) return null
-  return formatCommand({ command: 'npm', args: npmUpdateArgs(installs, global.dir) }, 'win32')
+  const args = npmInstallArgs(installs, global.dir, installs.npmTag ?? 'latest')
+  return formatCommand({ command: 'npm', args }, 'win32')
 }
 
 /** How a program is updated: the command shown, and what runs it, or a direct manifest update. */
@@ -1135,7 +1138,11 @@ export async function updatePlan(
     }
     case 'npm': {
       if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
-      const args = npmUpdateArgs(installs, ctx.npmPrefix, ctx.version)
+      const args = npmInstallArgs(
+        installs,
+        ctx.npmPrefix,
+        ctx.version ?? installs.npmTag ?? 'latest',
+      )
       return {
         command: formatCommand({ command: 'npm', args }, platform),
         run: ctx.npm ? { program: ctx.npm, args: [...args, ...NPM_GLOBAL_FLAGS] } : null,
