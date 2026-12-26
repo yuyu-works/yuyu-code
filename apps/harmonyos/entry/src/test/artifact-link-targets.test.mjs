@@ -9,7 +9,8 @@ import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
 const markdown = '[See prototype](' + url + ')';
 const parts = {
-  ...kit, ...inlineMath, PendingActionTracker, inlineMathStore: { ensureStorageInitialized() {} }, $r: name => name,
+  ...kit, ...inlineMath, ...hostSessions, PendingActionTracker, inlineMathStore: { ensureStorageInitialized() {} },
+  $r: name => name, LengthMetrics: { vp: value => value }, ANSWER_WAIT_OPACITY: 0.5,
   ...load('theme/Typography.ets'), ...load('theme/Palette.ets', kit), showsAskedAccess: () => false,
 };
 for (const file of ['theme/Strings', 'theme/RequestStrings', 'theme/ArtifactStrings', 'theme/BotV2Strings',
@@ -135,7 +136,7 @@ test('standalone previews use their own computer, cancel on exit and leave unsco
 
 function embeddedDock(t, entry, callbacks = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const scope = { ...parts, ...hostSessions };
+  const scope = { ...parts };
   for (const file of ['theme/SessionStrings', 'theme/BotStrings', 'components/RequestCopy',
     'components/DecisionCards', 'components/ArtifactLinkHosts']) {
     Object.assign(scope, load(file + '.ets', scope));
