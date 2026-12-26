@@ -2031,9 +2031,10 @@ struct Index {
   syncHostAccount(): void {
     if (this.editCard && !sessionCardFeed.belongsTo(this.editCard.owner)) this.closeCardEditor();
     for (const route of this.navStack) {
-      const owner = route.reportDraft?.owner;
+      const owner = route.reportDraft?.owner ?? route.reportReceipt?.owner;
       if (owner && (owner.generation !== accountSession.sessionGeneration || owner.scope !== accountScopeKey())) {
         route.reportDraft = undefined;
+        route.reportReceipt = undefined;
       }
     }
     const draftRevision = this.store.newDraftRevision;
