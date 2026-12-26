@@ -75,3 +75,32 @@ export function batchSummary(language: string, running: number, waiting: number,
   parts.push(homeTotal(count, false, language));
   return parts.join(' · ');
 }
+
+export interface BotListWords {
+  chats: string;
+  sent: string;
+  byBot: string;
+  start: string;
+  emptyChats: string;
+  emptySent: string;
+  emptyArchived: string;
+  makeMain: string;
+  search: string;
+  select: string;
+}
+
+const botZh: BotListWords = {
+  chats: '对话', sent: '派出去的', byBot: '{name}派出去的', start: '跟{name}开新对话',
+  emptyChats: '还没有对话', emptySent: '还没有派出去的会话', emptyArchived: '还没有已归档的对话',
+  makeMain: '设为主对话', search: '搜索对话', select: '选择',
+};
+
+const botEn: BotListWords = {
+  chats: 'Chats', sent: 'Dispatched', byBot: 'Dispatched by {name}', start: 'New chat with {name}',
+  emptyChats: 'No chats yet', emptySent: 'No dispatched sessions yet', emptyArchived: 'No archived chats yet',
+  makeMain: 'Set as main chat', search: 'Search chats', select: 'Select',
+};
+
+export function botListWords(language: string): BotListWords {
+  return language === 'zh-CN' ? botZh : botEn;
+}

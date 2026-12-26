@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
+import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
@@ -200,4 +202,149 @@ test('one batch contributes three running sessions or all its sessions to the da
     assert.equal(group().count, 4);
     assert.equal(group().rows.length, 1);
   }
+});
+
+Object.assign(scope, botModel, { partsWords });
+const { YuyuBotChatsPage } = load('yuyu/parity/YuyuBotChatsPage.ets', scope);
+const chat = (id, extra = {}) => ({
+  id, kind: 'user', title: id, sessionId: id, createdAt: now, updatedAt: now, archived: false, ...extra,
+});
+const chatsBot = {
+  ...bot, defaultChatId: 'Primary', chats: [
+    chat('Other'), chat('Primary', { kind: 'main' }), chat('Old', { archived: true }),
+    chat('Ops', { kind: 'channel', channel: { channelKey: 'channel' } }),
+  ],
+};
+const chatInput = (extra = {}) => ({
+  hostId: 'a', hostName: 'One', botId: 'bot', phase: 'ready',
+  home: snapshot([], [
+    session('Primary', { origin: 'bot_main', phase: 'running' }),
+    session('Other', { origin: 'bot_main', agentId: 'pi', phase: 'needs_you' }),
+    session('Other', { hostId: 'b', id: 'b/Other', agentId: 'wrong' }),
+    work('Live', { phase: 'running' }), work('Live', { phase: 'running' }),
+    work('Today', { scratch: true }), work('Then', { updatedAt: now - 10 * day }),
+    work('Remote', { hostId: 'b', id: 'b/Remote' }), work('Archived job', { archivedAt: now }),
+  ], { bots: [chatsBot, { ...bot, hostId: 'b' }], channels: [{ hostId: 'a', channelKey: 'channel' }] }),
+  ...extra,
+});
+const botView = (input = chatInput(), tab = 'chats', query = '') => botModel.botChatsView(input, tab, query, now, 'en');
+const rowsOf = view => view.groups.flatMap(group => group.rows);
+
+test('Bot counts and current main match Home, including a long list and work grouped by project', () => {
+  const input = chatInput();
+  const view = botView(input);
+  assert.deepEqual(view.tabs.map(t => t.count), [3, 3, 1]);
+  assert.deepEqual(rowsOf(view).map(row => row.id), ['Primary', 'Other', 'Ops']);
+  assert.equal(rowsOf(view)[1].agentId, 'pi');
+  assert.equal(rowsOf(view)[2].channel.channelKey, 'channel');
+  assert.deepEqual(botView(input, 'sent').groups.map(g => g.kind), ['running', 'today', 'project']);
+  assert.deepEqual(rowsOf(botView(input, 'archived')).map(row => row.id), ['Old']);
+  assert.equal(botView(input, 'chats', 'Other').total, 3);
+  const single = botView({ ...input, workPath: '/work' });
+  assert.deepEqual(single.tabs, []);
+  assert.deepEqual(rowsOf(single).map(row => row.id), ['a/Live']);
+  for (const count of [46, 500]) {
+    input.home.bots = [{ ...bot, chats: Array.from({ length: count }, (_, i) => chat('Chat ' + i)) }];
+    const block = home.homeView(input.home).sections[0].blocks.find(b => b.bot);
+    const list = botView(input);
+    assert.equal(list.total, count);
+    assert.equal(list.total, block.lines.length);
+    assert.equal(rowsOf(list).length, count);
+  }
+});
+
+test('tab states stay independent and unsupported methods remove their actions', () => {
+  for (const phase of ['reading', 'offline', 'failed']) {
+    const view = botView(chatInput({ phase }));
+    assert.equal(view.state, phase);
+    assert.ok(view.tabs.every(tab => tab.count === undefined));
+  }
+  const input = chatInput({ sentPhase: 'failed' });
+  assert.equal(botView(input, 'sent').state, 'failed');
+  assert.equal(botView(input).state, 'ready');
+  assert.equal(botView(input).tabs[1].count, undefined);
+  assert.equal(botView(chatInput({ home: snapshot() }), 'archived').state, 'empty');
+  const old = chatInput({ missing: ['bots.setDefaultChat', 'bots.restoreChat', 'sessions.list'] });
+  assert.deepEqual(botView(old, 'sent').tabs.map(t => t.tab), ['chats', 'archived']);
+  const [main, other, channel] = rowsOf(botView());
+  assert.ok(!botModel.chatActions(chatInput(), main).includes('makeMain'));
+  assert.ok(!botModel.chatActions(chatInput(), channel).includes('makeMain'));
+  assert.deepEqual(botModel.chatActions(chatInput(), other), ['rename', 'makeMain', 'unread', 'confirmDelete', 'archive']);
+  assert.deepEqual(botModel.chatActions(old, other), ['rename', 'unread', 'confirmDelete']);
+});
+
+function botPage(props = {}) {
+  return open(YuyuBotChatsPage, {
+    input: chatInput(), nowMs: now, palette: LIGHT_PALETTE,
+    getUIContext: () => ({
+      getComponentUtils: () => ({ getRectangleById: () => ({ size: { width: 300, height: 65 }, windowOffset: { x: 0, y: 0 } }) }),
+      px2vp: size => size,
+    }), ...props,
+  });
+}
+
+test('chat list builds empty and full in both languages, opens, selects, archives, restores and undoes', () => {
+  for (const display of displays) {
+    const zh = display.language === 'zh-CN';
+    const seen = [];
+    const page = botPage({ ...display, input: chatInput({ home: snapshot() }), initialTab: 'archived',
+      onOpenChat: (...args) => seen.push(args), onChatAction: (...args) => seen.push(args),
+      onUndo: () => seen.push(['undo']), onNewChat: (...args) => seen.push(args),
+    });
+    assert.match(textOn(page), zh ? /还没有已归档的对话/ : /No archived chats yet/);
+    page.input = chatInput();
+    press(page, 'Old');
+    press(page, zh ? '对话 3' : 'Chats 3');
+    assert.match(textOn(page), /Primary.*Other.*Ops/);
+    press(page, zh ? '选择' : 'Select');
+    press(page, 'Other');
+    press(page, 'Primary');
+    controls(page).find(action => action.label === (zh ? '归档' : 'Archive')).press();
+    page.undoLabel = 'Saved';
+    press(page, 'Saved');
+    page.undoLabel = '';
+    press(page, zh ? '已归档 1' : 'Archived 1');
+    press(page, zh ? '选择' : 'Select');
+    press(page, 'Old');
+    press(page, zh ? '恢复' : 'Restore');
+    press(page, zh ? '开新对话' : 'New chat with');
+    assert.deepEqual(seen, [
+      ['a', 'bot', 'Old'], ['a', 'bot', ['Primary', 'Other'], 'archive'], ['undo'],
+      ['a', 'bot', ['Old'], 'restore'], ['a', 'bot'],
+    ]);
+    press(page, zh ? '派出去的 3' : 'Dispatched 3');
+    assert.doesNotMatch(textOn(page), /Then/);
+    press(page, 'Site 1');
+    assert.match(textOn(page), /Then/);
+  }
+});
+
+test('menu actions use the current chat and cannot cross computers or tabs', () => {
+  const seen = [];
+  const page = botPage({ onChatAction: (...args) => seen.push(args) });
+  controls(page).find(c => c.label.includes('Other')).hold();
+  const entries = page.menu();
+  assert.equal(entries.find(e => e.name === 'Delete').danger, true);
+  for (const entry of entries) entry.action();
+  assert.deepEqual(seen.map(call => call[3]), ['rename', 'makeMain', 'unread', 'confirmDelete', 'archive']);
+  press(page, 'Select');
+  press(page, 'Other');
+  assert.deepEqual(page.selected, ['Other']);
+  press(page, 'Dispatched 3');
+  assert.deepEqual(page.selected, []);
+  page.input = chatInput({ hostId: 'b', hostName: 'Two' });
+  assert.doesNotMatch(textOn(page), /Other/);
+  entries[0].action();
+  assert.equal(seen.length, 5);
+});
+
+test('a single batch drills into sessions without chat tabs', () => {
+  const seen = [];
+  const page = botPage({ input: chatInput({ workPath: '/work', workProject: 'Site' }),
+    onOpenSession: (...args) => seen.push(args), onWorkMenu: (...args) => seen.push(args) });
+  assert.match(textOn(page), /Dispatched by Helper.*Site.*One/);
+  assert.doesNotMatch(textOn(page), /Archived 1/);
+  press(page, 'Live');
+  press(page, 'more');
+  assert.deepEqual(seen, [['a', 'a/Live'], ['a', 'bot', '/work']]);
 });

@@ -33,6 +33,7 @@ export interface ListRow extends HomeLine {
   id: string;
   kind: 'task' | 'session' | 'batch' | 'chat';
   main?: boolean;
+  chatBotId?: string;
   project?: string;
 }
 
