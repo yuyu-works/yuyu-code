@@ -6,6 +6,7 @@
 // - Auto-compact, and Claude Code's prompt cache
 // - Install / Update / Reinstall / Uninstall / Task Log sheet / Remove added agent
 
+import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
@@ -39,6 +40,7 @@ import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostAgentDetailPage {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
@@ -111,6 +113,7 @@ export struct HostAgentDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     if (this.emailCopyTimer !== -1) {
       clearTimeout(this.emailCopyTimer);
       this.emailCopyTimer = -1;
@@ -259,7 +262,9 @@ export struct HostAgentDetailPage {
 
   private confirmRemoveAgent(name: string): void {
     const copy = yuyuAgentText(this.strings.language);
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const agentId = this.agentId;
+    showAppAlert(this.getUIContext(), {
       title: copy.removeTitle.replace('{name}', name),
       message: copy.removeMessage,
       primaryButton: { value: hostAdminStrings(this.strings.language).cancel, action: (): void => {} },
@@ -268,13 +273,18 @@ export struct HostAgentDetailPage {
         fontColor: this.palette.dangerStrong,
         action: (): void => {
           void this.change(async (): Promise<void> => {
-            await this.store.removeHostAgent(this.hostId, this.agentId);
+            await this.store.removeHostAgent(hostId, agentId);
           }).then((removed: boolean): void => {
-            if (removed) this.onBack();
+            if (removed && !this.closed && this.hostId === hostId && this.agentId === agentId) this.onBack();
           });
         },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId &&
+      this.agent() !== undefined,
+      (): void => {
+        const agent = this.agent();
+        if (agent !== undefined) this.confirmRemoveAgent(agent.name);
+      });
   }
 
   private promptCacheLabel(value: string): string {

@@ -4,8 +4,9 @@ import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
   DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTextScale, desktopTileWidth,
 } from '../state/RemoteDesktopLayout';
-import { toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
+import { toolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
+import type { DesktopPaste, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
@@ -114,6 +115,7 @@ export struct RemoteDesktopPanel {
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
   @Prop canSwitch: boolean;
+  onPaste: (read: DesktopPasteReader) => void = () => {};
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
@@ -158,19 +160,20 @@ export struct RemoteDesktopPanel {
   }
 
   // Only called by the system PasteButton, after a tap on it.
-  private async paste(): Promise<void> {
-    let text = '';
+  private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
-      if (data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN)) text = data.getPrimaryText();
+      if (!active() || !this.open || !this.control || !this.live) return undefined;
+      const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
+      if (!text) {
+        showAppToast(this.copy().noText);
+        return undefined;
+      }
+      return { text, shareable: data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE };
     } catch {
-      if (this.open) showAppToast(this.copy().pasteFailed);
-      return;
+      if (active() && this.open) showAppToast(this.copy().pasteFailed);
+      return undefined;
     }
-    if (!this.open || !this.control) return;
-    const events = toolbarText(text);
-    if (events.length === 0) showAppToast(this.copy().noText);
-    for (const event of events) this.onInput(event);
   }
 
   // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
@@ -294,7 +297,9 @@ export struct RemoteDesktopPanel {
           .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            if (result === PasteButtonOnClickResult.SUCCESS) void this.paste();
+            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
+              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
+            }
           });
       }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
       Divider().color(this.palette.line);

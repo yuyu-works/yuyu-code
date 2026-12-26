@@ -11,6 +11,7 @@ import {
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
 import { harnessOf, type AgentId } from '@shared/agents'
+import { markHidden } from '@shared/hidden-text'
 import { MCP_TERMINAL_APPS } from '@shared/mcp-terminal'
 import type { MarketServer } from '@shared/marketplace'
 import type {
@@ -262,7 +263,9 @@ export function McpProjectsChoice({ server }: { server: MarketServer }) {
                     }
                   />
                   <span>{project.name}</span>
-                  <code className="k-mkt-mono">{homeShort(path)}</code>
+                  <code className="k-mkt-mono" title={markHidden(path)}>
+                    {markHidden(homeShort(path))}
+                  </code>
                 </label>
               </li>
             )

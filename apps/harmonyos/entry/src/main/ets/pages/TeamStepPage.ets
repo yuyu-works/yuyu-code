@@ -15,7 +15,8 @@ export struct TeamStepPage {
   @Prop textSizeIndex: number = 2;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
-  @State private inviteText: string = '';
+  @Prop inviteText: string = '';
+  onInviteText: (text: string) => void = () => {};
   code: () => string = () => '';
   onPress: (act: string, id: string) => void = () => {};
   onType: (text: string) => void = () => {};
@@ -111,6 +112,7 @@ export struct TeamStepPage {
         if (button.act === 'preview-input') {
           const text = this.inviteText;
           this.inviteText = '';
+          this.onInviteText('');
           this.onPress(button.act, text);
         } else {
           this.onPress(button.act, button.id);
@@ -167,7 +169,10 @@ export struct TeamStepPage {
           .maxLength(2048)
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
-          .onChange((value: string): void => { this.inviteText = value; });
+          .onChange((value: string): void => {
+            this.inviteText = value;
+            this.onInviteText(value);
+          });
       }
       if (this.view.hasCode && this.code().length > 0) {
         QRCode(this.code())
