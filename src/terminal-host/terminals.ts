@@ -730,7 +730,7 @@ export class TerminalManager {
         case 'rename':
           return { result: this.agentRename(call) }
         case 'read': {
-          const terminal = this.owned(call.sessionId, call.terminalId)
+          const terminal = this.owned(call.sessionId, call.terminalId, call.allowOnce)
           if (this.controls.state(terminal.info.id).kind === 'you') {
             return {
               result: {
@@ -1039,7 +1039,7 @@ export class TerminalManager {
     terminalId: string,
     name: string | null,
   ): Promise<TerminalCallAnswer> {
-    const target = this.owned(call.sessionId, terminalId)
+    const target = this.owned(call.sessionId, terminalId, call.allowOnce)
     if (call.readOnly && target.info.owner === null) {
       return failure(
         'not_allowed',
@@ -1083,6 +1083,7 @@ export class TerminalManager {
         kind: 'run',
         sessionId: call.sessionId,
         terminalId,
+        allowOnce: call.allowOnce,
         readOnly: call.readOnly,
         passwords: call.passwords,
       },
@@ -1341,7 +1342,7 @@ export class TerminalManager {
     let tracked: Terminal | null = null
     try {
       for (;;) {
-        const terminal = this.owned(call.sessionId, call.terminalId)
+        const terminal = this.owned(call.sessionId, call.terminalId, call.allowOnce)
         if (tracked !== terminal) {
           if (tracked) tracked.waiters = Math.max(0, tracked.waiters - 1)
           tracked = terminal
@@ -1435,6 +1436,7 @@ export class TerminalManager {
   private async agentAct(
     call: {
       kind: 'input' | 'stop' | 'run'
+      allowOnce?: true
       sessionId: string
       terminalId: string
       readOnly?: boolean
@@ -1443,7 +1445,7 @@ export class TerminalManager {
     act: (terminal: Terminal) => Extract<TerminalCallAnswer, { result: unknown }>['result'],
   ): Promise<TerminalCallAnswer> {
     const { sessionId, terminalId: id } = call
-    if (call.readOnly && this.owned(sessionId, id).info.owner === null) {
+    if (call.readOnly && this.owned(sessionId, id, call.allowOnce).info.owner === null) {
       return failure(
         'not_allowed',
         "The session plans, so it may only read the user's terminal, not type into or stop it",
@@ -1454,7 +1456,7 @@ export class TerminalManager {
       if (this.now() >= deadline) return { result: { kind: 'password' } }
       await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
     }
-    this.owned(sessionId, id)
+    this.owned(sessionId, id, call.allowOnce)
     let end: () => void
     try {
       end = await this.controls.begin(id, { deadline })
@@ -1473,7 +1475,7 @@ export class TerminalManager {
       return failure('stopped', 'The turn ended before the user handed the terminal back')
     }
     try {
-      return { result: act(this.owned(sessionId, id)) }
+      return { result: act(this.owned(sessionId, id, call.allowOnce)) }
     } finally {
       end()
     }
@@ -1484,12 +1486,14 @@ export class TerminalManager {
    * it. One of its session's the user has not allowed yet throws AskFirst; any other reads as
    * missing.
    */
-  private owned(sessionId: string, id: string): Terminal {
+  private owned(sessionId: string, id: string, allowOnce = false): Terminal {
     const terminal = this.terminals.get(id)
     if (!terminal || sessionOf(terminal) !== sessionId) {
       throw new TerminalError('not_found', t('terminal.noSuchTerminal', { id }))
     }
-    if (terminal.info.owner === null && !terminal.info.agentAllowed) throw new AskFirst(terminal)
+    if (terminal.info.owner === null && !terminal.info.agentAllowed && allowOnce !== true) {
+      throw new AskFirst(terminal)
+    }
     return terminal
   }
 

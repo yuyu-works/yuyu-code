@@ -511,9 +511,17 @@ export class TerminalTools {
     if (this.deps.shared(sessionId, terminal.id)) {
       // The user referenced it in the conversation, which allows it.
       decision = await this.grant(sessionId, terminal.id)
-    } else if (access.fullAccess) {
-      decision = await this.grant(sessionId, terminal.id)
-      if (decision === 'allow') this.deps.used(sessionId, terminal)
+    } else if (
+      access.fullAccess &&
+      (call.kind === 'read' || call.kind === 'wait' || call.kind === 'input' ||
+        call.kind === 'stop' || call.kind === 'run') &&
+      call.terminalId === terminal.id &&
+      this.deps.accessOf(sessionId).fullAccess
+    ) {
+      // The terminal host must not retain an automatic decision as the user's grant.
+      call = { ...call, allowOnce: true }
+      decision = 'allow'
+      this.deps.used(sessionId, terminal)
     } else {
       const key = `${sessionId}\n${terminal.id}`
       let asking = this.asking.get(key)
