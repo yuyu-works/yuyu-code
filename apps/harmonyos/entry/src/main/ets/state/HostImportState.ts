@@ -46,6 +46,7 @@ export class HostImportState {
   private attempt: number = 0;
   private inFlight: FoundSession[] = [];
   private completed: Set<string> = new Set<string>();
+  private remaining: Set<string> = new Set<string>();
   online: boolean = false;
   loading: boolean = false;
   loadFailed: boolean = false;
@@ -90,6 +91,7 @@ export class HostImportState {
       this.errors.clear();
       this.interrupted = false;
       this.incomplete = false;
+      this.remaining.clear();
       this.imported = 0;
       this.total = 0;
     }
@@ -225,21 +227,13 @@ export class HostImportState {
       this.selected.delete(key);
       if (result.ok) {
         this.completed.add(key);
+        if (this.remaining.delete(key)) this.imported++;
         this.errors.delete(key);
       } else if (!this.completed.has(key)) {
         this.errors.set(key, result.errorCode ?? 'internal');
       }
     }
     this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
-  }
-
-  private updateProgress(chosen: FoundSession[], end: number): void {
-    // Include earlier attempts that succeeded while this run was in progress.
-    let done = 0;
-    for (let i = 0; i < end; i++) {
-      if (this.completed.has(chosen[i].dedupeKey)) done++;
-    }
-    this.imported = done;
   }
 
   async run(onlyFailures: boolean = false): Promise<void> {
@@ -254,13 +248,13 @@ export class HostImportState {
     this.stopping = false;
     this.interrupted = false;
     this.imported = 0;
-    this.total = chosen.length;
+    this.remaining = new Set<string>(chosen.map((row: FoundSession): string => row.dedupeKey));
+    this.total = this.remaining.size;
     let splitUntil = 0;
     for (let start = 0; start < chosen.length && !this.stopping;) {
       const end = Math.min(start + (start < splitUntil ? 1 : BATCH_SIZE), chosen.length);
       const batch = chosen.slice(start, end).filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
       if (batch.length === 0) {
-        this.updateProgress(chosen, end);
         start = end;
         continue;
       }
@@ -289,7 +283,6 @@ export class HostImportState {
           }
           this.inFlight = [];
           this.notSent = true;
-          this.updateProgress(chosen, end);
           break;
         }
         // Only an explicit validation refusal allows splitting a submitted batch.
@@ -315,7 +308,6 @@ export class HostImportState {
         results = [{ dedupeKey: batch[0].dedupeKey, ok: false, errorCode: 'invalid_params' }];
       }
       this.applyResults(results);
-      this.updateProgress(chosen, end);
       start = end;
     }
     this.sending = false;

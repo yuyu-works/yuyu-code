@@ -664,3 +664,37 @@ for (const stale of ['same host', 'rescan', 'other host', 'new request']) {
     assert.equal(state.notSent, false);
   });
 }
+
+test('a final late copy receipt completes exactly the current 21 picks once', async () => {
+  const rows = sessions(22);
+  rows[20].held = true;
+  rows[21].held = true;
+  const oldReply = Promise.withResolvers();
+  const copies = new Map();
+  let writes = 0;
+  const host = { async requestHost(id, method, params) {
+    if (!params.items) return { sessions: rows };
+    if (++writes === 1) await oldReply.promise;
+    if (writes === 3 && params.items.length === 1) {
+      return { results: [{ clientKey: params.items[0].clientKey, ok: false, errorCode: 'busy' }] };
+    }
+    return ok(params.items);
+  } };
+  const old = new HostImportState(host, silent);
+  await old.sync('a', true, 1, copies);
+  old.toggle('k20');
+  old.toggle('k21');
+  const first = old.run();
+  await old.sync('', false);
+  const page = new HostImportState(host, silent);
+  await page.sync('a', true, 2, copies);
+  page.selectAll('');
+  page.toggle('k20');
+  await page.run();
+  assert.deepEqual([page.imported, page.total], [20, 21]);
+  oldReply.resolve();
+  await first;
+  assert.deepEqual([page.imported, page.total], [21, 21]);
+  assert.equal(page.errors.size, 0);
+  assert.equal(writes, 3);
+});
