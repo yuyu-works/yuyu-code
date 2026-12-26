@@ -1,0 +1,64 @@
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
+
+// Run both system entry points and their real Want parser. Stub only platform initialization.
+function abilityFor(page) {
+  const source = readFileSync(new URL('../main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
+  const code = stripTypeScriptTypes(source.replace(/^import\b[\s\S]*?;$/gm, '')
+    .replace(/^export (?:default )?/gm, ''));
+  const noop = () => {};
+  const startup = { initialize: noop, ensureStorageInitialized: noop };
+  const names = {
+    ...kit, NOTIFICATION_INLINE_REPLY_KEY: 'kettuReplyText', UIAbility: class {}, PENDING_NOTIFICATION_ACTION_STORAGE_KEY: 'notice', BuildProfile: { DEBUG: false },
+    AppStorage: { setOrCreate: (_key, value) => { page.pendingDeepLink = value; } },
+    securityLock: { ...startup, lockIfDue() {} }, notificationController: { ...startup, takePress: () => null },
+    registerHarmonyCrypto: noop, initializeAppearancePrefs: noop, initializeDeviceCache: noop,
+    accountSession: {}, SecureAccountVault: { relayVault: () => ({}) },
+    initializeOwnRelayDiscovery: noop, initializeInstanceStore: noop, readManagedDevicePolicy: noop,
+    accountAvatarStore: startup, botAvatarImageStore: startup, observeAccountState: noop, initializeDrafts: noop,
+    initializeOfflineShares: noop, appUpdateStore: startup, themeStore: startup, initializeAccount: noop,
+    initializeTeams: noop, relayRegions: startup,
+  };
+  const ability = new Function(...Object.keys(names), code + '\nreturn new EntryAbility();')(...Object.values(names));
+  return Object.assign(ability, {
+    context: {}, applyAppPreferredLanguage: noop, observeNetwork: noop, observeFoldStatus: noop,
+    observeSystemReduceMotion: noop, completeSignInFrom: noop, syncColorMode: noop, syncFontScale: noop, syncLanguage: noop,
+  });
+}
+
+export function launch(parts = {}) {
+  let seq = 0;
+  const restored = Promise.withResolvers();
+  const messages = [];
+  const store = {
+    selectedHostId: null, hosts: [], accountChanged() {}, dropArtifactLink() {}, setForeground() {},
+    restoreHosts: () => restored.promise, showToast: message => messages.push(message),
+    setDesktopLocked() {}, attachBotAvatarImages() {}, attachArtifactTitles() {},
+    onHostEvent() {}, loadAppearance() {}, loadOfflineBotShares() {}, syncNotificationsNow() {},
+  };
+  const { Index } = load('pages/Index.ets', {
+    ...kit, ...copy, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
+    closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},
+    themeStore: { attachUIContext() {}, initialize() {} }, instanceStore: { activePolicy: () => ({}) },
+    appUpdateStore: { checkForUpdates() {} }, $rawfile: () => '', ...parts,
+  });
+  const page = Object.assign(new Index.struct(), {
+    store, strings: () => ({ language: 'en' }), getUIContext: () => ({
+      setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }),
+    }),
+    syncStatusBar() {}, syncHostNetwork() {}, syncActiveMainTab() {},
+    applyDemoLaunch() {}, consumePairingLink() {}, consumeTeamInvite() {}, consumeNotificationAction() {},
+    consumeSystemShare() {}, onTeamsChanged() {}, splashActive: false,
+  });
+  const ability = abilityFor(page);
+  const want = (path, cold = false) => {
+    const input = { uri: 'yuyu://marketplace/' + path };
+    if (cold) ability.onCreate(input);
+    else ability.onNewWant(input);
+  };
+  return { page, messages, restored, want, ability };
+}

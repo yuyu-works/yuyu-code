@@ -388,10 +388,12 @@ export type ExternalDeepLinkKind =
   | 'usage'
   | 'overview'
   | 'new_session'
+  | 'scan_pair'
   | 'notification_action'
   | 'team_unsupported';
 
 export interface ExternalDeepLink {
+  fromShortcut?: boolean;
   agentId?: string;
   kind: ExternalDeepLinkKind;
   rawUri?: string;
@@ -417,9 +419,22 @@ export interface ExternalDeepLink {
   teamTarget?: TeamUnsupportedTarget;
 }
 
+/** Launcher parameters are public. Never forward other fields or turn a value into a URI. */
+export function parseIconShortcut(value: string): ExternalDeepLink | null {
+  switch (value) {
+    case 'new_session':
+    case 'overview':
+    case 'usage':
+    case 'scan_pair':
+      return { kind: value, fromShortcut: true };
+    default:
+      return null;
+  }
+}
+
 export interface NotificationDeepLinkParams {
   agentId?: string;
-  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported' | 'marketplace'>;
+  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'scan_pair' | 'team_unsupported' | 'marketplace'>;
   hostId?: string;
   sessionId?: string;
   entryId?: string;
