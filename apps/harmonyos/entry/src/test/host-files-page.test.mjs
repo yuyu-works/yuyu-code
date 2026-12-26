@@ -263,3 +263,16 @@ test('the folder filter is local, case insensitive and reset by navigation, reta
   assert.equal(page.filter, '');
   page.aboutToDisappear();
 });
+
+test('copying a folder or a file uses its exact path and a retired menu cannot copy', async () => {
+  const { page, copied } = await folderPage();
+  const label = page.copy().copyPath;
+  const item = page.menu(page.model().entries.find(e => e.name === 'Note.md')).find(i => i.value === label);
+  controls(page).find(c => c.label === label).press();
+  item.action();
+  assert.deepEqual(copied, ['/p', '/p/Note.md']);
+  await page.model().list('/p/docs');
+  item.action();
+  assert.equal(copied.length, 2);
+  page.aboutToDisappear();
+});

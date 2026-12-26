@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
 import { openLocalDeliverable, saveLocalDeliverables, shareLocalDeliverables } from '../components/ArtifactExportHelper';
+import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -280,6 +281,12 @@ export struct HostFilesPage {
       items.push({ value: words.hostDownload, action: (): void => { void this.download(entry, 'save'); } });
       items.push({ value: words.hostShare, action: (): void => { void this.download(entry, 'share'); } });
     }
+    const files = this.files;
+    items.push({ value: copy.copyPath, action: (): void => {
+      if (files && files === this.files && files.entries.includes(entry)) {
+        copyPlainText(entry.path, this.strings.actionCopied);
+      }
+    } });
     items.push({ value: copy.rename, action: (): void => this.openName(entry) });
     items.push({ value: copy.deleteAction, action: (): void => {
       this.localError = '';
@@ -378,6 +385,10 @@ export struct HostFilesPage {
           Text(this.copy().showHidden).fontSize(13).fontColor(this.palette.ink2);
         }
         if (this.model().listed) {
+          Button(this.copy().copyPath).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => {
+              if (this.files?.listed) copyPlainText(this.files.path, this.strings.actionCopied);
+            });
           Button(this.copy().newFolder).height(34).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => this.openName(null));
         }
