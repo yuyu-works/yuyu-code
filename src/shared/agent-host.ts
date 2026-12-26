@@ -6539,7 +6539,7 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // yuyu: to a port watching for a shortage; null once there is room again
+  // Watchers receive resource readings. Other devices receive only changes to the app state.
   | ({ type: 'host.shortage' } & HostShortageState)
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }

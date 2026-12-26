@@ -36,6 +36,8 @@ import {
   isControlStep,
   type SurfaceAccessAnswer,
 } from '@shared/control'
+import type { HostAppIssue } from '@shared/yuyu/host-shortage'
+import { tYuyu } from '../i18n'
 import { imageType } from '../media'
 import type { Caller } from './tools'
 
@@ -54,6 +56,8 @@ const MAX_REASON_CHARS = 500
 export type BrowserToolDeps = {
   /** Runs a call on main, which drives the session's page; `caller` is the calling session. */
   call(request: BrowserCallRequest, caller: string): Promise<BrowserCallAnswer>
+  /** Only calls still waiting on this computer's main process can have this problem. */
+  mainIssue?(callId: number): HostAppIssue | undefined
   /** The session whose page a call drives: a subagent's calls use the session it runs under. */
   pageOf(sessionId: string): string | null
   /** The project of the session whose page a call drives; '' when it has none to name. */
@@ -1503,16 +1507,17 @@ export class BrowserTools {
     let limit = ms
     const settle = (): void => {
       if (timer) clearTimeout(timer)
-      timer = setTimeout(
-        () =>
-          resolve({
-            error: {
-              code: 'timeout',
-              message: `The browser did not answer within ${Math.round(limit / 1000)} s. Check the page and try again.`,
-            },
-          }),
-        limit,
-      )
+      timer = setTimeout(() => {
+        const issue = this.deps.mainIssue?.(request.callId)
+        resolve({
+          error: {
+            code: 'timeout',
+            message: issue
+              ? tYuyu(`shortage.browser.${issue}`)
+              : `The browser did not answer within ${Math.round(limit / 1000)} s. Check the page and try again.`,
+          },
+        })
+      }, limit)
       timer.unref?.()
     }
     let resolve!: (answer: BrowserCallAnswer) => void

@@ -22,6 +22,38 @@ function makeTools(result: BrowserCallResult): BrowserTools {
 
 const CALLER = { sessionId: 's1', project: '/repo' }
 
+it('explains a stalled main process at timeout and restores the usual advice on reply', async () => {
+  vi.useFakeTimers()
+  try {
+    let app: 'suspended' | 'unresponsive' | undefined
+    const tools = new BrowserTools({
+      call: () => new Promise(() => {}),
+      mainIssue: () => app,
+      pageOf: (id) => id,
+      projectOf: () => '/repo',
+    })
+    const timeout = async (issue: typeof app) => {
+      const call = tools.call(CALLER, 'browser_snapshot', {})
+      app = issue
+      await vi.advanceTimersByTimeAsync(10_000)
+      return (await call).structuredContent
+    }
+    expect(await timeout('suspended')).toMatchObject({
+      code: 'timeout',
+      message: expect.stringMatching(/macOS.*Resume/),
+    })
+    expect(await timeout('unresponsive')).toMatchObject({
+      message: expect.stringMatching(/not responding.*try again/i),
+    })
+    expect(await timeout(undefined)).toEqual({
+      code: 'timeout',
+      message: 'The browser did not answer within 10 s. Check the page and try again.',
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('BrowserTools browser_take_screenshot MIME type emission', () => {
   it('emits image/jpeg when imageMimeType is image/jpeg and payload is JPEG', async () => {
     const tools = makeTools({

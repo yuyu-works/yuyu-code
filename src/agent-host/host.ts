@@ -3190,6 +3190,7 @@ export class AgentHost {
         this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
+      mainIssue: (callId) => (this.browserCalls.has(callId) ? this.shortage.app : undefined),
       browserAccess: {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
@@ -6599,7 +6600,13 @@ export class AgentHost {
     events: readonly string[] | null = null,
     windowId: number | null = null,
   ): string {
-    return this.hub.add(channel, device, events, windowId)
+    const portId = this.hub.add(channel, device, events, windowId)
+    if (device) this.shortage.deviceConnected(portId)
+    return portId
+  }
+
+  mainAnswered(): void {
+    this.shortage.mainAnswered()
   }
 
   /** 按窗口设置补丁节流间隔，恢复可见（0ms）时立即冲刷积压补丁。 */
@@ -6636,6 +6643,13 @@ export class AgentHost {
       log,
     })
     return new ShortageMonitor({
+      main: {
+        desktop: this.options.isDesktopApp === true,
+        platform,
+        ping: () => this.options.send({ type: 'host:main-ping' }),
+        underPressure: (now) => this.idleRelease.underPressure(now),
+        devices: () => this.hub.interactivePorts().filter((id) => this.hub.deviceOf(id)),
+      },
       read: async () => {
         const { reading, ...figures } = await this.system.figures()
         if (reading) this.idleRelease.heard(reading)

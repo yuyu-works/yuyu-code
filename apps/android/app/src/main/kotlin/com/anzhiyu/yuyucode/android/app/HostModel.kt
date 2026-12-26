@@ -239,6 +239,7 @@ import com.anzhiyu.yuyucode.kit.model.HostCache
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
+import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostLoadProtocol
 import com.anzhiyu.yuyucode.kit.model.HostSettings
@@ -448,6 +449,7 @@ data class HostUiState(
     val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
+    val appIssue: HostAppIssue? = null,
     /** Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) reported via `remote.status`. */
     val pairedDeviceHostIds: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
@@ -1880,6 +1882,7 @@ class HostModel(
                         prepared = null,
                         browserTabsBySession = emptyMap(),
                         sessionViewers = emptyMap(),
+                        appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -2153,6 +2156,7 @@ class HostModel(
                             supportsBrowserControl = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
+                            appIssue = null,
                             sshServers = emptyList(),
                             pairedDeviceHostIds = emptyMap(),
                         )
@@ -2440,6 +2444,9 @@ class HostModel(
                 if (parsed is HostEventMessage.Other) {
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
+                    }
+                    if (parsed.type == "host.shortage") {
+                        _state.update { it.copy(appIssue = HostAppIssue.fromEvent(parsed.json)) }
                     }
                     val hostLoad = HostLoad.fromEvent(parsed.json)
                     if (hostLoad != null) {

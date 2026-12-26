@@ -327,6 +327,12 @@
     }
   },
   "shortage": {
+    "suspended": "这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。",
+    "unresponsive": "鱼鱼 Code 的窗口没有响应，会话还在跑",
+    "browser": {
+      "suspended": "浏览器超时了。内存不足，macOS 可能暂停了鱼鱼 Code 的窗口。到那台 Mac 上点「继续」后再试，会话还在跑。",
+      "unresponsive": "鱼鱼 Code 的窗口没有响应，浏览器超时了。等窗口恢复响应后再试，会话还在跑。"
+    },
     "title": {
       "memory": "内存快不够了",
       "disk": "硬盘快满了",

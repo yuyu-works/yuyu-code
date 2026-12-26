@@ -1,6 +1,6 @@
 // Watches the computer's memory and disk space for the clients that show a session, and tells them
 // while either is short. With room it only reads the two figures, every CALM_READ_MS; processes are
-// listed only while something is short and a client wants the list. Without a watch it does nothing.
+// listed only while something is short and a client wants the list. The app probe needs no reads.
 
 import type { HostEvent } from '@shared/agent-host'
 import {
@@ -8,6 +8,7 @@ import {
   diskRoom,
   memoryRoom,
   type DiskFigures,
+  type HostAppIssue,
   type HostShortage,
   type HostShortageState,
   type MemoryFigures,
@@ -15,6 +16,7 @@ import {
   type ShortageProcess,
   type ShortageStopResult,
 } from '@shared/yuyu/host-shortage'
+import { watchMain, type MainProbe } from './main-response'
 
 export const CALM_READ_MS = 30_000
 /** A short reading counts once another one this much later is short too. */
@@ -35,6 +37,7 @@ export interface Short {
 }
 
 export interface ShortageMonitorDeps {
+  main?: MainProbe
   read(): Promise<ShortageFigures>
   list(short: Short): Promise<ShortageProcess[]>
   stop(id: string, confirmed: boolean): Promise<ShortageStopResult>
@@ -105,7 +108,44 @@ export class ShortageMonitor {
   private stopped = false
   private failed = false
 
-  constructor(private readonly deps: ShortageMonitorDeps) {}
+  private readonly probe?: ReturnType<typeof watchMain>
+  private issue?: HostAppIssue
+
+  constructor(private readonly deps: ShortageMonitorDeps) {
+    const { main } = deps
+    if (main?.desktop) {
+      const changed = (issue: HostAppIssue | undefined): void => {
+        this.issue = issue
+        this.tell()
+        // Phones have no resource watch. Only the app state goes to these ports.
+        const devices = main.devices()
+        this.tellApp(devices.filter((id) => !this.watchers.has(id)))
+      }
+      this.probe = watchMain(main, () => this.now(), deps.log, changed)
+    }
+  }
+
+  get app(): HostAppIssue | undefined {
+    return this.issue
+  }
+
+  mainAnswered(): void {
+    if (!this.stopped) this.probe?.answered()
+  }
+
+  deviceConnected(portId: string): void {
+    if (this.issue) this.tellApp([portId])
+  }
+
+  private tellApp(ports: string[]): void {
+    if (ports.length) {
+      this.deps.send(ports, {
+        type: 'host.shortage',
+        shortage: null,
+        ...(this.issue ? { app: this.issue } : {}),
+      })
+    }
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -132,6 +172,7 @@ export class ShortageMonitor {
 
   stop(): void {
     this.stopped = true
+    this.probe?.stop()
     this.watchers.clear()
     this.schedule()
   }
@@ -148,8 +189,9 @@ export class ShortageMonitor {
   }
 
   state(): HostShortageState {
+    const app = this.issue ? { app: this.issue } : {}
     const { figures } = this
-    if (!figures || (!this.memory.short && !this.disk.short)) return { shortage: null }
+    if (!figures || (!this.memory.short && !this.disk.short)) return { shortage: null, ...app }
     const shortage: HostShortage = {
       ...(this.memory.short
         ? { memory: { available: figures.memory.available, total: figures.memory.total } }
@@ -158,7 +200,7 @@ export class ShortageMonitor {
       processes: this.processes,
       ...(this.unlisted ? { unlisted: true as const } : {}),
     }
-    return { shortage }
+    return { shortage, ...app }
   }
 
   private expire(): void {

@@ -8,6 +8,15 @@ function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
+export function hostAppIssueText(language: string, issue: string): string {
+  if (issue === 'suspended') {
+    return isZh(language)
+      ? '这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。'
+      : 'That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.';
+  }
+  return isZh(language) ? '鱼鱼 Code 的窗口没有响应，会话还在跑' : 'The Yuyu Code window is not responding. Your session is still running.';
+}
+
 /** Banner title while a message handing the session to another agent is in flight. */
 export function handingOverToText(language: string, agent: string): string {
   return isZh(language) ? `正在交给 ${agent}…` : `Handing over to ${agent}…`;

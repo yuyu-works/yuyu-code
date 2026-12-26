@@ -113,7 +113,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
-import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
+import { connectionDroppedUnansweredText, hostAppIssueText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
@@ -2663,6 +2663,11 @@ export struct SessionDetailPage {
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+        }
+        if (this.store.hostOnline(this.resolvedHostId()) && this.store.appIssues[this.resolvedHostId()]) {
+          Text(hostAppIssueText(this.strings.language, this.store.appIssues[this.resolvedHostId()]))
+            .fontColor(this.palette.warning).fontSize(scaledFont(13, this.store.textSizeIndex))
+            .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :

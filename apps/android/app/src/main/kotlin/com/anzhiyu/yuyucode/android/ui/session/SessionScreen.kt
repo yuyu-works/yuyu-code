@@ -253,6 +253,7 @@ import com.anzhiyu.yuyucode.kit.model.lastUserEntryId
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.sessionTitle
 import com.anzhiyu.yuyucode.kit.model.visibleUserText
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.io.File
@@ -1334,7 +1335,8 @@ fun SessionScreen(
 
         val hasMultipleHosts = app.state.collectSliceAsState { it.hosts.size > 1 }.value
         val staleThread = sessionState.error?.takeIf { isOnline && sessionState.thread != null }
-        if (!isOnline || staleThread != null || elsewhereNames.isNotEmpty()) {
+        val appIssue = hostState.appIssue.takeIf { isOnline }
+        if (!isOnline || appIssue != null || staleThread != null || elsewhereNames.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1379,6 +1381,13 @@ fun SessionScreen(
                             onClick = { showDelegateSheet = true },
                         )
                     }
+                }
+                if (appIssue != null) {
+                    Text(
+                        text = YuyuServiceText.appIssue(YuyuStrings.isChinese(), appIssue),
+                        style = YuyuType.facts,
+                        color = colors.warning,
+                    )
                 }
                 if (staleThread != null) {
                     SessionGlassHeaderPill(

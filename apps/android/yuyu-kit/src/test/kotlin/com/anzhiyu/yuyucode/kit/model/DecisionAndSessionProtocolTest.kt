@@ -36,6 +36,19 @@ class DecisionAndSessionProtocolTest {
     private fun parseObj(raw: String): JsonObject =
         YuyuJson.parseToJsonElement(raw).jsonObject
 
+    @Test
+    fun `reads app issues and clears them on recovery`() {
+        fun read(app: String?) = HostAppIssue.fromEvent(buildJsonObject {
+            put("type", "host.shortage")
+            put("shortage", JsonNull)
+            if (app != null) put("app", app)
+        })
+        assertEquals(HostAppIssue.SUSPENDED, read("suspended"))
+        assertEquals(HostAppIssue.UNRESPONSIVE, read("unresponsive"))
+        assertNull(read(null))
+        assertNull(read("future"))
+    }
+
     // ========================================================================
     // 1. Visual Decision Entry Decoding & Helpers
     // ========================================================================

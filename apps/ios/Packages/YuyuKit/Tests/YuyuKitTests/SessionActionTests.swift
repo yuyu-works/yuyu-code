@@ -209,6 +209,13 @@ private struct FailingChannel: HostChannel {
     #expect(try JSONValue.object(["kind": "later"]).decode(as: SurfaceControl.self) == .other("later"))
   }
 
+  @Test func readsAppIssuesAndClearsThemOnRecovery() {
+    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "suspended"]) == .suspended)
+    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "unresponsive"]) == .unresponsive)
+    #expect(HostAppIssue(event: ["type": "host.shortage", "shortage": nil]) == nil)
+    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "future"]) == nil)
+  }
+
   @Test func readsTheOtherViewersOfASession() {
     let event: JSONValue = [
       "type": "session.viewers", "sessionId": "s1",

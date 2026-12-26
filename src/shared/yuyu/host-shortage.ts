@@ -113,9 +113,13 @@ export interface HostShortage {
   unlisted?: true
 }
 
-/** `host.shortage.watch`'s answer, and `host.shortage`'s news: null while there is room. */
+export type HostAppIssue = 'suspended' | 'unresponsive'
+
+/** The watch answer and event. Devices without a watch only hear about app changes. */
 export interface HostShortageState {
   shortage: HostShortage | null
+  /** Absent on older hosts and while the desktop app responds. */
+  app?: HostAppIssue
 }
 
 export interface ShortageStopResult {
@@ -164,11 +168,11 @@ export function stillDismissed(
 /** A host's answer to `host.shortage.watch`; an older one has no such request and is never short. */
 export async function shortageAnswer(
   answer: Promise<HostShortageState>,
-): Promise<HostShortage | null> {
+): Promise<HostShortageState> {
   try {
-    return (await answer).shortage
+    return await answer
   } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'unknown_method') return null
+    if ((error as { code?: unknown } | null)?.code === 'unknown_method') return { shortage: null }
     throw error
   }
 }

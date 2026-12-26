@@ -59,22 +59,108 @@ describe('the shortage monitor', () => {
   beforeEach(() => void vi.useFakeTimers())
   afterEach(() => void vi.useRealTimers())
 
-  function setup(first: ShortageFigures) {
+  function setup(first: ShortageFigures, desktop?: 'darwin' | 'win32', pressure = false) {
     const state = { figures: first }
     const read = vi.fn(async () => state.figures)
     const list = vi.fn(async () => [ROW])
     const stop = vi.fn(async () => ({ outcome: 'stopped' as const }))
     const sent: { ports: string[]; event: HostEvent }[] = []
+    const ping = vi.fn()
+    const log = vi.fn()
     const monitor = new ShortageMonitor({
+      main: {
+        desktop: desktop !== undefined,
+        platform: desktop ?? 'linux',
+        ping,
+        underPressure: () => pressure,
+        devices: () => ['phone', 'remote'],
+      },
       read,
       list,
       stop,
       listMs: 20_000,
       send: (ports, event) => void sent.push({ ports, event }),
-      log: () => {},
+      log,
     })
-    return { state, read, list, stop, sent, monitor }
+    return { state, read, list, stop, sent, monitor, ping, log }
   }
+
+  it('warns once after a minute and reports the whole silence once on recovery', () => {
+    const { monitor, ping, log, read, sent } = setup(figures(100), 'darwin', true)
+    vi.advanceTimersByTime(59_999)
+    expect(log).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(30_001)
+    expect(log.mock.calls).toEqual([['warn', expect.stringMatching(/macOS.*suspended/)]])
+    expect(monitor.state()).toEqual({ shortage: null, app: 'suspended' })
+    expect(sent).toHaveLength(1)
+    monitor.mainAnswered()
+    monitor.mainAnswered()
+    expect(log.mock.calls.slice(1)).toEqual([['info', expect.stringContaining('90 s')]])
+    expect(sent.at(-1)).toEqual({
+      ports: ['phone', 'remote'],
+      event: { type: 'host.shortage', shortage: null },
+    })
+    expect(read).not.toHaveBeenCalled()
+    monitor.stop()
+    ping.mockClear()
+    vi.advanceTimersByTime(90_000)
+    expect(ping).not.toHaveBeenCalled()
+  })
+
+  it('starts a fresh minute after a clock jump or an answer', () => {
+    const { monitor, log, ping } = setup(figures(100), 'darwin')
+    vi.advanceTimersByTime(50_000)
+    vi.setSystemTime(Date.now() + 3_600_000)
+    vi.advanceTimersByTime(50_000)
+    expect(ping).toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
+    monitor.mainAnswered()
+    vi.advanceTimersByTime(59_999)
+    expect(log).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(monitor.state()).toEqual({ shortage: null, app: 'unresponsive' })
+    expect(log.mock.calls).toEqual([['warn', expect.not.stringContaining('macOS')]])
+    monitor.stop()
+  })
+
+  it('does not probe or warn without a desktop main process', () => {
+    const { monitor, log, ping, sent } = setup(figures(100))
+    vi.advanceTimersByTime(180_000)
+    expect(ping).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    monitor.stop()
+  })
+
+  it('tells a late device about a stall without blaming macOS on another platform', () => {
+    const { monitor, sent } = setup(figures(100), 'win32', true)
+    vi.advanceTimersByTime(60_000)
+    monitor.deviceConnected('late')
+    expect(sent.at(-1)).toEqual({
+      ports: ['late'],
+      event: { type: 'host.shortage', shortage: null, app: 'unresponsive' },
+    })
+    monitor.stop()
+  })
+
+  it('keeps process lists for watchers and sends only app changes to other devices', async () => {
+    const { monitor, sent } = setup(figures(4), 'darwin')
+    await monitor.watch('remote', true)
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(await monitor.watch('remote', true)).toMatchObject({
+      app: 'unresponsive',
+      shortage: { processes: [ROW] },
+    })
+    expect(sent.filter(({ ports }) => ports.includes('phone'))).toEqual([
+      { ports: ['phone'], event: { type: 'host.shortage', shortage: null, app: 'unresponsive' } },
+    ])
+    monitor.mainAnswered()
+    expect(sent.filter(({ ports }) => ports.includes('remote')).at(-1)?.event).toEqual({
+      type: 'host.shortage',
+      shortage: monitor.state().shortage,
+    })
+    monitor.stop()
+  })
 
   it('reads nothing until a client watches, and lists no process while there is room', async () => {
     const { read, list, sent, monitor } = setup(figures(100))
