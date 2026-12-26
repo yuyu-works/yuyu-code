@@ -204,6 +204,7 @@ export struct SearchMarketplace {
   @State private installedCategory: MarketplaceCategory = 'all';
   @State private query: string = '';
   @State private installedQuery: string = '';
+  @State private refreshingSpace: string = '';
 
   // Sub-pages layered cleanly over the primary view
   @State private selectedDiscoverItem: MarketplaceDiscoverItem | null = null;
@@ -1988,8 +1989,33 @@ export struct SearchMarketplace {
     .alignItems(HorizontalAlign.Start);
   }
 
+  private async refreshSpace(space: MarketplacePrimarySpace): Promise<void> {
+    if (this.refreshingSpace.length > 0 || this.locked) return;
+    this.refreshingSpace = space;
+    try {
+      if (space === 'installed') {
+        await this.retryInstalled();
+      } else if (this.instanceState.policy.allowPublicMarketplace && this.isCurrentHostOnline()) {
+        if (this.query.trim().length > 0) this.scheduleRemoteSearch(this.query);
+        await this.loadDiscover();
+      }
+    } finally {
+      this.refreshingSpace = '';
+    }
+  }
+
   @Builder
   private DiscoverSpaceBody() {
+    Refresh({ refreshing: this.refreshingSpace === 'discover' }) {
+      this.DiscoverContent();
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { void this.refreshSpace('discover'); });
+  }
+
+  @Builder
+  private DiscoverContent() {
     Column({ space: 0 }) {
       Search({
         value: this.query,
@@ -2195,7 +2221,7 @@ export struct SearchMarketplace {
       }
     }
     .width('100%')
-    .layoutWeight(1);
+    .height('100%');
   }
 
   // MARK: - Rebuilt Installed Space (matching m-hos-installed.png, m-hos-add.png, i5-empty.png)
@@ -2369,6 +2395,16 @@ export struct SearchMarketplace {
 
   @Builder
   private InstalledSpaceBody() {
+    Refresh({ refreshing: this.refreshingSpace === 'installed' }) {
+      this.InstalledContent();
+    }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { void this.refreshSpace('installed'); });
+  }
+
+  @Builder
+  private InstalledContent() {
     Column({ space: 0 }) {
       Search({ value: this.installedQuery, placeholder: this.ms().searchInstalledPlaceholder })
         .height(40)
@@ -2804,7 +2840,7 @@ export struct SearchMarketplace {
       }
     }
     .width('100%')
-    .layoutWeight(1);
+    .height('100%');
   }
 
   // MARK: - Section "See all" Sub-view

@@ -83,3 +83,20 @@ test('manual additions from a search offer address, repository and directory', (
   }
   assert.ok(!controls(page).some(c => c.label === ms.installedAddImport));
 });
+
+test('pulling either shelf refreshes its data without changing the search', async () => {
+  for (const build of ['DiscoverSpaceBody', 'InstalledSpaceBody']) {
+    const page = shelf(build);
+    page.query = 'find';
+    page.installedQuery = 'kept';
+    const calls = [];
+    page.loadDiscover = async () => calls.push('browse');
+    page.loadInstalled = async () => calls.push('installed');
+    page.scheduleRemoteSearch = q => calls.push(q);
+    all(page, 'Refresh')[0].onRefreshing[0]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(calls.includes(build === 'DiscoverSpaceBody' ? 'find' : 'installed'));
+    assert.equal(page.query, 'find');
+    assert.equal(page.installedQuery, 'kept');
+  }
+});
