@@ -40,6 +40,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot, StackedAgentMarks } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { showAppAlert } from '../state/AppAlert';
 import { MarketWireEvent, McpInstallChange, parseMarketWireEvent } from '../state/McpProtocol';
@@ -599,8 +600,12 @@ export struct MarketplaceInstallSheet {
     }
   }
 
+  private canEditForm(): boolean {
+    return this.stage === 'form' && !this.submitting && !this.closing && !this.restorePending;
+  }
+
   private switchTargetHost(hostId: string): void {
-    if (this.submitting || this.change) return;
+    if (!this.canEditForm() || this.change) return;
     if (hostId === this.selectedHostId) {
       this.hostPickerExpanded = false;
       return;
@@ -617,6 +622,7 @@ export struct MarketplaceInstallSheet {
   }
 
   private toggleAgentSelection(agentId: string): void {
+    if (!this.canEditForm()) return;
     const idx = this.selectedAgentIds.indexOf(agentId);
     const next = this.selectedAgentIds.slice();
     if (idx >= 0) next.splice(idx, 1);
@@ -735,7 +741,8 @@ export struct MarketplaceInstallSheet {
         this.hostOpenUnavailable = false;
         this.copiedSignInLink = false;
         this.earlyResults.clear();
-        const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device');
+        const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device',
+          (): boolean => current() && this.change === change && this.store.hasMcpInstall(change));
         if (!this.store.hasMcpInstall(change)) return;
         this.connectInfo = connect;
         if (!connect || !current()) {
@@ -777,16 +784,18 @@ export struct MarketplaceInstallSheet {
 
   private async reopenBrowserAuth(): Promise<void> {
     const change = this.change;
-    if (this.reopeningOnHost || !change) return;
+    if (this.reopeningOnHost || !change || this.closing || !this.store.hasMcpInstall(change)) return;
+    const gen = this.prepareGen;
     const loginId = this.connectInfo?.loginId ?? '';
-    const active = (): boolean => this.change === change && this.connectInfo?.loginId === loginId;
+    const active = (): boolean => gen === this.prepareGen && !this.closing && this.change === change &&
+      this.selectedHostId === change.hostId && this.connectInfo?.loginId === loginId && this.store.hasMcpInstall(change);
     if (loginId.length === 0) {
       this.fallbackToCopySignInLink();
       return;
     }
     this.reopeningOnHost = true;
     try {
-      const res = await this.store.marketOpenConnect(this.selectedHostId, loginId);
+      const res = await this.store.marketOpenConnect(change.hostId, loginId, active);
       if (!active()) return;
       if (res.opened) {
         this.store.showToast(
@@ -800,13 +809,17 @@ export struct MarketplaceInstallSheet {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!active()) return;
-      if (isUnknownMethodError(msg)) {
+      const expired = err instanceof HostCallError ? err.code === 'not_found' : isNotFoundRpcError(msg);
+      const unsupported = err instanceof HostCallError ?
+        err.code === 'unknown_method' || err.code === 'method_not_found' : isUnknownMethodError(msg);
+      if (unsupported) {
         this.fallbackToCopySignInLink();
-      } else if (isNotFoundRpcError(msg) && this.installedServerId.length > 0) {
+      } else if (expired && this.installedServerId.length > 0) {
         try {
-          const restarted = await this.store.marketConnect(this.selectedHostId, this.installedServerId, true);
+          const sameOwner = this.store.mcpLoginOwner(change.hostId);
+          const restarted = await this.store.marketConnect(change.hostId, this.installedServerId, true, active);
           if (!active()) {
-            if (restarted?.loginId && this.store.hasMcpInstall(change)) {
+            if (restarted?.loginId && sameOwner()) {
               await this.store.cancelConnectMcp(change.hostId, restarted.loginId);
             }
             return;
@@ -914,7 +927,9 @@ export struct MarketplaceInstallSheet {
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(this.canEditForm())
           .onClick((): void => {
+            if (!this.canEditForm()) return;
             this.hostPickerExpanded = !this.hostPickerExpanded;
             if (this.hostPickerExpanded && this.mode === 'mcp_sheet' && !this.submitting) void this.markInstalledHosts();
           });
@@ -938,6 +953,7 @@ export struct MarketplaceInstallSheet {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.switchTargetHost(host.id));
             }, (host: HostSummary): string => host.id);
           }
@@ -989,7 +1005,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = true;
         });
 
@@ -1017,7 +1035,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = false;
           if (this.selectedAgentIds.length === 0) {
             this.initAgentSelection();
@@ -1068,6 +1088,7 @@ export struct MarketplaceInstallSheet {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.toggleAgentSelection(ag.id));
             }, (ag: LiveAgent): string => ag.id);
           }
@@ -1128,7 +1149,9 @@ export struct MarketplaceInstallSheet {
                 .borderRadius(12)
                 .height(40)
                 .padding({ left: 12, right: 12 })
+                .enabled(this.canEditForm())
                 .onChange((val: string): void => {
+                  if (!this.canEditForm()) return;
                   this.inputValues = setStringField(this.inputValues, field.name, val);
                 });
             }
@@ -1473,7 +1496,9 @@ export struct MarketplaceInstallSheet {
                 .layoutWeight(1);
                 Toggle({ type: ToggleType.Switch, isOn: (this.inputValues[inp.key] ?? 'false') === 'true' })
                   .selectedColor(this.palette.switchOn)
+                  .enabled(this.canEditForm())
                   .onChange((isOn: boolean): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, isOn ? 'true' : 'false');
                   });
               }
@@ -1510,7 +1535,9 @@ export struct MarketplaceInstallSheet {
                   .borderRadius(12)
                   .height(40)
                   .padding({ left: 12, right: 12 })
+                  .enabled(this.canEditForm())
                   .onChange((val: string): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, val);
                   });
               }

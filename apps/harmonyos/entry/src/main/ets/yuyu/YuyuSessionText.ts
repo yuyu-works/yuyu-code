@@ -23,6 +23,12 @@ export function closeTerminalHint(language: string): string {
     : 'Closing this terminal stops any command running in it.';
 }
 
+export function queuedForLaterText(language: string): string {
+  return isZh(language)
+    ? '消息已送达电脑。如果还在排队，可以在队列里点「立即发送」。'
+    : 'The computer received your message. If it is still in the queue, tap “Send now” there.';
+}
+
 /** Banner title while a message handing the session to another agent is in flight. */
 export function handingOverToText(language: string, agent: string): string {
   return isZh(language) ? `正在交给 ${agent}…` : `Handing over to ${agent}…`;

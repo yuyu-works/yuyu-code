@@ -2542,6 +2542,7 @@ export class LiveSessions {
   private sessionListRev: number | undefined;
   private sessionsNeedsBaselineSync: boolean = true;
   private sessionsSyncEpoch: number = 0;
+  private completedListEpoch: number = -1;
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
@@ -2557,6 +2558,11 @@ export class LiveSessions {
 
   get listRevision(): number | undefined {
     return this.sessionListRev;
+  }
+
+  // Summary events publish partial arrays too. Only a successfully decoded list establishes this baseline.
+  get sessionListReady(): boolean {
+    return this.completedListEpoch === this.sessionsSyncEpoch;
   }
 
   get needsSessionsSync(): boolean {
@@ -5846,6 +5852,7 @@ export class LiveSessions {
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
         ? array(object(result).removed ?? []).map(identifier) : undefined;
+      if (syncEpochUnchanged) this.completedListEpoch = pending.listSyncEpoch;
       return {
         sessions: lists.topLevel,
         subSessions: lists.subSessions,

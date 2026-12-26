@@ -734,7 +734,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
-import { HostCallError, HostSessions, isUnsentHostRequest } from './HostSessions';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -769,6 +769,7 @@ import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendO
 import type { PendingSend } from './PendingSend';
 import type { OptimisticReceipt, SentMark } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
+import { queuedForLaterText } from '../yuyu/YuyuSessionText';
 import type { PendingSendStatus, RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import { deliverOverviewDecisionNote } from './OverviewDecisionNote';
 import type { OverviewDecisionNoteResult, PermissionResolveResult } from './OverviewDecisionNote';
@@ -1232,8 +1233,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
-  // A retained connection can have overlapping list reads. Only a newer successful
-  // response supersedes one in flight, independently of the launcher account.
+  // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
@@ -1873,6 +1873,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   cardForeground(): boolean { return this.foreground; }
 
+  get sessionCardHostsReady(): boolean {
+    return this.hostsRead && !this.hostsUnread && this.unreadableHostIds.length === 0;
+  }
+
+  sessionCardListReady(hostId: string): boolean {
+    return this.clients.get(hostId)?.wire.sessionListReady === true;
+  }
+
   sessionCardHosts(): HostSummary[] {
     return this.hosts.filter((host: HostSummary): boolean => {
       const owner = this.savedHosts.get(host.id)?.account;
@@ -2053,12 +2061,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void, canSend?: () => boolean): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean, mode?: 'noReplay'): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request, undefined, canSend);
+    const update = await client.call(request, undefined, canSend, mode);
     return update.result as Object | null;
   }
 
@@ -3075,23 +3083,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return list.length > 0 ? list[0] : undefined;
   }
 
-  async refreshHostProjects(hostId: string): Promise<void> {
+  // Only a successful write supersedes earlier reads. A newer request may still fail.
+  private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
+    const request = ++this.listReadSequence;
+    const res = await client.call(client.wire.listProjects());
+    if (res.projects !== undefined && this.clients.get(hostId) === client &&
+      request >= (this.lastProjectList.get(client) ?? 0)) {
+      this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+      this.lastProjectList.set(client, request);
+      this.saveListsToCache(hostId);
+      if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
+    }
+    return res.projects;
+  }
+
+  async refreshHostProjects(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       (async (): Promise<void> => {
         try {
-          const request = ++this.listReadSequence;
-          const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
-            this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
-            if (request < (this.lastProjectList.get(client) ?? 0)) return;
-            this.lastProjectList.set(client, request);
-            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
-            this.saveListsToCache(hostId);
-            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-          }
+          await this.readProjectList(hostId, client);
         } catch (err) {
           if (this.isMethodUnavailable(err as Error)) {
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
@@ -3116,8 +3130,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async readHostProject(hostId: string, projectPath: string): Promise<Project> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
-    const res = await client.call(client.wire.listProjects());
-    const found = res.projects?.find((p: Project): boolean => p.path === projectPath);
+    const projects = await this.readProjectList(hostId, client);
+    const found = projects?.find((p: Project): boolean => p.path === projectPath);
     if (found === undefined) throw new Error('');
     return found;
   }
@@ -3828,11 +3842,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string): Promise<TaskViewSummary> {
+  async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string,
+    canSend?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.retryTaskStep(taskId, stepId, note));
+    const res = await client.call(client.wire.retryTaskStep(taskId, stepId, note), undefined, canSend,
+      canSend ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      // HostSessions already published this reply. A successful retry invalidates its own send guard.
+      if (canSend) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -6026,7 +6044,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async refreshHostBotMeta(hostId: string): Promise<void> {
-    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     await Promise.all([
@@ -6043,17 +6060,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       })(),
       (async (): Promise<void> => {
         try {
-          const request = ++this.listReadSequence;
-          const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
-            if (request < (this.lastProjectList.get(client) ?? 0)) return;
-            this.lastProjectList.set(client, request);
-            const next: Record<string, LiveProject[]> = {};
-            for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
-            next[hostId] = res.projects;
-            this.hostProjectsByHost = next;
-            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-          }
+          await this.readProjectList(hostId, client);
         } catch { /* ignore */ }
       })(),
       this.refreshAgentOptions(hostId),
@@ -8711,6 +8718,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       persistDraft: (sessionId: string): Promise<boolean> => this.persistDraft(sessionId),
       clearIssue: (sessionId: string): void => this.clearIssue(sessionId),
       setIssue: (sessionId: string, code: string): void => this.issue(sessionId, code),
+      onStillQueued: (): void => this.showToast(queuedForLaterText(this.effectiveAppLanguage())),
       onSummaryFailure: (): void => this.showToast(this.effectiveAppLanguage() === 'zh-CN'
         ? '未能确认总结结果，正在继续发送消息。' : 'Could not confirm the summary. Sending the message anyway.'),
       putBackDraft: (
@@ -10816,9 +10824,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.agents !== undefined) {
       this.hostAgentsByHost = recordSet(this.hostAgentsByHost, hostId, update.agents);
     }
-    if (update.projects !== undefined) {
+    // HostSessions publishes before the awaiting caller resumes. Only readProjectList applies list replies.
+    if (update.projects !== undefined && update.ack?.method !== 'projects.list') {
+      const client = this.clients.get(hostId);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
-      this.onSessionCardChange?.();
+      if (client) this.lastProjectList.set(client, ++this.listReadSequence);
+      if (update.ack === undefined && this.onCardProjects) this.onCardProjects(hostId);
+      else this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
       this.saveListsToCache(hostId);
     }
@@ -11143,7 +11155,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const nextHostTop = update.sessions.map((s: SessionSummary) => this.qualifySession(hostId, s));
       this.sessions = prevTop.filter((s: SessionSummary) => s.hostId !== hostId).concat(nextHostTop);
       this.emitTurnCompletions(hostId, prevTop, nextHostTop);
-      this.onSessionCardChange?.(hostId);
+      this.onSessionCardChange?.(this.sessionCardListReady(hostId) ? hostId : undefined);
       this.onCardUsage?.();
       selectionDirty = true;
       listsDirty = true;
@@ -12180,7 +12192,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     try {
-      return (await client.call(client.wire.listProjects())).projects ?? [];
+      return (await this.readProjectList(hostId, client)) ?? [];
     } catch (error) {
       if (error instanceof Error && this.isMethodUnavailable(error)) {
         if (requireSupport) throw new Error('projects_unsupported');
@@ -13974,7 +13986,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (generation !== this.hostGeneration) { return; }
     this.hostStorageError = false;
-    this.hostsRead = true;
     this.hostsUnread = false;
     stored.reviews?.forEach(id => this.rememberReview(id));
     this.unreadableHostIds = stored.unreadable;
@@ -13993,6 +14004,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.restoreCachedLists(host.id);
       void this.reconnect(host.id);
     }
+    this.hostsRead = true;
     this.onSessionCardChange?.();
     // Apply pending personal computer selection after switching back from a company server.
     if (currentHostStorageScope() === 'official') {
@@ -15397,7 +15409,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
-  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
     const held = shown.held;
     const availableRevision = shown.availableUpdate?.revision;
@@ -15422,8 +15434,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
         const latest = currentOffer();
-        return latest !== undefined && !pluginUpdateNeedsComputer(latest);
-      });
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend());
+      }, canSend ? 'noReplay' : undefined);
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -16603,17 +16615,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMcpConnectionsMap(raw);
   }
 
-  async connectMcp(hostId: string, serverId: string, openOnHost?: boolean): Promise<McpConnectStart | null> {
-    const raw = await this.requestHost(hostId, 'market.connect', buildMcpConnectParams(serverId, openOnHost));
+  async connectMcp(hostId: string, serverId: string, openOnHost?: boolean,
+    current?: () => boolean): Promise<McpConnectStart | null> {
+    const raw = await this.requestHost(hostId, 'market.connect', buildMcpConnectParams(serverId, openOnHost),
+      undefined, current);
     return parseMcpConnectStart(raw);
   }
 
-  async marketConnect(hostId: string, serverId: string, openOnHost: boolean = true): Promise<McpConnectStart | null> {
-    return this.connectMcp(hostId, serverId, openOnHost);
+  async marketConnect(hostId: string, serverId: string, openOnHost: boolean = true,
+    current?: () => boolean): Promise<McpConnectStart | null> {
+    return this.connectMcp(hostId, serverId, openOnHost, current);
   }
 
-  async marketOpenConnect(hostId: string, loginId: string): Promise<McpOpenConnectResult> {
-    const raw = await this.requestHost(hostId, 'market.openConnect', buildMcpOpenConnectParams(loginId));
+  async marketOpenConnect(hostId: string, loginId: string, current?: () => boolean): Promise<McpOpenConnectResult> {
+    const raw = await this.requestHost(hostId, 'market.openConnect', buildMcpOpenConnectParams(loginId),
+      undefined, current);
     return parseMcpOpenConnectResult(raw);
   }
 
@@ -16760,6 +16776,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestHost(hostId, 'settings.update', buildDisabledBuiltinSkillsPatchParams(disabledNames));
   }
 
+  // A host can fail to return the reply after committing a write. Only a refusal before execution
+  // rules that out, for both the server entry and its separately saved inputs.
+  private mcpWriteNotApplied(error: Error): boolean {
+    if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error)) return true;
+    if (!(error instanceof HostCallError)) return false;
+    return error.code === 'invalid_params' || error.code === 'forbidden' || error.code === 'denied' ||
+      error.code === 'unknown_method' || error.code === 'method_not_found';
+  }
+
   private async editDiscoverServer(
     hostId: string, id: string, before: Object | null, after: Object | null,
     current: () => boolean, install?: McpInstallChange,
@@ -16770,8 +16795,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
       } catch (err) {
-        const msg = err instanceof HostCallError ? err.hostText : (err instanceof Error ? err.message : String(err));
-        if (!msg.includes('marketplace.mcpEdit')) throw err as Error;
+        if (!(err instanceof HostCallError) || err.code !== 'invalid_params' ||
+          !err.hostText.includes('marketplace.mcpEdit')) throw err as Error;
       }
       // The first patch was refused. No write is possible until the legacy list is checked.
       preparingLegacy = true;
@@ -16791,7 +16816,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
     } catch (err) {
       // Keep this boundary around the write only. A failed readback says nothing about delivery.
-      if (install && (preparingLegacy || isUnsentHostRequest(err as Error) || err instanceof HostCallError)) {
+      if (install && (preparingLegacy || this.mcpWriteNotApplied(err as Error))) {
         this.finishMcpInstall(install);
       }
       throw err as Error;
@@ -16821,6 +16846,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   hasMcpInstall(change: McpInstallChange): boolean {
     return this.mcpInstalls.get(change.hostId)?.get(change.id) === change;
+  }
+
+  // A late login may need cancellation after the sheet has finished restoring the server.
+  // The per-computer map survives that restore, but not account changes or forgetting the computer.
+  mcpLoginOwner(hostId: string): () => boolean {
+    const installs = this.mcpInstalls.get(hostId);
+    return (): boolean => installs !== undefined && this.mcpInstalls.get(hostId) === installs;
   }
 
   finishMcpInstall(change: McpInstallChange): void {
@@ -16976,7 +17008,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         // A cancellation can arrive while the host saves inputs separately from the server entry.
         change.checkKeys = change.previous !== null;
       } catch (err) {
-        change.checkKeys = !isUnsentHostRequest(err as Error) && !(err instanceof HostCallError);
+        change.checkKeys = !this.mcpWriteNotApplied(err as Error);
         throw err as Error;
       }
     }
