@@ -498,6 +498,25 @@ describe('manual history reload', () => {
     },
   )
 
+  it('does not import a previous segment after switching back to an agent', async () => {
+    const saved: ThreadEntry[] = [
+      prompt('local-old', 'old', 'First'),
+      { kind: 'takeover', id: 'switch-1', agentId: 'codex', turns: 1, omitted: 0, carried: '', after: 'local-old' },
+      ...makeTurnEntries(1, 'Other', 'Agent'),
+      { kind: 'takeover', id: 'switch-2', agentId: 'claude-code', turns: 2, omitted: 0, carried: '', after: 'a-1' },
+      prompt('local-new', 'new', 'Last'),
+    ]
+    const check = original(saved)
+    const missing = makeTurnEntries(3, 'More', 'Three')
+    const { sessions, threads, id } = await cached('claude-code', saved, replay([
+      prompt('m:old', 'old', 'First'), prompt('m:new', 'new', 'Last'), ...missing,
+    ]))
+    await sessions.rereadHistory(id)
+    const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+    check(entries)
+    expect(entries).toEqual([...saved, ...missing])
+  })
+
   it('keeps a compacted Claude prefix and never checkpoints a matching suffix', async () => {
     const saved = [...makeTurnEntries(1, 'First', 'One'), ...makeTurnEntries(2, 'Next', 'Two')]
     const check = original(saved)
