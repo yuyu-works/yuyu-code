@@ -20,6 +20,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { CompanyServer, MINUTE, reply, REQUEST_ID } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { MemoryFiles, MemorySafe } from '../../../yuyu_kit/src/test/team-files.mjs';
+import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
 import { person, TeamWorld } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { AccountAvatarCache } from '../main/ets/state/AccountAvatarCache.ts';
@@ -953,6 +954,8 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     logged: [],
     suspendDelays: 0,
     prefs: new Map(),
+    /** What pages are told about the servers. */
+    stored: new Map(),
     prefsUnreadable: false,
     hostScope: '',
     laterMs: 0,
@@ -1120,7 +1123,7 @@ function createWiredInstances(TEAM_INSTANCES = true) {
       setOwnRelayAllowed() {}, accountChanged() {}, onInstanceSwitched() {},
     },
     siteIcons: { setExternalFetchAllowed() {}, clear() {} },
-    AppStorage: { setOrCreate() {} },
+    AppStorage: { setOrCreate: (key, value) => { wired.stored.set(key, value); } },
   };
   wired.InstanceStore = new Function(
     ...Object.keys(instBindings),
@@ -1601,10 +1604,84 @@ test('the teams of a server stay with it and with the sign-in to it', async (t) 
   assert.deepEqual(wired.logged.filter((line) => line.startsWith('Teams')), []);
 });
 
+/** The same with the company server in use, where this phone was let into the team. */
+async function wiredInTeam(t, prefix) {
+  const wiring = await wiredWithTeams(t, prefix);
+  const { store, company, teams, payments, signIn } = wiring;
+  const { desk } = teams;
+  const { computer, teamId } = payments;
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await signIn();
+  await until(() => teams.list[1] === `${company.id}* 支付组 online`);
+  const team = () => desk.state().servers[1].teams[0];
+  assert.equal(await desk.ask(teamId), null);
+  const { requestId } = team().asking;
+  await payments.check(requestId, computer);
+  await desk.checkRequest(teamId);
+  await desk.pick(teamId, computer.id);
+  await desk.answer(teamId, requestId, true);
+  await payments.approve(requestId, computer, 2);
+  await desk.checkRequest(teamId);
+  const id = team().deviceId;
+  assert.equal(team().approval, 'approved');
+  const isIn = () => payments.team.state.devices.get(hexOf(id)).revoked === false;
+  return { ...wiring, isIn };
+}
+
+/** Which server pages show as being removed, and how many servers there are. */
+function goingAndLeft({ stored }) {
+  const { instances, leavingId } = stored.get('yuyu_instance_state');
+  return [leavingId, instances.length];
+}
+
+test('this phone leaves the teams of a server before that is removed and the sign-in ends', async (t) => {
+  const { wired, store, company, teams, isIn } = await wiredInTeam(t, 'yuyu-teams-leave-');
+  wired.pinnedRequests.length = 0;
+  const removing = store.removeCompanyServer(company.id);
+  assert.deepEqual(goingAndLeft(wired), [company.id, 2]);
+  assert.equal(await removing, true);
+  assert.deepEqual([goingAndLeft(wired), isIn()], [['', 1], false]);
+  const paths = wired.pinnedRequests.map(({ path }) => path);
+  const [left, signedOut] = [/\/chain$/, /\/oauth\/revoke$/].map((of) => paths.findIndex((path) => of.test(path)));
+  assert.ok(left >= 0 && signedOut > left, paths.join());
+  assert.deepEqual([teams.files.find('/record.json').length, teams.safe.keys.size], [1, 1]);
+  await until(() => teams.list.join() === 'official* 读书会 online');
+});
+
+test('a server that may not be used any more by then is asked for nothing and stays', async (t) => {
+  const { wired, store, company, isIn } = await wiredInTeam(t, 'yuyu-teams-locked-');
+  const removing = store.removeCompanyServer(company.id);
+  store.managedCorrupted = true;
+  assert.equal(await removing, false);
+  assert.deepEqual([goingAndLeft(wired), isIn()], [['', 2], true]);
+  // Nobody is asked where it is clear from the start.
+  wired.pinnedRequests.length = 0;
+  assert.equal(await store.removeCompanyServer(company.id), false);
+  assert.deepEqual(wired.pinnedRequests, []);
+});
+
+test('this phone leaves no team for a server that stays, or for one that is not in use', async (t) => {
+  const { store, company } = await wiredWithTeams(t, 'yuyu-teams-stay-');
+  const left = [];
+  store.onServerLeaving = async (scope) => { left.push(scope); };
+  assert.equal(store.switchInstance(company.id).ok, true);
+  assert.equal(store.registry.setManagedLock(COMPANY_A_ID), true);
+  assert.equal(await store.removeCompanyServer(company.id), false);
+  assert.equal(store.registry.setManagedLock(null), true);
+  store.managedCorrupted = true;
+  assert.equal(await store.removeCompanyServer(company.id), false);
+  store.managedCorrupted = false;
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(left, []);
+});
+
 test('removing a server that is not in use takes its teams off the list', async (t) => {
-  const { store, company, teams } = await wiredWithTeams(t, 'yuyu-teams-other-');
+  const { wired, store, company, teams } = await wiredWithTeams(t, 'yuyu-teams-other-');
+  wired.pinnedRequests.length = 0;
   assert.equal(await store.removeCompanyServer(company.id), true);
   assert.deepEqual([teams.files.find('/record.json').length, teams.safe.keys.size], [1, 1]);
+  assert.deepEqual(wired.pinnedRequests, []);
   await until(() => teams.list.join() === 'official* 读书会 online');
 });
 
