@@ -6,6 +6,7 @@
 //   DM/Group & outside-group ceiling pill, Archived chats › opening BotArchivedChatsView).
 // - Bottom Liquid Glass bar (New chat with <Bot> + model pill, or Paused/Offline state bar).
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   allBotChats,
   botChannelTitle,
@@ -426,7 +427,7 @@ export struct BotPage {
   private confirmDeleteChat(bot: BotView, chat: BotChat): void {
     const s = botV2Strings(this.lang());
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.deleteChatTitle.replace('{title}', title),
       message: s.deleteChatBody.replace('{name}', bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },

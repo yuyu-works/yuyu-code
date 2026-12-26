@@ -2,6 +2,7 @@
 // Uses the protected built-in palette. Switching never shows an ephemeral toast; status lives on
 // each server's second line instead of badge clutter. Removal confirmation states clear impact.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   AccountViewState,
   formatCertificateDate,
@@ -116,7 +117,7 @@ export struct InstanceServerPage {
   private confirmRemove(record: SavedInstanceRecord): void {
     const c = this.copy();
     try {
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: formatInstanceTemplate(c.serverRemoveDialogTitle, 'server', record.name),
         message: c.serverRemoveDialogMessage,
         autoCancel: true,

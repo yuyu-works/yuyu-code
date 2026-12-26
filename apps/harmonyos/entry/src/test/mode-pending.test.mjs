@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   cancelModeSwitchText,
@@ -1007,3 +1008,74 @@ for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
     assert.deepEqual(app.calls, []);
   });
 }
+
+function appWithTrackedRequests() {
+  const { store, calls } = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+  });
+  const client = new HostSessions('h1', 'Computer', async (raw) => {
+    calls.push(JSON.parse(raw).method);
+    throw new Error('offline');
+  }, () => {});
+  store.clients.set('h1', client);
+  store.connections.get('h1').setDesktopLocked = () => {};
+  return { store, client, calls };
+}
+
+for (const [index, act] of [
+  (store) => store.resolvePermission('h1/s', 'p', 'one'),
+  (store) => store.deleteRoutine('h1', 'r'),
+  (store) => store.approveWorkflow('h1', 'flow', 'v1'),
+].entries()) {
+  test(`The lock screen covers every page (${index + 20})`, async () => {
+    const app = appWithTrackedRequests();
+    await act(app.store).catch(() => {});
+    assert.equal(app.calls.length, 1);
+    app.calls.length = 0;
+    app.store.setDesktopLocked(true);
+    await act(app.store).catch(() => {});
+    assert.deepEqual(app.calls, []);
+  });
+}
+
+test('The lock screen covers every page (23)', () => {
+  let locked = false;
+  let sent = 0;
+  let dialog;
+  const parts = {
+    securityLock: { snapshot: () => ({ locked }) },
+    botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
+  };
+  const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', parts);
+  confirmBotDiscard({ showAlertDialog(options) { dialog = options; } }, {}, 'en', () => { sent++; });
+  locked = true;
+  dialog.secondaryButton.action();
+  assert.equal(sent, 0);
+  locked = false;
+  dialog.secondaryButton.action();
+  assert.equal(sent, 1);
+});
+
+test('The lock screen covers every page (27)', async () => {
+  const { store, client, calls } = appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  store.setDesktopLocked(true);
+  await assert.rejects(client.call(prepared));
+  await assert.rejects(client.call(client.wire.listRoutines()));
+  assert.deepEqual(calls, ['routines.list']);
+  store.setDesktopLocked(false);
+  await assert.rejects(client.call(client.wire.respond('s', 'p', 'one')));
+  assert.deepEqual(calls, ['routines.list', 'permissions.respond']);
+});
+
+test('The lock screen covers every page (34)', async () => {
+  const { store, client, calls } = appWithTrackedRequests();
+  store.setDesktopLocked(true);
+  for (const method of ['host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
+    'artifacts.consent', 'remote.answerDiscovery', 'bots.channelGroupRemove', 'files.delete']) {
+    await assert.rejects(client.call(client.wire.request(method, null)));
+  }
+  assert.deepEqual(calls, []);
+});

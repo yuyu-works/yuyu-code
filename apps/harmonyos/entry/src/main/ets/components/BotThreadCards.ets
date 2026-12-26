@@ -1,6 +1,7 @@
 // Bot thread entries: BotDispatchCard, BotHandoffRow, BotChangeCard, and BotChangeLine —
 // 1:1 port of Kettu for iOS BotThreadCards.swift.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   analyzeBotChange,
   approvalCardCopy,
@@ -245,7 +246,7 @@ export struct BotDispatchCard {
     const sid = this.rawSessionId();
     if (sid === undefined || sid.length === 0) return;
     const s = botStrings(this.lang);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: `${s.moveToRegularSession}?`,
       message: s.moveToRegularConfirmBody,
       primaryButton: {

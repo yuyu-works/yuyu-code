@@ -2,6 +2,7 @@
 // hero profile + "Change on kettu.sh", Plan limits card, Signed-in devices list with swipe-to-sign-out,
 // and Delete account link.
 
+import { showAppAlert } from '../state/AppAlert';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
@@ -179,7 +180,7 @@ export struct AccountPage {
   private confirmSignOutDevice(client: ListedClient): void {
     const copy = providersThemesStrings(this.strings.language);
     try {
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: copy.accountSignOutDevice,
         message: copy.accountSignOutDeviceConfirm.replace('{name}', client.name),
         autoCancel: true,
@@ -204,7 +205,7 @@ export struct AccountPage {
     const copy = providersThemesStrings(this.strings.language);
     const email = this.profile()?.email ?? '';
     try {
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: copy.accountSwitchConfirmTitle,
         message: copy.accountSwitchConfirmBody.replace('{email}', email.length > 0 ? email : this.strings.accountTitle),
         autoCancel: true,

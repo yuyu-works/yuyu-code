@@ -6,6 +6,7 @@
 // - Supports NewBotPrefill (from bot_change "Edit first"): after creating, confirms the pending
 //   bot_change entry via answerBotChange(..., 'confirm', undefined, created.id) and navigates to BotPage.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
@@ -271,7 +272,7 @@ export struct NewBotPage {
     if (this.pendingFullChatLevel) {
       this.fullConfirmDialogOpen = true;
       const computerName = this.store.hostById(this.hostId)?.name ?? this.hostId;
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: reconfirmFullChatLevelMessage(this.lang(), this.name, computerName),
         cancel: (): void => this.dismissPendingFullChatLevel(),
@@ -291,7 +292,7 @@ export struct NewBotPage {
     const target = this.pendingFullGrants[0];
     this.fullConfirmDialogOpen = true;
     const targetLabel = this.grantLabel(target);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
       message: reconfirmFullAccessGrantMessage(this.lang(), this.name, targetLabel),
       cancel: (): void => this.dismissPendingFullGrant(),

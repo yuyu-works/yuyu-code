@@ -10,6 +10,7 @@
 //   upgrade required, company settings paused, missing safety feature, different server,
 //   offline re-check, and 5xx server error.
 
+import { showAppAlert } from '../state/AppAlert';
 import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -1351,7 +1352,7 @@ export struct InstanceCertVerifyPage {
     }
     const c = this.copy();
     try {
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: formatInstanceTemplate(c.serverRemoveDialogTitle, 'server', target.name),
         message: c.serverRemoveDialogMessage,
         autoCancel: true,

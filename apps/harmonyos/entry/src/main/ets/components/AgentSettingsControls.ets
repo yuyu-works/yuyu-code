@@ -3,6 +3,7 @@
 // - AgentCompactCard: when its harness compacts a conversation, in the harness's own unit
 // - AddAgentSheet: adds an agent to a harness that takes several
 
+import { showAppAlert } from '../state/AppAlert';
 import type { RichAgentStatus, SessionSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -54,7 +55,7 @@ export struct AgentSwitch {
       return;
     }
     const copy = yuyuAgentText(this.language);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: copy.turnOffTitle.replace('{name}', this.agentName),
       message: copy.turnOffMessage.replace('{count}', `${running}`),
       cancel: (): void => this.reset(),

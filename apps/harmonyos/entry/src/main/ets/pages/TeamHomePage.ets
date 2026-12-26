@@ -1,6 +1,7 @@
 // The home while a team is open: whether something waits for the user, the projects, and the way to the team's other
 // pages. All of it is what this phone keeps, so it is there without the server as well.
 
+import { showAppAlert } from '../state/AppAlert';
 import { teamJoinCard, TeamJoinCard } from '../yuyu/YuyuTeamJoin';
 import { TeamStepButton } from '../yuyu/YuyuTeamFlow';
 import { YuyuButton } from '../components/YuyuControls';
@@ -281,7 +282,7 @@ export struct TeamHomePage {
     }
     const teamId = this.team()?.teamId ?? '';
     try {
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: this.aboutTeam(this.words().removeMissingTitle),
         message: this.words().removeMissingBody,
         autoCancel: true,

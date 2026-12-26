@@ -8,6 +8,7 @@
 // - Non-silent degraded guide card (needs_setup / disabled / error / missing) with recovery actions.
 // - Precedence footer ("Priority: Project › <Bot> › Global") + link to HostMemoryPage.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   botMemoryScope,
   buildResetMemoryLayerToBuiltinUpdate,
@@ -441,7 +442,7 @@ export struct BotMemoryView {
   private confirmDelete(entry: MemoryEntry): void {
     if (!this.canDeleteEntry(entry)) return;
     const s = botV2Strings(this.lang);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.deleteMemoryTitle.replace('{title}', entry.title),
       message: s.deleteMemoryBody.replace('{name}', this.bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },

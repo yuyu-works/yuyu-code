@@ -1,3 +1,4 @@
+import { showAppAlert } from '../state/AppAlert';
 import type {
   ArtifactSummary,
   BotGrantLevel,
@@ -1701,7 +1702,7 @@ export struct SessionDetailPage {
     const copy = sessionStrings(this.strings.language);
     const title = this.store.activeSummary?.title ?? copy.session;
     const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: copy.deleteConfirmTitle,
       message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
       autoCancel: true,

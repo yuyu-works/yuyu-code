@@ -2,6 +2,7 @@
 // live refresh + Reload, delete confirmation with run sessions count, and RoutineRunBanner.
 // Ported 1:1 from Kettu for iOS RoutinePage.swift (`g9-pages` hi-fi).
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   isRoutineRunActive,
   routineRowStatus,
@@ -279,7 +280,7 @@ export struct RoutinePage {
       !this.supportsFullAccess(rt) || rt.scope.level !== 'commands') return;
     const copy = routineCopy(this.lang);
     const fullCopy = yuyuRoutineText(this.lang);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: fullCopy.fullAccessQuestion,
       message: fullCopy.fullAccessConfirmMessage,
       primaryButton: { value: copy.cancel, action: (): void => {} },

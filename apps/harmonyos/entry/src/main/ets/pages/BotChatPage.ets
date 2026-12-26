@@ -7,6 +7,7 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -858,7 +859,7 @@ export struct BotChatPage {
       ? this.store.findSession(`${this.hostId}/${chat.sessionId}`)?.title
       : undefined;
     const title = botChatDisplayTitle(chat, sessTitle, this.lang());
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.deleteChatTitle.replace('{title}', title),
       message: s.deleteChatBody.replace('{name}', bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },

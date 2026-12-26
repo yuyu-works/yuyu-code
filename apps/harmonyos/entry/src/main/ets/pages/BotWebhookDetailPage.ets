@@ -2,6 +2,7 @@
 // 1:1 port of Kettu for iOS BotWebhookDetailPage / BotNewWebhookSheet / BotWebhookSecretSheet
 // in BotEntriesAndWebhookPages.swift.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_EXTERNAL_GRANT_LEVELS,
   botExternalGrantLevels,
@@ -577,7 +578,7 @@ export struct BotWebhookDetailPage {
 
   private confirmDelete(): void {
     const s = botV2Strings(this.lang());
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.deleteWebhookTitle,
       message: s.deleteWebhookBody,
       primaryButton: { value: s.cancel, action: (): void => {} },

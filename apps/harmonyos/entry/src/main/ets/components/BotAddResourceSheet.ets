@@ -4,6 +4,7 @@
 //   per-host Whole computer toggle + project list, and Extra folder path validator (store.checkBotFolder).
 // - SSH Servers: Managed SSH servers loaded via store.refreshSshServers(hostId) with ssh level picker.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_GRANT_LEVELS,
   BOT_SSH_GRANT_LEVELS,
@@ -193,7 +194,7 @@ export struct BotAddResourceSheet {
     const hasFull = this.selectedGrants.some((g: BotGrant): boolean => botGrantIsFullAccess(g));
     if (hasFull) {
       const s = botV2Strings(this.lang);
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
         primaryButton: { value: s.cancel, action: (): void => {} },

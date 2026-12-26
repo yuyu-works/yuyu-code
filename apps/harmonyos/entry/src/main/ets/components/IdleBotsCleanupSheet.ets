@@ -1,6 +1,7 @@
 // 30-day Idle Bots Cleanup Sheet — 1:1 port of Kettu for iOS IdleBotsCleanupSheet in HomeBotsSection.swift:
 // Lets the user dismiss (remind in 30 days via store.dismissIdleBots), Pause, Open, or Delete idle Bots.
 
+import { showAppAlert } from '../state/AppAlert';
 import { botLastWorkTimestamp } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -61,7 +62,7 @@ export struct IdleBotsCleanupSheet {
 
   private confirmDeleteOne(bot: BotView): void {
     const s = botV2Strings(this.lang);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.deleteBotTitle.replace('{name}', bot.name),
       message: s.idleDeleteConfirmBody,
       primaryButton: { value: s.cancel, action: (): void => {} },

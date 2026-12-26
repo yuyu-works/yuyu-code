@@ -7,6 +7,7 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -571,7 +572,7 @@ export struct BotSettingsPage {
     };
     if (nextLevel === 'full') {
       const s = botV2Strings(this.lang());
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
         primaryButton: { value: s.cancel, action: (): void => {} },
@@ -812,7 +813,7 @@ export struct BotSettingsPage {
       const kept = this.store.hostWelcomeFeatures(this.hostId).includes(BOT_MOVE_KEEPS_CHATS_FEATURE);
       message += `\n\n${movedBotChatsText(this.lang(), this.hostName(), kept)}`;
     }
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.moveHomeConfirmTitle.replace('{name}', b.name).replace('{host}', targetHost.name),
       message,
       primaryButton: { value: s.cancel, action: (): void => {} },
@@ -842,7 +843,7 @@ export struct BotSettingsPage {
     const b = this.bot();
     if (b === undefined) return;
     const s = botV2Strings(this.lang());
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.resetDefaultChatTitle,
       message: s.resetDefaultChatBody.replace('{name}', b.name),
       primaryButton: { value: s.cancel, action: (): void => {} },
@@ -1811,7 +1812,7 @@ export struct BotSettingsPage {
                   if (lvl === 'full' && this.bot()?.chatLevel === lvl) return;
                   if (lvl === 'full') {
                     const s = botV2Strings(this.lang());
-                    this.getUIContext().showAlertDialog({
+                    showAppAlert(this.getUIContext(), {
                       title: s.fullAccessConfirmTitle,
                       message: s.fullAccessConfirmBody,
                       primaryButton: { value: s.cancel, action: (): void => {} },

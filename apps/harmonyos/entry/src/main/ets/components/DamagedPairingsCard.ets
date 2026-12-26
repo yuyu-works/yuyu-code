@@ -1,6 +1,7 @@
 // Shown where the paired computers are listed as long as a stored pairing is damaged, or none of
 // them could be read.
 
+import { showAppAlert } from '../state/AppAlert';
 import type { AppStore } from '../state/AppStore';
 import { damagedPairingsStrings, DamagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { ThemePalette } from '../theme/Palette';
@@ -68,7 +69,7 @@ export struct DamagedPairingsCard {
   }
 
   private confirmDiscard(): void {
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: this.words().removeQuestion,
       message: this.words().removeExplained,
       primaryButton: { value: this.strings.actionCancel, action: (): void => {} },

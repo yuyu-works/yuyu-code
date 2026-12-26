@@ -1,6 +1,7 @@
 // 4-segment Bot Workbench sheet (Work / Files / Channels / Details) + Workspace File Preview & ROLE.md Editor —
 // 1:1 port of Kettu for iOS BotWorkbenchSheet.swift.
 
+import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   authorizedBotTargets,
@@ -256,7 +257,7 @@ export struct BotWorkbenchSheet {
 
   private confirmDetach(req: BotRequest): void {
     const s = botStrings(this.strings.language);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: `${s.moveToRegularSession}?`,
       message: s.moveToRegularConfirmBody,
       primaryButton: { value: s.cancel, action: () => {} },
@@ -365,7 +366,7 @@ export struct BotWorkbenchSheet {
 
   private confirmCleanWorkspace(): void {
     const s = botStrings(this.strings.language);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.cleanTempTitle,
       message: s.cleanTempBody,
       primaryButton: { value: s.cancel, action: () => {} },
@@ -423,7 +424,7 @@ export struct BotWorkbenchSheet {
 
   private confirmResetMain(): void {
     const s = botStrings(this.strings.language);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.startFreshConfirmTitle,
       message: s.startFreshConfirmBody.replace('{name}', this.liveBot().name),
       primaryButton: { value: s.cancel, action: () => {} },

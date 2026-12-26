@@ -10,6 +10,7 @@
 // 8. BotWorkRequestCard (bot_work_request)
 // 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar when session.origin === 'bot_work')
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -2504,7 +2505,7 @@ export struct BotWorkReadOnlyBar {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
       .replace('{name}', botName);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.copyAsMineTitle,
       message: body,
       primaryButton: {

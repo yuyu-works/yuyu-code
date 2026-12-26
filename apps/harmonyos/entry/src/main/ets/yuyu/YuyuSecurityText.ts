@@ -9,6 +9,7 @@ export interface YuyuSecurityStrings {
   promptChangeSecurity: string;
   promptAllow: string;
   verificationRequired: string;
+  unlockFirst: string;
   promptChangeAutoLock: string;
   promptChangePinFallback: string;
 }
@@ -21,6 +22,7 @@ const EN: YuyuSecurityStrings = {
   promptChangeSecurity: 'Confirm security change',
   promptAllow: "Allow the agent's request",
   verificationRequired: 'Verify your identity to allow this request.',
+  unlockFirst: 'Unlock the app to continue.',
   promptChangeAutoLock: 'Verify to change auto-lock delay',
   promptChangePinFallback: 'Verify to change device passcode fallback',
 };
@@ -33,6 +35,7 @@ const ZH: YuyuSecurityStrings = {
   promptChangeSecurity: '确认安全设置变更',
   promptAllow: '允许智能体的请求',
   verificationRequired: '请验证身份以允许此请求。',
+  unlockFirst: '请先解锁应用。',
   promptChangeAutoLock: '验证身份以更改自动锁定延迟',
   promptChangePinFallback: '验证身份以更改锁屏密码回退设置',
 };

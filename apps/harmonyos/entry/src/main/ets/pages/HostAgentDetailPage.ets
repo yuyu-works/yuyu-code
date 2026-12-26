@@ -6,6 +6,7 @@
 // - Auto-compact, and Claude Code's prompt cache
 // - Install / Update / Reinstall / Uninstall / Task Log sheet / Remove added agent
 
+import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
@@ -259,7 +260,7 @@ export struct HostAgentDetailPage {
 
   private confirmRemoveAgent(name: string): void {
     const copy = yuyuAgentText(this.strings.language);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: copy.removeTitle.replace('{name}', name),
       message: copy.removeMessage,
       primaryButton: { value: hostAdminStrings(this.strings.language).cancel, action: (): void => {} },

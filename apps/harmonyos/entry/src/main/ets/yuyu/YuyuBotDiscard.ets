@@ -1,6 +1,7 @@
 // Asks before a Bot's change is thrown away, since the computer deletes its worktree right then (#1221).
 // Kept under entry/src/main/ets/yuyu/ because upstream sends the discard on the first tap.
 
+import { showAppAlert } from '../state/AppAlert';
 import { UIContext } from '@kit.ArkUI';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { ThemePalette } from '../theme/Palette';
@@ -15,7 +16,7 @@ export function confirmBotDiscard(
 ): void {
   const s = botV2Strings(lang);
   const own = yuyuUiCopy(lang);
-  context.showAlertDialog({
+  showAppAlert(context, {
     title: own.discardChangeTitle,
     message: own.discardChangeBody,
     primaryButton: { value: s.cancel, action: (): void => {} },

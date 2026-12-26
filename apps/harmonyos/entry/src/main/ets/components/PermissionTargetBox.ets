@@ -1,6 +1,7 @@
 // The command, file, address or tool a permission request is about, the same wherever a request is
 // shown: cut with a sign and whole on a tap, with the agent's own words marked beside it.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   agentWordsText,
   mayAllowPermission,
@@ -31,7 +32,7 @@ export function confirmAllowUnseen(
   onAllow: () => void,
 ): void {
   const s = requestStrings(lang);
-  context.showAlertDialog({
+  showAppAlert(context, {
     title: missingTargetText(permissionTarget(permission), lang === 'zh-CN'),
     message: s.allowUnseenBody,
     primaryButton: {
