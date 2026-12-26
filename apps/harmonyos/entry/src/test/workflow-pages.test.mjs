@@ -97,6 +97,78 @@ function library(rows = []) {
   return Object.assign(new WorkflowLibraryPage.struct(), { hostId: 'A', palette: {}, store });
 }
 
+test('the library plus opens workflow discovery for the selected computer and returns to it', () => {
+  const { store } = library();
+  store.hosts.push({ id: 'B', name: 'Home' });
+  store.selectedHostId = 'A';
+  store.refreshWorkflows = () => {};
+  store.onHostEvent = () => () => {};
+  const instance = { initialized: true, policy: { allowPublicMarketplace: true } };
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit, emptyInstanceSnapshot: () => instance, themeStore: { initialize() {} },
+  });
+  let page;
+  let market;
+  const { Index } = load('pages/Index.ets', {
+    WorkflowLibraryPage: props => {
+      page = Object.assign(new WorkflowLibraryPage.struct(), props);
+      page.aboutToAppear();
+    },
+    SearchMarketplace: props => {
+      market = Object.assign(new SearchMarketplace.struct(), props, { reloadAllSpaces() {} });
+      market.aboutToAppear();
+    },
+  });
+  const shell = Object.assign(Object.create(Index.struct.prototype), {
+    store, navStack: [], nextRouteId: () => shell.navStack.length + 1,
+    palette: () => ({}), strings: () => ({ language: 'en' }), instanceState: instance, security: { locked: false },
+  });
+  shell.openWorkflowLibrary('A');
+  const show = () => shell.ActiveNavRoute(shell.topRoute());
+  const find = label => controls(page).find(button => button.label.includes(label));
+  show();
+  find('Home').press();
+  find('plus').press();
+  assert.ok(find('GitHub URL') && find('YAML'));
+  const fromMarket = find('From the Marketplace');
+  assert.ok(fromMarket);
+  page.adding = true;
+  fromMarket.press();
+  assert.equal(page.showAddModal, true);
+  page.adding = false;
+  store.isHostConnected = () => false;
+  assert.equal(find('From the Marketplace'), undefined);
+  fromMarket.press();
+  assert.equal(page.showAddModal, true);
+  store.isHostConnected = () => true;
+  page.lang = 'zh-CN';
+  assert.ok(find('从市场找'));
+  instance.policy.allowPublicMarketplace = false;
+  fromMarket.press();
+  assert.equal(shell.navStack.length, 1);
+  show();
+  find('plus').press();
+  assert.equal(find('From the Marketplace'), undefined);
+  assert.ok(find('GitHub URL') && find('YAML'));
+  instance.initialized = false;
+  instance.policy.allowPublicMarketplace = true;
+  show();
+  find('plus').press();
+  assert.equal(find('From the Marketplace'), undefined);
+  instance.initialized = true;
+  show();
+  find('Home').press();
+  find('plus').press();
+  find('From the Marketplace').press();
+  assert.equal(page.showAddModal, false);
+  show();
+  assert.deepEqual([market.primarySpace, market.discoverCategory, market.activeHostId], ['discover', 'workflow', 'B']);
+  market.onBack();
+  show();
+  assert.equal(page.hostId, 'B');
+  assert.equal(page.showAddModal, false);
+});
+
 test('the workflow library only reports empty after a successful read', () => {
   const page = library();
   const { store } = page;

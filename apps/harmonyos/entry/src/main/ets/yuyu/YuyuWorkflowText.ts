@@ -107,3 +107,7 @@ export function workflowUsage(language: string, count: number, enabled: boolean)
 export function noMatchingWorkflows(language: string): string {
   return language.startsWith('zh') ? '没有匹配的工作流' : 'No matching workflows';
 }
+
+export function workflowFromMarketplace(language: string): string {
+  return language.startsWith('zh') ? '从市场找' : 'From the Marketplace';
+}
