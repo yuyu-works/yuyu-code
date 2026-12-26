@@ -23,6 +23,7 @@ export {
 export type SessionMenuItem =
   | 'stop'
   | 'retry'
+  | 'rereadHistory'
   | 'restart'
   | 'open'
   | 'pin'
@@ -124,6 +125,7 @@ export function isRunning(summary: Pick<SessionSummary, 'status'>): boolean {
 /** What the session can do where its menu opens. */
 export interface SessionMenuContext {
   canFork: boolean
+  canRereadHistory?: boolean
   /** A pane shows the session already. */
   shown?: boolean
   /** This session is the currently active session in front (hides Mention in conversation). */
@@ -184,6 +186,7 @@ export function sessionMenuGroups(
   },
   {
     canFork,
+    canRereadHistory = false,
     shown = false,
     current = false,
     place = 'row',
@@ -209,6 +212,10 @@ export function sessionMenuGroups(
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
+  const historyItem: SessionMenuItem[] =
+    canRereadHistory && summary.origin === 'user' && summary.archivedAt == null
+      ? ['rereadHistory']
+      : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
   // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
   // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
@@ -340,6 +347,7 @@ export function sessionMenuGroups(
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
+        ...historyItem,
         ...restartItem,
       ],
       ['closeTerminals', ...(canArchive ? (['archive'] as const) : []), 'delete'],
@@ -372,7 +380,7 @@ export function sessionMenuGroups(
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
           ],
-          ['copyMenu', ...restartItem],
+          ['copyMenu', ...historyItem, ...restartItem],
           ending,
         ]
       : [
@@ -396,6 +404,7 @@ export function sessionMenuGroups(
             'copySessionId',
             'showInFolder',
             'exportConversation',
+            ...historyItem,
             ...restartItem,
           ],
           ending,
