@@ -538,7 +538,7 @@ export function protocolsForModel(
 }
 
 /** Harnesses that never convert protocols: a provider must offer one of their own. */
-const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
+export const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
   'opencode',
   'pi',
   'deepseek',
