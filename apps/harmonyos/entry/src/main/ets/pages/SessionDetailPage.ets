@@ -2365,7 +2365,7 @@ export struct SessionDetailPage {
     return out;
   }
   private coversVoiceInput(): boolean {
-    return this.sheetOpen || this.jobSheetOpen;
+    return this.sheetOpen || this.jobSheetOpen || this.compareDecision !== null;
   }
 
   build() {
