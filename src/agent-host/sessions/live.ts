@@ -409,6 +409,8 @@ export interface StartedModeAsk {
 export interface StartedModeHold {
   starter: ModeRank | null
   wanted: string | null
+  /** A plan explicitly selected for a retry, never inherited from the starter. */
+  explicitPlan?: true
   scope: StartedScope
   ceiling: ModeRank | null
   /**

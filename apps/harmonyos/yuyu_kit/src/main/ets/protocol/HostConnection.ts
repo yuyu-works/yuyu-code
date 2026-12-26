@@ -219,7 +219,7 @@ export interface LiveHostOptions {
   /** Optional keepalive timing overrides; omitted fields default to DEFAULT_HOST_KEEPALIVE_TIMINGS. */
   keepaliveTimings?: HostKeepaliveOverrides;
   /** A relay region reports it drains: the session should move off it. `official` is false for own relays. */
-  onRelayDrain?: (origin: string, official?: boolean) => void;
+  onRelayDrain?: (origin: string, official?: boolean, probe?: boolean) => void;
   /** Extra channel features this client implements, appended to the hello's feature list
    * (e.g. `relay-regions`). Declare only features whose messages are both parsed and used. */
   features?: string[];
@@ -528,6 +528,7 @@ export class HostConnection {
   private uploading: number = 0;
   private downloads: HostDownloads;
   private prepared: AuthenticatedRoute | null = null;
+  private probeOrigin: string | undefined;
   private endpoint: PairedHost | null = null;
   private held: boolean = false;
   private heldMessage: ChannelMessage | null = null;
@@ -1024,7 +1025,7 @@ export class HostConnection {
               const dialOpts = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : undefined;
               try {
                 return await this.dialer.dialRelay(url, relay.id, token,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               } catch (error) {
                 // An official relay that refused the token as forbidden or unauthorized gets one retry with a fresh one.
                 if (!(error instanceof HostClosedError) ||
@@ -1037,7 +1038,7 @@ export class HostConnection {
                 if (this.ended !== null) throw this.ended;
                 if (signal?.aborted) throw new RelayDialCancelledError();
                 return this.dialer.dialRelay(url, relay.id, fresh,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               }
             },
           });
@@ -1076,6 +1077,7 @@ export class HostConnection {
     if (joined === null) {
       return false;
     }
+    this.probeOrigin = joined.route.origin;
     const selected = await this.authenticateRoute(joined.route, key, publicKey, undefined, joined.transport);
     this.prepared = selected;
     this.reader = selected.reader;
@@ -1087,6 +1089,13 @@ export class HostConnection {
     this.routeSendsToken = selected.sendsToken;
     this.roundTrip = selected.rtt;
     return true;
+  }
+
+  private relayDrained(origin: string, official: boolean): void {
+    // A comparison can dial the same relay as the live session. Only this socket is leaving.
+    const probe = this.probeOrigin === origin && !this.online;
+    if (probe) this.disconnect(new Error('Relay probe is draining'));
+    this.options.onRelayDrain?.(origin, official, probe);
   }
 
   /** Rank official endpoints only after their token arrives. Owner relays need no credential. */
@@ -1375,7 +1384,7 @@ export class HostConnection {
               target.origin,
               relay.id,
               sendsTok ? currentToken : null,
-              (origin: string): void => this.options.onRelayDrain?.(origin, sendsTok),
+              (origin: string): void => this.relayDrained(origin, sendsTok),
               sendsTok ? undefined : (target.pin ?? undefined),
               {
                 timeoutMs: timeout(),
@@ -1504,7 +1513,7 @@ export class HostConnection {
     }
     sent.set(target, node);
     return this.dialer.dialRelay(target.origin, relayId, node.token,
-      (origin: string): void => this.options.onRelayDrain?.(origin, true), undefined,
+      (origin: string): void => this.relayDrained(origin, true), undefined,
       { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin },
         canSend: (): boolean => this.options.isOfficialRelayAllowed?.() !== false &&
           this.options.getSponsorNode?.(target.origin)?.token === node.token });
@@ -1635,7 +1644,9 @@ export class HostConnection {
     this.nextStream = options.nextUploadStream ?? 1;
     this.holdAfterWelcome = options.holdMessages ?? false;
     this.aside = options.standby === 'join';
-    return this.greet(this.endpoint, this.prepared, options.standby);
+    const host = await this.greet(this.endpoint, this.prepared, options.standby);
+    this.probeOrigin = undefined;
+    return host;
   }
 
   private async open(endpoint: PairedHost, key: X25519KeyPair, secret?: Uint8Array,
