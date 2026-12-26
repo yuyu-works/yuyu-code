@@ -1260,6 +1260,25 @@ class AppUpdateForegroundDownloadTest {
 
     // --- Test fixtures ---
 
+    @Test
+    fun `manual check fails cleanly instead of throwing when latest json has over-long version`(@TempDir tempDir: File) {
+        val ioDispatcher = StandardTestDispatcher()
+        val release = sampleRelease("99999999999999999999.0.0", byteArrayOf(1))
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = FakeCallFactory { request -> jsonResponse(request, release) },
+            prefs = InMemoryUpdatePrefs(),
+            foregroundHost = FakeUpdateForegroundHost(),
+            ioDispatcher = ioDispatcher,
+        )
+
+        controller.checkForUpdates(manual = true)
+        ioDispatcher.scheduler.advanceUntilIdle()
+
+        assertInstanceOf(AppUpdateState.Failed::class.java, controller.state.value)
+        assertNull(controller.availableRelease.value)
+    }
+
     private fun sampleRelease(version: String, bytes: ByteArray): AndroidReleaseInfo =
         AndroidReleaseInfo(
             version = version,
