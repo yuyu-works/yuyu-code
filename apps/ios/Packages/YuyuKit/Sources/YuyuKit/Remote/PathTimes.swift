@@ -18,7 +18,7 @@ struct PathRef: Hashable, Sendable {
   }
 }
 
-/// The round trips and failures of each path to a host, ranked as the hosts' `paths.ts` ranks
+/// The round trips, delays, capacity and failures of each path to a host, ranked as the hosts' `paths.ts` ranks
 /// them: a path's round trip is the median of its last samples, pings on open connections and
 /// handshakes on candidates; composite scoring compresses latency inside a sweet spot, adds
 /// jitter, server load penalty, and fixed-step failure penalties, prefers direct paths when close,
@@ -87,29 +87,188 @@ struct PathTimes: Sendable {
       : 0
   }
 
+  static let waitsKept = 60
+  static let waitsLeast = 20
+  static let heldUpLeast = 3
+  static let waitsMs: Duration = .seconds(60 * 60)
+  static let heldUpSure = 5
+  static let heldUpMs = 100.0
+  static let waitWeight = 3.0
+  static let loadBytes = 4 * 1024
+  static let burstBytes = 64 * 1024
+  static let backlogMs = 20_000.0
+  static let behindMs = 300.0
+  static let nearMs = 30.0
+  static let lateMs = 3_000.0
+  static let carryRatio = 1.5
+  static let carriesEnough = 512.0 * 1024
+  static let carriedMs: Duration = .seconds(60 * 60)
+  static let tryAgainMs: Duration = .seconds(10 * 60)
+  static let untriedMs = 60_000.0
+  static let returnMs: Duration = .seconds(30 * 60)
+  static let awayCompareMs: Duration = .seconds(10 * 60)
+  static let returnRatio = 0.4
+  static let askedMs = returnMs
+  static let askAgainMs: Duration = .seconds(5 * 60)
+  static let rateMs: Duration = .seconds(8)
+
+  typealias Instant = ContinuousClock.Instant
+  private var waits: [String: [(ms: Double, usual: Double, at: Instant)]] = [:]
+  private var asked: [String: (extra: Double, at: Instant, until: Instant)] = [:]
+  private var questioned: Set<String> = []
+  private var carried: [String: (rate: Double, seen: Double?, at: Instant)] = [:]
+  private var demand: [(rate: Double, at: Instant)] = []
+  private var leftAt: [String: Instant] = [:]
+  private var guessed: Set<String> = []
+
   /// Milliseconds, oldest first.
   private var times: [String: [Double]] = [:]
   /// Samples set aside until the path's next one, as they may have been held up.
   private var doubted: [String: Double] = [:]
   /// What each path's median was when the session settled on it, from which it may rise.
-  private var levels: [String: Double] = [:]
+  private var levels: [String: (usual: Double, own: Double, known: Double)] = [:]
   private var failures: [String: [ContinuousClock.Instant]] = [:]
   private var repeatedCooldownUntil: [String: ContinuousClock.Instant] = [:]
 
   /// A round trip measured on `key`.
-  mutating func sample(_ key: String, _ rtt: Duration) {
+  @discardableResult mutating func sample(
+    _ key: String, _ rtt: Duration, first: Duration? = nil, at now: Instant = .now
+  ) -> Bool {
     let ms = Self.milliseconds(rtt)
-    guard ms.isFinite, ms >= 0 else { return }
+    guard ms.isFinite, ms >= 0 else { return false }
+    if guessed.remove(key) != nil { times[key] = nil }
+    let usual = self.rtt(key) ?? ms
     var kept = times[key] ?? []
-    // The faster counts of one set aside and the one after it.
     kept.append(min(ms, doubted.removeValue(forKey: key) ?? ms))
     if kept.count > Self.samples { kept.removeFirst() }
     times[key] = kept
+    let original = Self.milliseconds(first ?? rtt)
+    waits[key, default: []].append((original, usual, now))
+    if waits[key, default: []].count > Self.waitsKept { waits[key]?.removeFirst() }
+    return original - usual > Self.heldUpMs
   }
 
-  /// Takes back the path's last sample, which is to be checked; nil when it has none.
+  /// Take back both entries when checking the handshake.
   mutating func takeLast(_ key: String) -> Duration? {
-    times[key]?.popLast().map { .milliseconds($0) }
+    _ = waits[key]?.popLast()
+    return times[key]?.popLast().map { .milliseconds($0) }
+  }
+
+  func extraWait(_ key: String, at now: Instant = .now) -> Double? {
+    answered(key, at: now) ?? ownWait(key, at: now)
+  }
+
+  private func answered(_ key: String, at now: Instant) -> Double? {
+    guard let answer = asked[key], now < answer.until else { return nil }
+    return answer.extra
+  }
+
+  private func ownWait(_ key: String, at now: Instant) -> Double? {
+    let usual = rtt(key) ?? 0
+    let recent = (waits[key] ?? []).filter { now - $0.at <= Self.waitsMs }
+    let held = recent.map { $0.ms - max($0.usual, usual) }.filter { $0 > Self.heldUpMs }
+    if held.count < Self.heldUpLeast { return recent.count < Self.waitsLeast ? nil : 0 }
+    return held.reduce(0, +) / Double(max(recent.count, Self.waitsLeast))
+  }
+
+  static func roundTrips(_ took: [Double]) -> (usual: Double, extra: Double, sure: Bool) {
+    let usual = took.sorted()[took.count >> 2]
+    let held = took.map { $0 - usual }.filter { $0 > heldUpMs }
+    let many = took.count >= waitsLeast
+    let often = held.count >= heldUpLeast
+    let extra = many && !often ? 0 : held.reduce(0, +) / Double(took.count)
+    return (usual, extra, many || often)
+  }
+
+  mutating func answers(_ key: String, _ took: [Double], at now: Instant = .now) {
+    guard !took.isEmpty else { return }
+    let (usual, extra, sure) = Self.roundTrips(took)
+    times[key] = [usual, usual, usual]
+    waits[key] = nil
+    guessed.remove(key)
+    doubted[key] = nil
+    questioned.remove(key)
+    asked[key] = (extra, now, now + (sure ? Self.askedMs : Self.askAgainMs))
+  }
+
+  mutating func disturbed(_ key: String, at now: Instant = .now) {
+    questioned.remove(key)
+    if unsure(key, at: now) { asked[key] = (0, now, now + Self.askAgainMs) }
+    else { asked[key]?.at = now }
+  }
+
+  func unsure(_ key: String, at now: Instant = .now) -> Bool { answered(key, at: now) == nil }
+
+  mutating func question(_ key: String, at now: Instant = .now) -> Bool {
+    if let last = asked[key], now - last.at < Self.askAgainMs { return false }
+    guard (rtt(key) ?? 0) >= Self.nearMs, (answered(key, at: now) ?? 0) <= 0 else { return false }
+    questioned.insert(key)
+    return true
+  }
+
+  func inQuestion(_ key: String, at now: Instant = .now) -> Bool {
+    if questioned.contains(key) || hasRisen(key, at: now) { return true }
+    let own = ownWait(key, at: now) ?? 0
+    guard own > 0, let known = answered(key, at: now), let last = asked[key] else { return own > 0 }
+    let usual = rtt(key) ?? 0
+    return now - last.at >= Self.askAgainMs && Self.isRise(
+      from: usual + waitCost(key, known), to: usual + waitCost(key, own))
+  }
+
+  mutating func carries(_ key: String, _ rate: Double, seen: Double? = nil, at now: Instant = .now) {
+    carried[key] = (rate, seen, now)
+  }
+
+  func pace(_ key: String, at now: Instant = .now) -> Double? {
+    guard let known = carried[key], now - known.at < Self.carriedMs else { return nil }
+    return known.rate
+  }
+
+  func mayTry(_ key: String, at now: Instant = .now) -> Bool {
+    guard let known = carried[key], pace(key, at: now) != nil else { return true }
+    return known.seen != nil && now - known.at >= Self.tryAgainMs
+  }
+
+  /// Keep only peaks that can still become the largest in the return window.
+  mutating func needs(_ rate: Double, at now: Instant = .now) {
+    demand.removeAll { $0.rate <= rate || now - $0.at >= Self.returnMs }
+    demand.append((rate, now))
+  }
+
+  private func overrun(_ key: String, from current: String, at now: Instant) -> Bool {
+    guard let pace = pace(key, at: now) else { return false }
+    let enough = min(self.pace(current, at: now) ?? .infinity, Self.carriesEnough)
+    let peak = demand.first { now - $0.at < Self.returnMs }?.rate ?? 0
+    return (carried[key]?.seen ?? pace) < min(enough, peak * Self.carryRatio)
+  }
+
+  mutating func moved(from: String, to: String, backlog: Bool, at now: Instant = .now) {
+    leftAt[from] = now
+    leftAt[to] = nil
+    if backlog { needs((pace(to, at: now) ?? 0) / Self.carryRatio, at: now) }
+  }
+
+  func awayFrom(_ current: String, at now: Instant = .now) -> Bool {
+    let usual = rtt(current) ?? 0
+    return leftAt.contains { key, at in
+      now - at < Self.returnMs + Self.awayCompareMs || (least(key) ?? .infinity) < usual
+    }
+  }
+
+  mutating func networkChanged(at now: Instant = .now) {
+    for key in times.keys {
+      if let usual = rtt(key) {
+        times[key] = [usual]
+        guessed.insert(key)
+      }
+    }
+    for key in leftAt.keys { leftAt[key] = now - Self.returnMs - Self.awayCompareMs }
+    doubted.removeAll()
+    waits.removeAll()
+    asked.removeAll()
+    questioned.removeAll()
+    carried.removeAll()
+    demand.removeAll()
   }
 
   /// Whether a round trip of `rtt` is far slower than the path has been.
@@ -118,24 +277,30 @@ struct PathTimes: Sendable {
   }
 
   /// A session begins on the path, whose median may rise from what it is now.
-  mutating func began(_ key: String) {
+  mutating func began(_ key: String, at now: Instant = .now) {
+    leftAt[key] = nil
     levels[key] = nil
-    settled(key)
+    settled(key, at: now)
   }
 
-  /// A comparison left the session on the path, whose median may rise from what it is now. A lower
-  /// one replaces what it could rise from only once every sample is far below that: where round trips
-  /// jitter, the median dips by chance now and then, and would soon seem to have risen again.
-  mutating func settled(_ key: String) {
-    guard let kept = times[key], let slowest = kept.max(), let rtt = rtt(key) else { return }
-    if let level = levels[key], rtt < level, !Self.isRise(from: slowest, to: level) { return }
-    levels[key] = rtt
+  /// Lower a baseline only once every sample is well below it.
+  mutating func settled(_ key: String, at now: Instant = .now) {
+    guard let most = times[key]?.max(), let usual = rtt(key) else { return }
+    let known = waitCost(key, extraWait(key, at: now))
+    let own = max(known, waitCost(key, ownWait(key, at: now)))
+    let was = levels[key]
+    func level(_ from: Double?, _ held: Double) -> Double {
+      if let from, usual + held < from, !Self.isRise(from: most + held, to: from) { return from }
+      return usual + held
+    }
+    levels[key] = (level(was?.usual, 0), level(was?.own, own), level(was?.known, known))
   }
 
-  /// Whether the path has become far slower than when the session settled on it.
-  func hasRisen(_ key: String) -> Bool {
-    guard let level = levels[key], let rtt = rtt(key) else { return false }
-    return Self.isRise(from: level, to: rtt)
+  func hasRisen(_ key: String, known: Bool = false, at now: Instant = .now) -> Bool {
+    guard let level = levels[key], let usual = rtt(key) else { return false }
+    if Self.isRise(from: level.usual, to: usual) { return true }
+    let extra = known ? extraWait(key, at: now) : ownWait(key, at: now)
+    return Self.isRise(from: known ? level.known : level.own, to: usual + waitCost(key, extra))
   }
 
   /// Whether a round trip that went from `from` to `to` got far slower.
@@ -147,7 +312,9 @@ struct PathTimes: Sendable {
   /// alone kept the session from moving there from `current`. The path did well enough before it, or
   /// was never timed and may yet, so the handshake may only have been held up.
   mutating func doubt(_ path: PathRef, from current: PathRef, at now: ContinuousClock.Instant = .now) -> Bool {
-    guard let from = score(current, at: now), let last = times[path.key]?.popLast() else { return false }
+    guard let from = score(current, at: now), let to = score(path, at: now),
+      !Self.isClearlyBetter(to, than: from), let last = times[path.key]?.popLast()
+    else { return false }
     let hoped = score(path, at: now) ?? score(path, rtt: 0, at: now)
     guard Self.isClearlyBetter(hoped, than: from) else {
       times[path.key]?.append(last)
@@ -202,6 +369,8 @@ struct PathTimes: Sendable {
   }
 
   /// Jitter penalty derived from recent RTT samples on `key`.
+  func least(_ key: String) -> Double? { times[key]?.min() }
+
   func jitterPenalty(_ key: String) -> Double {
     guard let kept = times[key], !kept.isEmpty else { return 0 }
     return Self.jitterPenalty(for: kept)
@@ -235,10 +404,23 @@ struct PathTimes: Sendable {
     rtt(path.key).map { score(path, rtt: $0, at: now) }
   }
 
-  private func score(_ path: PathRef, rtt: Double, at now: ContinuousClock.Instant) -> Double {
+  private func waitCost(_ key: String, _ extra: Double?) -> Double {
+    (extra ?? 0) * ((rtt(key) ?? 0) < Self.nearMs ? 1 : Self.waitWeight)
+  }
+
+  func heldUp(_ path: PathRef, at now: Instant = .now) -> Double {
+    let jitter = jitterPenalty(path.key)
+    if let extra = extraWait(path.key, at: now) {
+      return max(waitCost(path.key, extra), jitter - 2 * extra)
+    }
+    let least = path.relay ? times.keys.compactMap { extraWait($0, at: now) }.min() ?? 0 : 0
+    return max(least * Self.waitWeight, jitter)
+  }
+
+  private func score(_ path: PathRef, rtt: Double, steady: Bool = false, at now: Instant) -> Double {
     let base =
       Self.effectiveRtt(rtt)
-      + jitterPenalty(path.key)
+      + (steady ? 0 : heldUp(path, at: now))
       + Self.failurePenalty(for: recentFailureCount(path.key, at: now))
     if path.relay {
       let loadPenalty = path.penaltyMs > 0 ? Double(path.penaltyMs) : 0
@@ -267,10 +449,37 @@ struct PathTimes: Sendable {
     from current: PathRef, to best: PathRef, failing: Bool, at now: ContinuousClock.Instant = .now
   ) -> Bool {
     guard best.key != current.key else { return false }
-    if failing { return true }
-    guard let to = score(best, at: now) else { return false }
-    guard let from = score(current, at: now) else { return true }
-    return Self.isClearlyBetter(to, than: from)
+    return failing || beats(best, from: current, at: now)
+  }
+
+  func beats(_ path: PathRef, from current: PathRef, steady: PathRef? = nil, at now: Instant = .now) -> Bool {
+    func cost(_ path: PathRef) -> Double? {
+      rtt(path.key).map { score(path, rtt: $0, steady: path == steady, at: now) }
+    }
+    guard let to = cost(path) else { return false }
+    guard let from = cost(current) else { return true }
+    if overrun(path.key, from: current.key, at: now) { return false }
+    let lately = leftAt[path.key].map { now - $0 < Self.returnMs } ?? false
+    let held = lately && !hasRisen(current.key, known: true, at: now)
+    return Self.isClearlyBetter(to, than: from) && (!held || to <= from * Self.returnRatio)
+  }
+
+  func shouldCarry(
+    from current: PathRef, paths: [PathRef], lastedMs: Double, at now: Instant = .now
+  ) -> PathRef? {
+    guard let from = pace(current.key, at: now), from < Self.carriesEnough else { return nil }
+    var best: PathRef?
+    var most = from * Self.carryRatio
+    for path in paths where path.key != current.key {
+      guard let rate = pace(path.key, at: now), rate >= most else { continue }
+      best = path
+      most = rate
+    }
+    if best != nil || lastedMs < Self.untriedMs { return best }
+    let untried = paths.filter {
+      $0.key != current.key && pace($0.key, at: now) == nil && rtt($0.key) != nil
+    }
+    return rank(untried, at: now).first
   }
 
   /// Whether the session would leave a path that scores `current` for `path`, if that took `rttMs`.
@@ -326,18 +535,79 @@ struct PathPings: Sendable {
   private var heldUntil: ContinuousClock.Instant?
   private(set) var checking: Check?
 
-  init(key: String) { self.key = key }
+  private var unansweredCount = 0
+  private var ahead = 0
+  private var bytes = 0
+  private var from = 0
+  private var looked: (at: ContinuousClock.Instant, bytes: Int)?
+  private var rates: [Double] = []
+  private var lateSince: ContinuousClock.Instant?
+  private var wasLate = false
+  private var behindMs = 0.0
+  private(set) var heldUpSince: ContinuousClock.Instant?
+  private(set) var foundBacklog = false
+  private let relay: Bool
 
-  /// The session begins, its handshake being the path's last sample.
-  mutating func begin(_ times: inout PathTimes, at now: ContinuousClock.Instant = .now) -> Step {
-    guard let rtt = times.takeLast(key) else { return .nothing }
-    return check(Check(sentAt: now, rtt: rtt, isHandshake: true), at: now)
+  init(key: String, relay: Bool = true) {
+    self.key = key
+    self.relay = relay
   }
 
-  /// A ping went, whose answer comes after that to any still awaited.
+  func backlogMs(_ times: PathTimes, at now: ContinuousClock.Instant = .now) -> Double {
+    guard behindMs >= PathTimes.backlogMs, (times.pace(key, at: now) ?? 0) < PathTimes.carriesEnough,
+      relay || (times.rtt(key) ?? 0) >= PathTimes.nearMs
+    else { return 0 }
+    return behindMs
+  }
+
+  mutating func received(_ count: Int) { bytes += count }
+
+  struct Reading: Sendable {
+    let at: ContinuousClock.Instant
+    let bytes: Int
+  }
+
+  func reading(at now: ContinuousClock.Instant) -> Reading { Reading(at: now, bytes: bytes) }
+
+  func countMore(since reading: Reading, at now: ContinuousClock.Instant) -> Double {
+    let always = rates.count < 2 ? 0 : rates.min() ?? 0
+    return Double(bytes - reading.bytes) - always * ((now - reading.at) / .seconds(1))
+  }
+
+  mutating func begin(_ times: inout PathTimes, at now: ContinuousClock.Instant = .now) -> Step {
+    guard let rtt = times.takeLast(key) else { return .nothing }
+    return check(Check(sentAt: now, rtt: rtt, isHandshake: true), &times, at: now)
+  }
+
+  /// Sample an upload heartbeat only when a full rate interval has passed.
+  mutating func beat(_ times: inout PathTimes, at now: ContinuousClock.Instant) {
+    if sentAt == nil, let looked, now - looked.at >= PathTimes.rateMs {
+      pinged(&times, at: now)
+    } else {
+      unansweredCount += 1
+    }
+  }
+
+  mutating func pinged(_ times: inout PathTimes, at now: ContinuousClock.Instant) {
+    if sentAt == nil {
+      if let looked, now - looked.at >= PathTimes.rateMs {
+        let rate = Double(bytes - looked.bytes) / ((now - looked.at) / .seconds(1))
+        rates = Array(rates.suffix(1)) + [rate]
+        times.needs(rate, at: now)
+        self.looked = (now, bytes)
+      } else if looked == nil {
+        looked = (now, bytes)
+      }
+    }
+    pinged(at: now)
+  }
+
   mutating func pinged(at now: ContinuousClock.Instant = .now) {
+    defer { unansweredCount += 1 }
     guard sentAt == nil else { return }
     sentAt = now
+    from = bytes
+    ahead = unansweredCount
     held = heldUntil.map { now < $0 } ?? false
   }
 
@@ -349,44 +619,80 @@ struct PathPings: Sendable {
   }
 
   /// An answer came.
-  mutating func answered(_ times: inout PathTimes, at now: ContinuousClock.Instant = .now) -> Step {
+  mutating func answered(
+    _ times: inout PathTimes, behind: Double? = nil, at now: ContinuousClock.Instant = .now
+  ) -> Step {
+    heldUpSince = nil
+    foundBacklog = false
+    unansweredCount = max(0, unansweredCount - 1)
     guard let sentAt else { return .nothing }
+    if ahead > 0 {
+      ahead -= 1
+      return .nothing
+    }
     let rtt = now - sentAt
-    if let checking { return settle(checking, rtt, &times) }
+    let ms = rtt / .milliseconds(1)
+    let usual = times.rtt(key)
+    let late = bytes - from >= PathTimes.loadBytes && ms >= (usual ?? .infinity) + PathTimes.behindMs
+    if late { lateSince = lateSince ?? sentAt }
+    else if !wasLate { lateSince = nil }
+    wasLate = late
+    behindMs = behind ?? lateSince.map { (now - $0) / .milliseconds(1) } ?? 0
+    if behindMs >= PathTimes.backlogMs {
+      if let rate = rates.max() { times.carries(key, rate, at: now) }
+      foundBacklog = backlogMs(times, at: now) > 0
+    }
+    let more = countMore(since: Reading(at: sentAt, bytes: from), at: now)
+    let loaded = behindMs >= PathTimes.lateMs || more >= Double(PathTimes.loadBytes)
+    if let checking {
+      held = held || loaded
+      return settle(checking, rtt, &times, at: now)
+    }
     stop()
     if held { return .nothing }
-    if times.isSlow(key, rtt) { return check(Check(sentAt: sentAt, rtt: rtt), at: now) }
-    times.sample(key, rtt)
-    return times.hasRisen(key) ? .slow(since: sentAt) : .nothing
+    if loaded, let usual, ms > usual {
+      if behindMs < PathTimes.lateMs, more < Double(PathTimes.burstBytes), ms - usual > PathTimes.heldUpMs {
+        heldUpSince = sentAt
+      }
+      return .nothing
+    }
+    if times.isSlow(key, rtt) { return check(Check(sentAt: sentAt, rtt: rtt), &times, at: now) }
+    if times.sample(key, rtt, at: now) { heldUpSince = sentAt }
+    return times.hasRisen(key, at: now) ? .slow(since: sentAt) : .nothing
   }
 
-  /// The ping that makes `check` has gone without an answer for as long as the first took.
-  mutating func unanswered(_ check: Check, _ times: inout PathTimes) -> Step {
+  mutating func unanswered(
+    _ check: Check, _ times: inout PathTimes, at now: ContinuousClock.Instant = .now
+  ) -> Step {
+    heldUpSince = nil
+    foundBacklog = false
     guard checking == check else { return .nothing }
-    return settle(check, check.rtt, &times)
+    return settle(check, check.rtt, &times, at: now)
   }
 
-  /// Times nothing more until the next ping.
   mutating func stop() {
     sentAt = nil
     checking = nil
   }
 
-  private mutating func check(_ first: Check, at now: ContinuousClock.Instant) -> Step {
+  private mutating func check(_ first: Check, _ times: inout PathTimes, at now: ContinuousClock.Instant) -> Step {
     checking = first
-    pinged(at: now)
+    pinged(&times, at: now)
     return .check(first, limit: first.rtt)
   }
 
-  private mutating func settle(_ first: Check, _ rtt: Duration, _ times: inout PathTimes) -> Step {
+  private mutating func settle(
+    _ first: Check, _ rtt: Duration, _ times: inout PathTimes, at now: ContinuousClock.Instant
+  ) -> Step {
     let faster = min(rtt, first.rtt)
     let slow = times.isSlow(key, faster)
-    // Of two slow ones nothing is known when the second waited behind something long.
     let known = !slow || !held
-    if known { times.sample(key, faster) }
-    if first.isHandshake { times.began(key) }
+    if known, times.sample(key, faster, first: first.rtt, at: now), !first.isHandshake {
+      heldUpSince = first.sentAt
+    }
+    if first.isHandshake { times.began(key, at: now) }
     stop()
-    return known && (slow || times.hasRisen(key)) ? .slow(since: first.sentAt) : .nothing
+    return known && (slow || times.hasRisen(key, at: now)) ? .slow(since: first.sentAt) : .nothing
   }
 }
 
@@ -425,7 +731,12 @@ struct CompareSchedule: Sendable {
   let slowGap: Duration
   /// When the last comparison began that slow pings asked for, and whether they ask for one now.
   private(set) var lastStartedAt: ContinuousClock.Instant?
+  static let worseCompareGap: Duration = .seconds(30)
+  private var lastWorse: ContinuousClock.Instant?
+  private var lastBacklog: ContinuousClock.Instant?
   private var wanted = false
+  private var wantsWorse = false
+  private var wantsBacklog = false
 
   init(slowGap: Duration = Self.slowCompareGap) {
     self.slowGap = slowGap
@@ -434,7 +745,11 @@ struct CompareSchedule: Sendable {
   /// A comparison opens its handshakes now, whatever asked for it.
   mutating func started(at now: ContinuousClock.Instant = .now) {
     if wanted { lastStartedAt = now }
+    if wantsWorse { lastWorse = now }
+    if wantsBacklog { lastBacklog = now }
     wanted = false
+    wantsWorse = false
+    wantsBacklog = false
   }
 
   /// How long the comparison waits that pings from `since` on ask for, as they were slow, which one
@@ -443,6 +758,17 @@ struct CompareSchedule: Sendable {
     wanted = true
     guard let lastStartedAt, lastStartedAt < since else { return .zero }
     return max(.zero, lastStartedAt + slowGap - now)
+  }
+
+  mutating func worseDelay(since: ContinuousClock.Instant, at now: ContinuousClock.Instant) -> Duration {
+    wantsWorse = true
+    guard let lastWorse, lastWorse < since else { return .zero }
+    return max(.zero, lastWorse + Self.worseCompareGap - now)
+  }
+
+  mutating func backlogDelay(at now: ContinuousClock.Instant) -> Duration {
+    wantsBacklog = true
+    return lastBacklog.map { max(.zero, $0 + slowGap - now) } ?? .zero
   }
 
   /// How long anything else waits, as a network change, coming back or a failing path.
