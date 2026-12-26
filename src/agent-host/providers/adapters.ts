@@ -1488,6 +1488,7 @@ export async function writeTerminalProviderConfig(
     agentId: params.agentId,
     file,
     reason: 'write',
+    legacyIfMissing: params.terminalEnabled ?? false,
     nextText: (before, previous) => {
       const text = before ?? ''
       switch (params.harnessId) {
@@ -1505,12 +1506,7 @@ export async function writeTerminalProviderConfig(
             CLAUDE_CODE_MAX_CONTEXT_TOKENS: window,
             CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
           }
-          const { changes, takeover } = claudeTerminalEdit(
-            settings,
-            previous,
-            wrote,
-            params.terminalEnabled,
-          )
+          const { changes, takeover } = claudeTerminalEdit(settings, previous, wrote)
           return { text: changes.length ? applyJsoncChanges(text, changes) : null, takeover }
         }
 

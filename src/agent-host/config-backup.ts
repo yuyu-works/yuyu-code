@@ -343,7 +343,7 @@ export class SealedConfigBackups {
     return key
   }
 
-  /** A changed target is released. A missing or unreadable record uses legacy handling. */
+  /** A changed target is released. Treat an unreadable record as missing. */
   private takeover(
     key: Buffer,
     sealed: string | null | undefined,
@@ -376,6 +376,8 @@ export class SealedConfigBackups {
     file: string
     reason: Exclude<ConfigBackupReason, 'restore'>
     claudeLock?: boolean
+    /** A missing record can belong to an older version only for an active binding. */
+    legacyIfMissing?: boolean
     nextText: (
       before: string | null,
       takeover: ConfigTakeover | null | undefined,
@@ -389,14 +391,15 @@ export class SealedConfigBackups {
       const before = await readTextIfExists(target)
       const beforeHash = before === null ? null : createHash('sha256').update(before).digest('hex')
       const stored = bucket.takeovers?.[params.file]
-      const previous = this.takeover(key, stored, target, beforeHash)
+      let previous = this.takeover(key, stored, target, beforeHash)
+      if (previous === undefined && params.legacyIfMissing === false) previous = null
       const edit = await params.nextText(before, previous)
       const managed = edit !== null && typeof edit === 'object'
       const after = managed ? edit.text : edit
       const unchanged = after === null || after === before
       const next = { ...bucket }
       if (managed) {
-        // An omitted previous record means legacy handling, while null means released.
+        // An omitted previous record means legacy handling. Null means user settings.
         const base = unchanged ? {} : { beforeHash, previous }
         const sealed = edit.takeover
           ? seal(key, JSON.stringify({ target, ...edit.takeover, ...base })).toString('base64')
