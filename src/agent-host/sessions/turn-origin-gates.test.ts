@@ -1556,6 +1556,7 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     expect(await queued(h, 'work')).toEqual([[go], true])
     // The retracted snapshot is already flushed on disk, so a restart will not resume the turn.
     await vi.waitFor(async () => expect((await runningSessions.load())?.sessions ?? []).toEqual([]))
+    await h.file.flush()
     const restarted = await setup([], {}, { runningSessions: runningSessionsFile(dir, () => {}) })
     expect(restarted.given).toEqual([])
     expect(await queued(restarted, 'work')).toEqual([[go], true])
