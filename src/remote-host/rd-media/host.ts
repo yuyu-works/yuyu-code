@@ -46,6 +46,10 @@ export class MediaHost {
     this.ticks = new MediaTicks(this.clock, 3, () => this.tick())
   }
 
+  get onMedia(): boolean {
+    return !this.closed && this.route === 'media'
+  }
+
   connect(stream: MediaStream, connection: MediaConnection): void {
     if (this.closed) return void stream.cancel().catch(() => {})
     if (this.line) {

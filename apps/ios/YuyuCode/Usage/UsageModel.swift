@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The page's two parts, which its two tiles switch.
 enum UsagePart: Hashable { case stats, quota }
@@ -81,19 +81,23 @@ final class UsagePageModel {
   private(set) var scope = UsageScope.computer
   private(set) var metric: UsageMetric
   private(set) var currency: String?
-  private(set) var focus: UsageFocus?
+  private(set) var focus: UsageFocus? {
+    didSet { updateImporting() }
+  }
   private(set) var modelFilter: String?
   private(set) var projectFilter: String?
   var group: UsageGroup { didSet { Self.keptGroup = group } }
 
   /// The figures as the views draw them; nil until the first computer answered.
-  private(set) var board: UsageBoard?
+  private(set) var board: UsageBoard? {
+    didSet { updateImporting() }
+  }
   private(set) var tile: UsageTile?
   /// The answers `board` was made of, added up, for the export.
   @ObservationIgnored private(set) var page: UsagePage?
   private(set) var status: UsageStatus?
-  /// The first read of the agents' logs is under way; kept beside `importing`, whose progress moves
-  /// many times a second, for a view that only asks whether there is any.
+  private(set) var fromComputer: Bool?
+  /// Only the reading row needs to update for every change in the byte counts.
   private(set) var isImporting = false
   private(set) var loading = false
   private(set) var syncing = false
@@ -137,11 +141,10 @@ final class UsagePageModel {
   var busy: Bool { readingLimits || syncing }
   /// The figures still answer the filters of a moment ago.
   var behind: Bool { board.map { $0.ask != ask } ?? false }
-  /// The first read of the agents' logs is under way.
-  var importing: ScanProgress? {
-    guard let status, let progress = status.scanning, status.logs.allSatisfy({ $0.syncedAt == nil }) else { return nil }
-    return progress
+  var neverCounted: Bool {
+    UsagePageMerge.neverCounted(first: board?.first, plain: board?.ask.plain, focused: focus != nil)
   }
+  var importing: ScanProgress? { status?.importing(neverCounted: neverCounted) }
 
   // MARK: Filters
 
@@ -584,6 +587,11 @@ final class UsagePageModel {
     let next = UsagePageMerge.merge(hosts: slots, pages: [:], statuses: statuses, latest: nil).status
     guard next != status else { return }
     status = next
+    if fromComputer != next?.fromComputer { fromComputer = next?.fromComputer }
+    updateImporting()
+  }
+
+  private func updateImporting() {
     if isImporting != (importing != nil) { isImporting.toggle() }
   }
 

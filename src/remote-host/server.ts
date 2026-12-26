@@ -142,7 +142,11 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
-import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
+import { mediaRoute } from './rd-media-route'
+import {
+  REMOTE_DESKTOP_MEDIA_FEATURE,
+  REMOTE_DESKTOP_REPLACES_FEATURE,
+} from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -340,6 +344,7 @@ export interface RemoteServerOptions {
   /** Resolve with null only after the local registration is ready. Abort releases this viewer. */
   prepareRdRelay?(binding: RdRelayBinding, signal: AbortSignal): Promise<RdRelayReason | null>
   openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
+  remoteDesktopMedia?: boolean
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
   openRemoteDesktopPort?(
     device: PortDevice,
@@ -1579,6 +1584,13 @@ class DeviceConnection {
         features: [
           DATA_LANE_FEATURE,
           ...(this.rdOffers ? [RD_RELAY_FEATURE] : []),
+          ...(this.server.options.openRemoteDesktopLanePort &&
+          this.server.options.remoteDesktopMedia &&
+          this.device.kind === 'desktop' &&
+          mediaRoute(this.acceptVia) &&
+          !this.rdOffers
+            ? [REMOTE_DESKTOP_MEDIA_FEATURE]
+            : []),
           ...(this.supportsComputerLive &&
           this.explicitOrigin &&
           (!this.rdOffers || hello.rd?.purpose === COMPUTER_LIVE_FEATURE)

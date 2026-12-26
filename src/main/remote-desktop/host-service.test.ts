@@ -1911,10 +1911,74 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])('negotiates cursor images for viewer %s and capture support %s', async (viewer, support) => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = support ? ['cursor.image'] : []
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    const { viewerId, capabilities } = (await port.rpc('remoteDesktop.open', {
+      mode: 'control',
+      ...(viewer ? { cursorImages: true } : {}),
+    })) as { viewerId: string; capabilities: string[] }
+    const handle = bridge.viewerHandles.get(viewerId)!
+    const enabled = viewer && support
+    expect(capabilities).toEqual(bridge.state.capabilities)
+    expect(handle.sentControls[0]).toHaveProperty('type', 'session.start')
+    expect('cursorImages' in handle.sentControls[0]!).toBe(enabled)
+    const image = {
+      type: 'cursor.image' as const,
+      id: '0123456789abcdef',
+      width: 4,
+      height: 4,
+      hotX: 1,
+      hotY: 2,
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+    }
+    handle.emitControl({ ...image, png: 'PHN2Zz4=' })
+    handle.emitControl(image)
+    handle.emitControl({
+      type: 'cursor.state',
+      x: 0,
+      y: 0,
+      visible: true,
+      shape: 'arrow',
+      image: image.id,
+    })
+    const messages = port.clientEvents.filter((e) => e.type.startsWith('remoteDesktop.cursor'))
+    expect(messages).toEqual([
+      ...(enabled ? [{ type: 'remoteDesktop.cursorImage', viewerId, image }] : []),
+      {
+        type: 'remoteDesktop.cursor',
+        viewerId,
+        x: 0,
+        y: 0,
+        visible: true,
+        shape: 'arrow',
+        ...(enabled ? { image: image.id } : {}),
+      },
+    ])
+    await service.dispose()
+  })
+
   it('takes the capabilities of the plugin that runs now, not of the one before it', async () => {
     const socketDir = await makeTempDir()
     // The second plugin is older and has no such field.
-    const named: (string[] | undefined)[] = [['input.releaseAll', 'input.clicks'], undefined]
+    const named: (string[] | undefined)[] = [
+      ['input.releaseAll', 'input.clicks', 'video.rate'],
+      undefined,
+    ]
     const bridge = new LocalRemoteDesktopPluginBridge({
       platform: 'darwin',
       socketDir,
@@ -1952,9 +2016,12 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     })
 
     expect(bridge.state.capabilities).toEqual([])
-    expect((await bridge.ensureStarted('/mock/new')).capabilities).toEqual(['input.clicks'])
+    expect((await bridge.ensureStarted('/mock/new')).capabilities).toEqual([
+      'input.clicks',
+      'video.rate',
+    ])
     // Only `rd.ready` names them, so another message without them changes nothing.
-    expect((await bridge.probe()).capabilities).toEqual(['input.clicks'])
+    expect((await bridge.probe()).capabilities).toEqual(['input.clicks', 'video.rate'])
     expect((await bridge.ensureStarted('/mock/old')).capabilities).toEqual([])
     await bridge.dispose()
   })
@@ -2569,7 +2636,7 @@ describe('Remote Desktop Data Lane', () => {
 
   it('streams binary rd/video + rd/control over P2P Data Lane with video.ack, localCursor, session.stats, ping/pong, and SCTP backpressure protection', async () => {
     const bridge = new MockPluginBridge()
-    bridge.state.capabilities = ['input.clicks']
+    bridge.state.capabilities = ['input.clicks', 'cursor.image']
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -2669,7 +2736,13 @@ describe('Remote Desktop Data Lane', () => {
       viaOfficialRelay: false,
       bufferedBytes: () => sctpBuffered,
       target: ctrlTarget,
-      meta: { viewerId: 'rd_p2p_1', mode: 'control', codec: 'h264', localCursor: true },
+      meta: {
+        viewerId: 'rd_p2p_1',
+        mode: 'control',
+        codec: 'h264',
+        localCursor: true,
+        cursorImages: true,
+      },
       initWindow: 262_144,
       accept: () => ctrlMock.stream,
       reject: (err) => {
@@ -2729,6 +2802,7 @@ describe('Remote Desktop Data Lane', () => {
 
     expect(handle.sentControls.find((msg) => msg.type === 'session.start')).toMatchObject({
       localCursor: true,
+      cursorImages: true,
       mapPrimaryModifier,
     })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
@@ -2801,7 +2875,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks'],
+      capabilities: ['input.clicks', 'cursor.image'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
@@ -6873,4 +6947,212 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
       vi.useRealTimers()
     }
   })
+})
+
+describe('media controls on the video port', () => {
+  async function start(media = true, rate = true, via: 'direct' | 'p2p' | 'relay' = 'p2p') {
+    const bridge = new MockPluginBridge()
+    if (rate) bridge.state.capabilities = ['video.rate']
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    const viewerId = 'rd_media'
+    async function attach(channel: string) {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      let receive!: (msg: unknown) => void
+      let close!: () => void
+      await new Promise<void>((resolve, reject) => {
+        service.connectDataLanePort(
+          { deviceId: 'paired', deviceName: 'Viewer', via, role: 'owner' },
+          channel,
+          { viewerId, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
+          {
+            send(msg) {
+              sent.push(msg)
+              if (msg.type === 'lane.ack') {
+                if (msg.ok) resolve()
+                else reject(new Error(msg.error.message))
+              }
+            },
+            onMessage(fn) {
+              receive = fn
+            },
+            onClose(fn) {
+              close = fn
+            },
+            close() {},
+          },
+        )
+      })
+      return { sent, receive, close }
+    }
+    const control = await attach('rd/control')
+    const video = await attach('rd/video')
+    const handle = bridge.viewerHandles.get(viewerId)!
+    const send = (msg: Record<string, unknown>) =>
+      control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
+    return { handle, video, control, service, send, replace: () => attach('rd/video') }
+  }
+
+  const ack = { type: 'lane.ack', ok: true }
+  const rate = { type: 'lane.rate', bitrateBps: 2_500_000, fps: 0 }
+  const reset = { type: 'video.rate' }
+  const picture = (kind: RemoteDesktopVideoPacket['kind'], seq: number) =>
+    encodeRemoteDesktopVideoFrame({
+      kind,
+      seq,
+      displayIndex: 0,
+      width: 640,
+      height: 480,
+      timestampUs: 1000,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      payload: Uint8Array.of(seq),
+    })
+
+  it.each([
+    [false, true, 'direct'],
+    [true, false, 'p2p'],
+    [false, true, 'relay'],
+  ] as const)(
+    'leaves legacy traffic intact (media %s, rate %s, %s)',
+    async (media, capable, via) => {
+      const { handle, video, control, service, send } = await start(media, capable, via)
+      try {
+        const data = picture('key', 1)
+        handle.emitVideo(data)
+        video.receive(rate)
+        video.receive({ type: 'lane.keyframe' })
+        send({ ...rate, type: 'video.rate' })
+        video.close()
+        expect(video.sent).toEqual([ack, { type: 'lane.data', data }])
+        expect(handle.sentControls.map((m) => m.type)).toEqual(['session.start'])
+        const ready = control.sent[1]
+        if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
+        expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
+          messages: [{ capabilities: [] }],
+        })
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
+    const { service, video, control, handle, replace, send } = await start()
+    try {
+      const config = picture('config', 1)
+      const key = picture('key', 2)
+      handle.emitVideo(config)
+      handle.emitVideo(key)
+      expect(video.sent).toEqual([
+        ack,
+        { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 },
+        { type: 'lane.data', data: config },
+        { type: 'lane.data', data: key },
+      ])
+      for (const [quality, bitrateBps, fps] of [
+        ['native', 24_000_000, 60],
+        ['crisp', 14_000_000, 60],
+        ['smooth', 2_500_000, 30],
+      ] as const) {
+        send({ type: 'session.setQuality', quality })
+        expect(video.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps, fps })
+      }
+      handle.emitVideo(config)
+      handle.emitVideo(key)
+      handle.sentControls.length = 0
+      control.receive(rate)
+      send({ ...rate, type: 'video.rate' })
+      for (const bad of [
+        { fps: 31 },
+        { fps: -1 },
+        { fps: 0.5 },
+        { bitrateBps: 0 },
+        { bitrateBps: 2_500_001 },
+        { bitrateBps: 1.2 },
+        { fps: undefined },
+        { bitrateBps: undefined },
+      ])
+        video.receive({ ...rate, ...bad })
+      expect(handle.sentControls).toEqual([])
+      video.receive(rate)
+      video.receive({ type: 'lane.keyframe' })
+      handle.emitVideo(picture('key', 3))
+      expect(video.sent.slice(-2)).toEqual([
+        { type: 'lane.data', data: config },
+        { type: 'lane.data', data: picture('key', 3) },
+      ])
+      expect(handle.sentControls).toEqual([
+        { ...rate, type: 'video.rate' },
+        { type: 'video.requestKeyframe' },
+      ])
+      const next = await replace()
+      video.receive(rate)
+      video.receive({ type: 'lane.keyframe' })
+      video.close()
+      next.close()
+      expect(handle.sentControls.slice(2)).toEqual([reset, { type: 'video.pause', paused: false }])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('forwards every media delta until the video port reports a real backlog again', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const high = {
+        type: 'lane.backpressure',
+        bufferedBytes: REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
+      }
+      video.receive(high)
+      video.receive(rate)
+      // The first delta can already be in the same read as the switching key,
+      // before the background process can report that the reliable backlog no longer matters.
+      handle.emitVideo(Buffer.concat([picture('key', 1), picture('delta', 2)]))
+      video.receive({ ...high, bufferedBytes: 0 })
+      for (let seq = 3; seq <= 20; seq++) handle.emitVideo(picture('delta', seq))
+      video.receive({ type: 'lane.rate' })
+      video.receive(high)
+      handle.emitVideo(picture('key', 21))
+      handle.emitVideo(picture('delta', 22))
+      const data = video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      expect(Buffer.concat(data)).toEqual(
+        Buffer.concat(
+          Array.from({ length: 21 }, (_, i) =>
+            picture(i === 0 || i === 20 ? 'key' : 'delta', i + 1),
+          ),
+        ),
+      )
+      expect(handle.sentControls.slice(-2)).toEqual([reset, { type: 'video.requestKeyframe' }])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it.each(['port', 'lane.close', 'lane.end', 'owner', 'control'])(
+    'returns rate control exactly once on %s',
+    async (why) => {
+      const { service, video, control, handle } = await start(true, true, 'direct')
+      try {
+        expect(video.sent[1]).toEqual({ type: 'lane.limits', bitrateBps: 20_000_000, fps: 60 })
+        video.receive(rate)
+        if (why === 'owner') await service.disconnectAll()
+        else if (why === 'port') video.close()
+        else if (why === 'control') control.close()
+        else video.receive({ type: why })
+        video.close()
+        expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+          { ...rate, type: 'video.rate' },
+          reset,
+        ])
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
 })

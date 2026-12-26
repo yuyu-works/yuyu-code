@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/remote/channel'
+import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import { PROTOCOL_VERSION } from '@shared/remote/protocol'
@@ -80,6 +81,7 @@ const frame = (bytes: number): number =>
   Math.min(65_519, 2 ** Math.max(8, Math.ceil(Math.log2(bytes)))) + 16
 
 interface ConnectOptions {
+  observe?: (message: ChannelMessage, high: boolean) => void
   route?: DataLaneRouteKind
   /** The protocol of both ends. */
   protocol?: number
@@ -127,7 +129,8 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     acceptVia: route,
     version: protocol,
     channel: {
-      send: async (message: ChannelMessage) => {
+      send: async (message: ChannelMessage, sendOptions?: { priority?: string }) => {
+        options.observe?.(message, sendOptions?.priority === 'high')
         if (message.kind === 'bytes') {
           const data = message.data.slice()
           handed.host.bytes += data.length
@@ -325,6 +328,42 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   vi.useRealTimers()
+})
+
+it('queues the desktop control ack and bytes together ahead of video', async () => {
+  const sent = new Map<number, { part: string | number; high: boolean }[]>()
+  const { client, router } = connect(new Relay(30), {
+    route: 'p2p',
+    observe(message, high) {
+      const frame =
+        message.kind === 'bytes'
+          ? { stream: message.stream, type: message.data[0]! }
+          : (message.value as { stream: number; type: string })
+      const list = sent.get(frame.stream) ?? []
+      list.push({ part: frame.type, high })
+      sent.set(frame.stream, list)
+    },
+  })
+  const open = (pluginId: string, channel: string) => {
+    router.registerPlugin(pluginId, channel, async (req) => {
+      const stream = req.accept()
+      await stream.write(Uint8Array.of(1))
+      await stream.write(Uint8Array.of(2))
+      await stream.end()
+    })
+    return client.openStream({ kind: 'plugin', pluginId, channel })
+  }
+  const opened = Promise.all([
+    open(REMOTE_DESKTOP_ID, 'rd/video'),
+    open(REMOTE_DESKTOP_ID, 'rd/control'),
+    open('another', 'rd/control'),
+  ])
+  await run(400)
+  const [video, control, other] = await opened
+  const parts = (high: boolean) => ['lane.ack', 1, 2, 'stream.end'].map((part) => ({ part, high }))
+  expect(sent.get(video.id)).toEqual(parts(false))
+  expect(sent.get(other.id)).toEqual(parts(false))
+  expect(sent.get(control.id)).toEqual(parts(true))
 })
 
 describe('files through a relay that serves all alike', () => {

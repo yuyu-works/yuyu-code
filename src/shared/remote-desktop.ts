@@ -1,6 +1,7 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
 import type { SettingsFile } from './settings'
@@ -100,7 +101,11 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
  * What this host passes on to a plugin that names it in `rd.ready`. A viewer sends nothing named
  * here before the host has answered with it. Never rename or drop an entry.
  */
-export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as const
+export const REMOTE_DESKTOP_CAPABILITIES = [
+  REMOTE_DESKTOP_CLICKS_CAPABILITY,
+  'cursor.image',
+  'video.rate',
+] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
  * in the meta of `rd/control` alike. Older hosts ignore the field. A viewer that reconnects by
@@ -108,6 +113,7 @@ export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as
  * back what it may, and either one would undo the owner's "Read-only". They are for the user asking.
  */
 export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
+export const REMOTE_DESKTOP_MEDIA_FEATURE = 'remote-desktop-media'
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -279,6 +285,7 @@ export interface RemoteDesktopOpenParams {
   mapPrimaryModifier?: boolean
   /** Request local cursor rendering (`cursorIncluded === false` on video frames); defaults to `true`. */
   localCursor?: boolean
+  cursorImages?: boolean
   /**
    * The id of the viewer whose line broke, when this one takes its place without the user asking.
    * The host then keeps to what its owner did to that viewer: one they disconnected is refused with
@@ -392,6 +399,7 @@ export type RemoteDesktopHostToPluginControl =
       displayIndex: number
       mapPrimaryModifier: boolean
       localCursor?: boolean
+      cursorImages?: boolean
       transportHint?: RemoteDesktopTransportHint
     }
   | { type: 'session.setMode'; mode: RemoteDesktopMode }
@@ -401,6 +409,7 @@ export type RemoteDesktopHostToPluginControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'video.pause'; paused: boolean }
   | { type: 'video.requestKeyframe' }
+  | { type: 'video.rate'; bitrateBps?: number; fps?: number }
   | {
       type: 'video.ack'
       seq: number
@@ -459,13 +468,8 @@ export type RemoteDesktopHostToViewerControl =
       displays: RemoteDesktopDisplay[]
       activeDisplayIndex: number
     }
-  | {
-      type: 'cursor.state'
-      x: number
-      y: number
-      visible: boolean
-      shape: RemoteDesktopCursorShape
-    }
+  | ({ type: 'cursor.state' } & CursorState)
+  | CursorImage
   | {
       type: 'mode.changed'
       viewerId: string
@@ -510,13 +514,8 @@ export type RemoteDesktopPluginToHostControl =
       displays: RemoteDesktopDisplay[]
       activeDisplayIndex: number
     }
-  | {
-      type: 'cursor.state'
-      x: number
-      y: number
-      visible: boolean
-      shape: RemoteDesktopCursorShape
-    }
+  | ({ type: 'cursor.state' } & CursorState)
+  | CursorImage
   | {
       type: 'notice'
       code: RemoteDesktopNoticeCode
@@ -659,14 +658,8 @@ export type RemoteDesktopEvent =
       hardwareEncoded: boolean
       data: Uint8Array | string
     }
-  | {
-      type: 'remoteDesktop.cursor'
-      viewerId: string
-      x: number
-      y: number
-      visible: boolean
-      shape: RemoteDesktopCursorShape
-    }
+  | ({ type: 'remoteDesktop.cursor'; viewerId: string } & CursorState)
+  | { type: 'remoteDesktop.cursorImage'; viewerId: string; image: CursorImage }
   | {
       type: 'remoteDesktop.displays'
       viewerId: string
@@ -1422,7 +1415,13 @@ export class RemoteDesktopControlDecoder {
         offset + total,
       )
       try {
-        messages.push(JSON.parse(textDecoder.decode(slice)) as unknown)
+        const message: unknown = JSON.parse(textDecoder.decode(slice))
+        if (
+          length <= 48 * 1024 ||
+          (message as { type?: unknown } | null)?.type !== 'cursor.image'
+        ) {
+          messages.push(message)
+        }
       } catch {
         return this.fail('invalid_json', 'Remote desktop control message is not valid UTF-8 JSON')
       }

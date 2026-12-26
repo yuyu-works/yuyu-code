@@ -1,7 +1,7 @@
 // Asks the user what an SSH server asks at keyboard-interactive. One flow serves one connection
 // attempt: it first finds a window with the user at it, shows that window each round, and hands
-// the answers straight to the connection. Nothing here keeps, logs or reports an answer or the
-// server's own text; an agent only learns that the user has to sign in.
+// the answers straight to the connection. Only the unanswered question is kept for a handoff.
+// An agent only learns that the user has to sign in.
 
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomUUID } from 'node:crypto'
@@ -12,6 +12,7 @@ import {
   isSignInAnswer,
   MAX_SIGN_IN_PROMPTS,
   MAX_SIGN_IN_ROUNDS,
+  type SshSignInAsk,
   type SshSignInEnd,
 } from '@shared/ssh-sign-in'
 
@@ -105,6 +106,7 @@ class Flow implements SshSignInFlow {
   private claim: Pending<void> | null = null
   private claiming: Promise<void> | null = null
   private answer: Pending<string[]> | null = null
+  private question: SshSignInAsk | null = null
   private deadline = 0
   private readonly offered = new Set<string>()
   private timers: NodeJS.Timeout[] = []
@@ -125,10 +127,22 @@ class Flow implements SshSignInFlow {
     return this.claiming
   }
 
-  private offer(): Promise<void> {
+  /** A check started in Settings belongs to that port alone. */
+  lost(portId: string): void {
+    if (this.port !== portId || this.over) return
+    if (!this.sessionId) return this.end('away')
+    this.port = null
+    this.offered.clear()
+    this.claiming = this.offer(portId)
+    void this.claiming.catch(() => {})
+  }
+
+  private offer(gone?: string): Promise<void> {
     if (this.over) return Promise.reject(this.failure())
     const targets = this.targets()
-    if (!targets || targets.first.length + targets.others.length === 0) {
+    const first = targets?.first.filter((port) => port !== gone) ?? []
+    const others = targets?.others.filter((port) => port !== gone) ?? []
+    if (first.length + others.length === 0) {
       this.end('away')
       return Promise.reject(this.failure())
     }
@@ -138,29 +152,45 @@ class Flow implements SshSignInFlow {
         for (const port of ports) this.offered.add(port)
         if (ports.length > 0) this.send(ports, { type: 'ssh.signInOffer', askId: this.askId })
       }
-      offer(targets.first)
-      const wait = targets.first.length > 0 ? this.timings.firstMs : 0
-      if (wait === 0) offer(targets.others)
-      else if (targets.others.length > 0) this.after(wait, () => offer(targets.others))
+      const wait = first.length > 0 ? this.timings.firstMs : 0
+      if (wait > 0 && others.length > 0) this.after(wait, () => offer(others))
       this.after(this.timings.offerMs, () => this.end('away'))
+      offer(first)
+      if (wait === 0 && this.claim) offer(others)
     })
   }
 
   /** A window has the user at it; false when another took the sign-in, or it is over. */
   take(portId: string): boolean {
-    if (!this.claim || this.over || !this.offered.has(portId)) return false
+    if (this.over) return false
+    if (this.port === portId) {
+      this.showQuestion()
+      return true
+    }
+    if (!this.claim || !this.offered.has(portId)) return false
     const claim = this.claim
     this.claim = null
     this.clearTimers()
     this.port = portId
-    this.deadline = Date.now() + this.timings.waitMs
-    this.after(this.timings.waitMs, () => this.end('timeout'))
+    if (!this.deadline) this.deadline = Date.now() + this.timings.waitMs
+    this.after(Math.max(0, this.deadline - Date.now()), () => this.end('timeout'))
     claim.resolve()
+    this.showQuestion()
     return true
   }
 
+  private showQuestion(): void {
+    if (!this.question || !this.port) return
+    this.send([this.port], {
+      type: 'ssh.signInAsk',
+      ask: { ...this.question, waitMs: Math.max(0, this.deadline - Date.now()) },
+    })
+  }
+
   async ask(question: SshSignInQuestion): Promise<string[]> {
-    await this.prepare()
+    do {
+      await this.prepare()
+    } while (!this.over && !this.port)
     if (this.over || !this.port) throw this.failure()
     if (question.prompts.length === 0) return []
     this.prompts = question.prompts.length
@@ -170,24 +200,22 @@ class Flow implements SshSignInFlow {
     }
     return new Promise((resolve, reject) => {
       this.answer = { resolve, reject }
-      this.send([this.port!], {
-        type: 'ssh.signInAsk',
-        ask: {
-          askId: this.askId,
-          round: this.round,
-          sessionId: this.sessionId,
-          server: cleanServerTitle(question.server),
-          address: cleanServerTitle(question.address),
-          ...(question.jumpFor ? { jumpFor: cleanServerTitle(question.jumpFor) } : {}),
-          title: cleanServerTitle(question.title),
-          instructions: cleanServerText(question.instructions),
-          prompts: question.prompts.map((prompt) => ({
-            text: cleanServerText(prompt.prompt),
-            echo: prompt.echo === true,
-          })),
-          waitMs: Math.max(0, this.deadline - Date.now()),
-        },
-      })
+      this.question = {
+        askId: this.askId,
+        round: this.round,
+        sessionId: this.sessionId,
+        server: cleanServerTitle(question.server),
+        address: cleanServerTitle(question.address),
+        ...(question.jumpFor ? { jumpFor: cleanServerTitle(question.jumpFor) } : {}),
+        title: cleanServerTitle(question.title),
+        instructions: cleanServerText(question.instructions),
+        prompts: question.prompts.map((prompt) => ({
+          text: cleanServerText(prompt.prompt),
+          echo: prompt.echo === true,
+        })),
+        waitMs: this.timings.waitMs,
+      }
+      this.showQuestion()
     })
   }
 
@@ -203,6 +231,7 @@ class Flow implements SshSignInFlow {
     if (answers.length !== this.prompts || !answers.every(isSignInAnswer)) return false
     const answer = this.answer
     this.answer = null
+    this.question = null
     this.answered = true
     answer.resolve([...answers])
     return true
@@ -220,6 +249,7 @@ class Flow implements SshSignInFlow {
     this.answer?.reject(error)
     this.claim = null
     this.answer = null
+    this.question = null
     this.ended(this)
     if (reason !== 'done' && reason !== 'closed') this.fail(error)
   }
@@ -281,8 +311,8 @@ export class SshSignIns {
     return this.flows.get(askId)?.settle(portId, round, answers) ?? false
   }
 
-  /** The window that shows a sign-in is gone, so nobody can finish it. */
+  /** Only a session can offer its pending sign-in to a different port. */
   portClosed(portId: string): void {
-    for (const flow of [...this.flows.values()]) if (flow.port === portId) flow.end('away')
+    for (const flow of [...this.flows.values()]) flow.lost(portId)
   }
 }

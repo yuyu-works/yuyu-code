@@ -1,11 +1,13 @@
 // What goes with a worktree's folder that `git status` there does not show: changes git was told to
-// pass over, and repositories in folders it ignores. Every folder is opened to find them, so only a
-// cleanup that nobody asked for looks, as the last thing before it deletes.
+// pass over, and repositories in folders it ignores. Every folder is opened to find them,
+// so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
 // the repositories in there, so no program and no address that it names may be used.
 
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { createHmac, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -28,7 +30,49 @@ const TRUSTED_SCOPES: ReadonlySet<string | undefined> = new Set(['system', 'glob
 /** Of a mirror: the remote's refs replace its own. */
 const MIRROR_RE = /^\s*fetch\s*=\s*\+refs\/\*:refs\/\*\s*$/m
 
+const reviewKey = randomBytes(32)
+
+/** Bind the second confirmation to this host, removal and all the work in the warning. */
+export class HiddenWorkReview {
+  readonly details: HiddenWork[] = []
+  first: HiddenWork | null = null
+  private readonly hash = createHmac('sha256', reviewKey)
+
+  constructor(folder: string, branch: string) {
+    this.record([folder, branch])
+  }
+
+  record(values: string[]): void {
+    this.hash.update(JSON.stringify(values))
+  }
+
+  add(item: HiddenWork, folder = item.path): void {
+    this.first ??= { path: folder, reason: item.reason }
+    this.details.push(item)
+  }
+
+  async file(folder: string, name: string): Promise<void> {
+    const target = path.join(folder, name)
+    this.add({ path: target, reason: 'uncommitted' }, folder)
+    const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    this.record([target, String(info?.mode), String(info?.size)])
+    if (info?.isSymbolicLink()) this.record([await readlink(target)])
+    if (info?.isFile()) {
+      for await (const chunk of createReadStream(target)) this.hash.update(chunk)
+    }
+  }
+
+  token(): string {
+    this.hash.update(JSON.stringify(this.details))
+    return this.hash.digest('hex')
+  }
+}
+
 export interface WorktreeFolder {
+  review?: HiddenWorkReview
   exec: Exec
   platform: Platform
   /** The folder that is to go, by its real path. */
@@ -45,7 +89,7 @@ export interface WorktreeFolder {
 
 /** Something in the folder that may be saved nowhere else, or null when it can go. */
 export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | null> {
-  const { platform, root, own, resolve } = at
+  const { platform, root, own, resolve, review } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
   /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
@@ -100,9 +144,13 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     )
     if (hidden.size === 0) return false
     const head = (await ask(folder, 'rev-parse', 'HEAD')).trim()
-    return (await changedFiles({ exec, platform, commonDir, folder }, head)).some((file) =>
-      hidden.has(file),
-    )
+    const changed = await changedFiles({ exec, platform, commonDir, folder }, head)
+    for (const file of changed) {
+      if (!hidden.has(file)) continue
+      if (!review) return true
+      await review.file(folder, file)
+    }
+    return false
   }
 
   /** What a worktree in there loses, but for the commits of a repository that goes along. */
@@ -113,8 +161,22 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       throw new HostError('git_error', 'Its own configuration names a program to run.')
     }
     // The files of a submodule are looked at in its folder, after its configuration.
-    const shown = ['--untracked-files=normal', '--ignore-submodules=dirty']
-    if ((await ask(folder, 'status', '--porcelain', '-z', ...shown)) !== '') return 'uncommitted'
+    const shown = review ? ['--no-renames', '--untracked-files=all'] : ['--untracked-files=normal']
+    const status = await ask(
+      folder,
+      'status',
+      '--porcelain',
+      '-z',
+      '--ignore-submodules=dirty',
+      ...shown,
+    )
+    if (status !== '') {
+      if (!review) return 'uncommitted'
+      review.record([status, await ask(folder, 'ls-files', '--stage', '-z')])
+      for (const entry of status.split('\0')) {
+        if (entry) await review.file(folder, entry.slice(3))
+      }
+    }
     const { gitDir, commonDir } = await gitDirsOf(folder)
     if (!samePath(gitDir, commonDir, platform)) doomedGitDirs.add(gitDir)
     if (await hidesChange(folder, commonDir)) return 'uncommitted'
@@ -126,8 +188,16 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     }
     if (samePath(commonDir, root, platform) || isInside(commonDir, root, platform)) return null
     const saved = ['--branches', '--tags', '--remotes']
-    const commits = await ask(folder, 'rev-list', '--count', 'HEAD', '--not', ...saved)
-    return commits.trim() === '0' ? null : 'unpushed'
+    const commits = await ask(
+      folder,
+      'rev-list',
+      ...(review ? [] : ['--count']),
+      'HEAD',
+      '--not',
+      ...saved,
+    )
+    if (review) review.record([folder, commits])
+    return commits.trim() === (review ? '' : '0') ? null : 'unpushed'
   }
 
   /**
@@ -186,8 +256,16 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
     if ((await isTracked(gitDir)) || (await isMirror(gitDir, entries))) return false
     const known = ['--remotes', ...(await cameAlong(gitDir))]
-    const commits = await askGitDir(gitDir, 'rev-list', '--count', '--all', '--not', ...known)
-    return commits.trim() !== '0'
+    const commits = await askGitDir(
+      gitDir,
+      'rev-list',
+      ...(review ? [] : ['--count']),
+      '--all',
+      '--not',
+      ...known,
+    )
+    if (review) review.record([gitDir, commits])
+    return commits.trim() !== (review ? '' : '0')
   }
 
   const look = async (folder: string): Promise<HiddenWork | null> => {
@@ -197,12 +275,16 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       const names = entries.map((entry) => entry.name)
       if (names.some(isDotGit) && !ownKeys.has(pathKey(folder, platform))) {
         const reason = await lostWith(folder)
-        if (reason !== null) return { path: folder, reason }
+        if (reason !== null) {
+          if (!review || reason === 'unknown') return { path: folder, reason }
+          review.add({ path: folder, reason })
+        }
       }
       const isRepository = ['HEAD', 'objects', 'refs'].every((name) => names.includes(name))
       if (isRepository && (await hasOwnCommits(folder, names))) {
         const place = isDotGit(p.basename(folder)) ? p.dirname(folder) : folder
-        return { path: place, reason: 'unpushed' }
+        if (!review) return { path: place, reason: 'unpushed' }
+        review.add({ path: place, reason: 'unpushed' })
       }
       for (const entry of entries) {
         if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
@@ -237,7 +319,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     const left = isThere ? await look(modules) : null
     if (left !== null) return left
   }
-  return null
+  return review?.first ?? null
 }
 
 function messageOf(error: unknown): string {

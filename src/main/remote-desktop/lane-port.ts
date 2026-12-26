@@ -1,0 +1,191 @@
+import type { PortChannel } from '@shared/port-channel'
+import type { PortError } from '@shared/port-rpc'
+import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@shared/remote-desktop'
+
+/** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
+export type RemoteDesktopLanePortMessage =
+  | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.backpressure'; bufferedBytes: number }
+  | { type: 'lane.limits'; bitrateBps: number; fps: number }
+  | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
+  | { type: 'lane.keyframe' }
+  | { type: 'lane.end' }
+  | { type: 'lane.close'; error?: PortError }
+  | { type: 'lane.ack'; ok: true }
+  | { type: 'lane.ack'; ok: false; error: PortError }
+
+export interface DataLaneOutputSink {
+  media?: boolean
+  limits?(quality: RemoteDesktopQuality): void
+  write(data: Uint8Array): Promise<void>
+  close(error?: PortError): void
+  bufferedBytes?(): number
+}
+
+type Attached = { afterAccept(): void }
+interface MediaControls extends Attached {
+  current(): boolean
+  quality(): RemoteDesktopQuality
+  rate(message: Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>): void
+  requestKey(): void
+}
+
+export function viewerCapabilities(
+  capabilities: string[],
+  sink?: DataLaneOutputSink | null,
+): string[] {
+  return capabilities.filter((name) => name !== 'video.rate' || sink?.media)
+}
+
+function limits(quality: RemoteDesktopQuality, direct: boolean) {
+  switch (quality) {
+    case 'auto':
+      return { bitrateBps: direct ? 20_000_000 : 12_000_000, fps: 60 }
+    case 'smooth':
+      return { bitrateBps: 2_500_000, fps: 30 }
+    case 'crisp':
+      return { bitrateBps: 14_000_000, fps: 60 }
+    case 'native':
+      return { bitrateBps: 24_000_000, fps: 60 }
+  }
+}
+
+export function connectLanePort(
+  port: PortChannel<RemoteDesktopLanePortMessage>,
+  media: boolean,
+  direct: boolean,
+  attach: (
+    sink: DataLaneOutputSink,
+    onData: (listener: (chunk: Uint8Array) => void) => void,
+    onClose: (listener: () => void) => void,
+    accepted: () => boolean,
+  ) => Promise<Attached | MediaControls>,
+  asError: (error: unknown) => PortError,
+): void {
+  const dataListeners = new Set<(chunk: Uint8Array) => void>()
+  const closeListeners = new Set<() => void>()
+  let closed = false
+  let handshakeAckSent = false
+  let reportedBufferedBytes = 0
+  // A replacement lane may see an already running encoder before attach resolves.
+  const pending: Uint8Array[] = []
+
+  const notifyClosed = (): void => {
+    if (closed) return
+    closed = true
+    release()
+    dataListeners.clear()
+    const listeners = [...closeListeners]
+    closeListeners.clear()
+    for (const listener of listeners) listener()
+  }
+
+  let active: MediaControls | undefined
+  let pacing: 'untouched' | 'media' | 'auto' = 'untouched'
+  function release(): void {
+    if (pacing !== 'untouched') active?.rate({ type: 'video.rate' })
+    active = undefined
+  }
+  const sink: DataLaneOutputSink = {
+    media,
+    write: async (data) => {
+      if (closed) return
+      if (media && !handshakeAckSent) pending.push(data)
+      else port.send({ type: 'lane.data', data })
+    },
+    close: (error) => {
+      if (closed) return
+      closed = true
+      release()
+      dataListeners.clear()
+      closeListeners.clear()
+      port.send({ type: 'lane.close', ...(error ? { error } : {}) })
+      port.close()
+    },
+    // A delta may follow the switching key in the same read, before a zero can arrive.
+    bufferedBytes: () => (pacing === 'media' ? 0 : reportedBufferedBytes),
+  }
+
+  port.onMessage((raw) => {
+    if (closed || !raw || typeof raw !== 'object') return
+    const msg = raw as RemoteDesktopLanePortMessage
+    if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
+      if (!active?.current()) return
+      if (msg.type === 'lane.keyframe') return active.requestKey()
+      const { bitrateBps, fps } = msg
+      const max = limits(active.quality(), direct)
+      if (!('bitrateBps' in msg) && !('fps' in msg)) {
+        pacing = 'auto'
+        active.rate({ type: 'video.rate' })
+      } else if (
+        typeof bitrateBps === 'number' &&
+        Number.isInteger(bitrateBps) &&
+        bitrateBps > 0 &&
+        bitrateBps <= max.bitrateBps &&
+        typeof fps === 'number' &&
+        Number.isInteger(fps) &&
+        fps >= 0 &&
+        fps <= max.fps
+      ) {
+        pacing = 'media'
+        active.rate({ type: 'video.rate', bitrateBps, fps })
+      }
+    } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
+      for (const listener of [...dataListeners]) listener(msg.data)
+    } else if (
+      msg.type === 'lane.backpressure' &&
+      typeof msg.bufferedBytes === 'number' &&
+      Number.isFinite(msg.bufferedBytes) &&
+      msg.bufferedBytes >= 0
+    ) {
+      reportedBufferedBytes = msg.bufferedBytes
+    } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
+      notifyClosed()
+    }
+  })
+  port.onClose(() => {
+    notifyClosed()
+  })
+
+  void attach(
+    sink,
+    (listener) => {
+      if (closed) return
+      dataListeners.add(listener)
+    },
+    (listener) => {
+      if (closed) {
+        listener()
+        return
+      }
+      closeListeners.add(listener)
+    },
+    () => handshakeAckSent,
+  ).then(
+    (attached) => {
+      if (!closed) {
+        handshakeAckSent = true
+        port.send({ type: 'lane.ack', ok: true })
+        if ('quality' in attached && attached.current()) {
+          active = attached
+          sink.limits = (quality) => {
+            if (active?.current()) port.send({ type: 'lane.limits', ...limits(quality, direct) })
+          }
+          sink.limits(active.quality())
+        }
+        for (const data of pending.splice(0)) if (!closed) port.send({ type: 'lane.data', data })
+        attached.afterAccept()
+      }
+    },
+    (error) => {
+      const portErr = asError(error)
+      if (!closed) {
+        closed = true
+        dataListeners.clear()
+        closeListeners.clear()
+        port.send({ type: 'lane.ack', ok: false, error: portErr })
+        port.close()
+      }
+    },
+  )
+}
