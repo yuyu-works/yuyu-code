@@ -1,0 +1,256 @@
+import Testing
+
+@testable import YuyuKit
+
+private func row(
+  _ number: Int, held: Bool = false, tooLarge: Bool = false, imported: Bool = false, tool: String = "codex"
+) -> JSONValue {
+  [
+    "dedupeKey": .string("k\(number)"), "acpSessionId": .string("s\(number)"), "harnessId": .string(tool),
+    "cwd": .string(number == 7 ? "relative" : "/site"), "imported": .bool(imported),
+    "held": .bool(held), "tooLarge": .bool(tooLarge),
+  ]
+}
+
+private func page(
+  _ rows: [JSONValue], next: String? = nil, warning: Bool = false, unreadable: Bool = false
+) -> JSONValue {
+  var data: JSONObject = ["sessions": .array(rows), "total": .int(rows.count), "projects": []]
+  if let next { data["nextCursor"] = .string(next) }
+  if warning { data["warnings"] = [["harnessId": "codex", "message": "Not available"]] }
+  if unreadable { data["unreadable"] = [["harnessId": "codex", "count": 1]] }
+  return .object(data)
+}
+
+private func receipts(_ items: [JSONValue], failing: String? = nil) -> JSONValue {
+  let results = items.reversed().map { item -> JSONValue in
+    let key = item["clientKey"] ?? .null
+    if let failing, item["acpSessionId"]?.stringValue == failing {
+      return ["clientKey": key, "ok": false, "error": ["code": "invalid_params"]]
+    }
+    return ["clientKey": key, "ok": true]
+  }
+  return ["results": .array(results)]
+}
+
+@MainActor
+private final class ImportHost: HostChannel {
+  var generation: Int? = 1
+  var pages: [JSONValue]
+  var reads: [JSONValue] = []
+  var batches: [[JSONValue]] = []
+  var reply: @MainActor ([JSONValue], Int) async throws -> JSONValue = { items, _ in receipts(items) }
+  private var writing: Set<Int> = []
+
+  init(_ pages: [JSONValue]) { self.pages = pages }
+
+  func open() async -> SessionImportState {
+    let state = SessionImportState(client: HostClient(channel: self)) { [weak self] in self?.generation }
+    await state.sync()
+    state.toggleAll(in: state.rows)
+    return state
+  }
+
+  nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    if method == "sessions.discoverImportable" {
+      reads.append(params)
+      guard !pages.isEmpty else { throw HostRequestError(code: "offline", message: "") }
+      return pages.removeFirst()
+    }
+    #expect(method == "sessions.importBatch")
+    #expect(params["autoAddProject"] == true)
+    guard case .array(let items)? = params["items"] else { throw HostRequestError(code: "missing", message: "") }
+    #expect(items.enumerated().allSatisfy { $0.element["clientKey"] == .string(String($0.offset)) })
+    let connection = try #require(generation)
+    let first = writing.insert(connection).inserted
+    #expect(first)
+    defer { writing.remove(connection) }
+    batches.append(items)
+    return try await reply(items, batches.count)
+  }
+}
+
+@Suite @MainActor
+struct SessionImportTests {
+  @Test(arguments: [false, true])
+  func importsInOrderAndStopsAfterTheCurrentBatch(stop: Bool) async {
+    let host = ImportHost([page((1...200).map { row($0) }, next: "more"), page((200...250).map { row($0) })])
+    let state = await host.open()
+    #expect(
+      host.reads == [
+        ["hideEmpty": true, "hideImported": true, "limit": 200],
+        ["hideEmpty": true, "hideImported": true, "limit": 200, "cursor": "more"],
+      ])
+    host.reply = { [weak state] items, request in
+      #expect(state?.imported == (request - 1) * 20)
+      #expect(state?.total == 250)
+      if request == 1 {
+        await state?.run()
+        if stop { state?.stop() }
+      }
+      return receipts(items)
+    }
+    await state.run()
+    let count = stop ? 20 : 250
+    #expect(host.batches.map(\.count) == (stop ? [20] : Array(repeating: 20, count: 12) + [10]))
+    #expect(host.batches.flatMap { $0 }.compactMap { $0["acpSessionId"]?.stringValue } == (1...count).map { "s\($0)" })
+    #expect(state.imported == count)
+    #expect(state.selected.count == 250 - count)
+    #expect(state.rows.count == state.selected.count)
+  }
+
+  @Test func splitsOnlyTheBatchRejectedBeforeWriting() async {
+    let host = ImportHost([page((1...23).map { row($0) })])
+    let state = await host.open()
+    host.reply = { items, _ in
+      if items.contains(where: { $0["projectPath"] == "relative" }) {
+        throw HostRequestError(code: "invalid_params", message: "")
+      }
+      return receipts(items)
+    }
+    await state.run()
+    #expect(host.batches.map(\.count) == [20] + Array(repeating: 1, count: 20) + [3])
+    #expect(state.imported == 22)
+    #expect(state.errors == ["k7": "invalid_params"])
+    #expect(state.rows.map(\.id) == ["k7"])
+  }
+
+  @Test func reverseReceiptsRetryOnlyTheRefusedItem() async {
+    let host = ImportHost([page([row(1, held: true), row(2), row(3)])])
+    let state = await host.open()
+    host.reply = { items, request in receipts(items, failing: request == 1 ? "s3" : nil) }
+    await state.run()
+    #expect(state.imported == 2)
+    #expect(state.errors == ["k3": "invalid_params"])
+    #expect(state.selected.isEmpty)
+    await state.run(onlyFailures: true)
+    #expect(host.batches.map(\.count) == [3, 1])
+    #expect(host.batches.last?.first?["acpSessionId"] == "s3")
+    #expect(state.rows.isEmpty)
+  }
+
+  @Test func reconnectAndReopenRequireExplicitConsentToRepeatACopy() async {
+    let remaining = page([row(1), row(3)])
+    let host = ImportHost([page([row(1, held: true), row(2)]), remaining, remaining])
+    let state = await host.open()
+    host.reply = { [weak host, weak state] items, request in
+      if request == 1 {
+        #expect(items.first?["fork"] == true)
+        host?.generation = nil
+        await state?.sync()
+        throw HostRequestError(code: "offline", message: "")
+      }
+      return receipts(items)
+    }
+    await state.run()
+    #expect(state.interrupted)
+    #expect(state.selected == ["k2"])
+    #expect(host.reads.count == 1)
+    host.generation = 2
+    await state.sync()
+    #expect(state.rows.map(\.id) == ["k1", "k3"])
+    #expect(state.selected.isEmpty)
+    state.leave()
+    await state.sync()
+    #expect(state.possibleCopy("k1"))
+    state.toggleAll(in: state.rows)
+    await state.run()
+    await state.run(onlyFailures: true)
+    #expect(host.batches.map(\.count) == [2, 1])
+    #expect(host.batches.last?.first?["acpSessionId"] == "s3")
+    state.toggle("k1")
+    await state.run()
+    #expect(host.batches.last?.first?["acpSessionId"] == "s1")
+    #expect(host.batches.last?.first?["fork"] == nil)
+  }
+
+  @Test(arguments: ["timeout", "internal", "missing", "duplicate", "foreign", "malformed"])
+  func unknownResultsRequireASuccessfulRead(problem: String) async {
+    let rows = [row(1, held: true), row(2)] + (3...21).map { row($0, held: true) }
+    let host = ImportHost([page(rows), page([row(1)], next: "more")])
+    let state = await host.open()
+    host.reply = { _, _ in
+      switch problem {
+      case "missing": return ["results": [["clientKey": "0", "ok": true]]]
+      case "duplicate": return ["results": [["clientKey": "0", "ok": true], ["clientKey": "0", "ok": false]]]
+      case "foreign": return ["results": [["clientKey": "foreign", "ok": true]]]
+      case "malformed": return ["results": [["clientKey": "0", "ok": "true"]]]
+      default: throw HostRequestError(code: problem, message: "invalid_params")
+      }
+    }
+    await state.run()
+    #expect(state.interrupted && state.loadFailed)
+    #expect(state.possibleCopy("k1"))
+    #expect(!state.possibleCopy("k21"))
+    #expect(state.selected == ["k2", "k21"])
+    await state.run()
+    #expect(host.batches.map(\.count) == [20])
+    host.pages = [page(rows)]
+    await state.refresh()
+    #expect(state.ready)
+    #expect(state.selected == ["k2", "k21"])
+  }
+
+  @Test func oldReceiptCannotClearANewerUnansweredCopyOrResumeTheOldRun() async {
+    let held = row(1, held: true)
+    let host = ImportHost([page([held] + (2...21).map { row($0) }), page([held]), page([held])])
+    let state = await host.open()
+    host.reply = { [weak host, weak state] items, request in
+      guard let host, let state else { throw CancellationError() }
+      if request == 1 {
+        host.generation = 2
+        await state.sync()
+        state.toggle("k1")
+        await state.run()
+        return receipts(items)
+      }
+      throw HostRequestError(code: "timeout", message: "")
+    }
+    await state.run()
+    #expect(host.batches.map(\.count) == [20, 1])
+    #expect(state.possibleCopy("k1"))
+    #expect(state.rows.map(\.id) == ["k1"])
+    let other = await ImportHost([page([held])]).open()
+    #expect(other.selected == ["k1"])
+    #expect(!other.possibleCopy("k1"))
+  }
+
+  @Test(arguments: [false, true])
+  func incompleteDiscoveryPreservesOnlyRowsOfAffectedTools(unreadable: Bool) async {
+    let host = ImportHost([
+      page([row(1), row(2, tool: "pi")]),
+      page([], next: "second"), page([], warning: !unreadable, unreadable: unreadable),
+      page([], next: "loop"), page([], next: "loop"),
+      page([]), page([], warning: true),
+    ])
+    let state = await host.open()
+    await state.refresh()
+    #expect(state.incomplete)
+    #expect(state.rows.map(\.id) == ["k1"])
+    #expect(state.selected == ["k1"])
+    await state.refresh()
+    #expect(state.loadFailed && state.incomplete)
+    #expect(state.selected == ["k1"])
+    await state.refresh()
+    #expect(!state.incomplete && state.rows.isEmpty && state.selected.isEmpty)
+    await state.refresh()
+    #expect(state.incomplete && state.rows.isEmpty)
+  }
+
+  @Test func changesToEligibilityInvalidatePriorChoices() async {
+    let host = ImportHost([
+      page([row(1), row(2), row(3), row(4)]),
+      page([row(1, held: true), row(2, tooLarge: true), row(3, imported: true)], next: "more"),
+      page([row(4), row(4)]),
+    ])
+    let state = await host.open()
+    await state.refresh()
+    #expect(state.rows.map(\.id) == ["k1", "k2", "k4"])
+    #expect(state.selected == ["k4"])
+    state.toggle("k2")
+    state.toggleAll(in: state.rows)
+    #expect(state.selected == ["k1", "k4"])
+  }
+}
