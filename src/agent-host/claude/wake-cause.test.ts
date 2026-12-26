@@ -126,16 +126,19 @@ describe('what wakes Claude Code', () => {
     expect(q.start(request)).toStrictEqual([started])
   })
 
-  it.each([time - 1, undefined])('corrects the opening before the first request (%s)', (start_time) => {
-    const q = query()
-    q.start(listed(task, { task_id: 'second', start_time }), done, init)
-    q.read(notice('second'), request)
-    expect(q.effects).toStrictEqual([
-      { ...started, since: time },
-      { kind: 'agentTurnCause', ...(start_time === undefined ? {} : { since: start_time }) },
-    ])
-    expect(q.start(request).at(-1)).toStrictEqual(started)
-  })
+  it.each([time - 1, undefined])(
+    'corrects the opening before the first request (%s)',
+    (start_time) => {
+      const q = query()
+      q.start(listed(task, { task_id: 'second', start_time }), done, init)
+      q.read(notice('second'), request)
+      expect(q.effects).toStrictEqual([
+        { ...started, since: time },
+        { kind: 'agentTurnCause', ...(start_time === undefined ? {} : { since: start_time }) },
+      ])
+      expect(q.start(request).at(-1)).toStrictEqual(started)
+    },
+  )
 
   it('ignores a stopped task from a previous query', () => {
     const q = query(false)
