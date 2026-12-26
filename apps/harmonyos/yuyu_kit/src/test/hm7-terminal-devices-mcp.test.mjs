@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { HostCallError, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
 
 import {
   Vt100Emulator,
@@ -705,7 +707,6 @@ async function devicePage(t, options = {}) {
   const { load } = await import('./ets-page.mjs');
   const { parseMobileDeviceWireEvent } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
   const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
-  const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
   const calls = [];
   const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [], input: true };
   let online = true;
@@ -734,7 +735,7 @@ async function devicePage(t, options = {}) {
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
-    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, parseMobileDeviceWireEvent,
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, isUnsentHostRequest, parseMobileDeviceWireEvent,
     ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
     mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
@@ -922,7 +923,7 @@ test('pending and stopped previews keep device text until a working preview send
 test('device input keeps unsent chunks and never clears a newer draft', async t => {
   let count = 0;
   const { page, tick } = await devicePage(t, { send: async () => {
-    if (++count === 2) throw new Error('stopped');
+    if (++count === 2) throw new HostCallError('restricted', 'Input refused');
   } });
   page.textDraft = 'x'.repeat(4096) + 'tail';
   page.sendText();
@@ -966,7 +967,7 @@ test('failed device text restores only the unconfirmed suffix before later edits
   page.sendText();
   await tick(0);
   page.textDraft = 'next';
-  ack.reject(new Error('stopped'));
+  ack.reject(new HostCallError('restricted', 'Input refused'));
   await tick(0);
   assert.equal(page.textDraft, rest + 'next');
   assert.equal(calls.filter(c => c[0] === 'input').length, 2);
@@ -974,23 +975,88 @@ test('failed device text restores only the unconfirmed suffix before later edits
   assert.equal(page.textDraft, rest + 'next');
 });
 
-test('stopping a preview keeps pending text locally but changing computers leaves it behind', async t => {
+test('a late device success leaves only unsent chunks and newer typing after a pause', async t => {
   const ack = Promise.withResolvers();
-  const { page, tick, online } = await devicePage(t, { send: () => ack.promise });
-  page.textDraft = 'original';
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const first = 'a'.repeat(4096);
+  page.textDraft = first + 'tail';
   page.sendText();
   page.textDraft = 'later';
+  page.foreground = false;
+  page.syncVisibility();
+  assert.equal(page.textDraft, 'taillater');
+  page.foreground = true;
+  page.syncVisibility();
+  await tick(0);
+  page.sendText();
+  assert.equal(calls.filter(c => c[0] === 'input').length, 1);
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'taillater');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), [first, 'taillater']);
+});
+
+test('a late device refusal restores the rejected chunk once without stopping the new stream', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick, online } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
   online(false);
-  assert.equal(page.textDraft, 'originallater');
+  assert.equal(page.textDraft, '');
   online(true);
   await tick(0);
+  page.textDraft = 'second';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'firstsecond');
+  assert.equal(page.canType(), true);
+});
+
+for (const paused of [true, false]) {
+  test('an uncertain device reply asks the user to check before typing again, paused=' + paused, async t => {
+    const ack = Promise.withResolvers();
+    const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+    page.language = paused ? 'zh-CN' : 'en';
+    page.textDraft = 'first';
+    page.sendText();
+    page.textDraft = 'later';
+    if (paused) {
+      page.foreground = false;
+      page.syncVisibility();
+    }
+    ack.reject(new Error('host_restarted'));
+    await tick(0);
+    assert.equal(page.textDraft, 'later');
+    if (paused) {
+      assert.equal(calls.some(c => c[0] === 'toast'), false);
+      page.foreground = true;
+      page.syncVisibility();
+      await tick(0);
+    }
+    page.syncVisibility();
+    const notice = devicePreviewText(page.language).textUnconfirmed;
+    assert.ok(notice);
+    assert.deepEqual(calls.filter(c => c[0] === 'toast'), [['toast', notice]]);
+  });
+}
+
+test('a late text refusal belongs to the original preview even after switching back', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'original';
   page.sendText();
   page.hostId = 'other';
   page.onHostChanged();
-  page.textDraft = 'another computer';
-  ack.resolve();
+  assert.equal(page.textDraft, '');
+  page.hostId = 'h';
+  page.onHostChanged();
   await tick(0);
-  assert.equal(page.textDraft, 'another computer');
+  page.textDraft = 'new draft';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'new draft');
 });
 
 test('losing input while typing returns the queued text once and preserves the end of a touch', async t => {
