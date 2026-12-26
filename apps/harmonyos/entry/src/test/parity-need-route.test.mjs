@@ -28,7 +28,9 @@ function request(hostId, risk = 'safe', target = 'token') {
   };
 }
 
+const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
 const scope = {
+  securityLock,
   ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords,
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
@@ -215,6 +217,7 @@ function approvals(t, send = async () => ({ status: 'answered' })) {
   const notices = [];
   const data = mount(t, {
     globalNeedItems: () => rows, agentInboxState: { byKey: {}, loadedHosts: { a: true, b: true } },
+    pendingAsksBySession: Object.fromEntries(rows.map(row => [row.sessionId, { readKey: 'first', requests: [row.request] }])),
     resolveBatchPermission: async (sid, id, option, valid) => {
       assert.ok(valid());
       sent.push([sid, id, option]);
@@ -439,7 +442,7 @@ test('two safe requests on one session can be answered independently without tou
   await tick();
   assert.deepEqual(sent, [['a/s', 'second', 'yes'], ['a/s', 'token', 'yes']]);
   assert.deepEqual(marked, [['a/s', 'second-request'], ['a/s', rows[0].request.id]]);
-  assert.deepEqual(records.map(record => record.key), ['second-entry', 'identical']);
+  assert.deepEqual(records.map(record => JSON.parse(record.key)), [['second-entry', 'second'], ['identical', 'token']]);
 });
 
 test('a grant cannot transfer between sessions or survive a changed menu connection', t => {
@@ -542,6 +545,12 @@ test('a batch never redirects an answer to a different session or retries a rest
   assert.deepEqual(sent, [['s', 'noReplay']]);
 });
 
+function permissionEntry(requestId) {
+  return { id: 'entry', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: '{"command":"git status"}',
+    permission: { requestId, options: [{ id: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { id: 'no', name: 'Deny', kind: 'reject_once' }] } };
+}
+
 function pendingAnswer(t, openThread, allow) {
   const { store } = openApp(new Map(), { buildGlobalNeedItems, isSessionPending, pendingAskReadKey, HostRequestNotStarted });
   const sent = [];
@@ -556,6 +565,8 @@ function pendingAnswer(t, openThread, allow) {
   store.hostOnline = () => true;
   store.botWorkApprovalRouteFor = () => undefined;
   store.workflowOwner = () => 'first';
+  store.swarmCoordinatorIdFor = () => null;
+  store.pendingBotDeliveries = store.openAgentInboxItems = store.doneAgentInboxItems = () => [];
   store.showToast = (text, _detail, _action, icon) => notices.push([text, icon]);
   const session = { id: 's', agentId: 'codex', title: 'Check', projectPath: '/demo', status: 'awaiting_permission',
     permissionCount: 1, updatedAt: 100, createdAt: 90, origin: 'user' };
@@ -565,11 +576,8 @@ function pendingAnswer(t, openThread, allow) {
   store.receiveUpdate('h1', update);
   if (openThread) {
     store.activeSessionId = id;
-    const entry = { id: 'entry', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: '{"command":"git status"}',
-      permission: { requestId: 'token', options: [{ id: 'yes', name: 'Allow once', kind: 'allow_once' },
-        { id: 'no', name: 'Deny', kind: 'reject_once' }] } };
     const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
-      result: { session, entries: [entry], seq: 1 } });
+      result: { session, entries: [permissionEntry('token')], seq: 1 } });
     store.installThread(id, snapshot.thread);
     assert.equal(store.getThread(id).entries[0].permission.requestId, 'token');
   }
@@ -594,7 +602,7 @@ function pendingAnswer(t, openThread, allow) {
     assert.equal(store.globalNeedItems().length, 0);
     if (openThread) assert.equal(store.getThread(id).entries[0].permission, undefined);
   }
-  return { store, notices, sent, item: items[0], clearRequest, finish, visit, client, pending };
+  return { store, notices, sent, item: items[0], session, clearRequest, finish, visit, client, pending };
 }
 
 for (const opened of [false, true]) {
@@ -609,7 +617,7 @@ for (const opened of [false, true]) {
       const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
       assert.deepEqual(notices, [[label, 'check-circle']]);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.answerLabel, r.declined]),
-        [[item.id, label, !allow]]);
+        [[JSON.stringify([item.id, 'token']), label, !allow]]);
       assert.match(store.overviewResolvedRecords[0].title, /git status/);
       assert.equal(store.pendingAsksBySession['h1/s'], undefined);
     });
@@ -633,10 +641,110 @@ test('a batch receipt leaves a replacement permission on the same session intact
   const next = request('h1', 'safe', 'replacement').request;
   store.pendingAsksBySession['h1/s'].requests = [next];
   await finish();
+  assert.equal(store.globalNeedItems().length, 1);
   assert.equal(store.globalNeedItems()[0].request, next);
   assert.equal(store.overviewResolvedRecords.length, 1);
   assert.match(store.overviewResolvedRecords[0].title, /git status/);
   assert.equal(scope.choosePermissions(store, store.globalNeedItems(), false, 'en', () => () => true).length, 1);
+});
+
+function waitingPermissions(store) {
+  const reviews = scope.buildUnifiedReviewItems(store, null).map(row => ({
+    key: row.key, hostId: row.hostId, kind: row.kind, at: row.askedAt, need: row.needItem, batchEligible: row.batchEligible,
+  }));
+  return model.needView({
+    hosts: [{ id: 'h1', online: true, loaded: true }], hostsUnread: false, readings: [], jobs: [], teams: [],
+    reviews, pending: store.pendingAsksBySession, done: scope.buildOverviewResolvedEntries(store, null, 'en'),
+  }, Date.now());
+}
+
+for (const allow of [true, false]) {
+  for (const order of ['details first', 'summary first', 'refresh with previous entry']) {
+    test((allow ? 'allow' : 'deny') + ' keeps the next permission on a reused entry: ' + order, async t => {
+      const { store, client, sent, session, clearRequest, finish, item, notices } = pendingAnswer(t, false, allow);
+      if (order !== 'refresh with previous entry') clearRequest();
+      client.receive({ type: 'event', event: { type: 'session.summary', summary: { ...session, updatedAt: 102 } } });
+      const read = sent.find(call => call.method === 'sessions.requests');
+      assert.ok(read);
+      assert.equal(store.pendingAsksBySession[item.sessionId].loading, true);
+      if (order !== 'details first') await finish();
+      client.receive({ type: 'response', id: read.id, result: {
+        entries: [permissionEntry('replacement')], askedAt: { entry: 102 },
+      } });
+      await tick();
+      if (order === 'details first') await finish();
+      assert.equal(sent.filter(call => call.method === 'permissions.respond').length, 1);
+      assert.deepEqual(notices.map(n => n[1]), ['check-circle']);
+      const view = waitingPermissions(store);
+      assert.deepEqual(view.waiting.map(row => row.need.request.entry.permission.requestId), ['replacement']);
+      const choices = scope.choosePermissions(store, view.batch, allow, 'en', () => () => true);
+      assert.deepEqual(choices.map(pick => pick.target.requestId), ['replacement']);
+      assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.declined]),
+        [[JSON.stringify([item.id, 'token']), !allow]]);
+    });
+  }
+}
+
+for (const change of ['new version', 'loading']) {
+  test('a receipt records the original answer without editing a list with ' + change, async t => {
+    const { store, finish, item } = pendingAnswer(t, false, true);
+    const state = store.pendingAsksBySession[item.sessionId];
+    if (change === 'new version') state.readKey = 'new';
+    else state.loading = true;
+    store.refreshPendingAsks = () => {};
+    await finish();
+    assert.equal(store.pendingAsksBySession[item.sessionId], state);
+    assert.equal(store.overviewResolvedRecords.length, 1);
+    assert.equal(waitingPermissions(store).waiting.length, 0);
+    assert.equal(scope.choosePermissions(store, store.globalNeedItems(), true, 'en', () => () => true).length, 0);
+  });
+}
+
+test('a batch keeps a completed answer and stops remaining decisions when confirmation expires', async t => {
+  const gate = Promise.withResolvers();
+  const { child, alerts, rows, records, sent, marked, notices } = approvals(t, () => gate.promise);
+  child.onBatch(rows, true);
+  alerts[0].secondaryButton.action();
+  securityLock.lockCount++;
+  gate.resolve({ status: 'answered' });
+  await tick();
+  assert.deepEqual(sent, [['a/s', 'token', 'yes']]);
+  assert.deepEqual(records.map(r => r.hostId), ['a']);
+  assert.deepEqual(marked, [['a/s', 'entry']]);
+  assert.deepEqual(notices, [words.needWords('en').skipped]);
+});
+
+test('a queued decision belongs to its original confirmation through the first write', async t => {
+  const { store } = openApp(new Map(), { HostRequestNotStarted });
+  const gate = Promise.withResolvers();
+  const queued = [];
+  const writes = [];
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  const client = new HostSessions('h1', 'Mac', async (raw, _upload, _receive, check, mode) => {
+    const request = JSON.parse(raw);
+    queued.push([request.method, mode]);
+    await gate.promise;
+    if (!check()) throw new Error('offline');
+    writes.push(request.method);
+    client.receive({ type: 'response', id: request.id, result: null });
+  }, () => {});
+  t.after(() => client.close());
+  store.clients.set('h1', client);
+  const row = request('h1');
+  store.globalNeedItems = () => [row];
+  store.refreshPendingAsks = () => {};
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  const picked = scope.choosePermissions(store, [row], false, 'en', () => () => true);
+  const pending = scope.answerChoices(store, picked, false, 'en', () => true);
+  assert.deepEqual(queued, [['permissions.respond', 'noReplay']]);
+  securityLock.lockCount++;
+  gate.resolve();
+  await pending;
+  assert.deepEqual(writes, []);
+  assert.deepEqual(notices, [words.needWords('en').skipped]);
+  assert.deepEqual(store.overviewResolvedRecords, []);
 });
 
 test('a missing batch receipt after a summary never records success', async t => {

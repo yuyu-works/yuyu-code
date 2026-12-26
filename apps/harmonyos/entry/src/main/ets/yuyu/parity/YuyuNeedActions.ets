@@ -8,16 +8,18 @@ import {
 } from '../../components/OverviewReviewTypes';
 import type { AppStore } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
+import { securityLock } from '../../state/SecurityLockStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamHandledRows } from '../YuyuTeamViewText';
-import { batchIdentity } from './YuyuNeedModel';
+import { batchAnswerKey, batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
 export interface NeedChoice {
   hostId: string;
   hostName: string;
   target: BatchPermissionTarget;
+  readKey?: string;
   identity: string;
   title: string;
   connected: () => boolean;
@@ -55,8 +57,10 @@ function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedI
   if (rows.length !== 1 || batchIdentity(rows[0]) !== pick.identity) return undefined;
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
+  const answerKey = batchAnswerKey(target.id, target.requestId);
   if (state?.failure || state?.answeredHere || state?.answeredRequestIds?.includes(item.request?.id ?? '') ||
-    store.overviewResolvedRecords.some(r => r.hostId === pick.hostId && r.key === target.id && r.at >= item.askedAt)) {
+    store.overviewResolvedRecords.some(r => r.hostId === pick.hostId &&
+      (r.key === answerKey || (r.key === target.id && r.at >= item.askedAt)))) {
     return undefined;
   }
   const now = choiceTarget(item, allow);
@@ -77,6 +81,7 @@ export function choosePermissions(
     if (seen.has(key)) continue;
     const pick: NeedChoice = {
       target, hostId: item.hostId, hostName: item.hostName, identity: batchIdentity(item), connected: guard(item.hostId),
+      readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
     if (!currentChoice(store, pick, allow)) continue;
@@ -92,12 +97,18 @@ export async function answerChoices(
   const strings = overviewStrings(language);
   const words = needWords(language);
   const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
+  const lockCount = securityLock.lockCount;
+  const confirmed = (): boolean => securityLock.lockCount === lockCount;
   const sessions = new Set<string>();
   let failure = '';
   let skipped = false;
   let unconfirmed = false;
   for (const pick of picked) {
     if (!active()) return;
+    if (!confirmed()) {
+      skipped = true;
+      break;
+    }
     const item = currentChoice(store, pick, allow);
     if (!item) {
       skipped = true;
@@ -106,7 +117,7 @@ export async function answerChoices(
     const target = pick.target;
     const openId = item.request?.id;
     sessions.add(target.sessionId);
-    const valid = (): boolean => active() && currentChoice(store, pick, allow) !== undefined;
+    const valid = (): boolean => active() && confirmed() && currentChoice(store, pick, allow) !== undefined;
     try {
       const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
       if (!active()) return;
@@ -119,16 +130,14 @@ export async function answerChoices(
         else unconfirmed = true;
         continue;
       }
-      // Only remove the original row. A handled key must not hide a replacement using the same entry id.
-      let key = target.id;
-      if (currentChoice(store, pick, allow)) {
+      // A refresh keeps the previous rows while it reads the new list.
+      const state = store.pendingAsksBySession[target.sessionId];
+      if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
         store.markRequestAnsweredOptimistically(target.sessionId, openId);
-      } else if (store.globalNeedItems().some(row => row.hostId === pick.hostId && row.id === target.id &&
-        batchIdentity(row) !== pick.identity)) {
-        key = JSON.stringify([target.id, target.requestId]);
       }
       store.recordOverviewResolved({
-        key, hostId: pick.hostId, hostName: pick.hostName, title: pick.title, answerLabel: label,
+        key: batchAnswerKey(target.id, target.requestId), hostId: pick.hostId, hostName: pick.hostName,
+        title: pick.title, answerLabel: label,
         declined: !allow, at: Date.now(), sessionId: target.sessionId, agentId: item.session?.agentId,
         agentName: item.session?.agentName, botId: item.botId, projectName: item.projectName,
       });
