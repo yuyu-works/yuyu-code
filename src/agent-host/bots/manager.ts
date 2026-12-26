@@ -375,6 +375,7 @@ import {
   type BotTemporarySshGrant,
 } from './storage'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
+import { requireBotPatch, saveBotPatch } from './bot-write'
 import type { ArtifactWrite } from '../artifacts/entries'
 import type { SheetResults } from '@shared/artifact-sheet'
 import type { ArtifactExportFormat } from '@shared/artifact-types'
@@ -1293,14 +1294,12 @@ export class BotManager {
       if (!current) continue
       if (item.legacyGrants) await this.lowerHeldChats(current)
       if (this.disposed) return
-      await this.writeBot(item.bot.id, () => this.storage.saveBotConfig(current)).catch(
-        (error: unknown) => {
-          this.deps.log(
-            'warn',
-            `Could not persist the migrated settings of Bot ${item.bot.id}: ${String(error)}`,
-          )
-        },
-      )
+      await this.persistBot(item.bot.id).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not persist the migrated settings of Bot ${item.bot.id}: ${String(error)}`,
+        )
+      })
       if (this.disposed) return
     }
     if (this.disposed) return
@@ -4710,13 +4709,14 @@ export class BotManager {
     const channelReplies = this.channelReplies.waitingOf(currentBot.id)
     needsYouCount += channelReplies.length + this.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
-    const workFailed = this.failures.has(currentBot.id)
-    const grantAsks = this.deps.sessions.pendingTargetAsks?.(currentBot.id) ?? []
+    const latestBot = this.bots.get(currentBot.id) ?? currentBot
+    const workFailed = this.failures.has(latestBot.id)
+    const grantAsks = this.deps.sessions.pendingTargetAsks?.(latestBot.id) ?? []
     needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
-    const { routing: storedRouting, ...baseBot } = currentBot
+    const { routing: storedRouting, ...baseBot } = latestBot
     const viewRouting = this.personalAgentV1
-      ? isBotPrivate(currentBot)
+      ? isBotPrivate(latestBot)
         ? normalizeBotRoutingProfile(storedRouting, { private: true })
         : storedRouting
       : undefined
@@ -4724,15 +4724,15 @@ export class BotManager {
       ...baseBot,
       ...(viewRouting ? { routing: viewRouting } : {}),
       // Always there, so a client can tell a Kettu that knows it from an older one.
-      ownTools: currentBot.ownTools ?? [],
-      ...this.chatViews.chatsOf(currentBot, neededChats),
+      ownTools: latestBot.ownTools ?? [],
+      ...this.chatViews.chatsOf(latestBot, neededChats),
       channelReplies,
       grantAsks,
-      ...legacyView(currentBot),
+      ...legacyView(latestBot),
       roleMarkdown: roleSnapshot?.markdown ?? '',
       roleHash: roleSnapshot?.hash ?? hashRoleMarkdown(''),
-      status: computeBotStatus(currentBot, { needsYouCount, activeCount, mainRunning }),
-      unread: currentBot.unread === true || workFailed,
+      status: computeBotStatus(latestBot, { needsYouCount, activeCount, mainRunning }),
+      unread: latestBot.unread === true || workFailed,
       workFailed,
       activeCount,
       needsYouCount,
@@ -4743,9 +4743,9 @@ export class BotManager {
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
       webhookSource: this.deps.webhooks?.source?.() ?? null,
       webhookUnavailable: this.deps.webhooks?.unavailable?.() ?? null,
-      webhookDeliveries: this.webhookCalls.latest(currentBot.id),
-      webhookBursts: this.webhookTraffic.bursts(currentBot.webhooks ?? [], this.now()),
-      handoffs: this.handoffViewsFor(currentBot.id),
+      webhookDeliveries: this.webhookCalls.latest(latestBot.id),
+      webhookBursts: this.webhookTraffic.bursts(latestBot.webhooks ?? [], this.now()),
+      handoffs: this.handoffViewsFor(latestBot.id),
       pausedCalls: (this.pausedCalls.get(currentBot.id) ?? []).filter(
         (item) => this.now() - item.at < BOT_PAUSED_CALL_KEEP_MS,
       ),
@@ -4829,11 +4829,12 @@ export class BotManager {
   }
 
   private async emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView> {
-    for (const sessionId of this.openChatSessions(bot)) {
+    const current = this.bots.get(bot.id) ?? bot
+    for (const sessionId of this.openChatSessions(current)) {
       this.deps.sessions.refreshRelease?.(sessionId)
     }
-    this.ownTools.changed(bot)
-    const view = await this.toView(bot, options)
+    this.ownTools.changed(current)
+    const view = await this.toView(current, options)
     this.deps.emit({ type: 'bot.changed', bot: view })
     return view
   }
@@ -5473,14 +5474,14 @@ export class BotManager {
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
     const writeOutcome: {
       before: Bot
-      saved: Bot
+      saved: Bot | null
       grantsChanged: boolean
       roleWritten: boolean
       roleExternalChanged: boolean
       conflict?: BotRoleConflictError
     } = {
       before: initial,
-      saved: initial,
+      saved: null,
       grantsChanged: false,
       roleWritten: false,
       roleExternalChanged: false,
@@ -5591,9 +5592,7 @@ export class BotManager {
 
       if (requestedRole === undefined) {
         // Non-role updates only write bot.json and never rewrite or touch ROLE.md.
-        await this.storage.saveBotConfig(next)
-        this.bots.set(botId, next)
-        writeOutcome.saved = next
+        writeOutcome.saved = await saveBotPatch(this.bots, this.storage, current, next)
         return
       }
       const cached = this.roles.get(botId)
@@ -5608,9 +5607,7 @@ export class BotManager {
           const refreshed = this.bots.get(botId)
           if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
         }
-        await this.storage.saveBotConfig(next)
-        this.bots.set(botId, next)
-        writeOutcome.saved = next
+        writeOutcome.saved = await saveBotPatch(this.bots, this.storage, current, next)
         return
       }
       try {
@@ -5620,11 +5617,11 @@ export class BotManager {
           expectedHash !== undefined ? { expectedHash } : undefined,
         )
         next.roleChangedAt = next.updatedAt
-        await this.storage.saveBotConfig(next)
-        this.bots.set(botId, next)
+        const saved = await saveBotPatch(this.bots, this.storage, current, next)
+        if (!saved) return
         this.roles.set(botId, savedSnapshot)
         writeOutcome.roleWritten = true
-        writeOutcome.saved = next
+        writeOutcome.saved = saved
       } catch (error) {
         if (error instanceof BotRoleConflictError) {
           writeOutcome.conflict = error
@@ -5641,7 +5638,11 @@ export class BotManager {
       await this.emitBotChanged(latestBot)
       throw roleConflictError(writeOutcome.conflict.message)
     }
-    const { before: current, saved: next, grantsChanged } = writeOutcome
+    if (!writeOutcome.saved) {
+      throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+    }
+    const { before: current, grantsChanged } = writeOutcome
+    const next = writeOutcome.saved
     if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
@@ -6565,9 +6566,7 @@ export class BotManager {
           relocatedTo: incomingRelocation,
           updatedAt: now,
         }
-        await this.storage.saveBotConfig(next)
-        this.bots.set(current.id, next)
-        savedRelocated = next
+        savedRelocated = await saveBotPatch(this.bots, this.storage, latest, next)
       })
       if (!savedRelocated) return { status: 'skipped' }
       await this.channels.syncAll()
@@ -6735,9 +6734,7 @@ export class BotManager {
             const refreshed = this.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
           }
-          await this.storage.saveBotConfig(next)
-          this.bots.set(latest.id, next)
-          syncOutcome.saved = next
+          syncOutcome.saved = await saveBotPatch(this.bots, this.storage, latest, next)
           return
         }
         if (cached && disk.hash !== cached.hash) {
@@ -6751,9 +6748,7 @@ export class BotManager {
           }
           const refreshed = this.bots.get(latest.id)
           if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
-          await this.storage.saveBotConfig(next)
-          this.bots.set(latest.id, next)
-          syncOutcome.saved = next
+          syncOutcome.saved = await saveBotPatch(this.bots, this.storage, latest, next)
           syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
           return
         }
@@ -6762,11 +6757,12 @@ export class BotManager {
             expectedHash: disk.hash,
           })
           next.roleChangedAt = now
-          await this.storage.saveBotConfig(next)
-          this.bots.set(latest.id, next)
-          this.roles.set(latest.id, savedSnapshot)
-          syncOutcome.roleChanged = true
-          syncOutcome.saved = next
+          const saved = await saveBotPatch(this.bots, this.storage, latest, next)
+          if (saved) {
+            this.roles.set(latest.id, savedSnapshot)
+            syncOutcome.roleChanged = true
+            syncOutcome.saved = saved
+          }
         } catch (error) {
           if (error instanceof BotRoleConflictError) {
             if (this.applyExternalRoleSnapshot(latest.id, error.disk)) {
@@ -6774,9 +6770,7 @@ export class BotManager {
             }
             const refreshed = this.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
-            await this.storage.saveBotConfig(next)
-            this.bots.set(latest.id, next)
-            syncOutcome.saved = next
+            syncOutcome.saved = await saveBotPatch(this.bots, this.storage, latest, next)
             syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
             return
           }
@@ -6884,7 +6878,9 @@ export class BotManager {
   /** Points Bots and the starts of their chats at a provider's new id. */
   async moveProvider(fromId: string, toId: string): Promise<void> {
     await this.load()
-    for (const bot of [...this.bots.values()]) {
+    for (const botId of [...this.bots.keys()]) {
+      const bot = this.bots.get(botId)
+      if (!bot) continue
       const next = moveProviderRefs(bot, fromId, toId)
       if (next === bot) continue
       this.bots.set(bot.id, next)
@@ -8794,12 +8790,10 @@ export class BotManager {
         channels: normalizeBotChannels(currentChannels),
         updatedAt: this.now(),
       }
-      const settled = settleBotGrantHolds(next)
-      await this.storage.saveBotConfig(settled)
-      this.bots.set(bot.id, settled)
-      saved = settled
+      saved = await requireBotPatch(this.bots, this.storage, bot, settleBotGrantHolds(next))
     })
-    return saved!
+    if (!saved) throw notFound(`Bot ${botId} not found`)
+    return saved
   }
 
   /** Group chats of the entries on hold go back to reading, whatever mode they were left in. */
@@ -8825,9 +8819,7 @@ export class BotManager {
       if (!current) throw notFound(`Bot ${botId} not found`)
       if (!botGrantHold(current, ref)) return
       const next = withoutGrantHold({ ...current, updatedAt: this.now() }, ref)
-      await this.storage.saveBotConfig(next)
-      this.bots.set(botId, next)
-      saved = next
+      saved = await requireBotPatch(this.bots, this.storage, current, next)
     })
     const changed = saved as Bot | null
     if (changed) {
@@ -8836,7 +8828,9 @@ export class BotManager {
         this.deps.sessions.markBotContextDirty?.(chatSession)
       }
     }
-    return this.emitBotChanged(this.bots.get(botId)!)
+    const latest = this.bots.get(botId)
+    if (!latest) throw notFound(`Bot ${botId} not found`)
+    return this.emitBotChanged(latest)
   }
 
   /**
@@ -9097,9 +9091,7 @@ export class BotManager {
         ],
         updatedAt: this.now(),
       }
-      await this.storage.saveBotConfig(next)
-      this.bots.set(current.id, next)
-      savedBot = next
+      savedBot = await requireBotPatch(this.bots, this.storage, current, next)
     })
     if (savedBot) {
       const changed: Bot = savedBot
@@ -9145,9 +9137,8 @@ export class BotManager {
         grants: nextGrants,
         updatedAt: this.now(),
       }
-      await this.storage.saveBotConfig(next)
-      this.bots.set(current.id, next)
-      changedBot = next
+      changedBot = await saveBotPatch(this.bots, this.storage, current, next)
+      if (!changedBot) found = false
     })
     if (!found) return false
     if (changedBot) {
@@ -9176,9 +9167,8 @@ export class BotManager {
         grants: removeBotMcpToolGrant(current.grants, server, tool),
         updatedAt: this.now(),
       }
-      await this.storage.saveBotConfig(next)
-      this.bots.set(current.id, next)
-      changedBot = next
+      changedBot = await saveBotPatch(this.bots, this.storage, current, next)
+      if (!changedBot) found = false
     })
     if (!found) throw notFound(`Bot ${botId} not found`)
     if (!changedBot) return false
@@ -9671,10 +9661,11 @@ export class BotManager {
    */
   async resetMain(botId: string): Promise<BotView> {
     await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
     await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const previousMainSessionId = bot.mainSessionId
@@ -10540,9 +10531,12 @@ export class BotManager {
       throw new HostError('conflict', t('session.recordDamaged'))
     }
     if (chat.sessionId) await this.deps.sessions.restoreBotChat?.(chat.sessionId)
-    const latest = this.bots.get(botId) ?? bot
+    const latest = this.bots.get(botId)
+    if (!latest) throw notFound(`Bot ${botId} not found`)
+    const latestChat = this.chatOf(latest, chatId)
+    if (!latestChat.archived) return this.emitBotChanged(latest)
     const now = this.now()
-    const restored: BotChat = { ...chat, archived: false, updatedAt: now }
+    const restored: BotChat = { ...latestChat, archived: false, updatedAt: now }
     const withRestored = this.withChat(latest, restored)
     // 若恢复前没有非空默认对话，且恢复的是个人对话，则自动由它接任默认（完美支持撤销最后一个对话归档）。
     const promote = isBotDefaultCandidate(restored) && latest.mainSessionId === null
@@ -16672,13 +16666,12 @@ export class BotManager {
       const next: Bot = { ...current, updatedAt: this.now() }
       if (webhooks.length > 0) next.webhooks = webhooks
       else delete next.webhooks
-      const settled = settleBotGrantHolds(next)
-      await this.storage.saveBotConfig(settled)
-      this.bots.set(botId, settled)
-      saved = settled
+      saved = await requireBotPatch(this.bots, this.storage, current, settleBotGrantHolds(next))
     })
     this.deps.webhooks?.changed()
-    return this.emitBotChanged(this.bots.get(botId) ?? saved!)
+    const latest = this.bots.get(botId) ?? saved
+    if (!latest) throw notFound(`Bot ${botId} not found`)
+    return this.emitBotChanged(latest)
   }
 
   private forgetWebhookSecret(entryId: string): void {
@@ -16719,12 +16712,17 @@ export class BotManager {
   ): Promise<BotView> {
     await this.load()
     const { hook } = this.webhookOf(botId, webhookId)
-    const { maxLevel: level, ...rest } = webhookFields(changes, hook)
-    if (changes.start) this.assertWebhookAgent(rest)
-    const fields = { ...rest, maxLevel: level }
-    const view = await this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
-    )
+    const preview = webhookFields(changes, hook)
+    if (changes.start) this.assertWebhookAgent(preview)
+    const view = await this.changeWebhooks(botId, (hooks) => {
+      const item = hooks.find((entry) => entry.id === webhookId)
+      if (!item) throw notFound(`Webhook entry ${webhookId} not found`)
+      const fields = webhookFields(changes, item)
+      if (changes.start) this.assertWebhookAgent(fields)
+      return hooks.map((entry) =>
+        entry.id === webhookId ? withWebhookFields(entry, fields) : entry,
+      )
+    })
     // Lowered means lowered: no work it opened earlier still goes further once this returns.
     await this.webhookSessions.settingsChanged(botId)
     return view
@@ -16750,9 +16748,13 @@ export class BotManager {
     const secret = newWebhookSecret()
     await this.webhookStore().setSecret(webhookId, secret)
     const now = this.now()
-    const view = await this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item)),
-    )
+    const view = await this.changeWebhooks(botId, (hooks) => {
+      if (!hooks.some((item) => item.id === webhookId)) {
+        this.forgetWebhookSecret(webhookId)
+        throw notFound(`Webhook entry ${webhookId} not found`)
+      }
+      return hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item))
+    })
     this.deps.log('info', `Webhook entry ${webhookId} got a new secret`)
     return { bot: view, url: `${base}${webhookId}`, secret }
   }
