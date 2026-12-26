@@ -97,14 +97,25 @@ function makePage(extra = {}) {
   const scope = { ...parts, ...cards, ...model, ...words, partsWords, personalAgentCopy,
     ...load('theme/HomeNewSessionStrings.ets'), ...load('theme/ProjectStrings.ets'),
     PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
-    ListScroller: class { closeAllSwipeActions() {} }, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
+    ListScroller: class {
+      closeAllSwipeActions() {}
+      scrollToItemInGroup() {}
+      scrollTo() {}
+    },
+    curves: { springMotion: (response, damping) => ({ response, damping }) },
+    TransitionEffect: { IDENTITY: 'none', translate: value => value,
+      asymmetric: (appear, disappear) => ({ appear, disappear }) }, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
     LazyForEach(rows, draw) {
       for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i));
       return { onMove() {} };
     },
   };
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
-  return open(YuyuHomePage, { palette, input: input({ projectsByHost: {} }), nowMs: now, ...extra });
+  return open(YuyuHomePage, {
+    palette, input: input({ projectsByHost: {} }), nowMs: now, reduceMotion: true,
+    getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () => ({ size: { height: 0 } }) }) }),
+    ...extra,
+  });
 }
 
 test('empty and populated Home in both languages and text extremes, on the same instance', () => {
@@ -331,4 +342,30 @@ test('two Bots with the same id inherit only their own visibility', () => {
   assert.equal(a.blocks[0].unplaced.length, 0);
   assert.equal(b.blocks[0].unplaced.length, 1);
   assert.equal(b.blocks.length, 1);
+});
+
+test('only the stack slides from below its own heading, with a reduced-motion bypass', () => {
+  const events = [];
+  const page = makePage({
+    reduceMotion: false,
+    input: input({ sessions: Array.from({ length: 8 }, (_, i) => session('a', 'item-' + i)) }),
+    getUIContext: () => ({
+      getComponentUtils: () => ({
+        getRectangleById: id => ({ size: { height: id === 'home-list' ? 800 : id.startsWith('row-') ? 0 : 50 },
+          windowOffset: { y: 0 } }),
+      }),
+      animateTo(options, change) { events.push(options); change(); },
+    }),
+  });
+  page.list.scrollToItemInGroup = (group, row) => events.push([group, row]);
+  const items = all(page, 'ListItem');
+  assert.equal(items[1].transition[0], 'none');
+  assert.equal(items.at(-1).transition[0].appear.y, -5 * 74);
+  controls(page).find(c => c.label === 'chevron-up').press();
+  assert.deepEqual(events, [[0, 0], { duration: 380, curve: { response: 0.29, damping: 0.96 } }]);
+  assert.equal(all(page, 'ListItem').at(-1).transition[0].appear.y, 4 * 74);
+  page.reduceMotion = true;
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.equal(all(page, 'ListItem').at(-1).transition[0], 'none');
+  assert.equal(events.filter(e => e.duration).length, 1);
 });
