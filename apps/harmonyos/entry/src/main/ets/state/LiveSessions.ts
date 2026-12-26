@@ -4185,7 +4185,12 @@ export class LiveSessions {
   // Agents, Harnesses & Providers
   agentEnvironment(): LiveSessionRequest { return this.request('agents.environment', null); }
   reloadEnvironment(): LiveSessionRequest { return this.request('agents.reloadEnvironment', null); }
-  checkAgents(): LiveSessionRequest { return this.request('agents.check', null); }
+  checkAgents(agentId?: string): LiveSessionRequest {
+    if (agentId !== undefined && agentId.length > 0) {
+      return this.request('agents.check', { agentId: identifier(agentId) });
+    }
+    return this.request('agents.check', null);
+  }
   checkAgentUpdates(): LiveSessionRequest { return this.request('agents.checkUpdates', null); }
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
@@ -5604,7 +5609,7 @@ export class LiveSessions {
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
-    if (request.method === 'agents.list') {
+    if (request.method === 'agents.list' || (request.method === 'agents.check' && Array.isArray(result))) {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
@@ -5641,13 +5646,14 @@ export class LiveSessions {
           packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
           packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
           hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || undefined,
+          taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
           taskError: text(taskObj?.error) || undefined,
           accountEmail,
         };
         allAgents.push(statusEntry);
         const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.disabled !== true && agent.hidden !== true &&
+        if (!missing && agent.registered !== false && agent.uninstalled !== true &&
+          agent.disabled !== true && agent.hidden !== true &&
           (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
           const entry: LiveAgent = { id, name };
           if (accountEmail !== undefined) entry.accountEmail = accountEmail;
@@ -5668,12 +5674,16 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
+      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      if (request.method === 'agents.check') {
+        return { agents, allAgents, richAgents };
+      }
       this.summaryCache.clear();
       const lists = this.partitionedLists();
       return {
         agents,
         allAgents,
-        richAgents: parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent)),
+        richAgents,
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,

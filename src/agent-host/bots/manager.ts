@@ -12755,12 +12755,12 @@ export class BotManager {
     this.waitBehind(request, before, options?.writer === true)
     this.markQueued(request)
     await this.persistRequests()
-    if (linkedHandoff) {
-      await this.syncLinkedHandoff(linkedHandoff)
-    }
+    if (linkedHandoff) await this.syncLinkedHandoff(linkedHandoff)
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(bot)
+    if (!this.disposed && isInLine(request) && this.awaitedState(request).kind !== 'wait')
+      this.scheduleDrainForBots([request.botId])
   }
 
   /** The work queued work waited for ended without being done, so it fails too. */

@@ -10,7 +10,6 @@ export const OWN_READ_TOOLS: readonly string[] = [
   'browser_take_screenshot',
   'browser_targets',
   'browser_wait_for',
-  'check_mcp_server',
   'computer_get_window_state',
   'computer_list_apps',
   'computer_list_windows',

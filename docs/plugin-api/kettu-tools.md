@@ -28,6 +28,8 @@ Gives `{ tools }`, the tools this plugin may call right now: those under its per
 | `readOnly`     | It changes nothing                                                              |
 | `needsSession` | It shows something in a session, so it runs only in a call that names a session |
 
+`list_mcp_servers` and `read_mcp_server` include the last check. `check_mcp_server` can start a local process or connect with stored credentials, so it is not read-only. A read-only turn can only look up the saved result.
+
 ## `tools.call`
 
 `kettu.call('tools.call', name, input, options)` runs a tool and resolves once it ends.

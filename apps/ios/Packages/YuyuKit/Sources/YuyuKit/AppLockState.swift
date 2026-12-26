@@ -168,6 +168,14 @@ public struct AppLockState: Equatable, Sendable {
     case none
     case allow
     case fullAccess
+
+    @MainActor public func authorize(allow: () async -> Bool, fullAccess: () async -> Bool) async -> Bool {
+      switch self {
+      case .none: true
+      case .allow: await allow()
+      case .fullAccess: await fullAccess()
+      }
+    }
   }
 
   public static func requiredApprovalGate(

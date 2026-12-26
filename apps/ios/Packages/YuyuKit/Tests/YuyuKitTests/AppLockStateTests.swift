@@ -4,6 +4,37 @@ import YuyuKit
 
 @Suite("AppLockState")
 struct AppLockStateTests {
+  @Test @MainActor func sessionGrantPromptsOnceAndCancellationStopsTheAnswer() async {
+    typealias Option = PendingPermission.Option
+    for requireAllow in [false, true] {
+      for requireFull in [false, true] {
+        func gate(_ option: Option) -> AppLockState.ApprovalGate {
+          AppLockState.requiredApprovalGate(
+            allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess,
+            requireBeforeAllowing: requireAllow, requireBeforeFullAccess: requireFull)
+        }
+        for kind in [PermissionKind.allowOnce, .allowAlways] {
+          let session = Option(id: kettuAllowSessionOptionId, name: "Allow", kind: kind)
+          let expected: AppLockState.ApprovalGate = requireFull ? .fullAccess : (requireAllow ? .allow : .none)
+          let required = gate(session)
+          #expect(required == expected)
+          var prompts = 0
+          var sends = 0
+          func cancel() async -> Bool {
+            prompts += 1
+            return false
+          }
+          if await required.authorize(allow: cancel, fullAccess: cancel) { sends += 1 }
+          #expect(prompts == (expected == .none ? 0 : 1))
+          #expect(sends == (expected == .none ? 1 : 0))
+        }
+        let once = Option(id: "once", name: "Always allow in this session", kind: .allowOnce)
+        #expect(gate(once) == (requireAllow ? .allow : .none))
+        #expect(gate(Option(id: "deny", name: "Deny", kind: .rejectOnce)) == .none)
+      }
+    }
+  }
+
   @Test func transientInactiveDoesNotBlurCover() {
     var state = AppLockState(isEnabled: true, locked: false)
     _ = state.setGuardsMain(true)

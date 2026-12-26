@@ -12,7 +12,7 @@ import type { TeamScope } from '../crypto/TeamHpke';
 import type { TeamVerifiedCommit } from '../crypto/TeamLocal';
 import { teamHeadMatches } from '../crypto/TeamSuite';
 import type { TeamChainHead } from '../crypto/TeamSuite';
-import type { TeamApi, TeamChainPage, TeamChainRow } from './TeamHttp';
+import type { TeamChainPage, TeamChainRow } from './TeamHttp';
 
 /** Something in the record that people are told about. The accounts are hex. */
 export interface TeamNotice {
@@ -225,15 +225,13 @@ export function holdsTeamHead(record: TeamRecord, head: TeamChainHead): boolean 
   return head.seq < record.states.length && teamHeadMatches(head, record.states[head.seq].head);
 }
 
-/** Asks for the commits after the ones this device has. What comes is not checked yet. */
+/** Asks for the commits after the ones this device has, with `read` from one on. What comes is not checked yet. */
 export async function pullTeamChain(
-  api: TeamApi,
-  teamId: string,
-  projectId: string,
+  read: (seq: number) => Promise<TeamChainPage>,
   known: ReadonlyArray<TeamChainRow>
 ): Promise<TeamPull> {
   const rows: TeamChainRow[] = [];
-  let page: TeamChainPage = await api.chain(teamId, projectId, known.length);
+  let page: TeamChainPage = await read(known.length);
   if (page.headSeq < known.length) {
     const isLast = page.headSeq === known.length - 1;
     return { found: page.headHash !== known[page.headSeq].hash ? 'other' : isLast ? 'whole' : 'shorter', rows };
@@ -245,7 +243,7 @@ export async function pullTeamChain(
     if (!page.hasMore) {
       break;
     }
-    page = await api.chain(teamId, projectId, known.length + rows.length);
+    page = await read(known.length + rows.length);
   }
   return { found: known.length + rows.length > page.headSeq ? 'whole' : 'more', rows };
 }

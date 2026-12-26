@@ -14534,3 +14534,130 @@ describe('the turn that what a Bot sends goes by', () => {
     }
   })
 })
+
+describe('get_session plan and last_activity_at formatting (#1419)', () => {
+  const schemaValidator = new AjvJsonSchemaValidator()
+  const getTool = SESSION_TOOLS.find((tool) => tool.name === 'get_session')
+  const listTool = SESSION_TOOLS.find((tool) => tool.name === 'list_sessions')
+  if (!getTool?.outputSchema || !listTool?.outputSchema) {
+    throw new Error('Missing session tool outputSchema')
+  }
+  const getValidate = schemaValidator.getValidator(getTool.outputSchema as Record<string, unknown>)
+  const listValidate = schemaValidator.getValidator(
+    listTool.outputSchema as Record<string, unknown>,
+  )
+
+  it('omits current when no step is in progress, truncates long lines, ignores invalid values, and leaves list_sessions unchanged', async () => {
+    const updatedAt = Date.parse('2026-12-26T01:00:00.000Z')
+    const lastActivityAt = Date.parse('2026-12-26T01:12:34.000Z')
+    const parent: ToolSession = { ...session('parent', null), status: 'running' }
+    const doneChild: ToolSession = {
+      ...session('child-done', 'parent'),
+      title: 'Finished Plan',
+      status: 'ready',
+      updatedAt,
+      plan: { done: 3, total: 3, current: null, lastCompleted: { index: 2, text: 'Ship' } },
+    }
+    const activeChild: ToolSession = {
+      ...session('child-active', 'parent'),
+      title: 'Active Plan',
+      status: 'running',
+      updatedAt,
+      lastActivityAt,
+      plan: {
+        done: 1,
+        total: 4,
+        current: { index: 1, text: `  ${'B'.repeat(150)}\nignored detail` },
+      },
+    }
+    const emptyChild: ToolSession = {
+      ...session('child-empty', 'parent'),
+      title: 'Invalid Values',
+      status: 'running',
+      updatedAt,
+      lastActivityAt: Number.NaN,
+      plan: { done: 0, total: 0, current: { index: 0, text: '   ' } },
+    }
+    const all = [parent, doneChild, activeChild, emptyChild]
+    const t = new SessionTools({
+      info: (id) => all.find((item) => item.id === id) ?? null,
+      list: () => all,
+      lastReply: async () => null,
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'x',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [doneChild, activeChild, emptyChild],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Parent',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+    })
+    const parentCaller: Caller = { sessionId: 'parent', project: '/repo' }
+
+    const doneRes = await t.call(parentCaller, 'get_session', { id: 'child-done' })
+    expect(doneRes.isError).toBeUndefined()
+    expect(getValidate(doneRes.structuredContent).valid).toBe(true)
+    expect(doneRes.structuredContent).toMatchObject({ plan: { done: 3, total: 3 } })
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.current,
+    ).toBeUndefined()
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.lastCompleted,
+    ).toBeUndefined()
+    expect((doneRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+    expect(text(doneRes)).toContain('Plan: 3/3 done.')
+    expect(text(doneRes)).not.toContain('Last activity:')
+
+    const activeRes = await t.call(parentCaller, 'get_session', { id: 'child-active' })
+    expect(activeRes.isError).toBeUndefined()
+    expect(getValidate(activeRes.structuredContent).valid).toBe(true)
+    const truncated = 'B'.repeat(120)
+    expect(activeRes.structuredContent).toMatchObject({
+      plan: { done: 1, total: 4, current: truncated },
+      last_activity_at: new Date(lastActivityAt).toISOString(),
+    })
+    expect(text(activeRes)).toContain(`Plan: 1/4 done (current: ${truncated}).`)
+    expect(text(activeRes)).toContain(`Last activity: ${new Date(lastActivityAt).toISOString()}.`)
+    expect(text(activeRes)).not.toContain('ignored detail')
+
+    const emptyRes = await t.call(parentCaller, 'get_session', { id: 'child-empty' })
+    expect(emptyRes.isError).toBeUndefined()
+    expect(getValidate(emptyRes.structuredContent).valid).toBe(true)
+    expect((emptyRes.structuredContent as Record<string, unknown>).plan).toBeUndefined()
+    expect((emptyRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+
+    const listRes = await t.call(parentCaller, 'list_sessions', {})
+    expect(listRes.isError).toBeUndefined()
+    expect(listValidate(listRes.structuredContent).valid).toBe(true)
+    for (const item of (listRes.structuredContent as { sessions: Record<string, unknown>[] })
+      .sessions) {
+      expect(item.plan).toBeUndefined()
+      expect(item.last_activity_at).toBeUndefined()
+    }
+  })
+})

@@ -5,6 +5,7 @@ import {
   botChannelBadgeLabel,
   botChannelTitle,
   botTargetDisplayName,
+  interruptedRoutineId,
   isBotRequestInterrupted,
   isBotRequestWorking,
   standardBotLimits,
@@ -180,6 +181,9 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
   }
   const latest = sorted[0];
   if (latest !== undefined) {
+    if (interruptedRoutineId(latest)) {
+      return { prefix: personalAgentCopy(lang).statusInterrupted, text: latest.title, attention: false };
+    }
     if (latest.summary !== undefined && latest.summary.length > 0) {
       return { prefix: null, text: latest.summary, attention: false };
     }

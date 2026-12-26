@@ -9,11 +9,25 @@ export const KEEPALIVE_VERSION = 3
 /** Asks the other side to answer, after a quiet spell. */
 export interface Ping {
   type: 'ping'
+  /** A device that tries how much a path carries asks for a longer answer, by as many characters. */
+  pad?: number
 }
 
 /** The answer to a ping. */
 export interface Pong {
   type: 'pong'
+  pad?: string
+  /**
+   * For how long, in ms, more has waited at the host for its turn than gets through to the device,
+   * 0 while it does not. An older host does not say.
+   */
+  behind?: number
+}
+
+/** What a host's answer to a ping says of `behind`. */
+export function behindOf(pong: unknown): number | undefined {
+  const behind = (pong as { behind?: unknown } | null)?.behind
+  return typeof behind === 'number' && behind >= 0 ? behind : undefined
 }
 
 export interface KeepaliveTimings {
