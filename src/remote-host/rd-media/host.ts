@@ -20,6 +20,7 @@ interface HostOptions {
   requestKey(): void
   limits?: MediaLimits
   clock?: MediaClock
+  side?(data: Uint8Array): void
   back?(reason: BackReason): void
 }
 
@@ -68,6 +69,7 @@ export class MediaHost {
           if (this.limits) this.sender.setLimits(this.limits)
           this.ticks.wake()
         },
+        side: this.options.side,
         packet: (bytes) => {
           const sender = this.sender
           if (!sender) return
@@ -84,6 +86,10 @@ export class MediaHost {
     )
     this.line = line
     line.start('host', stream)
+  }
+
+  sendSide(data: Uint8Array): boolean {
+    return this.line?.sendSide(data) ?? false
   }
 
   setLimits(limits: MediaLimits): void {

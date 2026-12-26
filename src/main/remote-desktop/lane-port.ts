@@ -5,6 +5,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
   | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
@@ -17,6 +18,7 @@ export type RemoteDesktopLanePortMessage =
 export interface DataLaneOutputSink {
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
+  side?(data: Uint8Array): void
   write(data: Uint8Array): Promise<void>
   close(error?: PortError): void
   bufferedBytes?(): number
@@ -28,6 +30,8 @@ interface MediaControls extends Attached {
   quality(): RemoteDesktopQuality
   rate(message: Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>): void
   requestKey(): void
+  side(data: Uint8Array): void
+  setOpen(open: boolean): void
 }
 
 export function viewerCapabilities(
@@ -88,11 +92,16 @@ export function connectLanePort(
   function release(): void {
     if (pacing === 'media') {
       pacing = 'auto'
+      active?.setOpen(false)
       active?.rate({ type: 'video.rate' })
     }
     if (closed) active = undefined
   }
+  const sendSide = (data: Uint8Array) => port.send({ type: 'lane.side', data })
   const sink: DataLaneOutputSink = {
+    get side() {
+      return pacing === 'media' && active?.current() ? sendSide : undefined
+    },
     media,
     write: async (data) => {
       if (closed) return
@@ -115,7 +124,9 @@ export function connectLanePort(
   port.onMessage((raw) => {
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopLanePortMessage
-    if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
+    if (msg.type === 'lane.side') {
+      if (active?.current() && msg.data instanceof Uint8Array) active.side(msg.data)
+    } else if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
       if (!route || !active?.current()) return
       if (msg.type === 'lane.keyframe') return active.requestKey()
       const { bitrateBps, fps } = msg
@@ -133,6 +144,7 @@ export function connectLanePort(
         fps <= max.fps
       ) {
         pacing = 'media'
+        active.setOpen(true)
         active.rate({ type: 'video.rate', bitrateBps, fps })
       }
     } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {

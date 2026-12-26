@@ -81,8 +81,10 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { systemClock } from '../../remote-host/rd-media/line'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
 import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
@@ -206,9 +208,10 @@ interface ViewerRecord {
   height: number
   hardwareEncoder: boolean
   /** Optional raw binary Data Lane stream attached for zero-base64 `rd/video` delivery. */
-  dataLaneVideo: DataLaneOutputSink | null
+  dataLaneVideo: (DataLaneOutputSink & { controlId?: symbol }) | null
   /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
-  dataLaneControl: DataLaneOutputSink | null
+  dataLaneControl:
+    (DataLaneOutputSink & { id: symbol; input: InputGate; cursors?: CursorCopies }) | null
   /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
   inFlightSeqs: number[]
   /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
@@ -1318,10 +1321,20 @@ export class RemoteDesktopHostService {
           !this.pluginState.capabilities.includes('video.rate')
         )
           return { afterAccept }
+        const pairedControl = () => {
+          const video = viewer.dataLaneVideo
+          const control = viewer.dataLaneControl
+          return video === sink && video.controlId === control?.id ? control : null
+        }
         return {
           afterAccept,
           quality: () => viewer.quality,
+          side: (data) => {
+            const control = pairedControl()
+            if (control?.media) control.input.copies(data)
+          },
           current: () => viewer.dataLaneVideo === sink && !viewer.closing,
+          setOpen: (open) => pairedControl()?.cursors?.setOpen(open),
           requestKey: () =>
             void this.handleDataLaneControlMessage(viewer, { type: 'video.requestKeyframe' }),
           rate: (message) => void this.sendPluginControl(viewer, message).catch(() => {}),
@@ -2010,7 +2023,7 @@ export class RemoteDesktopHostService {
       }
       const wasOnDataLane = viewer.dataLaneVideo !== null || !viewer.portEntry
       viewer.dataLaneVideo?.close()
-      viewer.dataLaneVideo = sink
+      viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
       if (!wasOnDataLane) {
         viewer.dataLanePacketRemaining = 0
         viewer.dataLaneSkippingPacket = false
@@ -2129,9 +2142,24 @@ export class RemoteDesktopHostService {
       }
     }
 
-    viewer.dataLaneControl = sink
     const controlDecoder = new RemoteDesktopControlDecoder()
     const targetViewer = viewer
+    const input = new InputGate(
+      (message) => void this.handleDataLaneControlMessage(targetViewer, message),
+    )
+    viewer.dataLaneControl?.cursors?.setOpen(false)
+    // A video lane can precede its control stream, but must never inherit another stream's numbers.
+    const id = Symbol()
+    if (viewer.dataLaneVideo) viewer.dataLaneVideo.controlId ??= id
+    const pairedVideo = () => {
+      const video = targetViewer.dataLaneVideo
+      return targetViewer.dataLaneControl === sink && video?.controlId === id ? video : null
+    }
+    const cursors = sink.media
+      ? new CursorCopies(systemClock, (data) => pairedVideo()?.side?.(data))
+      : undefined
+    viewer.dataLaneControl = Object.assign(sink, { id, input, cursors })
+    cursors?.setOpen(!!pairedVideo()?.side)
 
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
@@ -2181,12 +2209,13 @@ export class RemoteDesktopHostService {
       }
       for (const raw of decoded.messages) {
         if (!raw || typeof raw !== 'object') continue
-        void this.handleDataLaneControlMessage(targetViewer, raw as Record<string, unknown>)
+        input.reliable(raw as Record<string, unknown>)
       }
     })
 
     onLaneClosed = () => {
       if (targetViewer.dataLaneControl === sink) {
+        cursors?.setOpen(false)
         targetViewer.dataLaneControl = null
         // Standalone Data Lane viewers close when their control lane drops.
         if (targetViewer.portEntry === null && !targetViewer.closing) {
@@ -2207,6 +2236,12 @@ export class RemoteDesktopHostService {
     const parsed = parseRemoteDesktopViewerControl(msg)
     if (!parsed) return
 
+    // Keep releases behind presses waiting for a paste. Delaying session or display changes
+    // could undo a later owner decision or wake a disconnected host.
+    if (this.clipboardWork && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
+      await this.clipboardWork
+    }
+
     switch (parsed.type) {
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
@@ -2222,7 +2257,6 @@ export class RemoteDesktopHostService {
         break
       }
       case 'input': {
-        if (this.clipboardWork) await this.clipboardWork
         if (viewer.mode !== 'control') return
         if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
@@ -2901,7 +2935,8 @@ export class RemoteDesktopHostService {
             viewerId: viewer.viewerId,
             ...state,
           })
-          this.sendDataLaneControl(viewer, { type: 'cursor.state', ...state })
+          const cursor = { type: 'cursor.state' as const, ...state }
+          this.sendDataLaneControl(viewer, viewer.dataLaneControl?.cursors?.take(cursor) ?? cursor)
           break
         }
 
@@ -4042,6 +4077,14 @@ export class RemoteDesktopHostService {
     after?: Promise<unknown>,
   ): Promise<void> {
     const run = (): Promise<void> => {
+      // Control can change while a handoff or wake blocks writes. Releases still clean up holds.
+      if (
+        message.type === 'input' &&
+        (viewer.closing || this.activeControllerId !== viewer.viewerId || this.windowController) &&
+        !('action' in message.event && message.event.action === 'up')
+      ) {
+        return Promise.resolve()
+      }
       try {
         return Promise.resolve(viewer.pluginStreams.sendControl(message))
       } catch (error) {
@@ -4500,7 +4543,7 @@ export class RemoteDesktopHostService {
       ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
       : typedText(came.text)
     for (const event of input) {
-      await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+      await this.sendPluginControl(viewer, { type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
     if (kept) await delay(PASTE_MS)
