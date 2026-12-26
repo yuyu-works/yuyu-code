@@ -533,8 +533,8 @@ function useNotes(entry: Entry, computer: string | null): string[] {
   const { t } = useTranslation('session')
   const outcome = entry.outcome!
   return [
-    computer,
-    entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,
+    computer && markHidden(computer),
+    entry.device ? t('settingsChange.answeredOn', { device: markHidden(entry.device.name) }) : null,
     outcome.kind === 'done' && outcome.needsSetup && outcome.needsSetup.length > 0
       ? t('extensionChange.needsSetup')
       : null,

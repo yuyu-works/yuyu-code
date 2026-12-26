@@ -22,13 +22,16 @@ struct DecoderStatus {
     int width = 0;
     int height = 0;
     uint32_t rendered = 0;
+    uint32_t completed = 0;
     bool needsKeyframe = false;
     bool unavailable = false;
 };
 
+enum class DecoderInput { DesktopAvcc, DeviceAvc, DeviceHevc };
+
 class VideoDecoder {
 public:
-    explicit VideoDecoder(uint64_t surfaceId);
+    explicit VideoDecoder(uint64_t surfaceId, DecoderInput input = DecoderInput::DesktopAvcc);
     ~VideoDecoder();
     VideoDecoder(const VideoDecoder&) = delete;
     VideoDecoder& operator=(const VideoDecoder&) = delete;
