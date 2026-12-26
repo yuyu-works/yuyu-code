@@ -171,15 +171,10 @@ func TestHeartbeatCountsHostOnceAcrossListeners(t *testing.T) {
 	}
 	check := func(sockets int) {
 		t.Helper()
-		wait(t, fmt.Sprintf("%d sockets in the heartbeat", sockets), func() bool {
+		before := d.heartbeat()["revocationNonce"]
+		wait(t, fmt.Sprintf("%d sockets and 1 host in the heartbeat", sockets), func() bool {
 			h := d.heartbeat()
-			if h["tcpConnections"] != float64(sockets) {
-				return false
-			}
-			if h["computers"] != 1.0 {
-				t.Fatalf("got %v hosts for %d sockets, want 1", h["computers"], sockets)
-			}
-			return true
+			return h["revocationNonce"] != before && h["tcpConnections"] == float64(sockets) && h["computers"] == 1.0
 		})
 	}
 	check(1)
