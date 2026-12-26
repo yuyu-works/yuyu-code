@@ -102,7 +102,7 @@ export struct MarketplaceItemPage {
   @State private detail: CommunityListingDetail | null = null;
   @State private workflowDetail: CommunityWorkflowDetail | null = null;
   @State private installingOneTap: boolean = false;
-  @State private justInstalled: boolean = false;
+  @State private justInstalled: string[] = [];
   @State private installSheetOpen: boolean = false;
   @State private hostSheetOpen: boolean = false;
   @State private reportSheetOpen: boolean = false;
@@ -115,7 +115,6 @@ export struct MarketplaceItemPage {
   private loadGen: number = 0;
 
   aboutToAppear(): void {
-    this.justInstalled = this.installed;
     this.detail = this.initialDetail;
     void this.loadRemoteDetails();
   }
@@ -136,7 +135,21 @@ export struct MarketplaceItemPage {
     if (this.item.kind === 'theme' && this.matchingInstalledTheme() !== null) {
       return true;
     }
-    return this.installed || this.justInstalled;
+    return this.installed || this.justInstalled.includes(this.installKey(this.hostId, this.item));
+  }
+
+  private installKey(host: string, item: MarketplaceDiscoverItem): string {
+    return JSON.stringify([host, item.kind, item.source, item.id]);
+  }
+
+  private markInstalled(host: string, item: MarketplaceDiscoverItem): void {
+    const key = this.installKey(host, item);
+    if (!this.justInstalled.includes(key)) this.justInstalled = this.justInstalled.concat(key);
+    this.onInstalledChanged(host);
+  }
+
+  private installCallback(item: MarketplaceDiscoverItem): (hostId: string) => void {
+    return (hostId: string): void => this.markInstalled(hostId, item);
   }
 
   private matchingInstalledTheme(): InstalledTheme | null {
@@ -173,15 +186,16 @@ export struct MarketplaceItemPage {
   }
 
   private async confirmThemeConflictReplace(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.themeConflictBusy || this.themeConflictToken.length === 0) return;
     this.themeConflictBusy = true;
     try {
-      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, this.hostId);
+      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, host);
       this.themeConflictOpen = false;
       this.themeConflictToken = '';
       if (res.status === 'installed') {
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().themeInstalledToast.replace('{name}', this.localizedTitle()),
           '',
@@ -281,6 +295,8 @@ export struct MarketplaceItemPage {
   }
 
   private async handlePrimaryInstallTap(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     const mode = this.installMode();
     if (mode === 'one_tap_theme') {
       const existing = this.matchingInstalledTheme();
@@ -289,21 +305,20 @@ export struct MarketplaceItemPage {
         if (existing.id === this.selectedThemeId) {
           this.onOpenInstalledItem(this.item);
         } else {
-          themeStore.selectTheme(existing.id, this.store, this.hostId);
+          themeStore.selectTheme(existing.id, this.store, host);
         }
         return;
       }
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        const res = await themeStore.installFromMarketplace(this.store, this.hostId, this.item.id, needsUpdate, true);
+        const res = await themeStore.installFromMarketplace(this.store, host, item.id, needsUpdate, true);
         if (res.status === 'conflict' && res.conflictToken !== undefined) {
           this.themeConflictToken = res.conflictToken;
           this.themeConflictName = res.existingName ?? this.localizedTitle();
           this.themeConflictOpen = true;
         } else if (res.status === 'installed') {
-          this.justInstalled = true;
-          this.onInstalledChanged(this.hostId);
+          this.markInstalled(host, item);
           this.store.showToast(
             (needsUpdate ? this.ms().themeUpdatedToast : this.ms().themeInstalledToast)
               .replace('{name}', this.localizedTitle()),
@@ -340,9 +355,8 @@ export struct MarketplaceItemPage {
       this.installingOneTap = true;
       try {
         const srcKind: 'catalog' | 'kettu' = this.item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(this.hostId, srcKind, this.item.id, 'all');
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.installMarketSkill(host, srcKind, item.id, 'all');
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastSkillInstalled
             .replace('{name}', this.localizedTitle())
@@ -359,9 +373,8 @@ export struct MarketplaceItemPage {
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        await this.store.addCommunityWorkflow(this.hostId, this.item.id, true);
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.addCommunityWorkflow(host, item.id, true);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastWorkflowInstalled
             .replace('{name}', this.localizedTitle())
@@ -378,12 +391,13 @@ export struct MarketplaceItemPage {
   }
 
   private async handleAddWorkflowWithoutApproving(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.installingOneTap || this.isInstalledNow()) return;
     this.installingOneTap = true;
     try {
-      await this.store.addCommunityWorkflow(this.hostId, this.item.id, false);
-      this.justInstalled = true;
-      this.onInstalledChanged(this.hostId);
+      await this.store.addCommunityWorkflow(host, item.id, false);
+      this.markInstalled(host, item);
       this.store.showToast(
         this.ms().itemToastWorkflowInstalled
           .replace('{name}', this.localizedTitle())
@@ -583,10 +597,7 @@ export struct MarketplaceItemPage {
       palette: this.palette,
       lang: this.lang,
       textSizeIndex: this.textSizeIndex,
-      onInstalled: (installedHostId: string): void => {
-        this.justInstalled = true;
-        this.onInstalledChanged(installedHostId);
-      },
+      onInstalled: this.installCallback(this.item),
       onTryInSession: (targetHostId: string, prompt: string): void => {
         this.onTryInSession(targetHostId, prompt);
       },

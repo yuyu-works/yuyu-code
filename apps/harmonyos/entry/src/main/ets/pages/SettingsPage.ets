@@ -55,6 +55,7 @@ import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
@@ -83,6 +84,7 @@ import {
 import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
 import { InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { SecuritySettings } from './SecuritySettings';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
@@ -431,6 +433,7 @@ export struct SettingsPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  reportRoute: () => ReportRoute | undefined = () => undefined;
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
@@ -865,6 +868,7 @@ export struct SettingsPage {
       });
     } else if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'report') {
       HostReportPage({
+        reportRoute: this.reportRoute,
         store: this.store,
         hostId: '',
         palette: this.livePalette(),
@@ -1363,7 +1367,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'lock',
       title: this.strings.youSecurity,
-      value: this.security.enabled ? this.strings.youOn : this.strings.youOff,
+      value: this.security.readFailed ? yuyuSecurityText(this.strings.language).statusUnknown :
+        this.security.enabled ? this.strings.youOn : this.strings.youOff,
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {

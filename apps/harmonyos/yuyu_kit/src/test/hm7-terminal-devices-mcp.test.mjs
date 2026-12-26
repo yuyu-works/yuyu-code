@@ -707,7 +707,7 @@ async function devicePage(t, options = {}) {
   const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
   const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
   const calls = [];
-  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [] };
+  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [], input: true };
   let online = true;
   const store = {
     desktopReachable: () => online, isHostConnected: () => online, hostById: () => ({}),
@@ -726,7 +726,11 @@ async function devicePage(t, options = {}) {
       if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
       return options.shot ? options.shot() : 'AA==';
     },
-    deviceSendInput: async (...args) => { calls.push(['input', ...args]); },
+    showToast: message => calls.push(['toast', message]),
+    deviceSendInput: async (...args) => {
+      calls.push(['input', ...args]);
+      if (options.send) await options.send();
+    },
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
@@ -885,4 +889,51 @@ test('a missing key after reconfiguration recovers once without opening the devi
   await tick(1);
   assert.equal(calls.filter(([key]) => key === 'watch').length, 2);
   assert.equal(calls.filter(([key]) => key === 'unwatch').length, 1);
+});
+
+test('pending and stopped previews keep device text until a working preview sends it', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { pending });
+  const keyboard = () => page.moreMenu().find(item => item.value === page.copy().typeOnDevice);
+  page.textDraft = 'keep me';
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.at(-1)[0], 'toast');
+  assert.equal(keyboard(), undefined);
+  resolve(portrait);
+  await tick(0);
+  const oldMenu = keyboard();
+  assert.ok(oldMenu);
+  event('device.stream', { state: 'stopped' });
+  assert.equal(keyboard(), undefined);
+  oldMenu.action();
+  assert.equal(page.keyboardOpen, false);
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 0);
+  await page.startStream();
+  page.sendText();
+  await tick(0);
+  assert.equal(calls.find(c => c[0] === 'input').at(-1).text, 'keep me');
+  assert.equal(page.textDraft, '');
+});
+
+test('device input keeps unsent chunks and never clears a newer draft', async t => {
+  let count = 0;
+  const { page, tick } = await devicePage(t, { send: async () => {
+    if (++count === 2) throw new Error('stopped');
+  } });
+  page.textDraft = 'x'.repeat(4096) + 'tail';
+  page.sendText();
+  await tick(0);
+  assert.equal(page.textDraft, 'tail');
+  await page.startStream();
+  page.sendText();
+  page.textDraft = 'later';
+  await tick(0);
+  assert.equal(page.textDraft, 'later');
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.equal(page.textDraft, '');
 });
