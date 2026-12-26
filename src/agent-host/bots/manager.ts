@@ -322,14 +322,13 @@ import { canonicalizePath, pathKey, samePath } from '../paths'
 import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import {
+  fullAccessHolds,
   isOwnOrigin,
   leastTrusted,
   mayReadOwnWork,
   outsideMark,
-  type OutsideMark,
   type SessionStart,
   type TurnOrigin,
-  type TurnSource,
 } from '../turn-origin'
 import { BotChannelManager } from './channels/manager'
 import type {
@@ -379,8 +378,8 @@ import {
   checkWebhookAuth,
   newWebhookId,
   newWebhookSecret,
-  signWebhookBody,
   relevelWebhookPrompt,
+  webhookCallbackHeaders,
   webhookData,
   webhookFollowUp,
   webhookPrompt,
@@ -391,6 +390,7 @@ import {
 import {
   neverStarted,
   WebhookSessions,
+  webhookDeliveryOf,
   webhookKeyOf,
   type WebhookWaitingCall,
 } from './webhook-sessions'
@@ -525,7 +525,6 @@ import {
   isHostOutdated,
   inTurn,
   webhookRefusal,
-  headerToken,
 } from './webhook-fields'
 import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
@@ -535,7 +534,7 @@ import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
-import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
+import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
@@ -911,9 +910,24 @@ export class BotManager {
   private readonly workStall: WorkStall
   readonly groups: BotGroups
   private readonly moves: BotMoves
+  private readonly workOrigins: BotWorkOrigins
 
   constructor(private readonly deps: BotManagerDeps) {
     this.ownTools = new BotOwnTools(deps, this.bots)
+    this.workOrigins = new BotWorkOrigins({
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      provenOutcomes: this.provenOutcomes,
+      loaded: () => this.loaded,
+      load: () => this.load(),
+      findRequestBySession: (sessionId) => this.findRequestBySession(sessionId),
+      findBotChatBySession: (sessionId) => this.findBotChatBySession(sessionId),
+      recallWorkOf: (sessionId) => this.recallWorkOf(sessionId),
+      persistRequests: () => this.persistRequests(),
+      outsideCeiling: (request) => this.outsideCeiling(request),
+      ceilingOf: (sessionId) => this.ceilingOf(sessionId),
+    })
     this.workStall = new WorkStall({
       deps: this.deps,
       bots: this.bots,
@@ -937,7 +951,7 @@ export class BotManager {
       syncClock: (request) => this.syncClock(request),
       clearWorkStallTimers: (monitor) => this.clearWorkStallTimers(monitor),
       clearWorkStallMonitor: (requestId) => this.clearWorkStallMonitor(requestId),
-      outsideMark: (...args) => this.outsideMark(...args),
+      outsideMark: (...args) => this.workOrigins.outsideMark(...args),
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       finishRequest: (bot, request, prevStatus) => this.finishRequest(bot, request, prevStatus),
       readWorkReply: (request) => this.readWorkReply(request),
@@ -3401,7 +3415,16 @@ export class BotManager {
   ): boolean {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return false
-    if (request.archivedAt !== null || request.parentRequestId) return false
+    if (request.archivedAt !== null) return false
+    if (request.parentRequestId) {
+      // `reportToFolderWork` tells the work that sent it out, as long as that goes on.
+      const parent = this.requests.get(request.parentRequestId)
+      return (
+        parent?.targetHostId === null &&
+        parent.sessionId === callerSessionId &&
+        !BOT_TERMINAL_STATUSES.has(parent.status)
+      )
+    }
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {
       const ref = this.deps.sessions.botRefOf(sessionId)
@@ -3823,18 +3846,21 @@ export class BotManager {
 
   /**
    * The worktrees of the Bot's own work here that `sessionId` may read: those of the user's own
-   * work, and only while the session's turn is the user's own too or Kettu's report of such work
-   * set it off.
+   * work while the session's turn is the user's own too or Kettu's report of such work set it off,
+   * and in projects granted Full access those of all work it holds for, in any turn it holds for.
    */
   private workWorktrees(bot: Bot, sessionId: string): string[] {
-    if (!mayReadOwnWork(this.originOf(sessionId))) return []
+    const holds = fullAccessHolds(this.originOf(sessionId))
+    const turn = this.deps.sessions.turnWorkOrigin?.(sessionId)
+    const own =
+      this.loaded && mayReadOwnWork(leastTrusted(turn, this.workOrigins.originOfSession(sessionId)))
+    if (!holds && !own) return []
     const temporary = this.getTemporaryGrants(bot.id, sessionId)
     const dirs = new Set<string>()
     for (const request of this.requests.values()) {
       if (request.botId !== bot.id || request.targetHostId !== null || !request.sessionId) continue
       const worktree = this.deps.sessions.botWorktreeOf?.(bot.id, request.sessionId)
       if (!worktree || dirs.has(worktree.dir)) continue
-      if (!isOwnOrigin(this.originOfRequest(request))) continue
       const granted = grantLevelForTarget(
         bot.grants,
         temporary,
@@ -3845,7 +3871,11 @@ export class BotManager {
         },
         this.deps.platform,
       )
-      if (granted !== null && staysInWorktree(worktree)) dirs.add(worktree.dir)
+      if (granted === null) continue
+      const origin = this.workOrigins.originOfRequest(request)
+      const allowed =
+        (own && isOwnOrigin(origin)) || (granted === 'full' && holds && fullAccessHolds(origin))
+      if (allowed && staysInWorktree(worktree)) dirs.add(worktree.dir)
     }
     return [...dirs]
   }
@@ -4510,7 +4540,11 @@ export class BotManager {
           { source: 'resume', kettu: true, from },
         )
       } else {
-        await this.resumeRemote(request, RESUME_PROMPT, this.withRequestOrigin(from, request))
+        await this.resumeRemote(
+          request,
+          RESUME_PROMPT,
+          this.workOrigins.withRequestOrigin(from, request),
+        )
       }
     } catch (error) {
       this.wakeBoundaries.delete(request.id)
@@ -5886,6 +5920,19 @@ export class BotManager {
       }
     }
 
+    // An ended hand-off no longer pins its work or lists its ids. Count even archived parts,
+    // and leave a gap if the ledger cannot say what belonged to it.
+    const requestIds: string[] = []
+    let incomplete = false
+    if (endedHandoff) {
+      const stored = await this.storage.records.allRequests(endedHandoff.toBotId)
+      incomplete = !stored || stored.unread.length > 0
+      for (const { id, source } of stored?.requests ?? []) {
+        if (source.kind === 'handoff' && source.handoffId === endedHandoff.id) requestIds.push(id)
+      }
+      await this.requests.recall(requestIds)
+    }
+
     // A nested job answers the hand-off or the work that waits for it. Its replacement must do the
     // same and stay under their level, or they would end without an answer.
     const waitingHandoff = liveHandoff?.parentHandoffId
@@ -5900,9 +5947,10 @@ export class BotManager {
     // The user picks who does the work now, but what it asks still came from where it came from.
     const works = sourceRequest
       ? [sourceRequest]
-      : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds: [] })
+      : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds })
+    if (incomplete) works.push(undefined)
     const kept = {
-      turnOrigin: this.originOfWorks(works),
+      turnOrigin: this.workOrigins.originOfWorks(works),
       // Whoever asked for it may do less by now than when it began.
       keptCeiling: lowestGrantLevel(
         ...works.map((work) => work && this.outsideCeiling(work)),
@@ -7160,7 +7208,9 @@ export class BotManager {
     let joined = false
     for (const request of this.requests.values()) {
       if (request.botId === view.id && request.targetHostId === null && request.sessionId) {
-        if (this.joinOrigin(request, this.deps.sessions.workReceived?.(request.sessionId))) {
+        if (
+          this.workOrigins.joinOrigin(request, this.deps.sessions.workReceived?.(request.sessionId))
+        ) {
           joined = true
         }
       }
@@ -7443,7 +7493,7 @@ export class BotManager {
         : {}),
       report: false,
       event: workAskEvent(snapshot),
-      ...this.outsideMark(this.requests.get(tracked.botRequestId)),
+      ...this.workOrigins.outsideMark(this.requests.get(tracked.botRequestId)),
     }
     try {
       let delivered = true
@@ -7611,7 +7661,8 @@ export class BotManager {
 
       // The answer reaches the work as a message of that turn would.
       const request = this.requests.get(tracked.botRequestId)
-      if (request && this.joinOrigin(request, sentBy?.origin)) await this.persistRequests()
+      if (request && this.workOrigins.joinOrigin(request, sentBy?.origin))
+        await this.persistRequests()
       let from: FromSession | undefined
       if (sentBy?.ceiling) {
         if (request) await this.capRemoteReports(request, sentBy.ceiling)
@@ -8547,7 +8598,7 @@ export class BotManager {
         }
         sync.failures = 0
         // Before any of them is answered: what it asks may come from what it has received since.
-        if (this.joinRemoteOrigin(request, waiting.received)) {
+        if (this.workOrigins.joinRemoteOrigin(request, waiting.received)) {
           await this.persistRequests()
           if (!current()) return
         }
@@ -11421,7 +11472,7 @@ export class BotManager {
           'handoff_to_bot.',
       )
     }
-    if (this.joinOrigin(request, origin)) await this.persistRequests()
+    if (this.workOrigins.joinOrigin(request, origin)) await this.persistRequests()
     const { delivery } = await this.deliverToWorkSession(request.id, text, {
       from: {
         sessionId: callerSessionId,
@@ -11651,63 +11702,11 @@ export class BotManager {
         avatar: bot.avatar,
         level,
       },
-      ...this.outsideMark(request),
+      ...this.workOrigins.outsideMark(request),
       ...(request ? this.askerOf(request) : {}),
     }
     // Work without a request has nothing to go by, and never counts as the user's own.
-    return request ? this.withRequestOrigin(from, request) : from
-  }
-
-  /** `from` for what goes to `request` on another computer, with what the work is known to be. */
-  private withRequestOrigin(from: FromSession, request: BotRequest): FromSession {
-    const turnOrigin = this.originOfRequest(request)
-    return turnOrigin ? { ...from, turnOrigin } : from
-  }
-
-  /**
-   * Marks what is sent about work that someone else's text opened, reached, or set off the last
-   * turn of, on any computer. Work known to be the user's own is marked as that, since the chat it
-   * came from may be in someone else's turn by now.
-   */
-  private outsideMark(
-    ...requests: (BotRequest | undefined)[]
-  ): OutsideMark & Pick<FromSession, 'turnOrigin'> {
-    const known = requests.filter((request) => request !== undefined)
-    const ceiling = lowestGrantLevel(
-      ...known.flatMap((request) => [
-        this.outsideCeiling(request),
-        request.reportCeiling,
-        request.targetHostId === null && request.sessionId
-          ? this.ceilingOf(request.sessionId)
-          : undefined,
-      ]),
-    )
-    const reached = known.some((request) => request.turnOrigin === 'outside')
-    return {
-      ...(ceiling
-        ? { ceiling }
-        : known.length > 0 && known.length === requests.length
-          ? { ceiling: null }
-          : {}),
-      ...(ceiling || reached ? { outside: true as const } : {}),
-      ...(reached ? { turnOrigin: 'outside' as const } : {}),
-    }
-  }
-
-  /**
-   * The source of a report on `works`, asked for as it is written: `own_report` only when the
-   * ledger shows each of them to have been the user's own throughout, and work on another computer
-   * said so once its outcome was read.
-   */
-  private reportSource(works: readonly BotRequest[]): TurnSource {
-    const own =
-      works.length > 0 &&
-      works.every(
-        (work) =>
-          isOwnOrigin(this.originOfRequest(work)) &&
-          (work.targetHostId === null || this.provenOutcomes.has(work.id)),
-      )
-    return own ? 'own_report' : 'report'
+    return request ? this.workOrigins.withRequestOrigin(from, request) : from
   }
 
   /**
@@ -11716,7 +11715,11 @@ export class BotManager {
    */
   private async proveRemoteOutcome(request: BotRequest): Promise<void> {
     this.provenOutcomes.delete(request.id)
-    if (request.targetHostId === null || !isOwnOrigin(this.originOfRequest(request))) return
+    if (
+      request.targetHostId === null ||
+      !fullAccessHolds(this.workOrigins.originOfRequest(request))
+    )
+      return
     const probe = await this.readWorkStateProbe(request)
     if (probe.kind === 'found') this.provenOutcomes.add(request.id)
   }
@@ -12120,7 +12123,9 @@ export class BotManager {
     const turnOrigin = leastTrusted(
       params.turnOrigin,
       originOfSource(bot, source ?? { kind: 'main' }),
-      ...[parent, retried].flatMap((work) => (work ? [this.originOfRequest(work)] : [])),
+      ...[parent, retried].flatMap((work) =>
+        work ? [this.workOrigins.originOfRequest(work)] : [],
+      ),
     )
 
     // Step 2: idempotency deduplication.
@@ -12131,7 +12136,7 @@ export class BotManager {
           existing.dedupKey === params.dedupKey &&
           !BOT_TERMINAL_STATUSES.has(existing.status)
         ) {
-          const joined = this.joinOrigin(existing, turnOrigin)
+          const joined = this.workOrigins.joinOrigin(existing, turnOrigin)
           const linked = fromMainChat
             ? this.attachToHandoff(this.mainTurnOf(bot, source), existing.id)
             : parent
@@ -13047,7 +13052,9 @@ export class BotManager {
     const turnOrigin = leastTrusted(
       params.turnOrigin,
       originOfSource(bot, params.source ?? { kind: 'main' }),
-      ...[parent, retried].flatMap((work) => (work ? [this.originOfRequest(work)] : [])),
+      ...[parent, retried].flatMap((work) =>
+        work ? [this.workOrigins.originOfRequest(work)] : [],
+      ),
     )
     const resolvedBefore =
       params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : before
@@ -13249,7 +13256,7 @@ export class BotManager {
         r.archivedAt === null &&
         !r.supersededBy &&
         (r.status === 'queued' || r.status === 'waiting_host') &&
-        !mayReadOwnWork(this.originOfRequest(r))
+        !mayReadOwnWork(this.workOrigins.originOfRequest(r))
       ) {
         count++
       }
@@ -13285,7 +13292,9 @@ export class BotManager {
     const turnOrigin = leastTrusted(
       params.turnOrigin,
       originOfSource(freshBot, source),
-      ...[parent, retriedWork].flatMap((work) => (work ? [this.originOfRequest(work)] : [])),
+      ...[parent, retriedWork].flatMap((work) =>
+        work ? [this.workOrigins.originOfRequest(work)] : [],
+      ),
     )
     this.assertQueueRoom(freshBot, turnOrigin)
   }
@@ -13497,96 +13506,22 @@ export class BotManager {
     return this.outsideCeiling(request) !== null
   }
 
-  /**
-   * The least trusted of what sent work of the Bot and of all it received since, as kept with it;
-   * undefined when that does not say. The chat it came from, while there is one, only makes it less
-   * trusted.
-   */
-  private originOfRequest(request: BotRequest): TurnOrigin | undefined {
-    return leastTrusted(
-      request.turnOrigin,
-      originOfSource(this.bots.get(request.botId), request.source),
-    )
-  }
-
-  /** The least trusted origin of `works`; unknown for none and with a gap for one. */
-  private originOfWorks(works: readonly (BotRequest | undefined)[]): TurnOrigin | undefined {
-    return leastTrusted(...works.map((work) => work && this.originOfRequest(work)))
-  }
-
-  /** The least trusted any turn of the session is, from the work it runs or the chat it is. */
-  private originOfSession(sessionId: string): TurnOrigin | undefined {
-    const request = this.findRequestBySession(sessionId)
-    if (request) return this.originOfRequest(request)
-    const chat = this.findBotChatBySession(sessionId)?.chat
-    if (chat) return originOfChat(chat)
-    // A Bot's session that is neither its work nor its chat says nothing of where it came from.
-    return this.deps.sessions.botRefOf?.(sessionId) ? undefined : 'owner'
-  }
-
-  /**
-   * Who set off the turn `sessionId` is in, which work it sends out keeps; undefined when that is
-   * unknown. Ask as soon as the turn asks for the work: the session may be in another turn by the
-   * time the work is recorded or starts.
-   */
   originOf(sessionId: string): TurnOrigin | undefined {
-    if (!this.loaded) return undefined
-    return leastTrusted(this.deps.sessions.workOrigin?.(sessionId), this.originOfSession(sessionId))
+    return this.workOrigins.originOf(sessionId)
   }
 
-  /**
-   * Keeps with a request here what its work session has received by now. The session waits for this
-   * before its agent gets the message, so that all it does then is judged by it.
-   */
-  async noteWorkReceived(
+  noteWorkReceived(
     sessionId: string,
     ref: BotSessionRef,
     received: TurnOrigin | undefined,
   ): Promise<void> {
-    if (!this.loaded) await this.load()
-    let changed = false
-    const ceiling = received === 'outside' ? this.ceilingOf(sessionId) : undefined
-    for (const request of this.requests.values()) {
-      if (request.botId !== ref.botId || request.targetHostId !== null) continue
-      if (request.id !== ref.requestId && request.sessionId !== sessionId) continue
-      if (this.joinOrigin(request, received)) changed = true
-      if (ceiling) {
-        const nextCeiling = lowestGrantLevel(request.reportCeiling, ceiling)
-        if (nextCeiling !== request.reportCeiling) {
-          request.reportCeiling = nextCeiling
-          changed = true
-        }
-      }
-    }
-    if (changed) await this.persistRequests()
+    return this.workOrigins.noteWorkReceived(sessionId, ref, received)
   }
 
   /**
-   * Adds to the origin kept with work that of something else that now reaches it. It only ever
-   * gets less trusted; true when it changed, for the caller to save before that goes in.
-   */
-  private joinOrigin(request: BotRequest, origin: TurnOrigin | undefined): boolean {
-    const joined = leastTrusted(request.turnOrigin, origin)
-    if (joined === request.turnOrigin) return false
-    if (joined) request.turnOrigin = joined
-    else delete request.turnOrigin
-    return true
-  }
-
-  /**
-   * The same for what work on another computer says it has received by now. That computer does not
-   * tell the ceiling of a turn there that someone else set off, so it counts as `read`.
-   */
-  private joinRemoteOrigin(request: BotRequest, received: TurnOrigin | undefined): boolean {
-    if (!this.joinOrigin(request, received)) return false
-    if (request.turnOrigin === 'outside') request.reportCeiling ??= 'read'
-    return true
-  }
-
-  /**
-   * Whether a work session is the user's own work, from their chat with the Bot or a Routine that
-   * still has Full access, and the user's grant for its project is Full access at this moment.
-   * What the request was given when it was sent never stands in for the grant.
+   * Whether a work session from the user's chat with the Bot or a Routine that still has Full
+   * access holds Full access by its origin, and the user's grant for its project is Full access at
+   * this moment. What the request was given when it was sent never stands in for the grant.
    */
   workHasFullAccess(
     botId: string,
@@ -13612,7 +13547,7 @@ export class BotManager {
       effectiveBotRequestLevel(request) !== 'full' ||
       (request.source.kind !== 'main' && request.source.kind !== 'routine') ||
       this.isRequestFromHandoff(request) ||
-      !isOwnOrigin(this.originOfRequest(request)) ||
+      !fullAccessHolds(this.workOrigins.originOfRequest(request)) ||
       this.routineAccessRevoked(request)
     ) {
       return false
@@ -14669,7 +14604,11 @@ export class BotManager {
           { source: 'resume', kettu: true, from },
         )
       } else {
-        await this.resumeRemote(request, RESUME_PROMPT, this.withRequestOrigin(from, request))
+        await this.resumeRemote(
+          request,
+          RESUME_PROMPT,
+          this.workOrigins.withRequestOrigin(from, request),
+        )
       }
     } catch (error) {
       if (error instanceof ResumeUnsure) {
@@ -15620,7 +15559,7 @@ export class BotManager {
     }
     if (options.sentBy) {
       const { origin, ceiling } = options.sentBy
-      if (this.joinOrigin(request, origin)) await this.persistRequests()
+      if (this.workOrigins.joinOrigin(request, origin)) await this.persistRequests()
       if (ceiling) await this.capRemoteReports(request, ceiling)
     }
     if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
@@ -16792,7 +16731,7 @@ export class BotManager {
       })
       if (routed?.cause) this.noteCallLost(bot, hook, routed.cause, routed.detail ?? routed.reason)
       if (late && !routed.requestId) {
-        const ask = webhookKeyOf(call)
+        const ask = webhookKeyOf(call, secret)
         const key = ask.kind === 'key' ? ask.key : null
         this.sendCallNotRun(bot, hook.id, call.deliveryId, routed.reason ?? '', key)
       }
@@ -17110,7 +17049,7 @@ export class BotManager {
         return res.kind === 'damaged' ? { kind: 'unavailable' } : res
       },
       openFit: async (request, allowed) => {
-        const within = minGrantLevel(allowed, this.outsideMark(request).ceiling)
+        const within = minGrantLevel(allowed, this.workOrigins.outsideMark(request).ceiling)
         if (request.sessionId && request.targetHostId === null) {
           const state = this.deps.sessions.workState?.(request.sessionId)
           if (!state || (state.archivedAt ?? null) !== null || state.outsideOnly !== true) {
@@ -17137,7 +17076,7 @@ export class BotManager {
         return 'wait'
       },
       levelFits: async (request, allowed) => {
-        const within = minGrantLevel(allowed, this.outsideMark(request).ceiling)
+        const within = minGrantLevel(allowed, this.workOrigins.outsideMark(request).ceiling)
         try {
           const level = await this.requestLevelNow(request)
           return grantLevelRank(level) <= grantLevelRank(within) ? 'yes' : 'no'
@@ -17421,15 +17360,12 @@ export class BotManager {
     call: WebhookCall,
     redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const ask = webhookKeyOf(call)
+    const ask = webhookKeyOf(call, redactSecret)
     if (ask.kind === 'bad') {
       const reason = `sessionKey must be 1 to ${BOT_WEBHOOK_SESSION_KEY_CHARS} printable ASCII characters without spaces.`
       return { answer: { status: 'rejected', reason }, cause: 'bad_key' }
     }
-    // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
-    const repeatId =
-      headerToken(call.headers['x-github-delivery']) ??
-      headerToken(call.headers['x-kettu-delivery'])
+    const repeatId = webhookDeliveryOf(call, redactSecret)
     const key = ask.kind === 'key' ? ask.key : null
     const taken = {
       deliveryId: call.deliveryId,
@@ -17504,11 +17440,7 @@ export class BotManager {
       try {
         const res = await store.fetch(hook.callbackUrl, {
           method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-kettu-timestamp': String(timestamp),
-            'x-kettu-signature': signWebhookBody(secret, timestamp, body),
-          },
+          headers: webhookCallbackHeaders(secret, timestamp, body),
           body: new Uint8Array(body),
           signal: AbortSignal.timeout(10_000),
         })
@@ -17960,6 +17892,7 @@ export class BotManager {
         const wasArmed = turnEnded && this.mainTurns.isArmed(update.sessionId)
         const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
         if (turnEnded) this.siblingOpeningTurns.delete(update.sessionId)
+        const answer = this.handoffAnswer(update.sessionId, endedTurn)
         if (wasArmed && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
@@ -17980,7 +17913,7 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
-          await this.answerEndedTurn(bot, update, endedTurn)
+          await this.answerEndedTurn(bot, update, answer)
         }
       }
     }
@@ -17994,18 +17927,29 @@ export class BotManager {
     await this.applySessionState(request, update)
   }
 
+  /** Read both before notifying anyone: the next turn may finish while this one waits. */
+  private handoffAnswer(sessionId: string, turn: MainTurnSlot | null) {
+    if (!turn || turn.kind === 'other') return null
+    return {
+      turn,
+      writtenBy: { origin: this.originOf(sessionId) },
+      reply: this.deps.sessions.readLatestReply(sessionId).catch(() => null),
+    }
+  }
+
   /** Gives the hand-off a chat's ended turn answered its reply. */
   private async answerEndedTurn(
     bot: Bot,
     update: { sessionId: string } & Parameters<typeof updateTurnFailureError>[0],
-    turn: MainTurnSlot | null,
+    answer: ReturnType<BotManager['handoffAnswer']>,
   ): Promise<void> {
-    if (!turn || turn.kind === 'other') return
+    if (!answer) return
+    const { turn, writtenBy } = answer
     const failure = updateTurnFailureError(update)
-    const reply = await this.deps.sessions.readLatestReply(update.sessionId).catch(() => null)
+    const reply = await answer.reply
     const status = failure === null ? 'ready' : 'failed'
     const error = failure ?? update.error ?? null
-    await this.handleMainTurnEndedForHandoff(bot, turn, status, reply, error)
+    await this.handleMainTurnEndedForHandoff(bot, turn, status, reply, error, writtenBy)
   }
 
   /**
@@ -18053,6 +17997,7 @@ export class BotManager {
       if (this.mainTurns.has(update.sessionId)) this.mainTurns.arm(update.sessionId)
     }
     const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
+    const answer = this.handoffAnswer(update.sessionId, endedTurn)
     if (chat.kind === 'channel') {
       await this.channelReplies.onChatTurn(bot, chat, update, turnEnded)
     }
@@ -18074,7 +18019,7 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
-      await this.answerEndedTurn(bot, update, endedTurn)
+      await this.answerEndedTurn(bot, update, answer)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
   }
@@ -19107,7 +19052,7 @@ export class BotManager {
       if (res.data && typeof res.data === 'object') {
         const state = res.data as BotWorkSessionState
         // Whoever applies it at once joins that there, in its turn among the updates.
-        if (!options?.applied && this.joinRemoteOrigin(request, state.received)) {
+        if (!options?.applied && this.workOrigins.joinRemoteOrigin(request, state.received)) {
           await this.persistRequests()
         }
         return { kind: 'found', state }
@@ -19464,7 +19409,7 @@ export class BotManager {
         const sent = await this.resumeRemote(
           request,
           resumeText,
-          this.withRequestOrigin(from, request),
+          this.workOrigins.withRequestOrigin(from, request),
         )
         if (!sent && countedInterruption) {
           request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
@@ -20100,7 +20045,8 @@ export class BotManager {
   private async recordSessionState(request: BotRequest, update: WorkSessionUpdate): Promise<void> {
     if (!this.bots.has(request.botId)) return
     // Whatever else becomes of it. An older computer does not say, which leaves it unknown.
-    const joined = request.targetHostId !== null && this.joinRemoteOrigin(request, update.received)
+    const joined =
+      request.targetHostId !== null && this.workOrigins.joinRemoteOrigin(request, update.received)
     const earlier = this.updateTurns.get(request.id)
     if (joined || earlier) {
       // Only its start waits, since what an update sets off may wait for the next one.
@@ -21354,7 +21300,7 @@ export class BotManager {
       this.mainTurns.arm(mainSessionId)
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
-          source: this.reportSource(items),
+          source: this.workOrigins.reportSource(items),
           kettu: true,
           from: reportFrom,
         })
@@ -21382,7 +21328,7 @@ export class BotManager {
     const pendingPush = this.notePendingPushOfRequests(mainSessionId, items, reportText)
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
-        source: this.reportSource(items),
+        source: this.workOrigins.reportSource(items),
         kettu: true,
         from: reportFrom,
       })
@@ -21433,7 +21379,7 @@ export class BotManager {
     const pendingPush = this.notePendingPushOfRequests(chatSessionId, items, reportText)
     try {
       await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: reportText }], {
-        source: this.reportSource(items),
+        source: this.workOrigins.reportSource(items),
         kettu: true,
         from: {
           ...this.mainReportFrom(currentBot, items),
@@ -21555,7 +21501,7 @@ export class BotManager {
         fallbackSessionId,
         [{ type: 'text', text: reportText }],
         {
-          source: this.reportSource(items),
+          source: this.workOrigins.reportSource(items),
           kettu: true,
           from: reportFrom,
         },
@@ -21598,7 +21544,7 @@ export class BotManager {
           stopReason: stopReasonOf(item.status),
           completedAt: item.endedAt ?? this.now(),
         },
-        ...this.outsideMark(item),
+        ...this.workOrigins.outcomeOutsideMark(item),
       }
     }
 
@@ -21621,7 +21567,7 @@ export class BotManager {
         stopReason,
         completedAt,
       },
-      ...this.outsideMark(...items),
+      ...this.workOrigins.outcomeOutsideMark(...items),
     }
   }
 
@@ -22529,6 +22475,7 @@ export class BotManager {
     summary: string | null,
     persist = true,
     report = true,
+    writtenBy?: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     if (!this.handoffs.has(handoff.id)) return
     this.settlingHandoffs.set(handoff.id, handoff)
@@ -22576,7 +22523,7 @@ export class BotManager {
         ...(handoff.reassignedTo ? { reassignedTo: handoff.reassignedTo } : {}),
       })
       if (report) {
-        await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles)
+        await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles, writtenBy)
       } else {
         this.settlingHandoffs.delete(handoff.id)
         await this.reconcileParentAfterChildHandoff(handoff, { delivered: false, report: false })
@@ -22661,10 +22608,10 @@ export class BotManager {
           stopReason: request.status === 'delivered' ? 'end_turn' : cancelled ? 'cancelled' : null,
           completedAt: this.now(),
         },
-        ...this.outsideMark(request),
+        ...this.workOrigins.outcomeOutsideMark(request),
       }
       try {
-        const source = this.reportSource([request])
+        const source = this.workOrigins.reportSource([request])
         delivered = (await deliver(parent.sessionId, text, from, source)) !== false
       } catch (error) {
         this.deps.log(
@@ -22921,6 +22868,7 @@ export class BotManager {
     summary: string | null,
     endedAt = this.now(),
     preloadedFiles?: readonly { name: string; path: string; bytes: number; absolute: string }[],
+    writtenBy?: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     const deliver = this.deps.sessions.deliverReport
     const parentRequest = this.parentWorkRequestOfHandoff(handoff)
@@ -22972,6 +22920,13 @@ export class BotManager {
       summary && status === 'completed' && this.isPersonalBot(handoff.fromBotId)
         ? splitHandoffReply(summary)
         : null
+    const mark = this.workOrigins.outcomeOutsideMark(...this.worksOfHandoff(handoff))
+    if (writtenBy) {
+      // The turn that wrote the summary may have gone by more than what these works said.
+      const turnOrigin = leastTrusted(mark.turnOrigin, writtenBy.origin)
+      if (turnOrigin) mark.turnOrigin = turnOrigin
+      else delete mark.turnOrigin
+    }
     const from: FromSession = {
       sessionId: bot?.mainSessionId ?? handoff.botId,
       title: name,
@@ -23002,7 +22957,7 @@ export class BotManager {
           : {}),
         ...(deliverables.length > 0 ? { deliverables } : {}),
       },
-      ...this.outsideMark(...this.worksOfHandoff(handoff)),
+      ...mark,
     }
 
     const { sourceSessionId } = handoff
@@ -23112,11 +23067,17 @@ export class BotManager {
 
   private async settleHandoffFromRequests(
     handoff: BotHandoffRecord,
-    options?: { preferredReply?: string | null; persist?: boolean },
+    options?: {
+      preferredReply?: string | null
+      /** The turn that wrote the reply. */
+      writtenBy?: { origin: TurnOrigin | undefined }
+      persist?: boolean
+    },
   ): Promise<void> {
     const outcome = this.synthesizeHandoffOutcome(handoff)
     const summary = cleanText(options?.preferredReply) ?? outcome.summary
-    await this.settleHandoff(handoff, outcome.status, summary, options?.persist ?? true)
+    const { persist = true, writtenBy } = options ?? {}
+    await this.settleHandoff(handoff, outcome.status, summary, persist, true, writtenBy)
   }
 
   private async handleMainTurnEndedForHandoff(
@@ -23125,6 +23086,7 @@ export class BotManager {
     turnStatus: 'ready' | 'failed',
     reply: string | null,
     error: string | null,
+    writtenBy: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     const handoff = this.handoffs.get(slot.handoffId)
     if (!handoff) return
@@ -23177,6 +23139,7 @@ export class BotManager {
 
     await this.settleHandoffFromRequests(handoff, {
       preferredReply: turnStatus === 'failed' ? null : reply,
+      writtenBy,
     })
   }
 

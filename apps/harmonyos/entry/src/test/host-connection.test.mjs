@@ -513,6 +513,31 @@ test('session resync expires an unanswered snapshot and ignores the late reply',
   assert.equal(f.store.sessionSyncPending, false);
 });
 
+test('host call deadlines cancel only the listed methods at 60 or 120 seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const minute = ['sessions.watch', 'sessions.snapshot', 'sessions.show', 'worktrees.setupLog',
+    'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.listEditable', 'roles.save', 'roles.delete'];
+  const twoMinutes = ['sessions.open', 'sessions.importBatch', 'sessions.discoverImportable', 'storage.clean', 'storage.scan'];
+  const methods = [...minute, ...twoMinutes, 'files.write', 'fs.write', 'sessions.list', 'rolesExtra.list'];
+  const expired = [];
+  const client = new HostSessions('host', 'Mac', async () => {}, () => {}, id => expired.push(id));
+  client.setConnected(false); // Keep slow-line probes out of the deadline checks.
+  t.after(() => client.close());
+  const requests = methods.map(method => client.wire.request(method, {}));
+  const calls = requests.map(request => client.call(request).catch(error => error.message));
+  t.mock.timers.tick(59999);
+  assert.deepEqual(expired, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(expired, requests.slice(0, minute.length).map(r => r.id));
+  t.mock.timers.tick(59999);
+  assert.equal(expired.length, minute.length);
+  t.mock.timers.tick(1);
+  const timed = minute.length + twoMinutes.length;
+  assert.deepEqual(expired, requests.slice(0, timed).map(r => r.id));
+  client.close();
+  assert.deepEqual(await Promise.all(calls), methods.map((_, i) => i < timed ? 'Request timed out' : 'host_restarted'));
+});
+
 test('session resync during a stalled open keeps the gap until a fresh read succeeds', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = sessionFixture();
