@@ -1025,7 +1025,7 @@ func isStrippedHeader(name string) bool {
 }
 
 func isPriorityHeader(name string) bool {
-	if strings.HasPrefix(name, "x-kettu-") {
+	if strings.HasPrefix(name, "x-kettu-") || strings.HasPrefix(name, "x-yuyu-") {
 		return true
 	}
 	_, ok := priorityHeaders[name]
