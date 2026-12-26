@@ -97,7 +97,7 @@ import {
   waitingForDownload,
   type PendingApply,
 } from './pending-apply'
-import { matchPluginIds, otherPluginEntry, pluginAt } from './plugin-ids'
+import { matchPluginIds, otherPluginEntry, pluginAt, withSyncedSource } from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -2984,6 +2984,7 @@ export class ConfigSyncManager {
       if (this.cursorResetVersion === handledCursorResetVersion) this.pendingCursorReset = false
       committed = true
 
+      matchPluginIds(latest.exported, round.state.items)
       this.reconcileLocal(round, latest, { includeUnknown: true })
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
@@ -6046,7 +6047,7 @@ export class ConfigSyncManager {
     }
 
     assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
-    return value
+    return domain === 'plugins' ? withSyncedSource(value) : value
   }
 
   private addIssue(

@@ -1,4 +1,4 @@
-import { canonicalPluginId } from '@shared/plugin-sync-id'
+import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
 import type { ExportedSyncItems } from './provider'
 
 type Tracked = Readonly<
@@ -37,6 +37,15 @@ export function pluginAt(plugins: ExportedSyncItems['plugins'], id: string) {
   if (Object.hasOwn(plugins, id)) return plugins[id]
   const local = plugins[canonicalPluginId(id)]
   return local && { ...local, id }
+}
+
+/** Compare a URL written by an older client in the same form as a local export. */
+export function withSyncedSource(value: unknown): unknown {
+  const item = value as { source?: { kind?: string; url?: unknown } } | null
+  const source = item?.source
+  if (source?.kind !== 'github' || typeof source.url !== 'string') return value
+  const url = syncedGithubSource(source.url)
+  return url === source.url ? value : { ...item, source: { ...source, url } }
 }
 
 /** Retiring one of two cloud keys must not uninstall the one plugin they refer to. */

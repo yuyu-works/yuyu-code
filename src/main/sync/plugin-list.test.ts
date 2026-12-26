@@ -349,6 +349,15 @@ it.each([MIXED, FOLDER])('keeps a remote uninstall under its old id for %s', asy
   expect(live()).toEqual([])
 })
 
+it.each([MIXED, FOLDER])('joins with %s already installed without writing a second id', async (url) => {
+  const { a, b, gateway, live, settle } = await legacyPair(url)
+  await b.host().install(url)
+  const writes = gateway.writes('acc', 'plugins')
+  await settle(b, a)
+  expect(live()).toEqual([encodeSyncItemId(`github:${url}`)])
+  expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+})
+
 it('remembers an unsynced uninstall when the rest of the list is lost', async () => {
   const { a, b, id, settle } = await pair()
   await a.host().install(SHIP_KIT)
