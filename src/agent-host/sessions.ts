@@ -24073,6 +24073,7 @@ export class SessionManager {
     this.scheduleIdleCompact(live)
     const now = this.now()
     live.idleSince ??= now
+    if (!live.connection && waitingForBotMode(live)) return
     const plan = this.releaseAt(live, now)
     if (plan) {
       const { due, why } = plan
@@ -24342,7 +24343,11 @@ export class SessionManager {
     const reason = why === 'unused' && live.typed ? 'typed, nothing sent' : why
     this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${reason}`)
     this.providerEfforts.keep(live)
-    const run = this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
+    // Drop the idle process, but keep the live queue and its retry timer until delivery or stop.
+    const release = waitingForBotMode(live)
+      ? this.detachStale(live)
+      : this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
+    const run = release
       .catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',

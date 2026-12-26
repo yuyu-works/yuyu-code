@@ -283,10 +283,13 @@ async function setup(
   const inside = sessions as unknown as {
     timings: { botModeRetryMs: number }
     holdReason(live: unknown): string | null
+    release(live: unknown, why: string): void
+    releasing: Map<string, Promise<void>>
     live: Map<
       string,
       {
         record: SessionRecord
+        connection: unknown
         interSessionTimer: ReturnType<typeof setTimeout> | null
         botModeRetry?: { failures: number }
         routineScope: unknown
@@ -2392,6 +2395,28 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect(h.modeFor('What is new?')).toBe('plan')
     expect(live.interSessionTimer).toBeNull()
     expect(live.botModeRetry).toBeUndefined()
+  })
+
+  it('retries the queued message after releasing the idle agent', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await fromBot(h, 'What is new?')
+      const live = h.inside.live.get(CHAT)!
+      await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+      expect(live.connection).toBeTruthy()
+      h.inside.release(live, 'over limit')
+      await h.inside.releasing.get(CHAT)
+      expect(live.connection).toBeNull()
+      expect(live.interSessionTimer).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(30_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
   })
 
   it.each(['shutdown', 'stop'])('cancels the next attempt on %s', async (action) => {
