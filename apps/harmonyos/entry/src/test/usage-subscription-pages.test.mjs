@@ -184,3 +184,16 @@ test('a failed agent lookup can retry and a late list cannot reopen a closed pag
   await new Promise(setImmediate);
   assert.equal(tab.accountKey, '');
 });
+
+test('clearing a usage record distinguishes an unsent call from an unconfirmed write', async () => {
+  const messages = [];
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...pages(),
+    loadUsageFilterSelection: () => ({}), usageText: (_language, en) => en, showAppToast: text => messages.push(text),
+    HostCallError: class extends Error {}, isUnsentHostRequest: error => error.message === 'offline' });
+  const tab = Object.assign(new UsageTabView.struct(), { strings: { language: 'en' },
+    store: { clearUsageRecord: async reason => { throw new Error(reason); } } });
+  await tab.runClearRecord('offline');
+  await tab.runClearRecord('Request cancelled');
+  assert.match(messages[0], /Couldn't clear/);
+  assert.match(messages[1], /confirm/);
+});

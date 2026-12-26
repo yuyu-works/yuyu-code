@@ -583,7 +583,7 @@ test('app lock blocks extension undo at enqueue and behind an upload until a new
   locked = true;
   blocked.resolve();
   await upload;
-  assert.equal(await pending, 'Request cancelled');
+  assert.equal(await pending, 'offline');
   await assert.rejects(undo(), /Unlock the app|请先解锁应用/);
   assert.equal(queued, 1);
   locked = false;
@@ -598,7 +598,7 @@ const connectionActions = [
   'plugins.linkCard', 'market.undoExtensionChange',
   'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
-  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
   'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
@@ -2545,4 +2545,56 @@ test('a failed account lookup during reconnection keeps its cause through the gr
   }
   assert.equal(f.link.signal, 'unreachable');
   assert.equal(f.reasons.at(-1), 'account_unreachable');
+});
+
+test('resume rechecks unread calls, leaves read calls alone and preserves valid retries', async t => {
+  const { link, rounds } = await fixture(t, n => n > 1 ? { resumed: { request: 1 } } : {});
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {});
+  t.after(() => client.close());
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  const checks = [];
+  let locked = false;
+  client.isAppLocked = () => locked;
+  const answer = () => client.call(client.wire.respond('s', 'p', 'once'));
+  const read = answer();
+  const unread = answer().catch(err => err.message);
+  const valid = client.call(client.wire.request('sessions.list'), undefined, retry => {
+    checks.push(!!retry);
+    return true;
+  });
+  await until(() => rounds[0].requests.length === 3);
+  locked = true;
+  rounds[0].drop();
+  await until(() => rounds[1]?.requests.some(r => r.method === 'sessions.list'));
+  const next = rounds[1];
+  await next.send({ type: 'response', id: 1, result: null });
+  for (const r of next.requests) await next.send({ type: 'response', id: r.id, result: [] });
+  await Promise.all([read, valid]);
+  assert.deepEqual(next.requests.map(r => r.method), ['sessions.list']);
+  assert.deepEqual(checks, [false, true]);
+  assert.equal(await unread, 'offline');
+});
+
+test('prefix cancellation removes waiting writes and leaves sent outcomes unconfirmed', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {}, id => link.cancelRequest(id));
+  t.after(() => client.close());
+  const peer = rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const clear = () => client.call(client.wire.request('usage.clearRecord')).catch(err => err.message);
+  const sent = clear();
+  await until(() => peer.requests.length === 1);
+  const upload = link.send(attachment(500), Uint8Array.of(1));
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const waiting = clear();
+  client.cancelCalls('usage.');
+  const rest = link.send(JSON.stringify({ type: 'request', id: 501, method: 'sessions.list' }));
+  blocked.resolve();
+  await until(() => peer.requests.some(r => r.method === 'sessions.list'));
+  for (const r of peer.requests) await peer.send({ type: 'response', id: r.id, result: {} });
+  await Promise.all([upload, rest]);
+  assert.deepEqual(peer.requests.map(r => r.method), ['usage.clearRecord', 'attachments.add', 'sessions.list']);
+  assert.deepEqual(await Promise.all([sent, waiting]), ['Request cancelled', 'offline']);
 });

@@ -596,7 +596,7 @@ export class LiveHost {
     rawJson: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
-    canSend?: () => boolean,
+    canSend?: (resending?: boolean) => boolean,
     mode?: 'noReplay',
   ): Promise<void> {
     if (this.link === null) throw new Error('offline');

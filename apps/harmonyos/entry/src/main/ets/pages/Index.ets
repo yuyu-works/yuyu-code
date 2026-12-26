@@ -29,6 +29,7 @@ import {
   resolvedColorModeIsDark,
   ShareIntake,
   TEAM_INSTANCES,
+  IOS_PARITY_UI,
   TeamDesk,
   TeamDeskState,
   TeamInvitation,
@@ -100,6 +101,8 @@ import {
   DEMO_PROJECT_HARMONY,
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
+import type { SessionCardLink } from '../form/SessionCardFeed';
+import { sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -171,6 +174,7 @@ import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
 import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
+import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
@@ -428,17 +432,19 @@ struct Index {
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   @State demoOnboardingStep: string = '';
+  @State demoParts: boolean = false;
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
   private linkHostsReady: boolean = false;
   private switchingHosts: Promise<void> | null = null;
-  @State @Watch('syncActiveMainTab') currentTab: number = 0;
+  private waitingCardLink: string = '';
+  @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
-  @State navStack: NavRoute[] = [];
+  @State @Watch('cancelWaitingCard') navStack: NavRoute[] = [];
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
@@ -859,6 +865,7 @@ struct Index {
       this.certOverlayOpen = false;
       return true;
     }
+    if (this.demoParts && IOS_PARITY_UI) return backSteps.back();
     if (this.shareView.open) {
       this.closeShare('paused', this.shareView.payload?.id ?? '');
       return true;
@@ -1806,6 +1813,11 @@ struct Index {
         } : undefined);
       }
     });
+    this.store.onSessionCardChange = (freshHost?: string): void => {
+      updateSessionCard(this.store, freshHost);
+      if (this.linkHostsReady) this.consumeDeepLink();
+    };
+    notificationController.onDetailsChanged = (): void => this.store.onSessionCardChange?.();
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
       pendingPairingCount: number,
@@ -1931,6 +1943,8 @@ struct Index {
       this.themeEventUnsub = null;
     }
     this.store.onHostConnected = null;
+    this.store.onSessionCardChange = null;
+    notificationController.onDetailsChanged = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
     this.store.onServerChosen = null;
@@ -1950,6 +1964,16 @@ struct Index {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
     if (this.hostForeground) this.resumeShortcut();
+  }
+
+  onMainTabChanged(): void {
+    this.cancelWaitingCard();
+    this.syncActiveMainTab();
+  }
+
+  cancelWaitingCard(): void {
+    if (this.waitingCardLink && this.pendingDeepLink === this.waitingCardLink) this.pendingDeepLink = '';
+    this.waitingCardLink = '';
   }
 
   syncActiveMainTab(): void {
@@ -1983,6 +2007,7 @@ struct Index {
 
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    this.store.onSessionCardChange?.();
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
@@ -2093,6 +2118,10 @@ struct Index {
 
   private navigateToDemoRoute(route: string): void {
     this.clearRoutes();
+    if (IOS_PARITY_UI) {
+      this.demoParts = route === 'parity-parts';
+      if (this.demoParts) return;
+    }
     if (route === 'home') {
       this.switchToTab(0);
       return;
@@ -2230,7 +2259,7 @@ struct Index {
     return sessionId;
   }
 
-  private parsePendingEnvelope(raw: string): ExternalDeepLink | null {
+  private parsePendingEnvelope(raw: string): SessionCardLink | null {
     if (raw.length === 0) return null;
     try {
       const parsed = JSON.parse(raw) as PendingDeepLinkEnvelope;
@@ -2247,10 +2276,25 @@ struct Index {
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
     if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null ||
       instanceStore.activePolicy().isPrivateInstance)) return;
-    if ((link?.kind === 'marketplace' || link?.fromShortcut) && (!this.linkHostsReady || this.account.status === 'loading' ||
+    if ((link?.kind === 'marketplace' || link?.fromShortcut || link?.cardOwner !== undefined) &&
+      (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
+    if (link?.cardOwner !== undefined) {
+      const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
+        this.strings().language);
+      if (target === null) return;
+      this.waitingCardLink = '';
+      this.pendingDeepLink = '';
+      this.store.dropArtifactLink();
+      this.clearRoutes();
+      this.switchToTab(0);
+      if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
+      else if (target.notice) this.store.showToast(target.notice);
+      return;
+    }
     this.pendingDeepLink = '';
     if (link === null) return;
     this.routeExternalDeepLink(link);
@@ -2580,6 +2624,10 @@ struct Index {
 
   private handleHardwareKeyEvent(event: KeyEvent): boolean {
     if (this.security.locked || this.store.showsOnboarding) return false;
+    if (this.demoParts && IOS_PARITY_UI) {
+      const back = (): void => { this.onBackPress(); };
+      return dispatchHardwareKeyShortcut(event, { onGoBack: back, onStopSession: back, onCloseOrLeave: back });
+    }
     return dispatchHardwareKeyShortcut(event, {
       onNewSession: (): void => this.openNewSession(),
       onSearch: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'search' }),
@@ -3969,6 +4017,16 @@ struct Index {
           onGroup: (index: number): void => { this.teamFlows?.goToGroup(index); },
           onBack: (): void => { this.teamFlows?.goBack(); },
         });
+      }
+
+      if (this.demoParts && IOS_PARITY_UI) {
+        YuyuPartsGallery({
+          palette: this.protectedPalette(), isDark: this.isDark(), language: this.strings().language,
+          textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+          topInset: this.topInset, bottomInset: this.bottomInset, onLeave: (): void => { this.demoParts = false; },
+        })
+          .enabled(!this.security.locked)
+          .accessibilityLevel(this.security.locked ? 'no-hide-descendants' : 'auto');
       }
 
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)
