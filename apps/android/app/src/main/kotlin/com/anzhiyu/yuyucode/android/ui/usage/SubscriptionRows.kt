@@ -38,7 +38,7 @@ internal fun AgentStatus.Subscription.dateText(today: LocalDate): String {
     val date = date ?: return t("No expiry date yet")
     val day = calendarDay(date.day)?.planDay() ?: return t("No expiry date yet")
     val label = when (date.source) {
-        "estimated" -> tf("Around %@", day)
+        "estimated" -> tf("around %@", day)
         "user" -> tf("%@ · Entered by you", day)
         else -> day
     }
@@ -48,13 +48,13 @@ internal fun AgentStatus.Subscription.dateText(today: LocalDate): String {
         past && date.source == "exact" -> tf("%@ has passed. Awaiting confirmation.", label)
         past -> tf("%@ has passed", label)
         renews -> tf("Renews %@", label)
-        else -> tf("Expires %@", label)
+        else -> tf("Plan: Expires %@", label)
     }
 }
 
 internal fun PlanStatus.badge(today: LocalDate): String? = when (attention(today)) {
     PlanAttention.STOPPED -> t("Plan stopped")
-    PlanAttention.LOGIN -> t("Sign in again")
+    PlanAttention.LOGIN -> t("Plan: Sign in again")
     PlanAttention.SOON -> when (val left = subscription?.daysLeft(today)) {
         0L -> t("Expires today")
         1L -> t("Expires tomorrow")
@@ -102,8 +102,8 @@ internal fun SubscriptionRows(
     val (urgent, rest) = cards.partition { it.status.attention(today) != null }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val groups = listOf(
-            t("Needs your attention") to urgent.sortedBy { it.status.attention(today)?.ordinal },
-            t("Other accounts") to rest.sortedByDescending { it.limits.tightest(nowMs)?.reached == true },
+            t("Plan: Needs your attention") to urgent.sortedBy { it.status.attention(today)?.ordinal },
+            t("Plan: Other accounts") to rest.sortedByDescending { it.limits.tightest(nowMs)?.reached == true },
         )
         for ((title, group) in groups) {
             if (group.isEmpty()) continue
@@ -219,7 +219,7 @@ private fun SubscriptionRow(
 internal fun PlanWebsiteButton(card: PlanCardItem) {
     if (card.harness !in setOf("claude", "claude-code") || card.isProvider) return
     val context = LocalContext.current
-    YuyuButton(text = t("Open website"), icon = YuyuIcon.External, compact = true,
+    YuyuButton(text = t("Plan: Open website"), icon = YuyuIcon.External, compact = true,
         style = YuyuButtonStyle.Subtle, maxLines = 2,
         onClick = { openExternalUrl(context, "https://claude.ai/settings/billing") })
 }
