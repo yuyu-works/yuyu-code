@@ -2,7 +2,6 @@
 // browses, reads, edits, creates, renames, and deletes files anywhere on the host outside
 // project roots, matching the user's trust model for paired devices.
 
-import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
 import {
   access,
@@ -34,6 +33,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import { replaceFile, versionOf, writeInPlace, writeNew } from './files/write'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
@@ -97,10 +97,6 @@ function isBinary(bytes: Uint8Array): boolean {
     if (bytes[i] === 0) return true
   }
   return false
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex')
 }
 
 function expandHome(
@@ -413,7 +409,7 @@ export class HostFsService {
       size: bytes.length,
       text: read.text,
       editable: read.encoding === 'utf-8' && read.exact,
-      version: sha256Hex(bytes),
+      version: versionOf(bytes),
     }
   }
 
@@ -426,38 +422,68 @@ export class HostFsService {
     }
     const key = await this.writeLockKey(target)
     return this.locks.run([key], async () => {
-      let info: Stats | null
       try {
-        info = await stat(target)
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | undefined)?.code
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-          info = null
-        } else {
-          throw toHostError(error, target)
+        const info = await stat(target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+          throw error
+        })
+        if (info?.isDirectory()) throw invalidParams(`Path is a directory: ${target}`)
+        if (!info || !info.isFile()) {
+          if (expectedVersion !== null) {
+            if (!info) throw notFound(`Path does not exist: ${target}`)
+            throw invalidParams(`Not a regular file: ${target}`)
+          }
+          // Pipes and devices must be written directly, never replaced by a regular file.
+          if (info) await writeFile(target, bytes)
+          else await writeNew(target, bytes)
+          return { version: versionOf(bytes), size: bytes.length }
         }
-      }
-      if (info?.isDirectory()) {
-        throw invalidParams(`Path is a directory: ${target}`)
-      }
-      if (expectedVersion !== null) {
-        if (info === null) {
-          throw notFound(`Path does not exist: ${target}`)
+
+        const real = await realpath(target)
+        const conflict = () => new HostError('conflict', `File changed since read: ${target}`)
+        if (this.lockKey(real) !== key) throw conflict()
+        const checkVersion = async (size: number): Promise<void> => {
+          if (expectedVersion === null) return
+          if (size > limit) throw conflict()
+          const current = await this.readBounded(real, size + 1)
+          if (current.length !== size || versionOf(current) !== expectedVersion) throw conflict()
         }
-        if (!info.isFile()) {
-          throw invalidParams(`Not a regular file: ${target}`)
+        await checkVersion(info.size)
+
+        // Replacing the inode would detach other names or change ownership.
+        const posix = this.deps.platform !== 'win32'
+        if (
+          info.nlink !== 1 ||
+          (posix && (info.uid !== process.geteuid?.() || info.gid !== process.getegid?.()))
+        ) {
+          return await writeInPlace(this.deps, real, bytes, limit)
         }
-        const current = info.size > limit ? null : await this.readBounded(target, info.size)
-        if (current === null || sha256Hex(current) !== expectedVersion) {
-          throw new HostError('conflict', `File changed since read: ${target}`)
-        }
-      }
-      try {
-        await writeFile(target, bytes)
+
+        // A writable directory alone must not let a save overwrite a read-only file.
+        await access(real, fsConstants.W_OK)
+        return await replaceFile(this.deps, real, bytes, info.mode, limit, {
+          fallbackOnTempDenied: true,
+          preserveOwner: posix ? info : undefined,
+          check: async () => {
+            const current = await lstat(real)
+            if (
+              !current.isFile() ||
+              current.dev !== info.dev ||
+              current.ino !== info.ino ||
+              current.nlink !== 1 ||
+              current.ctimeMs !== info.ctimeMs ||
+              current.mtimeMs !== info.mtimeMs ||
+              current.size !== info.size ||
+              (await realpath(target)) !== real
+            ) {
+              throw conflict()
+            }
+            await checkVersion(current.size)
+          },
+        })
       } catch (error) {
         throw toHostError(error, target)
       }
-      return { version: sha256Hex(bytes), size: bytes.length }
     })
   }
 

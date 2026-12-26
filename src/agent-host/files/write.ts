@@ -23,6 +23,8 @@ export const versionOf = (bytes: Uint8Array): string =>
 // Windows refuses to replace a file another program holds open; a write in place still works.
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
+const TEMP_CREATION_DENIED: ReadonlySet<string> = new Set(['EACCES', 'EPERM', 'EROFS'])
+
 // Filesystems without POSIX mode support (e.g. WSL 9P shares, DrvFS without metadata, SMB/CIFS,
 // FAT/exFAT, and some FUSE mounts) reject fchmod on a freshly written temporary file.
 const CHMOD_UNSUPPORTED: ReadonlySet<string> = new Set([
@@ -404,8 +406,13 @@ export async function replaceFile(
   bytes: Buffer,
   mode: number,
   maxBackupBytes: number,
-  check?: () => Promise<void>,
+  options: {
+    check?: () => Promise<void>
+    fallbackOnTempDenied?: boolean
+    preserveOwner?: Pick<Stats, 'uid' | 'gid'>
+  } = {},
 ): Promise<FileWritten> {
+  const { check, preserveOwner } = options
   const temp = atomicWriteTempPathFor(real, deps.platform)
   const fileMode = mode & 0o7777
   const xattrOps = macosXattrs(deps)
@@ -413,8 +420,28 @@ export async function replaceFile(
   // When seeding macOS extended attributes onto the temporary file, keep it owner-writable even
   // if the source is read-only (e.g. 0o444); `preserveFileMode` restores `fileMode` before sync.
   const openMode = preserveXattrs ? (fileMode || 0o666) | 0o600 : fileMode || 0o666
-  const handle = await open(temp, 'wx', openMode)
+  const fallback = async (): Promise<FileWritten> => {
+    await check?.()
+    return writeInPlace(deps, real, bytes, maxBackupBytes)
+  }
+  let handle: FileHandle
   try {
+    handle = await open(temp, 'wx', openMode)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+    if (options.fallbackOnTempDenied && TEMP_CREATION_DENIED.has(code)) return fallback()
+    throw error
+  }
+  try {
+    // A new file can inherit its directory's group instead of the writer's.
+    if (preserveOwner) {
+      const { uid, gid } = await handle.stat()
+      if (uid !== preserveOwner.uid || gid !== preserveOwner.gid) {
+        await handle.close()
+        await unlink(temp)
+        return fallback()
+      }
+    }
     if (preserveXattrs && xattrOps) {
       if (((await handle.stat()).mode & 0o600) !== 0o600) {
         await preserveFileMode(handle, openMode, deps.platform)
@@ -454,8 +481,7 @@ export async function replaceFile(
     await unlink(temp).catch(() => {})
     const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
     if (deps.platform !== 'win32' || !RENAME_REFUSED.has(code)) throw error
-    await check?.()
-    return writeInPlace(deps, real, bytes, maxBackupBytes)
+    return fallback()
   }
   return { version: versionOf(bytes), size: bytes.length }
 }

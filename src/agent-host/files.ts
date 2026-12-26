@@ -680,7 +680,7 @@ export class FilesService {
     mode: number,
     check: () => Promise<void>,
   ): Promise<FileWritten> {
-    return replaceFile(this.deps, real, bytes, mode, this.limits.read, check)
+    return replaceFile(this.deps, real, bytes, mode, this.limits.read, { check })
   }
 
   /** Canonical lock keys for every ancestor directory strictly between `top` and `real`. */

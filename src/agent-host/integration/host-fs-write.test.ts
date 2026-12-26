@@ -1,0 +1,230 @@
+import { execFile } from 'node:child_process'
+import { constants, promises as fs } from 'node:fs'
+import { open, rename, stat, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HostFsService } from '../host-fs'
+import { tempFolder } from '../testing/temp'
+
+// Inject faults at the filesystem boundary in an isolated process. Fixtures use the real fs.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    open: vi.fn(real.open),
+    rename: vi.fn(real.rename),
+    stat: vi.fn(real.stat),
+    writeFile: vi.fn(real.writeFile),
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.resetAllMocks()
+})
+
+const run = promisify(execFile)
+const windows = process.platform === 'win32'
+
+async function setup() {
+  const dir = await fs.realpath(await tempFolder('host-fs-write-'))
+  const file = path.join(dir, 'note')
+  const alias = path.join(dir, 'alias')
+  const service = new HostFsService({
+    platform: process.platform,
+    media: async () => null,
+    describeMedia: async () => null,
+    trash: async () => {},
+  })
+  return { service, dir, file, alias }
+}
+
+function errno(code: string) {
+  return Object.assign(new Error(code), { code })
+}
+
+function duringTempWrite(edit: () => Promise<void>) {
+  vi.mocked(open).mockImplementation(async (at, flags, mode) => {
+    const handle = await fs.open(at, flags, mode)
+    if (flags === 'wx') {
+      const sync = handle.sync.bind(handle)
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await sync()
+        await edit()
+      })
+    }
+    return handle
+  })
+}
+
+describe('Host file saves', () => {
+  it.each(['replace', 'in place', 'create'])(
+    'leaves no partial file after ENOSPC (%s)',
+    async (kind) => {
+      const { service, dir, file, alias } = await setup()
+      const original = Buffer.from([0, 1, 2, 255, 10])
+      if (kind !== 'create') await fs.writeFile(file, original)
+      if (kind === 'in place') await fs.link(file, alias)
+      const entries = await fs.readdir(dir)
+      const text = 'new contents'
+      const part = Buffer.from(text.slice(0, 7))
+
+      // Cover a truncating path write as well as both ways of writing to a file handle.
+      vi.mocked(writeFile).mockImplementationOnce(async (at) => {
+        await fs.writeFile(at, part)
+        throw errno('ENOSPC')
+      })
+      vi.mocked(open).mockImplementation(async (at, flags, mode) => {
+        const handle = await fs.open(at, flags, mode)
+        if (flags === 'wx' || flags === 'r+') {
+          const write = handle.write.bind(handle)
+          const fail = async () => {
+            await write(part, 0, part.length, 0)
+            throw errno('ENOSPC')
+          }
+          vi.spyOn(handle, 'writeFile').mockImplementationOnce(fail)
+          vi.spyOn(handle, 'write').mockImplementationOnce(fail)
+        }
+        return handle
+      })
+
+      await expect(service.write(file, text, null)).rejects.toMatchObject({
+        code: 'internal',
+        message: 'ENOSPC',
+      })
+      expect(await fs.readdir(dir)).toEqual(entries)
+      if (kind !== 'create') expect(await fs.readFile(file)).toEqual(original)
+      if (kind === 'in place') expect(await fs.readFile(alias)).toEqual(original)
+    },
+  )
+
+  it('does not overwrite a file created after the initial check', async () => {
+    const { service, file } = await setup()
+    vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+      await fs.writeFile(file, 'other')
+      return fs.open(at, flags, mode)
+    })
+    await expect(service.write(file, 'edit', null)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(file, 'utf8')).toBe('other')
+  })
+
+  it('rechecks the version after syncing the temporary file', async () => {
+    const { service, file, dir } = await setup()
+    const { version } = await service.write(file, 'first', null)
+    duringTempWrite(() => fs.writeFile(file, 'other'))
+    await expect(service.write(file, 'edit', version)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(file, 'utf8')).toBe('other')
+    expect(await fs.readdir(dir)).toEqual(['note'])
+  })
+
+  it('writes through every name of a hard link', async () => {
+    const { service, file, alias } = await setup()
+    await fs.writeFile(file, 'original')
+    await fs.link(file, alias)
+    const { ino, uid, gid } = await fs.stat(file)
+    await service.write(file, 'new', null)
+    expect(await fs.stat(file)).toMatchObject({ ino, uid, gid, nlink: 2 })
+    expect(await fs.readFile(alias, 'utf8')).toBe('new')
+    expect(open).toHaveBeenCalledWith(file, 'r+')
+    expect(rename).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(windows).each(['uid', 'gid'] as const)(
+    'keeps the inode for a foreign %s',
+    async (field) => {
+      const { service, file } = await setup()
+      await fs.writeFile(file, 'original')
+      const { ino, uid, gid } = await fs.stat(file)
+      vi.mocked(stat).mockImplementationOnce(async () => {
+        const info = await fs.stat(file)
+        info[field]++
+        return info
+      })
+      await service.write(file, 'new', null)
+      expect(await fs.stat(file)).toMatchObject({ ino, uid, gid })
+      expect(await fs.readFile(file, 'utf8')).toBe('new')
+      expect(open).toHaveBeenCalledWith(file, 'r+')
+      expect(rename).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['EACCES', 'EPERM', 'EROFS'])(
+    'saves in place if temp creation fails with %s',
+    async (code) => {
+      const { service, file } = await setup()
+      await fs.writeFile(file, 'original')
+      const { ino, uid, gid } = await fs.stat(file)
+      vi.mocked(open).mockImplementationOnce(async (_at, flags) => {
+        expect(flags).toBe('wx')
+        throw errno(code)
+      })
+      await service.write(file, 'new', null)
+      expect(await fs.stat(file)).toMatchObject({ ino, uid, gid })
+      expect(await fs.readFile(file, 'utf8')).toBe('new')
+      expect(open).toHaveBeenCalledWith(file, 'r+')
+      expect(rename).not.toHaveBeenCalled()
+    },
+  )
+
+  it.runIf(windows)('falls back in place when Windows refuses replacement', async () => {
+    const { service, file, dir } = await setup()
+    const { version } = await service.write(file, 'first', null)
+    vi.mocked(rename).mockRejectedValueOnce(errno('EBUSY'))
+    await service.write(file, 'new', version)
+    expect(open).toHaveBeenCalledWith(file, 'r+')
+    expect(await fs.readFile(file, 'utf8')).toBe('new')
+    expect(await fs.readdir(dir)).toEqual(['note'])
+  })
+
+  it.skipIf(windows)(
+    'replaces the real file without changing the link or permissions',
+    async () => {
+      const { service, file, alias } = await setup()
+      const { version } = await service.write(file, 'old', null)
+      await fs.chmod(file, 0o751)
+      await fs.symlink(path.basename(file), alias)
+      const { ino, uid, gid } = await fs.stat(file)
+      await service.write(alias, 'new', version)
+      const saved = await fs.stat(file)
+      expect(saved.ino).not.toBe(ino)
+      expect(saved).toMatchObject({ uid, gid })
+      expect(saved.mode & 0o777).toBe(0o751)
+      expect(await fs.readlink(alias)).toBe(path.basename(file))
+      expect(await fs.readFile(file, 'utf8')).toBe('new')
+    },
+  )
+
+  it.runIf(process.platform === 'darwin')('preserves macOS extended attributes', async () => {
+    const { service, file } = await setup()
+    await fs.writeFile(file, 'old')
+    const attr = 'com.example.host-file'
+    await run('/usr/bin/xattr', ['-w', attr, 'tag', file])
+    await service.write(file, 'new', null)
+    expect((await run('/usr/bin/xattr', ['-p', attr, file])).stdout.trim()).toBe('tag')
+    expect(await fs.readFile(file, 'utf8')).toBe('new')
+  })
+
+  it.skipIf(windows || process.getuid?.() === 0)('does not replace a read-only file', async () => {
+    const { service, file } = await setup()
+    await fs.writeFile(file, 'old', { mode: 0o444 })
+    await expect(service.write(file, 'new', null)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await fs.readFile(file, 'utf8')).toBe('old')
+  })
+
+  it.skipIf(windows)('writes to a FIFO without replacing it', async () => {
+    const { service, file } = await setup()
+    await run('mkfifo', [file])
+    const reader = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      await service.write(file, 'pipe', null)
+      expect((await fs.stat(file)).isFIFO()).toBe(true)
+      const bytes = Buffer.alloc(4)
+      expect((await reader.read(bytes)).bytesRead).toBe(4)
+      expect(bytes.toString()).toBe('pipe')
+      expect(rename).not.toHaveBeenCalled()
+    } finally {
+      await reader.close()
+    }
+  })
+})
