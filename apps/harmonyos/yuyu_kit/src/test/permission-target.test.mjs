@@ -7,6 +7,7 @@ import {
   permissionNotice, permissionRiskOf, permissionTarget, permissionTargetText, previewText,
   agentWordsText, entryCommandText, mayAllowPermission, permissionBlockedText, permissionFitsLine, permissionOpenKey,
   boxAllowStep, dockAllowStep, permissionLacksTarget, allocTargetSightViewportOwner, setTargetSightViewportHeight, SIGHT_MIN_VIEWPORT_HEIGHT, SIGHT_STEPS, targetSightViewportHeight, sightRatioToPart, sightVisiblePart, targetInSight, targetSightKey, TargetSight, textAllowStep,
+  botWorkRequestTitle, permissionSubject, permissionTargetLine, permissionTitle, permissionToVerify,
   textShownWhole, visibleText,
 } from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -218,6 +219,116 @@ test('an MCP call shows its tool and its input, also when it is filed under comm
   const sized = permissionOf({ title: 'mcp__ops__run', toolKind: 'other', rawInputDigest: { size: 40960, lines: 812 } });
   assert.match(permissionHeadline(sized, FOLDER, false), /^ops: run · Too long/);
   for (const step of [boxAllowStep(sized, true, true), dockAllowStep(sized, 'line', true, true)]) assert.equal(step, 'never');
+});
+
+const terminal = { server: 'kettu', tool: 'terminal_run' };
+const terminalTitle = 'mcp__kettu__terminal_run';
+const terminalMessage = { key: 'codex.approval.mcpToolTitle', params: terminal };
+
+test('approval titles, batch rows and notifications name only identified built-ins in the current language', () => {
+  for (const [title, titleTemplate, mcpTool] of [
+    ['kettu: terminal_run'], ['kettu：terminal_run'], [terminalTitle],
+    ['mcp_kettu_terminal_run', terminalMessage], ['terminal_run', undefined, terminal],
+    [terminalTitle, terminalMessage, terminal],
+  ]) {
+    for (const toolKind of ['other', 'execute']) {
+      const perm = permissionOf({ title, titleTemplate, toolKind }, { mcpTool });
+      const bot = parseBotWorkRequestEntry({
+        id: 'b1', workSessionId: 's1', toolTitle: title, toolTitleTemplate: titleTemplate, toolKind,
+        permission: { requestId: 'r1', options: OPTIONS, mcpTool },
+      });
+      const original = JSON.stringify(perm);
+      const review = permissionToVerify(perm, 'allow');
+      const opened = permissionOpenKey(perm);
+      for (const [lang, name] of [['en', 'Run in terminal'], ['zh-CN', '终端执行']]) {
+        const zh = lang === 'zh-CN';
+        assert.equal(permissionTitle(perm, lang), name);
+        assert.equal(permissionSubject(perm, FOLDER, lang), name);
+        assert.equal(botWorkRequestTitle(bot, lang), name);
+        assert.equal(permissionTargetLine(permissionTarget(perm), zh), name);
+        assert.equal(permissionHeadline(perm, FOLDER, zh), name);
+        assert.deepEqual(permissionNotice(perm, FOLDER, zh), { body: name, expanded: name, allowOnce: false });
+      }
+      assert.equal(JSON.stringify(perm), original);
+      assert.equal(perm.title, title);
+      assert.equal(permissionToVerify(perm, 'allow'), review);
+      assert.notEqual(permissionToVerify({ ...perm, title: 'Run in terminal' }, 'allow'), review);
+      assert.equal(permissionOpenKey(perm), opened);
+      assert.ok(!opened.includes('Run in terminal'));
+    }
+  }
+});
+
+test('ambiguous, conflicting and external tools never borrow a built-in approval name', () => {
+  for (const title of [
+    'terminal_run', 'yuyu: terminal_run', 'kettux: terminal_run', 'mcp__kettu_other__terminal_run',
+    'github: terminal_run', 'mcp__github__terminal_run', 'mcp_kettu_terminal_run', 'kettu_terminal_run',
+    'mcp__kettu_terminal_run', 'kettu/terminal_run', 'kettu.terminal_run', 'kettu:\nterminal_run',
+    'Run kettu: terminal_run', 'kettu: terminal_run --help', 'mcp__kettu__terminal_run/log',
+    'mcp__kettu__terminal_run.txt', 'kettu: third_party__terminal_run', 'kettu: unknown',
+  ]) {
+    const perm = permissionOf({ title, toolKind: 'other' });
+    assert.equal(permissionTitle(perm, 'en'), title);
+    assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
+    if (!title.startsWith('mcp__') && !title.includes('\n')) assert.equal(permissionSubject(perm, '', 'en'), title);
+  }
+  const other = { server: 'external', tool: 'terminal_run' };
+  const different = { server: 'kettu', tool: 'terminal_read' };
+  for (const perm of [
+    permissionOf({ title: terminalTitle, toolKind: 'think' }),
+    permissionOf({ title: terminalTitle, toolKind: 'other' }, { mcpTool: other }),
+    permissionOf({ title: terminalTitle, toolKind: 'other' }, { mcpTool: different }),
+    permissionOf({ title: terminalTitle, toolKind: 'other', titleTemplate: { ...terminalMessage, params: other } }),
+    permissionOf({ title: terminalTitle, toolKind: 'other', titleTemplate: { ...terminalMessage, params: different } }),
+    permissionOf({ title: terminalTitle, toolKind: 'other', titleTemplate: { key: 'unknown', params: terminal } }),
+    permissionOf({ title: 'mcp__github__terminal_run', toolKind: 'other' }, { mcpTool: terminal }),
+  ]) {
+    assert.doesNotMatch(permissionTitle(perm, 'zh-CN'), /终端执行|读取终端/);
+    assert.doesNotMatch(permissionHeadline(perm, FOLDER, false), /Run in terminal|Read terminal/);
+  }
+});
+
+test('approval names cover host tools beyond the short session menu', () => {
+  for (const [tool, en, zh] of [
+    ['terminal_wait', 'Wait for terminal', '等待终端'], ['browser_evaluate', 'Run script on page', '在网页中运行脚本'],
+    ['ssh_read_file', 'Read remote SSH file', '读取远程 SSH 文件'], ['set_plan', 'Update plan', '更新计划'],
+  ]) {
+    const perm = permissionOf({ title: `mcp__kettu__${tool}`, toolKind: 'other' });
+    assert.equal(permissionTitle(perm, 'en'), en);
+    assert.equal(permissionHeadline(perm, '', true), zh);
+    const external = permissionOf({ title: `mcp__other__${tool}`, toolKind: 'other' });
+    assert.equal(permissionHeadline(external, '', false), `other: ${tool}`);
+  }
+});
+
+test('approval names never replace matching input or shorten the original for a quick answer', () => {
+  for (const rawInput of ['terminal_run', 'Run in terminal', terminalTitle, 'kettu: terminal_run', '{"command":"echo kettu"}']) {
+    const entry = entryOf({ title: terminalTitle, toolKind: 'other', rawInput });
+    const perm = entry.permission;
+    const request = openRequestFromEntry(entry);
+    assert.equal(permissionHeadline(perm, '', false), `Run in terminal · ${rawInput}`);
+    assert.equal(permissionNotice(perm, '', true).expanded, `终端执行\n${rawInput}`);
+    assert.equal(permissionTarget(perm).detail, rawInput);
+    assert.equal(perm.rawInput, rawInput);
+    assert.deepEqual(resolveBatchPermissionTarget('row', 's', request, true, 'allow_once'),
+      { id: 'row', sessionId: 's', requestId: 'r1', optionId: 'allow' });
+    const ask = extractPendingAsk('h', 's', { entries: [entry] });
+    assert.equal(ask.headline, `kettu: terminal_run · ${rawInput}`);
+  }
+  const entry = entryOf({ title: terminalTitle, toolKind: 'other', rawInput: 'x'.repeat(100) });
+  assert.ok(permissionHeadline(entry.permission, '', false).length < 120);
+  assert.equal(permissionFitsLine(entry.permission), false);
+  assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), false);
+  const templated = permissionOf({
+    title: 'terminal_run', titleTemplate: terminalMessage, toolKind: 'other', rawInput: 'terminal_run',
+  });
+  assert.equal(permissionHeadline(templated, '', false), 'Run in terminal · terminal_run');
+  const missing = permissionOf({ title: terminalTitle, toolKind: 'other', rawInputDigest: { size: 99999, lines: 40 } });
+  assert.match(permissionHeadline(missing, '', false), /^Run in terminal · Too long/);
+  assert.equal(boxAllowStep(missing, true, true), 'never');
+  const command = permissionOf({ title: 'Bash', rawInput: terminalTitle, description: 'kettu: terminal_read' });
+  assert.equal(permissionHeadline(command, '', false), `Run ${terminalTitle}`);
+  assert.match(permissionNotice(command, '', false).expanded, /kettu: terminal_read/);
 });
 
 test('an Edit bot_work_request keeps rawInput with new_string as detail and blocks one-line/notice allow', () => {

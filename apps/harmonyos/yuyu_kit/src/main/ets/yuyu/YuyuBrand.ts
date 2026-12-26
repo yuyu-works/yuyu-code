@@ -3,6 +3,10 @@
 // constants take their values from here, keeping each file a line or two away from upstream on
 // sync, as src/shared/yuyu/brand.ts does for the desktop and YuyuBrand does for iOS and Android.
 
+import type { PermissionRequest } from '../model/DomainModels';
+import { approvalToolLabel } from '../model/SessionMenuModel';
+import type { ApprovalToolLabel } from '../model/SessionMenuModel';
+
 export const YUYU_NAME: string = 'Yuyu Code';
 export const YUYU_CHINESE_NAME: string = '鱼鱼 Code';
 export const YUYU_BUNDLE_NAME: string = 'com.anzhiyu.yuyucode.harmonyos';
@@ -126,6 +130,27 @@ const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const COLON_KETTU_RE: RegExp = /^kettu\s*[:：]\s*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
+
+/** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
+ * can belong to another server, and the title of a thinking step is a task description. */
+export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
+  if (permission.toolKind !== 'other' && permission.toolKind !== 'execute') return undefined;
+  const title = permission.title.replace(/^[ \t]+|[ \t]+$/g, '');
+  const explicit = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/.exec(title);
+  const message = permission.titleMessage;
+  const ref = permission.mcpTool;
+  const tool = message?.params.tool ?? ref?.tool ?? explicit?.[1];
+  if (typeof tool !== 'string') return undefined;
+  if (message !== undefined && (message.key !== 'codex.approval.mcpToolTitle' ||
+    message.params.server !== KETTU_SERVER || message.params.tool !== tool)) return undefined;
+  if (ref !== undefined && (ref.server !== KETTU_SERVER || ref.tool !== tool)) return undefined;
+  if (explicit !== null) {
+    if (explicit[1] !== tool) return undefined;
+  } else if (title !== tool && title !== `mcp_kettu_${tool}`) {
+    return undefined;
+  }
+  return approvalToolLabel(tool);
+}
 
 interface ParsedMcpCall {
   server: string;

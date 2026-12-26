@@ -6,7 +6,7 @@ import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, 
 import { extensionChangeWaits } from './ExtensionChangeModels';
 import { isBotWorkHostRestrictedRequest } from './BotWorkApproval';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
-import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget } from './PermissionTarget';
+import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget, shownTargetName } from './PermissionTarget';
 import {
   decisionByEntryId,
   isFileAccessWaiting,
@@ -27,6 +27,7 @@ import type {
 } from './ThreadRequestModels';
 import { asksForAccess } from '../yuyu/AskedAccess';
 import { wordedText } from '../yuyu/HostMessage';
+import { yuyuApprovalLabel } from '../yuyu/YuyuBrand';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -242,12 +243,15 @@ export function relativeDisplayPath(path: string, folder?: string): string {
 }
 
 export function permissionTitle(permission: PermissionRequest, shown: string): string {
+  const label = yuyuApprovalLabel(permission);
+  if (label !== undefined) return shown.startsWith('zh') ? label.zh : label.en;
   return wordedText(permission.titleMessage, permission.title, shown);
 }
 
 export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {
   const target = permissionTarget(permission, folder);
   if (!target.missing) {
+    if (target.toolLabel !== undefined) return shownTargetName(target, shown.startsWith('zh'));
     if (target.kind === 'tool' && permission.titleMessage !== undefined && target.text === permission.title.trim()) {
       return permissionTitle(permission, shown);
     }

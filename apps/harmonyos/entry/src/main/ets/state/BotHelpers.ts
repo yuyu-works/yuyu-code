@@ -164,7 +164,7 @@ function askWords(perm: PermissionRequest): AskWords {
   const notes = permissionNotes(perm, target);
   const detail = command !== undefined
     ? (permissionReasons(perm, '')[0] ?? '')
-    : ((!target.missing ? permissionTargetLine(target, false) : '') || notes.reason || notes.agentWords);
+    : ((!target.missing ? permissionTargetLine(target, false, 'raw') : '') || notes.reason || notes.agentWords);
   if (title.length === 0) return { headline: detail, command };
   if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
   return {
@@ -191,7 +191,7 @@ export function extractPendingAsk(
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
       const words = askWords(perm);
       const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
-      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false);
+      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false, 'raw');
       return {
         kind: 'permission',
         hostId,
