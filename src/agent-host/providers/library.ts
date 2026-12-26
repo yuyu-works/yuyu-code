@@ -189,6 +189,7 @@ export interface StoredProvider {
 interface ModelsRefreshOutcome {
   changed: boolean
   failed?: boolean
+  errorKind?: ProviderErrorKind | null
 }
 
 const UNCHANGED: ModelsRefreshOutcome = { changed: false }
@@ -259,6 +260,7 @@ function slugifyProviderId(raw: string): string {
 const VALID_ERROR_KINDS = new Set<ProviderErrorKind>([
   'auth_invalid',
   'auth_forbidden',
+  'region_blocked',
   'insufficient_balance',
   'rate_limited',
   'invalid_address',
@@ -2800,12 +2802,16 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const updatedIds: string[] = []
     const failedIds: string[] = []
+    const regionBlockedIds: string[] = []
     results.forEach((result, index) => {
       const id = targetIds[index]!
       if (result.status === 'rejected' || result.value.failed) failedIds.push(id)
+      if (result.status === 'fulfilled' && result.value.errorKind === 'region_blocked') {
+        regionBlockedIds.push(id)
+      }
       if (result.status === 'fulfilled' && result.value.changed) updatedIds.push(id)
     })
-    return { updatedIds, failedIds }
+    return { updatedIds, failedIds, ...(regionBlockedIds.length ? { regionBlockedIds } : {}) }
   }
 
   /**
@@ -2846,11 +2852,11 @@ export class ProviderLibrary implements ProviderLibraryService {
     // A test may ask a model, so none runs on its own while nobody looks.
     const promise =
       timedOutProtocol(entry) && !isLocal && !background && !this.isHeld(entry)
-        ? this.test({ providerId }).then(({ outcome }) => {
+        ? this.test({ providerId }).then(({ outcome, errorKind }) => {
             if (this.getConfigGeneration(providerId) === generation) {
               this.modelsAskedAt.set(providerId, this.now())
             }
-            return { changed: true, ...(outcome === 'ok' ? {} : { failed: true }) }
+            return { changed: true, ...(outcome === 'ok' ? {} : { failed: true, errorKind }) }
           })
         : this.runSingleProviderModelsRefresh(providerId, generation)
     const inFlight = { generation, promise }
@@ -2966,9 +2972,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       await this.persist()
       this.notify()
-      return { changed: true, failed: true }
+      return { changed: true, failed: true, errorKind: probe.errorKind }
     }
-    return { changed: false, failed: true }
+    return { changed: false, failed: true, errorKind: probe.errorKind }
   }
 
   /** Asks the providers that were last asked a while ago, whoever has the app open. */
