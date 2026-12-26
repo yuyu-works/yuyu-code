@@ -157,6 +157,6 @@ private fun SectionHeading(
 
 internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false, reveal: Modifier = Modifier) {
     item(row.key, contentType = "session") {
-        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(horizontal = 12.dp).padding(bottom = 8.dp))
+        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(bottom = 8.dp))
     }
 }

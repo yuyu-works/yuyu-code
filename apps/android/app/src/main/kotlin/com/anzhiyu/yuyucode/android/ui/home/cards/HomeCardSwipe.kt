@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,6 +40,9 @@ import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal fun homeArchiveDistance(width: Int, inset: Int, actions: Float, slot: Float): Float =
+    maxOf(actions + slot * 0.45f, (width - 2 * inset).coerceAtLeast(0) * 0.62f)
+
 @Composable
 internal fun HomeCardSwipe(
     key: String,
@@ -47,6 +51,7 @@ internal fun HomeCardSwipe(
     delete: SwipeRowAction?,
     archive: SwipeRowAction?,
     modifier: Modifier = Modifier,
+    horizontalInset: Dp = 0.dp,
     content: @Composable (closeIfOpen: () -> Boolean) -> Unit,
 ) {
     val trailing = listOfNotNull(delete, archive)
@@ -59,7 +64,7 @@ internal fun HomeCardSwipe(
     var width by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var side by remember { mutableIntStateOf(0) }
-    val full = maxOf(right + slot * 0.45f, width * 0.62f)
+    val full = homeArchiveDistance(width, with(density) { horizontalInset.roundToPx() }, right, slot)
     val latestArchive by rememberUpdatedState(archive)
     val target = drag ?: when {
         opened.value != key -> 0f
@@ -81,7 +86,7 @@ internal fun HomeCardSwipe(
                 CustomAccessibilityAction(action.label) { close(); action.onClick(); true }
             }
         }
-        .pointerInput(key, left, right, width) {
+        .pointerInput(key, left, right, width, full) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var delta = 0f
@@ -116,7 +121,7 @@ internal fun HomeCardSwipe(
         if (abs(x) > 1f) {
             val end = x < 0
             Row(
-                Modifier.align(if (end) Alignment.CenterEnd else Alignment.CenterStart),
+                Modifier.align(if (end) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = horizontalInset),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -146,6 +151,8 @@ internal fun HomeCardSwipe(
                 }
             }
         }
-        Box(Modifier.offset { IntOffset(x.roundToInt(), 0) }) { content(::close) }
+        Box(Modifier.offset { IntOffset(x.roundToInt(), 0) }.padding(horizontal = horizontalInset)) {
+            content(::close)
+        }
     }
 }
