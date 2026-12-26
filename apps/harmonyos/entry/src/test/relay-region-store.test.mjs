@@ -3217,3 +3217,56 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   assert.equal(sent, 0, 'a revoked credential reached the socket');
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
 });
+
+test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+  const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
+  const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
+    read() { return this.value; }, write(value) { this.value = value; } };
+  const relay = {
+    read(binding) { return binding === this.binding ? this.value : null; },
+    write(binding, value) { this.binding = binding; this.value = value; },
+    remove() { this.value = null; },
+  };
+  const silent = deferred();
+  let online = true;
+  const now = () => f.wall;
+  const service = new kit.AccountService({
+    async request(path) {
+      if (!online) return silent.promise;
+      const body = path === '/api/oauth/token'
+        ? { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 }
+        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'] };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  }, now);
+  const open = () => Object.assign(new kit.AccountSession(service, vault, {}, () => {}, now), { relayVault: relay });
+  const f = setup(open());
+  assert.ok(await open().relayToken());
+  online = false;
+  assert.ok(f.account.initialize());
+  f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
+    version: 1, signed: f.answer, serial: 1, etag: f.etag,
+  }));
+  f.respond = () => silent.promise;
+  await f.initialize();
+  const near = region('hk').origin;
+  const calls = [];
+  const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+  const id = kit.encodeBase64Url(key.publicKey);
+  const link = new kit.HostConnection({
+    async dialRelay(origin, _id, token) {
+      calls.push([origin, token === 'kr1.near']);
+      throw new kit.HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: refused => f.store.token(refused),
+    relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+    resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  const attempt = link.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [main] }, lastRelay: near }, key)
+    .catch(error => error);
+  await turn();
+  silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+  assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
+  assert.equal((await attempt).reason, 'offline');
+});

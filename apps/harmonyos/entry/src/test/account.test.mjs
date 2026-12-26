@@ -1177,16 +1177,25 @@ test('secure vault encrypts large records, rejects tampering and preserves recor
   });
   const tags = { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, SYNC_TYPE: 5, WRAP_TYPE: 6 };
   let storedKey = null;
+  let relayKey = null;
+  const relayAlias = attrs => Buffer.from(attrs.get(tags.ALIAS)).toString() === 'yuyu-relay-key-v1';
   const asset = {
     Tag: tags, ReturnType: { ALL: 0 }, Accessibility: { DEVICE_FIRST_UNLOCKED: 1 },
     SyncType: { NEVER: 0 }, WrapType: { NEVER: 0 }, ErrorCode: { NOT_FOUND: 24000002 },
-    querySync() {
-      if (storedKey === null) throw Object.assign(new Error(), { code: 24000002 });
-      return [new Map([[tags.SECRET, storedKey]])];
+    querySync(attributes) {
+      const key = relayAlias(attributes) ? relayKey : storedKey;
+      if (key === null) throw Object.assign(new Error(), { code: 24000002 });
+      return [new Map([[tags.SECRET, key]])];
+    },
+    removeSync(attributes) {
+      assert.ok(relayAlias(attributes));
+      relayKey = null;
     },
     addSync(attributes) {
-      storedKey = attributes.get(tags.SECRET);
-      assert.equal(storedKey.length, 32);
+      const key = attributes.get(tags.SECRET);
+      if (relayAlias(attributes)) relayKey = key;
+      else storedKey = key;
+      assert.equal(key.length, 32);
       assert.equal(attributes.get(tags.SYNC_TYPE), 0);
       assert.equal(attributes.get(tags.WRAP_TYPE), 0);
     },
@@ -1280,6 +1289,27 @@ test('secure vault encrypts large records, rejects tampering and preserves recor
   assert.equal(vault.read(), record);
   vault.write('{}');
   assert.equal(vault.read(), '{}');
+
+  const cache = join(directory, 'cache');
+  fs.mkdirSync(cache);
+  const relay = Vault.relayVault(cache);
+  relay.write('login', 'private-relay');
+  assert.ok(relayKey && relayKey !== storedKey, 'relay key not isolated');
+  const sealed = join(cache, fs.readdirSync(cache)[0]);
+  assert.ok(!fs.readFileSync(sealed, 'utf8').includes('private-relay'));
+  assert.ok(Vault.relayVault(cache).read('login') === 'private-relay');
+  assert.throws(() => relay.read('another login'), /Account request failed/);
+  failRename = true;
+  assert.throws(() => relay.write('login', 'replacement'));
+  assert.equal(vault.read(), '{}');
+  // Unlink unavailable: deleting only the relay key must still prevent reuse.
+  relay.remove();
+  assert.ok(relayKey === null && storedKey === originalKey);
+  assert.throws(() => Vault.relayVault(cache).read('login'));
+  assert.equal(vault.read(), '{}');
+  fileIo.unlinkSync = fs.unlinkSync;
+  relay.remove();
+  assert.deepEqual(fs.readdirSync(cache), []);
 });
 
 test('HarmonyAccountTransport omits extraData on empty-body POST requests like relay token exchange', async () => {
@@ -1381,4 +1411,129 @@ test('a repeated access credential cannot go back to a main relay that refused i
   const again = await f.session.mainRelayCredential(access);
   const next = await f.session.mainRelayCredential();
   assert.ok(again === null && next === null, 'main received refused access again');
+});
+
+async function withRelay() {
+  const f = setup();
+  await f.login();
+  const saved = {
+    value: null,
+    read(binding) {
+      if (binding !== this.binding) throw new Error('wrong login');
+      return this.value;
+    },
+    write(binding, value) { this.binding = binding; this.value = value; },
+    remove() { this.value = null; },
+  };
+  f.session.relayVault = saved;
+  f.reopen = () => {
+    const session = f.newSession();
+    session.relayVault = saved;
+    assert.ok(session.initialize() && session.state.status === 'signedIn', 'cache failure affected sign-in');
+    return session;
+  };
+  const node = id => 'kr2.' + Buffer.from(JSON.stringify({ n: id })).toString('base64url') + '.sig';
+  const expiresAt = f.now + 3600000;
+  const response = {
+    token: 'kr1.scoped', expiresAt, relayGroups: ['official', 'community'],
+    nodeTokens: { east: { token: node('east'), expiresAt }, west: { token: node('west'), expiresAt } },
+  };
+  f.respond = () => ({ status: 200, body: JSON.stringify(response) });
+  await f.session.relayToken();
+  assert.ok(saved.value, 'no separate relay record');
+  f.respond = null;
+  return { f, saved, response };
+}
+
+test('relay storage keeps groups and node grants across access rotation without copying login secrets', async () => {
+  const { f, saved, response } = await withRelay();
+  const login = JSON.parse(f.vault.value);
+  assert.ok(!f.vault.value.includes('kr1.') && !f.vault.value.includes('kr2.'));
+  assert.ok(!saved.value.includes(login.refreshToken) && !saved.value.includes(tokenBody.access_token));
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...tokenBody, refresh_token: 'rotated' }) });
+  await f.session.mainRelayCredential(tokenBody.access_token);
+  assert.ok(JSON.parse(f.vault.value).refreshToken === 'rotated');
+  const session = f.reopen();
+  assert.ok(session.usableRelayToken?.token === response.token, 'lost the grant on rotation');
+  assert.deepEqual(session.relayGroups, response.relayGroups);
+  assert.ok(session.nodeToken('east') === response.nodeTokens.east.token);
+  session.dropNodeToken('east');
+  const again = f.reopen();
+  assert.ok(again.nodeToken('east') === null && again.nodeToken('west') === response.nodeTokens.west.token);
+  assert.ok(!/kr[12]\./.test(JSON.stringify([f.logged, f.states])));
+});
+
+test('relay storage drops expired, near-expiry, mismatched and broken records', async () => {
+  for (const why of ['expired', 'short', 'boundary', 'login', 'account', 'server', 'broken', 'unsupported']) {
+    const { f, saved, response } = await withRelay();
+    const login = JSON.parse(f.vault.value);
+    if (why === 'expired') f.now = response.expiresAt;
+    if (why === 'short') f.now = response.expiresAt - 29999;
+    if (why === 'boundary') f.now = response.expiresAt - 30000;
+    if (why === 'login') login.refreshToken = 'different';
+    if (why === 'account') login.reading.account.id = 'another';
+    if (why === 'server') f.service.instanceConfig().origin = companyOrigin;
+    if (why === 'broken') saved.value = '{';
+    if (why === 'unsupported') saved.value = saved.value.replace('kr1.', 'bad.');
+    f.vault.value = JSON.stringify(login);
+    assert.ok(!f.reopen().hasRelayToken && saved.value === null, 'retained ' + why);
+  }
+});
+
+test('relay storage clears on sign-out, switch, rejection and feature downgrade', async () => {
+  for (const why of ['sign-out', 'switch', 'refused', 'downgrade', 'expiry']) {
+    const { f, saved, response } = await withRelay();
+    if (why === 'sign-out') await f.session.signOut();
+    if (why === 'switch') f.session.reconfigure(new AccountService({}, Date.now,
+      { ...defaultAccountInstanceConfig(), origin: companyOrigin }), { read: () => null });
+    if (why === 'refused') f.session.refuseRelayCredential(response.token);
+    if (why === 'downgrade') f.session.discardRelayToken();
+    if (why === 'expiry') f.now = response.expiresAt;
+    assert.ok(!f.session.usableRelayToken && saved.value === null, 'retained after ' + why);
+  }
+});
+
+test('relay storage cannot be repopulated by a previous sign-in or a disabled exchange', async () => {
+  for (const replace of [true, false]) {
+    const { f, saved, response } = await withRelay();
+    const hold = gate();
+    f.respond = () => hold.promise;
+    const renewing = f.session.renewRelayToken();
+    await tick();
+    f.respond = null;
+    if (replace) {
+      await f.session.signOut();
+      await f.login();
+    } else {
+      f.session.discardRelayToken();
+    }
+    hold.resolve({ status: 200, body: JSON.stringify(response) });
+    await renewing;
+    assert.ok(!f.session.hasRelayToken && saved.value === null, 'late exchange repopulated the cache');
+  }
+});
+
+test('relay storage faults never surface or change the sign-in', async () => {
+  const { f, saved, response } = await withRelay();
+  const before = f.vault.value;
+  const fault = () => { throw new Error(response.token); };
+  saved.read = fault;
+  const session = f.reopen();
+  assert.ok(!session.hasRelayToken);
+  saved.write = fault;
+  f.respond = request => ({ status: 200, body: JSON.stringify(request.path === '/api/oauth/token' ? tokenBody : response) });
+  await session.renewRelayToken();
+  assert.ok(session.hasRelayToken && !session.state.error && f.vault.value === before);
+  assert.ok(!JSON.stringify([f.states, f.logged]).includes(response.token));
+  assert.ok(!f.reopen().hasRelayToken);
+});
+
+test('a changed account reading and a failed cache removal cannot revive an old grant', async () => {
+  const { f, saved } = await withRelay();
+  saved.remove = () => { throw new Error('cannot unlink'); };
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...reading, account: { ...reading.account, id: 'new' } }) });
+  await f.session.check();
+  assert.ok(!f.session.hasRelayToken, 'changed account retained an old grant');
+  assert.ok(!saved.value, 'failed removal left a reusable record');
+  assert.ok(!f.reopen().hasRelayToken);
 });

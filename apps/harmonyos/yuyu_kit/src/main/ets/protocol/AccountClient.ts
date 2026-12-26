@@ -1043,6 +1043,13 @@ export interface AccountVault {
   write(value: string): void;
 }
 
+/** Synchronous like AccountVault. The binding is authenticated data, not part of the record. */
+export interface RelayVault {
+  read(binding: string): string | null;
+  write(binding: string, value: string): void;
+  remove(): void;
+}
+
 export interface AccountCrypto {
   randomToken(bytes: number): string;
   challenge(verifier: string): Promise<string>;
@@ -1201,6 +1208,7 @@ export class AccountSession {
   private saved: SavedAccount = emptyAccount();
   private access: AccountTokens | null = null;
   private relay: AccountRelayToken | null = null;
+  relayVault?: RelayVault;
   private refusedCredentials: Map<string, number> = new Map();
   relayTokenAllowed?: () => boolean;
   onRelayTokenChanged?: () => void;
@@ -1241,8 +1249,9 @@ export class AccountSession {
    * with the service and the vault they started with.
    */
   reconfigure(service: AccountService, vault: AccountVault, secrets: SessionVault | null = null): boolean {
-    if (!sameServer(this.service.instanceConfig(), service.instanceConfig()) ||
-      this.secrets?.scope !== secrets?.scope) {
+    const same = sameServer(this.service.instanceConfig(), service.instanceConfig()) &&
+      this.secrets?.scope === secrets?.scope;
+    if (!same) {
       // Leaving a company server signs out there. An official sign-in finishes on its own.
       if (this.isSelfHosted()) {
         this.dropSignIn();
@@ -1250,7 +1259,7 @@ export class AccountSession {
       this.signInAttempt = null;
     }
     this.renewal?.leave();
-    this.advanceGeneration();
+    this.advanceGeneration(same);
     this.service = service;
     this.vault = vault;
     this.secrets = secrets;
@@ -1334,6 +1343,7 @@ export class AccountSession {
           throw new AccountError('storage');
         }
         this.saved = saved;
+        this.restoreRelay();
       }
       this.initialized = true;
       this.publish();
@@ -1839,15 +1849,93 @@ export class AccountSession {
     return this.authorized((token: string): Promise<RdCredentialSet> => this.service.rdRelayToken(token));
   }
 
+  private relayBinding(): string {
+    const cfg = this.service.instanceConfig();
+    return JSON.stringify([cfg.origin, cfg.instanceId, this.saved.reading?.account.id, this.saved.refreshToken]);
+  }
+
+  private restoreRelay(): void {
+    if (!this.relayVault) return;
+    if (!this.saved.reading) {
+      this.removeKeptRelay();
+      return;
+    }
+    try {
+      const value = this.relayVault.read(this.relayBinding());
+      if (value === null) return;
+      const raw = JSON.parse(value) as RelayTokenResponse;
+      const cutoff = this.now() + 30000;
+      const groups = parseRelayGroups(raw.relayGroups);
+      if (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096 &&
+        count(raw.expiresAt) && raw.expiresAt > cutoff && groups !== undefined &&
+        groups.length === (raw.relayGroups as RelayGroup[]).length) {
+        const nodes = readNodeTokens(raw.nodeTokens, cutoff);
+        for (const id of Array.from(nodes.keys())) {
+          if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
+        }
+        this.relay = { token: raw.token, expiresAt: raw.expiresAt, relayGroups: groups, nodeTokens: nodes };
+        if (raw.nodeTokens && Object.keys(raw.nodeTokens).length !== nodes.size) this.keepRelay();
+        return;
+      }
+    } catch {
+      // Unreadable or sealed for a different sign-in.
+    }
+    this.removeKeptRelay();
+  }
+
+  private keepRelay(): void {
+    if (!this.relayVault) return;
+    const held = this.relay;
+    if (held !== null && held.token.startsWith('kr1.') && this.saved.reading && !this.isSelfHosted() &&
+      held.expiresAt > this.now() + 30000) {
+      try {
+        const nodes: Record<string, NodeTokenResponse> = {};
+        held.nodeTokens?.forEach((node: RdCredential, id: string): void => {
+          if (node.expiresAtMs > this.now() + 30000) {
+            nodes[id] = { token: node.token, expiresAt: node.expiresAtMs };
+          }
+        });
+        const record: RelayTokenResponse = {
+          token: held.token, expiresAt: held.expiresAt, relayGroups: held.relayGroups, nodeTokens: nodes,
+        };
+        this.relayVault.write(this.relayBinding(), JSON.stringify(record));
+        return;
+      } catch {
+        // A failed replacement must not leave the previous grant available on disk.
+      }
+    }
+    this.removeKeptRelay();
+  }
+
+  private removeKeptRelay(): void {
+    try {
+      this.relayVault?.remove();
+    } catch {
+      try {
+        this.relayVault?.write(this.relayBinding(), '');
+      } catch {
+        // The active session never reads the cache again.
+      }
+    }
+  }
+
   get hasRelayToken(): boolean {
-    return this.relay !== null && this.relay.expiresAt > this.now();
+    if (this.relay !== null && this.relay.expiresAt <= this.now()) this.forgetRelay();
+    return this.relay !== null;
+  }
+
+  private forgetRelay(): void {
+    this.relay = null;
+    this.removeKeptRelay();
   }
 
   discardRelayToken(): void {
-    this.relay = null;
+    this.exchanging = null;
+    this.forgetRelay();
   }
 
   get usableRelayToken(): AccountRelayToken | null {
+    if (this.relay !== null && this.relay.expiresAt <= this.now() + 30000) this.forgetRelay();
     return this.relay !== null && this.relayTokenUsable(this.relay) ? this.relay : null;
   }
 
@@ -1867,7 +1955,7 @@ export class AccountSession {
     if (expiresAt !== undefined) this.refusedCredentials.set(token, expiresAt);
     if (this.relay !== null && this.relay.token === token) {
       this.refusedCredentials.set(token, this.relay.expiresAt);
-      this.relay = null;
+      this.forgetRelay();
       this.onRelayTokenChanged?.();
     } else if (this.access?.accessToken === token) {
       this.refusedCredentials.set(token, this.access.expiresAt);
@@ -1886,7 +1974,12 @@ export class AccountSession {
 
   /** Forgets the token of a node that did not take it. */
   dropNodeToken(id: string): void {
-    this.relay?.nodeTokens?.delete(id);
+    const node = this.relay?.nodeTokens?.get(id);
+    if (node !== undefined) {
+      this.refusedCredentials.set(node.token, node.expiresAtMs);
+      this.relay?.nodeTokens?.delete(id);
+      this.keepRelay();
+    }
   }
 
   /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */
@@ -1972,16 +2065,21 @@ export class AccountSession {
       this.exchanging = exchanging;
       try {
         const result = await exchanging;
-        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
+        if (generation !== this.generation || this.exchanging !== exchanging ||
+          this.relayTokenAllowed?.() === false) return null;
         const now = this.now();
         for (const [token, expiry] of this.refusedCredentials) {
           if (expiry <= now) this.refusedCredentials.delete(token);
         }
         const previous = this.relay;
         if (result !== null && this.relayTokenUsable(result)) {
+          result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
+            if (this.refusedCredentials.has(node.token)) result.nodeTokens?.delete(id);
+          });
           this.relay = result;
+          this.keepRelay();
         } else if (this.usableRelayToken === null) {
-          this.relay = null;
+          if (this.relay !== null) this.forgetRelay();
         }
         if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
         return generation === this.generation ? this.usableRelayToken : null;
@@ -2090,6 +2188,7 @@ export class AccountSession {
       const reading = await this.authorized(async (token: string): Promise<AccountReading> =>
         this.service.me(token, this.language));
       if (reading !== null && generation === this.generation) {
+        if (reading.account.id !== this.saved.reading?.account.id) this.advanceGeneration();
         this.saved.reading = reading;
         this.persist();
         this.publish();
@@ -2154,6 +2253,7 @@ export class AccountSession {
         this.saved.refreshToken = tokens.refreshToken;
         this.access = tokens;
         this.persist();
+        if (this.relay !== null) this.keepRelay();
       } else if (!replaceRefreshToken(vault, spent, tokens.refreshToken)) {
         await this.revokeUnused(service, tokens.refreshToken);
       }
@@ -2353,7 +2453,8 @@ export class AccountSession {
     }
   }
 
-  private advanceGeneration(): number {
+  private advanceGeneration(keepStoredRelay: boolean = false): number {
+    if (!keepStoredRelay) this.removeKeptRelay();
     this.relay = null;
     this.refusedCredentials.clear();
     this.refreshing = null;
