@@ -46,9 +46,11 @@ struct AppearanceView: View {
       } header: {
         Text("Sessions on Home", tableName: "Yuyu")
       } footer: {
-        Text(
-          "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.",
-          tableName: "Yuyu")
+        FormFootnoteMark {
+          Text(
+            "How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.",
+            tableName: "Yuyu")
+        }
       }
       if YuyuBrand.picksAppIcon {
         Section {
