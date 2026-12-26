@@ -258,7 +258,7 @@ export interface DeliveryMatch {
   ambiguous?: boolean;
 }
 
-/** An arrival in the thread is final. An arrival in the queue may still need Send now. */
+/** A thread entry confirms the body, but an identical queued copy may still need Send now. */
 export function locateSentDelivery(
   mark: SentMark,
   content: WireEntry[],
@@ -284,6 +284,7 @@ export function locateSentDelivery(
     ? entries.findIndex((entry: WireEntry): boolean => entry.id === mark.after)
     : -1;
 
+  let inThread = false;
   for (let i = entries.length - 1; i > afterIndex; i--) {
     const entry = entries[i];
     const id = asString(entry.id);
@@ -294,7 +295,8 @@ export function locateSentDelivery(
       if (typeof entry.at !== 'number' || entry.at < earliest) continue;
     }
     taken.add(id);
-    return { status: 'arrived' };
+    inThread = true;
+    break;
   }
 
   let matched: WireEntry | undefined;
@@ -306,9 +308,15 @@ export function locateSentDelivery(
     if (!isOwnUserItem(item, ownDeviceId)) continue;
     if (typeof item.at !== 'number' || item.at < earliest) continue;
     if (!sameContent(content, item.content as WireEntry[])) continue;
+    if (inThread) {
+      // An earlier copy may have left the queue during the disconnect. Leave this one for the user.
+      if (!taken.has(id) && queuedDelivery(item).queuedItemId) return { status: 'arrived', ambiguous: true };
+      continue;
+    }
     copies++;
     if (!matched && !taken.has(id)) matched = item;
   }
+  if (inThread) return { status: 'arrived' };
   if (matched) {
     taken.add(asString(matched.id));
     if (copies !== 1 || !ownDeviceId) return { status: 'arrived', ambiguous: true };

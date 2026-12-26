@@ -511,6 +511,25 @@ test('Send now does not interrupt a turn again after the message reached the thr
   assert.deepEqual(notices, []);
 });
 
+for (const old of [true, false]) {
+  test('Send now warns when an earlier copy entered the thread, old computer=' + old, async t => {
+    const { recover, notices } = await loseNowReply(t, { before: [queuedNow('prior')] });
+    const entries = [makeUserEntry('prior-entry', 'Instead', Date.now())];
+    assert.deepEqual(await recover([queuedNow('target')], { entries, old }), []);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /queue.*Send now/i);
+  });
+}
+
+test('Send now ignores earlier, foreign and already expedited copies beside a delivered message', async t => {
+  const prior = queuedNow('prior');
+  const { recover, notices } = await loseNowReply(t, { before: [prior] });
+  const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
+  const queue = [prior, queuedNow('foreign', 'another-phone'), { ...queuedNow('target'), now: true }];
+  assert.deepEqual(await recover(queue, { entries }), []);
+  assert.deepEqual(notices, []);
+});
+
 test('Send now keeps the confirmed queue id when the second call loses its reply', async t => {
   const { recover, notices, h } = await loseNowReply(t, { acknowledged: true });
   const saved = h.persisted.get(h.fullSessionId);
