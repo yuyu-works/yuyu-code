@@ -406,7 +406,9 @@ export struct YuyuHomeHeading {
 
   @Builder
   private Title() {
-    if (this.data.kind === 'project') {
+    if (this.data.kind === 'pinned') {
+      YuyuIcon({ icon: 'pin', iconSize: 18, tint: this.palette.ink });
+    } else if (this.data.kind === 'project') {
       Stack() {
         ProjectIconMark({ icon: this.data.icon, markSize: 30, palette: this.palette,
           fallbackKind: this.data.noProject ? 'dashed' : 'folder' });

@@ -178,3 +178,55 @@ test('the project tail takes its marks, names and navigation from the omitted li
   controls(page).find(c => c.label.includes('All 6 sessions')).press();
   assert.deepEqual(calls, [['a', '/code']]);
 });
+
+test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
+  const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
+    bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));
+  const source = input({ bots: [bot], botSessions: work });
+  const group = model.homeView(source).sections[0];
+  assert.equal(group.running, 2);
+  assert.equal(group.blocks[1].lines.length, 1);
+  assert.equal(group.blocks[1].lines[0].batch, 3);
+  assert.equal(group.blocks[1].open, true);
+  const opened = [];
+  const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
+  controls(page).find(c => c.label.includes('3 sessions')).press();
+  assert.deepEqual(opened, [['a', 'helper', '/code']]);
+  page.input = input({ bots: [bot], botSessions: work.slice(0, 1) });
+  assert.match(textOn(page), /w1/);
+  assert.equal(all(page, 'BotAvatarView').length, 2);
+});
+
+test('nested sessions, swarm members and subagents stay inside their parent', () => {
+  const chosen = [];
+  const page = makePage({ input: input({
+    sessions: [session('a', 'parent'), session('a', 'child', { parentId: 'parent', phase: 'running' }),
+      session('a', 'deep', { parentId: 'child' })],
+    subSessions: [session('a', 'delegate', { parentId: 'parent', origin: 'subagent' })],
+  }), onOpenSession: (...args) => chosen.push(args), onOpenSwarm: (id, member) => chosen.push([id, member.name]) });
+  assert.match(textOn(page), /1 sub-session running/);
+  controls(page).find(c => c.label.startsWith('3 sub-sessions')).press();
+  assert.match(textOn(page), /child.*deep.*delegate/);
+  controls(page).find(c => c.label.includes('deep')).press();
+  page.input = input({ sessions: [session('a', 'lead')], swarmBySession: {
+    'a/lead': [{ name: 'Analyst', colorKey: 'purple', sessionId: null, summary: null, working: true, needsYou: false }],
+  } });
+  controls(page).find(c => c.label.startsWith('1 member')).press();
+  controls(page).find(c => c.label.includes('Analyst')).press();
+  assert.deepEqual(chosen, [['a', 'a/deep'], ['a/lead', 'Analyst']]);
+});
+
+test('workflow steps include future and human steps without a session target', () => {
+  const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
+    createdAt: now, updatedAt: now, at: 1, running: true, agents: ['codex'], steps: [
+      { id: 's', name: 'Compile', state: 'running', rounds: 2, agentId: 'codex', sessionId: 'go' },
+      { id: 'u', name: 'Human', state: 'not_reached', rounds: 0 },
+    ] };
+  const picked = [];
+  const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
+  controls(page).find(c => c.label.startsWith('Step 1 of 2')).press();
+  assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
+  assert.equal(controls(page).some(c => c.label.includes('Human')), false);
+  controls(page).find(c => c.label.includes('Round 2')).press();
+  assert.deepEqual(picked, [['a', 'a/go']]);
+});

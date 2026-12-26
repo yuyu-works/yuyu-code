@@ -3,10 +3,11 @@ import {
   homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  BotChannelView, BotChat, BotView, HomeNode, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
-  HomeProjectStyle, HostSummary, NoProject, Project, SessionSummary, TaskSummary,
+  BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
+  HomeProjectStyle, HostSummary, NoProject, Project, SessionSummary, TaskStepSummary, TaskSummary,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 
+import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { homeListPlan } from './YuyuHomeListPlan';
 import type { HomeListItem, HomeListStack } from './YuyuHomeListPlan';
 
@@ -34,6 +35,7 @@ export interface HomeInput {
   bots: BotView[];
   botSessions?: SessionSummary[];
   channels?: BotChannelView[];
+  swarmBySession?: Record<string, SwarmSidebarMember[]>;
   dustHiddenSessionIds?: string[];
   dustHiddenTaskIds?: string[];
   layout?: HomeProjectLayout;
@@ -55,6 +57,9 @@ export interface HomeLine {
   chat?: BotChat;
   bot?: BotView;
   channel?: BotChannelView;
+  members?: SwarmSidebarMember[];
+  dispatchedBy?: BotView;
+  batch?: number;
   waiting: number;
   running: number;
   fresh: boolean;
@@ -114,9 +119,10 @@ function byActivity(a: HomeLine, b: HomeLine): number {
   return priority(a) - priority(b);
 }
 
-function sessionLine(node: HomeNode): HomeLine {
+function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   const s = node.session;
   return {
+    members: s ? input.swarmBySession?.[s.id] : undefined,
     key: node.id, hostId: node.hostId, node, session: s, title: homeNodeTitle(node),
     agentId: s?.agentId ?? node.task?.agents[0] ?? '', updatedAt: node.updatedAt,
     waiting: node.needsYou ? Math.max(1, node.requests) : 0, running: node.running ? 1 : 0,
@@ -127,7 +133,7 @@ function sessionLine(node: HomeNode): HomeLine {
 function summarize(block: HomeBlock): HomeBlock {
   for (const line of block.lines.concat(block.unplaced ?? [])) {
     block.running += line.running;
-    if (line.waiting > 0) block.waiting++;
+    if (line.waiting > 0) block.waiting += line.batch ? line.waiting : 1;
   }
   return block;
 }
@@ -196,7 +202,7 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
   for (const line of block.unplaced ?? []) {
     stack.running += line.running;
     if (line.waiting) stack.waiting++;
-    else if (line.fresh) stack.fresh++;
+    else if (!line.running && line.fresh) stack.fresh++;
   }
   if (!stack.running && !stack.waiting && !stack.fresh) {
     stack.names = rest.slice(0, 3).map((line: HomeLine): string => line.title);
@@ -210,24 +216,78 @@ function workLine(s: SessionSummary): HomeLine {
     running: s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
 }
 
-function unplacedWork(input: HomeInput, hidden: Set<string>): Map<string, HomeLine[]> {
-  const result = new Map<string, HomeLine[]>();
+interface HomeWork {
+  placed: Map<string, HomeLine[]>;
+  unplaced: Map<string, HomeLine[]>;
+}
+
+function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
+  const work: HomeWork = { placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>() };
+  const batches = new Map<string, HomeLine[]>();
+  const bots = new Map<string, BotView>();
+  const paths = new Set<string>();
+  for (const bot of input.bots) bots.set(bot.hostId + '/' + bot.id, bot);
+  for (const host of input.hosts) {
+    for (const project of input.projectsByHost[host.id] ?? []) {
+      if (project.archivedAt === undefined) paths.add(homeProjectFoldKey(host.id, project.path));
+    }
+  }
   for (const s of input.botSessions ?? []) {
     if (s.origin !== 'bot_work' || !s.bot || s.archivedAt !== undefined || hidden.has(s.id)) continue;
-    if (!s.scratch && (input.projectsByHost[s.hostId] ?? []).some((p: Project): boolean =>
-      p.path === s.projectPath && p.archivedAt === undefined)) continue;
     const key = (s.bot.homeHostId || s.hostId) + '/' + s.bot.botId;
-    const lines = result.get(key) ?? [];
-    lines.push(workLine(s));
-    result.set(key, lines);
+    const line = workLine(s);
+    line.dispatchedBy = bots.get(key);
+    const projectKey = homeProjectFoldKey(s.hostId, s.projectPath);
+    if (s.scratch || !paths.has(projectKey)) {
+      const loose = work.unplaced.get(key) ?? [];
+      loose.push(line);
+      work.unplaced.set(key, loose);
+    } else {
+      const batchKey = JSON.stringify([projectKey, key]);
+      const lines = batches.get(batchKey) ?? [];
+      lines.push(line);
+      batches.set(batchKey, lines);
+    }
   }
-  return result;
+  batches.forEach((lines: HomeLine[], key: string): void => {
+    const first = lines[0];
+    const project = homeProjectFoldKey(first.hostId, first.session?.projectPath ?? null);
+    const placed = work.placed.get(project) ?? [];
+    const bot = first.dispatchedBy;
+    if (lines.length === 1 || !bot) {
+      for (const line of lines) placed.push(line);
+    } else {
+      const batch: HomeLine = {
+        key: 'work:' + key, hostId: first.hostId, title: bot.name, agentId: bot.agentId,
+        dispatchedBy: bot, batch: lines.length, updatedAt: 0, waiting: 0, running: 0, fresh: false, failed: false,
+      };
+      for (const item of lines) {
+        batch.running += item.running;
+        if (item.waiting) batch.waiting++;
+        batch.fresh = batch.fresh || item.fresh;
+        batch.updatedAt = Math.max(item.updatedAt, batch.updatedAt);
+      }
+      placed.push(batch);
+    }
+    work.placed.set(project, placed);
+  });
+  return work;
+}
+
+function projectMeta(row: HomeProjectRowModel, work: HomeWork): HomeTreeProjectMeta {
+  const meta = homeTreeProjectMeta(row);
+  const placed = work.placed.get(meta.id) ?? [];
+  const regular = row.nodes.filter((node: HomeNode): boolean => node.pinnedAt === undefined);
+  meta.isEmpty = regular.length === 0 && placed.length === 0;
+  meta.hasActiveAttention = regular.some((node: HomeNode): boolean => node.needsYou || node.running) ||
+    placed.some((line: HomeLine): boolean => line.waiting > 0 || line.running > 0);
+  return meta;
 }
 
 export function homeView(input: HomeInput): HomeView {
   const layout = input.layout ?? 'computer';
   const hiddenSessions = new Set<string>(input.dustHiddenSessionIds ?? []);
-  const work = unplacedWork(input, hiddenSessions);
+  const work = homeWork(input, hiddenSessions);
   const hiddenTasks = new Set<string>(input.dustHiddenTaskIds ?? []);
   const sessions = input.sessions.concat(input.subSessions ?? []).filter((s: SessionSummary): boolean =>
     !hiddenSessions.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
@@ -235,15 +295,28 @@ export function homeView(input: HomeInput): HomeView {
     !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
   const nodes = tree.needsYou.concat(tree.running, tree.recent);
+  // The tree owns these nodes. Swarm activity is supplied separately from session snapshots.
+  for (const node of nodes) {
+    if (!node.session) continue;
+    const members = input.swarmBySession?.[node.session.id] ?? [];
+    if (members.some((member: SwarmSidebarMember): boolean => member.working)) node.running = true;
+    const waiting = members.filter((member: SwarmSidebarMember): boolean => member.needsYou).length;
+    if (waiting) {
+      node.needsYou = true;
+      node.requests = Math.max(node.requests, waiting);
+    }
+  }
   const snap = buildHomeProjectsSnapshot(input.hosts, input.projectsByHost, nodes,
-    true, layout, input.sort ?? 'custom', input.showEmpty ?? false, input.flatOrder ?? [], input.noProjectByHost);
+    true, layout, input.sort ?? 'custom', true, input.flatOrder ?? [], input.noProjectByHost);
   const byId = new Map<string, SessionSummary>();
   for (const s of input.sessions.concat(input.botSessions ?? [])) byId.set(s.id, s);
   const sections: HomeSection[] = [];
   const pinned: HomeBlock[] = [];
   const bots: HomeBlock[] = [];
   const projects = new Map<string, HomeBlock>();
-  const defaults = resolveHomeTreeOpenStates(snap.allDisplayedItems.map(homeTreeProjectMeta), {});
+  let hiddenTotal = 0;
+  const defaults = resolveHomeTreeOpenStates(snap.allDisplayedItems.map((row: HomeProjectRowModel): HomeTreeProjectMeta =>
+    projectMeta(row, work)), {});
   for (const group of snap.groups) {
     const host = group.host;
     const reading = input.readings.find((read: HomeReading): boolean => read.hostId === host.id);
@@ -252,13 +325,14 @@ export function homeView(input: HomeInput): HomeView {
       for (const bot of input.bots) {
         if (bot.hostId !== host.id) continue;
         const block = botBlock(host, reading, bot, byId, input.channels ?? [],
-          work.get(host.id + '/' + bot.id) ?? []);
+          work.unplaced.get(host.id + '/' + bot.id) ?? []);
         blocks.push(block);
         bots.push(block);
       }
     }
     const prefs = input.noProjectByHost?.[host.id];
-    const pins: HomeLine[] = [];
+    let hidden = 0;
+    const pinnedNodes: HomeNode[] = [];
     for (const row of group.items) {
       const path = row.project?.path ?? null;
       const key = homeProjectFoldKey(host.id, path);
@@ -267,17 +341,27 @@ export function homeView(input: HomeInput): HomeView {
         prefs?.pinnedSessionSort, prefs?.pinnedSessionOrder);
       const lines: HomeLine[] = [];
       for (const node of ordered) {
-        if (node.pinnedAt !== undefined) pins.push(sessionLine(node));
-        else lines.push(sessionLine(node));
+        if (node.pinnedAt !== undefined) pinnedNodes.push(node);
+        else lines.push(sessionLine(node, input));
       }
-      if (!lines.length && !input.showEmpty) continue;
+      for (const line of work.placed.get(key) ?? []) lines.push(line);
+      if (!lines.length && !input.showEmpty) {
+        if (!row.nodes.length) hidden++;
+        continue;
+      }
+      if (order?.sessionSort === undefined || order?.sessionSort === 'activity') {
+        lines.sort((a: HomeLine, b: HomeLine): number => b.updatedAt - a.updatedAt);
+      }
       const drilldown = input.style === 'drilldown' || !lines.length;
       const block = summarize({ kind: 'project', key, host, reading, project: row, lines: lines.sort(byActivity),
         running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
       blocks.push(block);
       projects.set(row.id, block);
     }
-    const current = section(homeHostFoldKey(host.id), 'host', blocks, group.hiddenEmptyCount, host, reading);
+    hiddenTotal += hidden;
+    const current = section(homeHostFoldKey(host.id), 'host', blocks, hidden, host, reading);
+    const pins = orderProjectTreeNodes(pinnedNodes, 'activity', undefined, prefs?.pinnedSessionSort,
+      prefs?.pinnedSessionOrder).map((node: HomeNode): HomeLine => sessionLine(node, input));
     if (pins.length > 0) {
       const pinBlock = summarize({ key: 'pinned:' + host.id, kind: 'pinned', host, reading, lines: pins,
         waiting: 0, running: 0, open: true, drilldown: false });
@@ -301,7 +385,7 @@ export function homeView(input: HomeInput): HomeView {
       const block = projects.get(row.id);
       if (block) flat.push(block);
     }
-    if (flat.length || snap.hiddenEmptyCount) sections.push(section('projects', 'projects', flat, snap.hiddenEmptyCount));
+    if (flat.length || hiddenTotal) sections.push(section('projects', 'projects', flat, hiddenTotal));
   }
   return { sections, failedPairing: !!input.hostsUnread, pair: !input.hostsUnread && !input.hosts.length,
     empty: !input.hostsUnread && input.hosts.length > 0 && sections.length === 0 };
@@ -350,4 +434,82 @@ export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
     if (b.key === main) return 1;
     return byActivity(a, b) || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
   });
+}
+
+export interface HomeNested {
+  key: string;
+  title: string;
+  level: number;
+  agentId: string;
+  sessionId?: string;
+  session?: SessionSummary;
+  member?: SwarmSidebarMember;
+  step?: TaskStepSummary;
+  startedHere?: boolean;
+  running: boolean;
+  waiting: boolean;
+  done: boolean;
+}
+
+function memberRow(member: SwarmSidebarMember, index: number): HomeNested {
+  return {
+    key: 'member:' + index + ':' + member.name, title: member.name, member, level: 1,
+    session: member.summary ?? undefined, sessionId: member.sessionId ?? undefined, agentId: '',
+    waiting: member.needsYou, running: member.working, done: !member.needsYou && !member.working,
+  };
+}
+
+function childRow(child: HomeChild): HomeNested {
+  return {
+    key: child.id, title: child.session?.title ?? '', level: Math.min(2, child.level),
+    session: child.session, agentId: child.agentId ?? '', sessionId: child.sessionId,
+    startedHere: child.startedHere, waiting: child.waits, running: child.running, done: false,
+  };
+}
+
+function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): HomeNested {
+  const id = step.sessionId;
+  return {
+    key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
+    agentId: child?.agentId ?? step.agentId ?? '',
+    sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
+    waiting: step.state === 'needs_you' || !!child?.waits,
+    running: step.state === 'running' || !!child?.running, done: step.state === 'done',
+  };
+}
+
+export function homeNested(line: HomeLine): HomeNested[] {
+  const node = line.node;
+  if (!node) return [];
+  const result: HomeNested[] = [];
+  if (node.task) {
+    const children = new Map<string, HomeChild>();
+    const nested = new Map<string, HomeNested[]>();
+    let current = '';
+    for (const child of node.children) {
+      if (child.step) {
+        current = child.step.id;
+        children.set(current, child);
+      } else if (current) {
+        const rows = nested.get(current) ?? [];
+        rows.push(childRow(child));
+        nested.set(current, rows);
+      } else result.push(childRow(child));
+    }
+    for (const step of node.task.steps) {
+      result.push(stepRow(step, node.hostId, children.get(step.id)));
+      for (const row of nested.get(step.id) ?? []) result.push(row);
+    }
+  } else {
+    for (const child of node.children) result.push(childRow(child));
+    for (const agent of node.subagents) {
+      result.push({ key: 'agent:' + agent.id, title: agent.title, level: 1,
+        session: agent, sessionId: agent.id, agentId: agent.agentId, waiting: agent.phase === 'needs_you',
+        running: agent.phase === 'running', done: agent.phase === 'idle' });
+    }
+    (line.members ?? []).forEach((member: SwarmSidebarMember, index: number): void => {
+      result.push(memberRow(member, index));
+    });
+  }
+  return result;
 }

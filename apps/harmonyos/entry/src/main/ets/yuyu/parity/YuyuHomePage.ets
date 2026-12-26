@@ -1,14 +1,17 @@
 import { sessionReasonText } from '../../components/RequestCopy';
-import type { BotView, HostSummary } from '@yuyu/kit';
+import { SwarmMemberMark } from '../../components/SwarmMarks';
+import { YuyuIcon } from '../../components/YuyuIcon';
+import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
+import type { BotView, HostSummary, TaskStepSummary } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten } from './YuyuHomeCards';
-import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { homeCan, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder } from './YuyuHomeModel';
-import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
-import { homeAll, homeOther, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
+import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
+import type { HomeCardData, HomeFace, HomeHeadingData, HomeRingStep } from './YuyuHomeCards';
+import { homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder } from './YuyuHomeModel';
+import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
+import { homeAll, homeChildren, homeOther, homeRound, homeStep, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
   key: string;
@@ -19,6 +22,7 @@ interface HomeRow {
   mode?: HomeMode;
   shorten?: string;
   stack?: HomeStack;
+  children?: HomeNested[];
 }
 
 interface HomeItemArg {
@@ -69,6 +73,7 @@ export struct YuyuHomePage {
   onReadMode: (key: string) => HomeMode | undefined = () => undefined;
   onWriteMode: (key: string, mode: HomeMode) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenProjectList: (hostId: string, path: string | null) => void = () => {};
@@ -86,6 +91,7 @@ export struct YuyuHomePage {
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
   private list: ListScroller = new ListScroller();
+  private expanded: Set<string> = new Set<string>();
   private modes: Map<string, HomeMode> = new Map();
   private lastOrder: Map<string, string[]> = new Map();
 
@@ -168,7 +174,8 @@ export struct YuyuHomePage {
     const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
     const ago = relativeTimeText(line.updatedAt, this.language, this.nowMs);
     const pinned = block.kind === 'pinned' ? (s?.projectName || line.node?.task?.projectName || w.noProject) : '';
-    const host = this.input.layout === 'flat' || block.kind === 'pinned' ? block.host.name : '';
+    const host = this.input.layout === 'flat' || (block.kind === 'pinned' && this.input.hosts.length > 1) ?
+      block.host.name : '';
     const state = line.waiting ? (s?.needsYouReason ? sessionReasonText(s.needsYouReason, this.language) : w.approve) : line.running ? w.busy : line.failed ? w.error : s?.lastTurn ? w.done : '';
     const detail = line.waiting ? s?.attention : line.failed ? s?.lastTurn?.error :
       line.running ? [active, progress].filter((v: string): boolean => !!v).join(' · ') : ago;
@@ -180,6 +187,69 @@ export struct YuyuHomePage {
       waiting: line.waiting, unread: line.fresh,
       accessibilityLabel: [title, pinned, host, state, detail ?? '', line.fresh ? w.unread : ''].join(' '),
     };
+  }
+
+  private decorate(data: HomeCardData, line: HomeLine, key: string, children: HomeNested[]): void {
+    const task = line.node?.task;
+    const w = homeWords(this.language);
+    const bot = line.dispatchedBy;
+    if (bot && line.batch) {
+      data.face = homeFace(bot);
+      data.stacked = true;
+      const counts: string[] = [];
+      if (line.running) counts.push(homeRunning(line.running, this.language));
+      if (line.waiting) counts.push(homeWaiting(line.waiting, this.language));
+      counts.push(homeTotal(line.batch, false, this.language));
+      data.subtitle = counts[0];
+      data.detail = counts.slice(1).join(' · ');
+    } else if (bot) {
+      data.badge = homeFace(bot);
+    }
+    if (task) {
+      data.ring = task.steps.map((step: TaskStepSummary): HomeRingStep => {
+        if (step.state === 'done') return 'done';
+        if (step.state === 'running') return 'run';
+        if (step.state === 'error') return 'error';
+        return step.state === 'needs_you' || step.state === 'waiting' ? 'wait' : 'idle';
+      });
+      const current = task.steps.find((step: TaskStepSummary): boolean =>
+        step.state === 'running' || step.state === 'needs_you' || step.state === 'error');
+      if (current) data.detail = current.name;
+      if (task.status === 'done') data.subtitle = w.done;
+      if (children.length) data.tag = homeStep(task.status === 'running' ? task.at ?? 0 : 0, task.steps.length, this.language);
+    } else if (children.length) {
+      const kind = line.members?.length ? 'member' : line.node?.children.length ? 'session' : 'agent';
+      data.tag = homeChildren(children.length, this.language, kind);
+      const waiting = children.filter((child: HomeNested): boolean => child.waiting).length;
+      const running = children.filter((child: HomeNested): boolean => child.running).length;
+      if ((waiting && !line.node?.ownWaits) || (running && !line.waiting && line.session?.phase !== 'running')) {
+        data.subtitle = homeChildren(waiting || running, this.language, kind, waiting ? 'wait' : 'run');
+        data.detail = '';
+      }
+    }
+    data.expanded = children.length > 0 && this.expanded.has(key);
+    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '', line.fresh ? w.unread : ''].join(' ');
+  }
+
+  private showChildren(row: HomeRow): void {
+    if (this.expanded.has(row.key)) this.expanded.delete(row.key);
+    else this.expanded.add(row.key);
+    this.update();
+  }
+
+  private openChild(row: HomeRow, child: HomeNested): void {
+    if (child.member && row.line?.session) this.onOpenSwarm(row.line.session.id, child.member);
+    else if (child.sessionId) this.onOpenSession(row.block.host.id, child.sessionId);
+  }
+
+  private childStatus(child: HomeNested): string {
+    const w = homeWords(this.language);
+    if (child.step?.state === 'error' || child.session?.phase === 'error') return w.error;
+    if (child.step?.state === 'not_reached') return w.notReached;
+    if (child.waiting) return w.approve;
+    if (child.running) return w.busy;
+    if (child.done) return w.done;
+    return relativeTimeText(child.session?.updatedAt, this.language, this.nowMs);
   }
 
   private tail(block: HomeBlock, choice: HomeSelection, stack: HomeStack): HomeRow {
@@ -222,7 +292,11 @@ export struct YuyuHomePage {
       }
       if (open) {
         for (const line of choice.visible) {
-          rows.push({ key: JSON.stringify([block.key, line.key]), block, line, card: this.card(block, line) });
+          const key = JSON.stringify([block.key, line.key]);
+          const card = this.card(block, line);
+          const children = homeNested(line);
+          this.decorate(card, line, key, children);
+          rows.push({ key, block, line, card, children });
         }
         const stack = homeStack(block, choice);
         if (stack) {
@@ -238,7 +312,7 @@ export struct YuyuHomePage {
   }
 
   private rowKey(row: HomeRow): string {
-    return row.key + JSON.stringify([row.heading, row.card, row.mode, row.shorten, row.block.reading, row.block.host.connection,
+    return row.key + JSON.stringify([row.heading, row.card, row.card?.expanded ? row.children : undefined, row.mode, row.shorten, row.block.reading, row.block.host.connection,
       row.line?.session?.id, row.line?.node?.task?.id]);
   }
 
@@ -285,7 +359,11 @@ export struct YuyuHomePage {
     else this.onNewSession(block.host.id, block.project?.project?.path ?? null);
   }
 
-  private openLine(line: HomeLine): void {
+  private openLine(block: HomeBlock, line: HomeLine): void {
+    if (line.batch && line.dispatchedBy && block.project?.project) {
+      this.onOpenBotWork(block.host.id, line.dispatchedBy.id, block.project.project.path);
+      return;
+    }
     if (line.bot && line.chat) this.onOpenChat(line.hostId, line.bot.id, line.chat.id);
     else if (line.node?.task) this.onOpenTask(line.hostId, line.node.task.id);
     else if (line.session) this.onOpenSession(line.hostId, line.session.id);
@@ -299,6 +377,53 @@ export struct YuyuHomePage {
         onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.onDisplayOptions(),
         onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) });
     }
+  }
+
+  @Builder
+  private Children($$: HomeItemArg) {
+    Column() {
+      ForEach($$.row.children ?? [], (child: HomeNested, index: number) => {
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Start }) {
+            Column().width(1.5).height(index + 1 === ($$.row.children?.length ?? 0) ? 21 : 42)
+              .backgroundColor(this.palette.lineStrong).margin({ left: 12 }).align(Alignment.TopStart);
+            if (child.level > 1) {
+              Row().height(21).width(38).border({ width: { bottom: 1.5, left: 1.5 },
+                color: this.palette.lineStrong, radius: { bottomLeft: 10 } }).margin({ left: 12, bottom: 21 });
+            }
+            Stack() {
+              if (child.member) {
+                SwarmMemberMark({ name: child.member.name, colorKey: child.member.colorKey,
+                  markSize: 20, isDark: this.isDark });
+              } else if (child.agentId) {
+                YuyuHomeSmallMark({ agentId: child.agentId, markSize: 17, palette: this.palette, isDark: this.isDark });
+              } else {
+                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+              }
+            }.width(26).height(26).borderRadius(13).backgroundColor(this.palette.card)
+              .margin({ left: child.level > 1 ? 40 : 0 });
+          }.height(42).width(child.level > 1 ? 66 : 38);
+          Text(child.startedHere ? homeWords(this.language).started : child.title)
+            .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+          if ((child.step?.rounds ?? 0) > 1) {
+            Text(homeRound(child.step?.rounds ?? 0, this.language))
+              .fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink3);
+          }
+          if (child.waiting || child.running) {
+            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', palette: this.palette, reduceMotion: this.reduceMotion });
+          } else if (child.done) {
+            YuyuIcon({ icon: 'check', tint: this.palette.success, iconSize: 16 });
+          } else {
+            Text(this.childStatus(child)).fontSize(scaledFont(13.5, this.textSizeIndex))
+              .constraintSize({ maxWidth: '36%' }).fontColor(child.step?.state === 'error' ?
+                this.palette.danger : this.palette.ink3);
+          }
+        }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
+          .enabled(!!child.sessionId || !!child.member)
+          .accessibilityText(child.title + ' · ' + this.childStatus(child))
+          .onClick((): void => this.openChild($$.row, child));
+      }, (child: HomeNested): string => child.key + JSON.stringify(child))
+    }.width('100%').padding({ bottom: 9 });
   }
 
   @Builder
@@ -317,7 +442,9 @@ export struct YuyuHomePage {
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        onTap: (): void => { if ($$.row.line) this.openLine($$.row.line); } });
+        onTag: (): void => this.showChildren($$.row),
+        childrenContent: (): void => { this.Children({ row: $$.row }); },
+        onTap: (): void => { if ($$.row.line) this.openLine($$.row.block, $$.row.line); } });
     }
   }
 
