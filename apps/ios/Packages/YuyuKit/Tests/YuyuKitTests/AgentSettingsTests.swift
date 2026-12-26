@@ -174,3 +174,112 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(!openHere.contains("openURL("))
   }
 }
+
+@Suite struct SubscriptionProtocolTests {
+  typealias Plan = AgentStatus.Subscription
+
+  private func agent(_ id: String, workspace: String = "team") throws -> AgentStatus {
+    try JSONValue.object([
+      "id": .string(id), "harnessId": "codex", "name": "Example", "state": "ready",
+      "signIn": "signed-in", "limits": [],
+      "account": ["id": .string(workspace), "kind": "account", "label": "Pro", "email": "one@example.com"],
+      "subscription": ["renews": false],
+    ]).decode()
+  }
+
+  @Test func editsOnlyOneFieldAndWaitsForStatus() async throws {
+    let channel = StubChannel()
+    let client = HostClient(channel: channel)
+    var status = try agent("codex")
+    try await client.setSubscription(status.id, .day("2024-02-29"))
+    #expect(status.subscription?.date == nil)
+    status.subscription = try json(#"{"renews":false,"date":{"day":"2024-02-29","source":"user"}}"#).decode()
+    #expect(status.subscription?.date?.source == "user")
+    try await client.setSubscription(status.id, .renews(false))
+    try await client.setSubscription(status.id, .day(nil))
+    try await client.setSubscription(status.id, .renews(nil))
+    do {
+      try await client.setSubscription(status.id, .day("2025-02-29"))
+      Issue.record("Accepted an invalid day")
+    } catch {}
+    #expect(channel.requests.map(\.method) == Array(repeating: "agents.setSubscription", count: 4))
+    #expect(
+      channel.requests.map(\.params) == [
+        ["agentId": "codex", "day": "2024-02-29"], ["agentId": "codex", "renews": false],
+        ["agentId": "codex", "day": .null], ["agentId": "codex", "renews": .null],
+      ])
+  }
+
+  @MainActor @Test func retriesOnlyTheFailedComputerAndRejectsAnotherWorkspace() async throws {
+    let channel = StubChannel()
+    let client = HostClient(channel: channel)
+    let first = try agent("codex")
+    let second = try agent("codex~work")
+    let other = try agent("codex", workspace: "other")
+    var old = first
+    old.subscription = nil
+    let readings = PlanReadings(hosts: [("a", [first]), ("b", [second]), ("c", [other])])
+    let key = readings.accountKey(of: first)
+    func target(_ host: String, _ item: AgentStatus) -> SubscriptionTarget? {
+      SubscriptionTarget(host: host, agent: item, account: key, readings: readings)
+    }
+    #expect(target("a", old) == nil)
+    #expect(target("c", other) == nil)
+    let a = try #require(target("a", first))
+    let b = try #require(target("b", second))
+    #expect(!a.matches(other, readings: readings))
+    let change = SubscriptionChange.day("2027-01-01")
+    let failed = await change.write(to: [a, b]) { $0 == a ? client : nil }
+    #expect(failed == [b])
+    let remaining = await change.write(to: failed) { _ in client }
+    #expect(remaining.isEmpty)
+    #expect(channel.requests.map { $0.params["agentId"]?.stringValue } == ["codex", "codex~work"])
+  }
+
+  @Test func oneAccountHasOnePriorityAndOneCalendarDay() throws {
+    let now = "2026-12-25"
+    func plan(_ day: String, _ source: String = "exact", _ time: Double = 0) -> Plan {
+      Plan(date: .init(day: day, source: source, checkedAt: time), renews: source == "estimated")
+    }
+    var estimate = plan("2027-01-05", "estimated")
+    estimate.renewsSet = true
+    estimate.stopped = .init(at: 1234)
+    estimate.routines = 2
+    let user = plan("2027-01-02", "user")
+    let today = plan(now, "exact", 5)
+    let week = plan("2027-01-01", "exact", 6)
+    let merged = try #require(Plan.acrossComputers([estimate, user, today, week]))
+    #expect(Plan.acrossComputers([estimate, user])?.date == user.date)
+    #expect(merged.date == week.date)
+    #expect(merged.renews && merged.routines == 2 && merged.bots == nil)
+    #expect(SubscriptionRisk(merged, expired: true, today: now) == .stopped)
+    #expect(SubscriptionRisk(today, expired: true, today: now) == .login)
+    #expect(SubscriptionRisk(today, expired: false, today: now) == .soon)
+    #expect(SubscriptionRisk(week, expired: false, today: now) == .soon)
+    #expect(SubscriptionRisk(user, expired: false, today: now) == .other)
+    #expect(SubscriptionRisk(plan("2026-12-24"), expired: false, today: now) == .other)
+    var signedOut = try agent("codex")
+    signedOut.signIn = "required"
+    #expect(signedOut.subscriptionLoginExpired && signedOut.limits.isEmpty)
+    signedOut.account = nil
+    #expect(!signedOut.subscriptionLoginExpired)
+    for offset in [-8, 14] {
+      let zone = try #require(TimeZone(secondsFromGMT: offset * 3600))
+      let date = try #require(SubscriptionDay.date(now, zone: zone))
+      #expect(SubscriptionDay.string(date, zone: zone) == now)
+    }
+  }
+
+  @Test func quotaSortPreservesCustomKeys() throws {
+    func card(_ key: String, _ risk: SubscriptionRisk, _ day: String?) -> QuotaSort.Card {
+      .init(key: key, name: key, tier: "", windows: [], emptyRank: 0, risk: risk, day: day)
+    }
+    let cards = [
+      card("z", .stopped, nil), card("b", .soon, "2026-12-26"), card("a", .login, "2027-03-01"),
+      card("c", .other, "2026-12-25"),
+    ]
+    #expect(QuotaSort.risk.order(cards, saved: [], now: 0) == ["z", "a", "b", "c"])
+    #expect(QuotaSort.expiry.order(cards, saved: [], now: 0) == ["c", "b", "a", "z"])
+    #expect(QuotaSort(rawValue: "custom")?.order(cards, saved: ["a", "c"], now: 0) == ["a", "c", "z", "b"])
+  }
+}
