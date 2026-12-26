@@ -34,7 +34,7 @@ export interface ViewerAttempt {
 // independently. A completed lane can still die while waiting for a preferred way.
 export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
   open: (attempt: ViewerAttempt) => Promise<ClientDataLane>, failure: (lost?: ViewerPathLost) => Error,
-  cancelled: () => Error, recoverable: (error: Error, connectedNode: boolean) => boolean,
+  cancelled: () => Error, recoverable: (error: Error, way: DataLaneRoute, connected: boolean) => boolean,
   retryNode: (error: Error) => boolean,
   attach?: (lane: ClientDataLane) => Promise<void>): Promise<ClientDataLane> {
   const clock = options.now ?? Date.now;
@@ -105,7 +105,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
           lost = error;
           options.trace?.failed(way, 'lost');
           failed(way, path, error.problem);
-        } else if (way === 'rdRelay' && recoverable(error, true)) {
+        } else if (way === 'rdRelay' && recoverable(error, way, true)) {
           failed(way, path, error);
         } else finish(error);
       });
@@ -133,7 +133,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
             if (opening === path) return;
             if (refused) { finish(error); return; }
             // A node can refuse its own route even before it gets a turn.
-            if (way === 'rdRelay') recoverable(error, true);
+            if (way === 'rdRelay') recoverable(error, way, true);
             if (path.lane) failed(way, path, error);
           }
         },
@@ -148,7 +148,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         advance();
       }, (error: Error) => {
         if (path.cancel.signal.aborted) return;
-        if (recoverable(error, false)) failed(way, path, error);
+        if (recoverable(error, way, false)) failed(way, path, error);
         else finish(error);
       });
     };

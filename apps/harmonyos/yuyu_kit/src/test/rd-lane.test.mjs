@@ -1150,3 +1150,55 @@ test('a host refusal through a waiting node stops the punch', async t => {
   assert.equal(f.peer.closed, true);
   await assert.rejects(f.result, DataLaneForbidden);
 });
+
+for (const reason of ['busy', 'account-limit']) {
+  test('a full node from the last picture reports ' + reason + ' at preparation', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+    const { options, rd } = await nodeFixture(t);
+    options.lastRoute = 'rdRelay';
+    options.controlFeatures = [...features, 'p2p-data'];
+    let punches = 0;
+    options.openPeer = async () => { punches++; throw new Error('unreachable'); };
+    rd.access.rdApproval = async () => ({ approved: () => true });
+    rd.prepare = async () => reason;
+    await assert.rejects(ClientDataLane.dial(options, rdRequest), e =>
+      e instanceof DataLaneFailure && e.relay === reason && e.nodeName === 'Test node');
+    assert.equal(punches, 0, 'report capacity on the previous route without another punch');
+  });
+}
+
+test('a later failed direct dial cannot turn a waiting node limit into a refusal of the punch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, rd, socket, opened } = await nodeFixture(t);
+  const direct = Promise.withResolvers(), prepared = Promise.withResolvers();
+  options.lastRoute = 'rdRelay';
+  options.host.addresses = [address('test.local')];
+  options.dialer.dialDirect = () => direct.promise;
+  options.controlFeatures = [...features, 'p2p-data'];
+  options.openPeer = () => socket('peer');
+  rd.access.rdApproval = async () => ({ approved: () => true });
+  rd.prepare = () => prepared.promise;
+  let welcomed = false;
+  options.onStage = route => { if (route === 'rdRelay') welcomed = true; };
+  const client = new RemoteDesktopClient({ hostId: options.host.id, features, route: 'cloud',
+    request: async () => ({ enabled: true }) });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.mock.timers.tick(300);
+  await until(() => opened.length);
+  const peer = opened[0];
+  await acceptStream(peer, 'control');
+  await until(() => onChannel(peer, 'video'));
+  prepared.resolve();
+  await until(() => welcomed);
+  opened[1].disconnect(4431);
+  direct.reject(new Error('direct unavailable'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peer.closed, false, 'a waiting node cannot veto the opening punch');
+  await acceptStream(peer, 'video');
+  const session = await result;
+  assert.equal(session.viewerId, onChannel(peer, 'control').meta.viewerId);
+  session.close();
+});

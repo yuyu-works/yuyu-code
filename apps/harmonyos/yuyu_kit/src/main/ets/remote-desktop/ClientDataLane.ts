@@ -429,16 +429,19 @@ export class ClientDataLane {
       };
       return connect(path.way, attempt, path);
     }, lost => lost && !nodeError && !skipped ? lost : failure(),
-      () => new DataLaneCancelled(), (error, connectedNode) => {
+      () => new DataLaneCancelled(), (error, way, connected) => {
         if (!(error instanceof DataLaneFailure)) return false;
-        if (connectedNode) {
+        // Other ways can carry the same node failure in their combined diagnostics.
+        if (way !== 'rdRelay') return true;
+        if (connected) {
           if (error.nodeEnd === 'refused' || error.relay !== 'node-failed') {
             nodeError = error;
             options.trace?.failed('rdRelay', error.nodeEnd ?? error.relay);
           }
           return true;
         }
-        return !(error.relay === 'account-limit' && options.lastRoute === 'rdRelay');
+        const full = error.relay === 'busy' || error.relay === 'account-limit';
+        return !full || options.lastRoute !== 'rdRelay';
       },
       error => error instanceof DataLaneFailure && error.relay === 'node-failed' &&
         error.nodeEnd !== 'refused' && options.canRetryNode?.() === true, viewer?.attach);
