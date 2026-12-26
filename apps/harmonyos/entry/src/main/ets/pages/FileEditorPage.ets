@@ -344,7 +344,7 @@ export struct FileEditorPage {
           });
         } catch (error) {
           if (!started || rejectedFileWrite(error as Error)) setUnconfirmed?.(wasUnconfirmed);
-          throw error;
+          throw error as Error;
         }
         const written = parseFileWrittenResult(raw);
         if (written === null) throw new Error('unconfirmed');
