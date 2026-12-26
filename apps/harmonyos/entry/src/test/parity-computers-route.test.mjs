@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openApp } from './app-store.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
@@ -37,7 +38,7 @@ function mount(t, hostId = '') {
     hosts: Object.keys(generation).map(id => ({ id, pairedAt: 1, name: id, terminalAllowed: true,
       signal: id === 'c' ? 'offline' : 'connected', connection: id === 'c' ? 'offline' : 'direct' })),
     sessions: [{ hostId: 'a', phase: 'running' }], selectedHostId: 'c',
-    failedListHosts: [], hostsUnread: false, unreadableHostIds: [], hostStorageError: false, nothingPaired: false,
+    sessionListReads: { b: 2 }, failedListHosts: [], hostsUnread: false, unreadableHostIds: [], hostStorageError: false, nothingPaired: false,
     hostUpdateSupportedByHost: { a: true, b: false }, hostConnectionGeneration: id => generation[id],
     hostOnline: id => id !== 'c', hasPairedHost: () => true, desktopReachable: id => id !== 'c',
     hostDetails: () => ({}), hostRichAgents: () => [{ id: 'agent' }], hostDiagnostics: () => ({}),
@@ -72,7 +73,7 @@ function mount(t, hostId = '') {
     ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...load('components/HostRenameSheet.ets', parts),
     YuyuComputersPage: props => { child = props; },
   });
-  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'), palette: {},
+  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'), palette: { ink2: '#606064' },
     getUIContext: () => ({ showAlertDialog: options => dialogs.push(options) }),
     onOpen: link => opened.push(link), onHost: (...args) => opened.push(args) });
   t.after(() => page.aboutToDisappear());
@@ -287,7 +288,9 @@ test('host rename uses the host sheet, guards its send and retains input on fail
     f.store.renameHost = (id, name, current) => { f.writes.push([id, name, current]); return gate.promise; };
     f.props().onHost('a', 'rename');
     assert.equal(f.opened.length, 0);
-    all(f.page, 'TextInput')[0].onChange[0]('  New name  ');
+    const field = all(f.page, 'TextInput')[0];
+    assert.deepEqual(field.placeholderColor, [f.page.palette.ink2]);
+    field.onChange[0]('  New name  ');
     const save = controls(f.page).find(c => c.label === 'Save').press;
     if (outcome === 'offline') f.store.hostOnline = () => false;
     save();
@@ -306,4 +309,60 @@ test('host rename uses the host sheet, guards its send and retains input on fail
     if (outcome === 'failed') assert.match(textOn(f.page), /Save failed/);
     assert.equal(f.messages.length, outcome === 'success' ? 1 : 0);
   }
+});
+
+test('only a newer shared list for the failed computer replaces its error, including an empty list', async t => {
+  for (const total of [0, 250]) {
+    const f = mount(t);
+    await settle();
+    const row = () => f.view().rows.find(item => item.id === 'b');
+    assert.equal(row().state, 'failed');
+    f.store.sessions = [...f.store.sessions, { hostId: 'b', phase: 'running' }];
+    f.store.sessionListReads = { a: 3, b: 2 };
+    assert.equal(row().state, 'failed');
+    assert.equal(row().counts, undefined);
+    f.store.sessions = Array.from({ length: total }, (_, i) => ({ hostId: 'b', phase: i % 5 ? 'done' : 'running' }));
+    f.store.sessionListReads = { a: 3, b: 3 };
+    assert.equal(row().state, total ? 'ready' : 'empty');
+    assert.deepEqual(row().counts, { total, running: total / 5, waiting: 0 });
+    assert.equal(f.calls.filter(([id, method]) => id === 'b' && method === 'sessions.list').length, 1);
+  }
+});
+
+test('a late page failure cannot hide a shared success during the same read', async t => {
+  const f = mount(t, 'c');
+  const gate = Promise.withResolvers();
+  const request = f.store.requestHost;
+  f.store.requestHost = (id, method) => method === 'sessions.list' ? gate.promise : request(id, method);
+  f.props().onChoose('b');
+  f.store.sessionListReads = { b: 3 };
+  assert.equal(f.view().chosen.state, 'empty');
+  gate.reject(new Error('Failed'));
+  await settle();
+  assert.equal(f.view().chosen.state, 'empty');
+});
+
+test('shared list versions advance only for accepted lists on the same connection', async () => {
+  const { store } = openApp();
+  const client = store.clients.get('h1');
+  const link = store.connections.get('h1');
+  link.connectionGeneration = 1;
+  const loadList = () => store.loadHostList('h1', client);
+  const reply = req => client.wire.receive({ type: 'response', id: req.id, result: [] });
+  client.call = async req => reply(req);
+  await loadList();
+  assert.equal(store.sessionListReads.h1, 1);
+  const pending = Promise.withResolvers();
+  client.call = async req => { await pending.promise; return reply(req); };
+  const old = loadList();
+  link.connectionGeneration++;
+  pending.resolve();
+  await old;
+  assert.equal(store.sessionListReads.h1, 1);
+  client.call = async () => ({});
+  await loadList();
+  assert.equal(store.sessionListReads.h1, 1);
+  client.call = async req => reply(req);
+  await loadList();
+  assert.equal(store.sessionListReads.h1, 2);
 });

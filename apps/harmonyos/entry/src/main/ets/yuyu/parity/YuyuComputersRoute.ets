@@ -17,6 +17,7 @@ import { YuyuComputersPage } from './YuyuComputersPage';
 
 interface ComputerRead {
   facts: ComputerFacts;
+  listReads: number;
   online: boolean;
   pairedAt: number;
   detail: boolean;
@@ -120,7 +121,10 @@ export struct YuyuComputersRoute {
     this.reads.forEach((read: ComputerRead, id: string): void => {
       const host = visible.find(h => h.id === id);
       if (host && read.detail === (id === selected) && host.pairedAt === read.pairedAt &&
-        read.facts.generation === this.store.hostConnectionGeneration(id) && read.online === this.store.hostOnline(id)) return;
+        read.facts.generation === this.store.hostConnectionGeneration(id) && read.online === this.store.hostOnline(id)) {
+        if (this.acceptSharedList(read)) changed = true;
+        return;
+      }
       this.drop(id);
       changed = true;
     });
@@ -156,14 +160,15 @@ export struct YuyuComputersRoute {
     const facts: ComputerFacts = { hostId: id, generation: this.store.hostConnectionGeneration(id), mine, features,
       sessionsRead: confirmed || (!failed && this.store.sessions.some(s => s.hostId === id)),
       recovered: confirmed && failed };
-    const read: ComputerRead = { facts, online, pairedAt: host.pairedAt, detail, watching: false, pending: new Set() };
+    const read: ComputerRead = { facts, listReads: this.store.sessionListReads[id] ?? 0, online,
+      pairedAt: host.pairedAt, detail, watching: false, pending: new Set() };
     this.reads.set(id, read);
     if (!online) return;
     if (this.store.isHostLoadSupported(id)) {
       read.watching = true;
       this.store.startWatchingHostLoad(id);
     }
-    // AppStore exposes failures and rows, but no completion flag for an empty list.
+    // A shared read may still be in flight when this page checks for an empty list.
     if (!facts.sessionsRead && (!failed || refresh)) void this.sessions(read);
     if (!mine) return;
     if (this.store.hostUpdateSupportedByHost[id] === undefined) void this.probe(read, 'updates.status');
@@ -192,6 +197,18 @@ export struct YuyuComputersRoute {
     }
   }
 
+  private acceptSharedList(read: ComputerRead): boolean {
+    const id = read.facts.hostId;
+    const latest = this.store.sessionListReads[id] ?? 0;
+    if (!read.online || latest <= read.listReads || this.store.failedListHosts.includes(id)) return false;
+    read.listReads = latest;
+    read.facts.sessionsRead = true;
+    read.facts.sessionsIssue = undefined;
+    read.facts.recovered = false;
+    this.confirmedLists.set(id, this.listKey(id, read.pairedAt));
+    return true;
+  }
+
   private async sessions(read: ComputerRead): Promise<void> {
     try {
       const list = await this.request(read, 'sessions.list', null) as SessionListReply;
@@ -202,8 +219,10 @@ export struct YuyuComputersRoute {
       read.facts.sessionsRead = true;
       read.facts.recovered = this.store.failedListHosts.includes(id);
     } catch (error) {
-      if (!this.current(read)) return;
-      read.facts.sessionsIssue = rolesUnsupported(error as Error) ? 'unsupported' : 'failed';
+      if (!this.current(read) || read.facts.sessionsRead) return;
+      if (!this.acceptSharedList(read)) {
+        read.facts.sessionsIssue = rolesUnsupported(error as Error) ? 'unsupported' : 'failed';
+      }
     }
     this.publish();
   }

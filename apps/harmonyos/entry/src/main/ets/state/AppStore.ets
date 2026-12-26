@@ -1740,6 +1740,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** The store of paired computers could not be read at all. */
   hostsUnread: boolean = false;
   failedListHosts: string[] = [];
+  // A cached summary or an individual session event does not complete a shared list read.
+  sessionListReads: Record<string, number> = {};
   // The current list request, or zero after a successful full read.
   private listRequests: Map<string, number> = new Map();
   activeThread: SessionThread = { sessionId: '', entries: [], queuedMessages: [] };
@@ -10443,6 +10445,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sponsorPreferSent.clear();
     this.legacyBotAvatarHosts.clear();
     this.listRequests.clear();
+    this.sessionListReads = {};
     this.failedListHosts = [];
     this.hostStorageError = false;
     this.hostsUnread = false;
@@ -12477,13 +12480,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (let attempt = 0; attempt < 2; attempt++) {
       const since = attempt === 0 && deltaSupported ? client.wire.listRevision : undefined;
       const request = client.wire.listSessions(since);
+      const generation = this.hostConnectionGeneration(id);
       this.listRequests.set(id, request.id);
       if (this.failedListHosts.includes(id)) {
         this.failedListHosts = this.failedListHosts.filter(host => host !== id);
         this.onSessionCardChange?.();
       }
+      let update: LiveSessionUpdate;
       try {
-        await client.call(request);
+        update = await client.call(request);
       } catch {
         if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
         this.listRequests.delete(id);
@@ -12495,6 +12500,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
       this.listRequests.set(id, 0);
+      if (update?.sessions !== undefined && client.wire.sessionListReady && generation === this.hostConnectionGeneration(id)) {
+        this.sessionListReads = recordSet(this.sessionListReads, id, (this.sessionListReads[id] ?? 0) + 1);
+      }
       this.readAheads.get(id)?.synced();
       return;
     }
@@ -14364,6 +14372,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.agentInboxUnsupportedHosts.delete(hostId);
     this.agentInboxRevision++;
     this.listRequests.delete(hostId);
+    this.sessionListReads = recordDropKey(this.sessionListReads, hostId);
     this.clearLegacyBotAvatarHost(hostId);
     this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
     this.botAvatarImages?.evictHost(hostId);
