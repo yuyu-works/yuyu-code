@@ -691,21 +691,15 @@ import {
   bringsOutsideText,
   ceilingOfPrompts,
   fullAccessHolds,
-  isOwnOrigin,
   cameThroughChannel,
   holdsOutsideText,
   joinedOrigin,
-  leastTrusted,
-  originBrought,
   keepTurnPrompts,
   originOfPrompt,
   outsideMark,
   promptHasBotFullAccess,
   queuedSource,
-  receivedWithPrompt,
-  sentWorkOrigin,
   turnOriginOf,
-  workOriginOfPrompt,
   type SessionStart,
   type TurnOrigin,
   type TurnPrompt,
@@ -1196,13 +1190,11 @@ import {
   type SwitchTarget,
 } from './sessions/provider-line'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
 /** What a turn begins with that goes on with the session's last one and brings no message. */
 const CARRIED_ON: TurnPrompt = { kettu: true, own: false, source: 'resume' }
-
-/** What a turn begins with that the session's agent starts by itself. */
-const BY_AGENT: TurnPrompt = { kettu: true, own: false, source: 'agent' }
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1245,18 +1237,6 @@ function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
     !record.bot?.homeHostId &&
     !record.permissionPolicy
   return asksUser ? null : (record.botWorkScope ?? null)
-}
-
-/** Sets an origin kept with a session; true when it now counts as less trusted than it did. */
-function setOrigin(
-  record: SessionRecord,
-  key: 'workOrigin' | 'received',
-  origin: TurnOrigin | undefined,
-): boolean {
-  const before = record[key]
-  if (origin) record[key] = origin
-  else delete record[key]
-  return before !== origin && leastTrusted(before, origin) === origin
 }
 
 function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
@@ -1667,6 +1647,7 @@ export class SessionManager {
   private promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
+  private readonly workOrigins: SessionWorkOrigins
   private readonly sideQuestions: SideQuestions
   private readonly libraryChanges: LibraryChanges
   private readonly importTimes: ImportTimes
@@ -2209,6 +2190,15 @@ export class SessionManager {
       refreshRelease: (live) => this.refreshRelease(live),
       dropPrepared: (live) => this.dropPrepared(live),
       forgetCommands: (agentId) => this.invalidateCommandProbeCache(agentId),
+    })
+    this.workOrigins = new SessionWorkOrigins({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      bringsOutsideText: (from) => this.bringsOutsideText(from),
+      saveIndex: (id) => this.saveIndex(id),
+      hasRealBackgroundWork: (live) => this.hasRealBackgroundWork(live),
+      workingSubagents: (live) => this.workingSubagents(live),
     })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
@@ -7150,7 +7140,7 @@ export class SessionManager {
       from: fromBot,
       source: 'session',
     }
-    this.receiveFirst(live)
+    this.workOrigins.receiveFirst(live)
     if (role) this.noteRole(live, role.title, roleTools)
     this.touch(live.id)
     if (newWorktree && worktree) this.worktrees.prepareWorktree(projectPath, worktree)
@@ -9300,7 +9290,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (from && live?.permissions.has(requestId)) {
       const prompt: TurnPrompt = { from, source: 'session', own: false }
-      await this.noteBeforeSteer(live, [prompt])
+      await this.workOrigins.noteBeforeSteer(live, [prompt])
       // Once more, as the work may have been let do more while that was written.
       await this.assertWithinTurn(sessionId, from)
       if (live.permissions.has(requestId)) this.noteTurnOrigin(live, [prompt], { joins: true })
@@ -9685,242 +9675,16 @@ export class SessionManager {
     this.ownerTurns.note(live, prompts, joins)
   }
 
-  /**
-   * Keeps what `prompts` do to the origin of work the session sends out and, for a Bot's work, to
-   * what that has received; `joins` when they reach a turn already running. What gets less trusted
-   * is written at once: wait for `live.originSaved` before the agent gets them.
-   */
-  private noteWorkOrigin(
-    live: Live,
-    prompts: readonly TurnPrompt[],
-    options?: { joins?: boolean },
-  ): void {
-    this.noteAskedBy(live, prompts, options)
-    // A subagent works for its session's turn.
-    const record = this.rootRecordOf(live.record)
-    const origins = prompts.map((prompt) =>
-      originBrought(live.record, prompt, (from) => this.bringsOutsideText(from)),
-    )
-    const kept = record.workOrigin
-    const added = leastTrusted(
-      ...prompts.map((prompt, index) => workOriginOfPrompt(prompt, origins[index]!, kept)),
-    )
-    // What an earlier turn left running may send out work in the middle of this one.
-    const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
-    if (!joins) live.workOriginBefore = kept
-    if (!options?.joins) live.stillOwnBefore = record.stillOwn === true
-    const holds = fullAccessHolds(added)
-    // A resume only goes on with a turn, which the user may have taken out of the thread since.
-    const begins = !joins && prompts.every(({ source }) => source !== 'resume')
-    const stillOwn = holds && (record.stillOwn === true || (begins && isOwnOrigin(added)))
-    const root = this.live.get(record.id) ?? live
-    const asked = root === live && !options?.joins ? null : root.workOriginAsked
-    root.workOriginAsked = asked && {
-      origin: leastTrusted(asked.origin, added),
-      stillOwn: asked.stillOwn && holds,
-    }
-    let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
-    // What clears it lowers the origin as well, so that both are written at once. Before the first
-    // turn there is no origin, and without one the flag in the file counts for nothing.
-    if (stillOwn) record.stillOwn = true
-    else delete record.stillOwn
-    let told: Promise<void> | undefined
-    if (record.bot?.role === 'work') {
-      const received = leastTrusted(
-        ...prompts.map((prompt, index) =>
-          receivedWithPrompt(prompt, origins[index]!, record.received),
-        ),
-      )
-      if (setOrigin(record, 'received', received)) lowered = true
-      told = this.deps.botWorkReceived?.(record.id, record.bot, received)
-    }
-    if (lowered || told) this.saveOrigin(live, record, lowered, told)
-  }
-
-  /**
-   * Keeps whose the turn is by `prompts` alone, for `actsForUser`; `joins` when they reach a turn
-   * already running.
-   */
-  private noteAskedBy(
-    live: Live,
-    prompts: readonly TurnPrompt[],
-    options?: { joins?: boolean },
-  ): void {
-    const record = this.rootRecordOf(live.record)
-    const root = this.live.get(record.id) ?? live
-    const kept = root.askedBy ?? record.workOrigin
-    const added = leastTrusted(
-      ...prompts.map((prompt) => {
-        const origin = originBrought(live.record, prompt, (from) => this.bringsOutsideText(from))
-        return workOriginOfPrompt(prompt, origin, kept)
-      }),
-    )
-    const joins = options?.joins || record !== live.record
-    root.askedBy = joins ? leastTrusted(kept, added) : added
-  }
-
-  /**
-   * The same for a message that reached an agent whose prompt was only held open by background
-   * work. Antigravity takes it as a prompt of its own, so the turn starts over with it; in any
-   * other agent it joins what the agent went on with.
-   */
-  private noteAskedInWait(live: Live, prompt: TurnPrompt): void {
-    if (harnessOf(live.record.agentId) !== 'antigravity') return
-    this.noteAskedBy(live, [prompt])
-    // What the agent did by itself is over, unless it had something else call tools meanwhile.
-    if (!live.workOriginAsked || this.otherCallersRun(live)) return
-    setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
-    // Only the user's own word makes up for that. A report or a notice goes on from it.
-    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.stillOwn = true
-  }
-
-  /**
-   * Counts what the agent does from now on as its own, as in a turn it starts: the answer to what
-   * the turn was asked is out, and no message set off the rest.
-   */
-  private goesOnByItself(live: Live): void {
-    if (!live.turn) return
-    const record = this.rootRecordOf(live.record)
-    const root = this.live.get(record.id) ?? live
-    const asked = root.workOriginAsked ?? {
-      origin: record.workOrigin,
-      stillOwn: record.stillOwn === true,
-    }
-    this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
-    // What it goes on with may be left from the turn before, as by one that was stopped.
-    this.joinTurnBefore(live)
-    root.workOriginAsked = asked
-  }
-
-  /** Counts the first message of a Bot's new work as received before the session is first saved. */
-  private receiveFirst({ record, first }: Live): void {
-    if (!first || !record.received) return
-    const prompt = { ...first, own: first.user === true }
-    const origin = originBrought(record, prompt, (from) => this.bringsOutsideText(from))
-    setOrigin(record, 'received', receivedWithPrompt(prompt, origin, record.received))
-  }
-
-  /** Writes what `noteWorkOrigin` kept; `live.originSaved` waits for it and never fails. */
-  private saveOrigin(
-    live: Live,
-    record: SessionRecord,
-    lowered: boolean,
-    told: Promise<void> | undefined,
-  ): void {
-    let written: Promise<boolean> | undefined
-    if (lowered && this.records.has(record.id)) {
-      this.saveIndex(record.id)
-      written = this.deps.file.flushWritten()
-    }
-    // Unwritten or not, it already counts as less trusted here, and the file is written again.
-    const saved = Promise.all([live.originSaved, written, told]).then(
-      () => {},
-      (error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not save who set off session ${record.id}: ${String(error)}`,
-        )
-      },
-    )
-    live.originSaved = saved
-    void saved.then(() => {
-      if (live.originSaved === saved) live.originSaved = null
-    })
-  }
-
-  /**
-   * A plugin has a part in what the user wrote. The turn stays the user's as before, but nothing
-   * goes on from it as their own until they write again. Wait for `live.originSaved` before the
-   * agent gets it.
-   */
-  private notePluginPart(live: Live): void {
-    const record = this.rootRecordOf(live.record)
-    const root = this.live.get(record.id) ?? live
-    if (root.workOriginAsked) root.workOriginAsked.stillOwn = false
-    if (!record.stillOwn) return
-    delete record.stillOwn
-    this.saveOrigin(live, record, true, undefined)
-  }
-
-  /** The agent never got what opened the turn, so the session counts for no more than before it. */
-  private takeBackOrigin(live: Live): void {
-    const { record } = live
-    if (this.rootRecordOf(record) !== record) return
-    live.askedBy = undefined
-    setOrigin(record, 'workOrigin', leastTrusted(live.workOriginBefore, record.workOrigin))
-    if (!live.stillOwnBefore) delete record.stillOwn
-    this.saveOrigin(live, record, true, undefined)
-  }
-
-  /** Keeps and saves the origins of prompts about to be steered into the running turn. */
-  private async noteBeforeSteer(live: Live, prompts: readonly TurnPrompt[]): Promise<void> {
-    this.noteWorkOrigin(live, prompts, { joins: true })
-    await live.originSaved
-  }
-
-  /** Whether something of an earlier turn still runs, so that a new turn does not start alone. */
-  private earlierWorkRuns(live: Live): boolean {
-    return (
-      live.thread.session.waitingBackground === true ||
-      this.hasRealBackgroundWork(live) ||
-      this.otherCallersRun(live)
-    )
-  }
-
-  /**
-   * Whether anything but the running turn may call the session's tools now, as a subagent does. A
-   * command, a monitor and a timer do not: they wake the agent, for a turn of its own.
-   */
-  private otherCallersRun(live: Live): boolean {
-    const { background = [], swarm } = live.thread.session
-    const tasks = background.filter(({ status }) => status === 'running')
-    return (
-      live.agentTurn ||
-      live.unansweredCancel !== null ||
-      this.workingSubagents(live).length > 0 ||
-      (swarm?.members.some(({ role, state }) => role !== 'coordinator' && state === 'working') ??
-        false) ||
-      tasks.some(({ kind }) => kind !== 'shell' && kind !== 'monitor') ||
-      (live.background && (tasks.length === 0 || live.backgroundUnnamed)) ||
-      this.mayRunUntoldSubagents(live)
-    )
-  }
-
-  /** The same of a subagent its agent does not tell of; the agent may run on without the session. */
-  private mayRunUntoldSubagents({ connection, record }: Live): boolean {
-    const running = connection ?? this.deps.agents.runtime(record.agentId)?.connection
-    return running?.mayRunUntoldSubagents?.(record.acpSessionId) === true
-  }
-
-  /** The record of the session a subagent works in; any other session's own. */
-  private rootRecordOf(record: SessionRecord): SessionRecord {
-    let root = record
-    while (root.origin === 'subagent' && root.parentId) {
-      const parent = this.live.get(root.parentId)?.record ?? this.records.get(root.parentId)
-      if (!parent) break
-      root = parent
-    }
-    return root
-  }
-
-  /**
-   * The origin that work the session sends out now gets; undefined when unknown. A subagent's is
-   * its session's.
-   */
   workOrigin(sessionId: string): TurnOrigin | undefined {
-    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    return record && sentWorkOrigin(this.rootRecordOf(record))
+    return this.workOrigins.workOrigin(sessionId)
   }
 
-  /** The same by the session's last turn alone, whatever else reached it before. */
   turnWorkOrigin(sessionId: string): TurnOrigin | undefined {
-    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    return record && this.rootRecordOf(record).workOrigin
+    return this.workOrigins.turnWorkOrigin(sessionId)
   }
 
-  /** What a Bot's work has received so far; undefined when unknown. */
   workReceived(sessionId: string): TurnOrigin | undefined {
-    return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.received
+    return this.workOrigins.workReceived(sessionId)
   }
 
   /**
@@ -10003,7 +9767,7 @@ export class SessionManager {
   /** Who set off the session's last turn; a subagent's work belongs to its session's turn. */
   turnOrigin(sessionId: string): TurnOrigin {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (record) return turnOriginOf(this.rootRecordOf(record))
+    if (record) return turnOriginOf(this.workOrigins.rootRecordOf(record))
     return this.pluginHold(sessionId)?.outside ? 'outside' : 'unattended'
   }
 
@@ -14801,7 +14565,7 @@ export class SessionManager {
         break
       case 'waitingBackground':
         // Not in the next call, which does nothing once a card or a message ended the wait here.
-        if (!effect.waiting && effect.reason !== 'steer') this.goesOnByItself(live)
+        if (!effect.waiting && effect.reason !== 'steer') this.workOrigins.goesOnByItself(live)
         this.setWaitingBackground(live, effect.waiting)
         break
       case 'modelRetry':
@@ -16495,7 +16259,7 @@ export class SessionManager {
         ...(params.source ? { source: params.source } : {}),
         ...(portId === undefined ? {} : { portId }),
       }
-      this.receiveFirst(live)
+      this.workOrigins.receiveFirst(live)
       if (commandTools && commandRun) this.noteCommandTools(live, commandRun.name, commandTools)
     }
     if (role) this.noteRole(live, role.title, roleTools)
@@ -17023,7 +16787,7 @@ export class SessionManager {
     }
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now), source: 'routine' }
-    this.receiveFirst(live)
+    this.workOrigins.receiveFirst(live)
     this.touch(live.id)
     if (newWorktree && worktree) this.worktrees.prepareWorktree(projectPath, worktree)
     // The run knows its session before anything goes out, so a permission request has somewhere
@@ -30189,7 +29953,7 @@ export class SessionManager {
         this.dirtyBotContextSessions.has(live.id)
           ? await this.botMainContextFor(live.id, live.record)
           : null
-      await this.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
+      await this.workOrigins.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // The user may have let the session do more while that was written.
       if (this.waitsForUser(live, item)) return queueAtFront()
@@ -30258,7 +30022,7 @@ export class SessionManager {
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
       this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
-      this.noteAskedInWait(live, { ...item, own: live.userTurn })
+      this.workOrigins.noteAskedInWait(live, { ...item, own: live.userTurn })
       if (live.userTurn) {
         if (live.record.origin === 'routine' && live.routineTurnEnded) {
           live.routineUserTakenOver = true
@@ -30780,8 +30544,8 @@ export class SessionManager {
           this.removeQueuedItem(live, itemId, true)
           return 'cancelled'
         }
-        if (offered?.rewritten || offered?.attached.length) this.notePluginPart(live)
-        await this.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
+        if (offered?.rewritten || offered?.attached.length) this.workOrigins.notePluginPart(live)
+        await this.workOrigins.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
         if (!stillQueued()) return 'cancelled'
         // The user may have let the session do more while that was written.
         if (this.waitsForUser(live, item)) return 'promptRequired'
@@ -30889,7 +30653,7 @@ export class SessionManager {
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
           this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
-          this.noteAskedInWait(live, { ...item, own: live.userTurn })
+          this.workOrigins.noteAskedInWait(live, { ...item, own: live.userTurn })
           if (live.userTurn) {
             if (live.record.origin === 'routine' && live.routineTurnEnded) {
               live.routineUserTakenOver = true
@@ -31268,7 +31032,7 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
-    this.noteWorkOrigin(live, prompts)
+    this.workOrigins.noteWorkOrigin(live, prompts)
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
       : null
@@ -31409,9 +31173,10 @@ export class SessionManager {
       live.agentTurn = effect.phase === 'started'
       const { turn } = live
       if (turn && !turn.byAgent && !turn.ended) {
-        this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
+        this.workOrigins.noteWorkOrigin(live, [BY_AGENT], { joins: true })
         // One the agent began before it got the prompt goes on with what the turn before left.
-        if (effect.phase === 'joined' || !turn.promptDispatched) this.joinTurnBefore(live)
+        if (effect.phase === 'joined' || !turn.promptDispatched)
+          this.workOrigins.joinTurnBefore(live)
       }
       this.followAgentTurn(live)
       return
@@ -31428,13 +31193,6 @@ export class SessionManager {
     turn.markerSuggestion = effect.result.markerSuggestion ?? null
     turn.providerTurnId = effect.result.turnId ?? null
     this.endTurn(live, turn, stopReason, tokens, models)
-  }
-
-  /** The running turn goes on with the one before it too, and counts as no more trusted. */
-  private joinTurnBefore(live: Live): void {
-    const { record } = live
-    const joined = leastTrusted(record.workOrigin, live.workOriginBefore)
-    if (setOrigin(record, 'workOrigin', joined)) this.saveOrigin(live, record, true, undefined)
   }
 
   /**
@@ -33259,7 +33017,7 @@ export class SessionManager {
               : null
           if (added && opening && !turn.ended) {
             cachedPluginAttachments = added.blocks
-            this.notePluginPart(live)
+            this.workOrigins.notePluginPart(live)
             this.emit(live, [
               { op: 'entry.update', id: opening.id, changes: { attached: added.attached } },
             ])
@@ -33714,7 +33472,7 @@ export class SessionManager {
     if (offered.rewritten) {
       const changes = { content: offered.content, rewritten: offered.rewritten }
       turn.content = offered.content
-      this.notePluginPart(live)
+      this.workOrigins.notePluginPart(live)
       this.emit(live, [{ op: 'entry.update', id: entry.id, changes }])
       this.keepOrigin(live, { ...entry, ...changes })
     }
@@ -34304,7 +34062,7 @@ export class SessionManager {
     }
     if (outcome === 'promptRequired') return 'promptRequired'
     live.contextOverflowCompactTried = true
-    this.goesOnByItself(live)
+    this.workOrigins.goesOnByItself(live)
     const now = this.now()
     if (live.turn && !live.turn.ended) {
       live.turn.segmentStartedAt = now
@@ -34674,7 +34432,7 @@ export class SessionManager {
     const now = this.now()
     if (waiting) {
       // Its agent has done what it was asked for, and goes on by itself once that work ends.
-      this.noteAskedBy(live, [BY_AGENT], { joins: true })
+      this.workOrigins.noteAskedBy(live, [BY_AGENT], { joins: true })
       const turn = live.turn && !live.turn.ended ? live.turn : null
       const hadSegmentOutput = turn?.hadOutput === true
       const hadAutoCompact = turn?.autoCompact !== undefined
@@ -35722,7 +35480,7 @@ export class SessionManager {
     // One stopped before its prompt went out left the agent nothing to be told about.
     if (stopReason === 'cancelled') {
       if (turn.promptDispatched) live.stopUnexplained = turn.stoppedForMessage === true
-      else this.takeBackOrigin(live)
+      else this.workOrigins.takeBackOrigin(live)
     }
     // A turn stopped for a message goes on with it, so its work is still open.
     live.stopped =
@@ -36508,7 +36266,7 @@ export class SessionManager {
   private noteFailedPrompt(live: Live, turn: Turn): void {
     if (turn.promptDispatched || live.stillOwnBefore) return
     delete live.record.stillOwn
-    this.saveOrigin(live, live.record, true, undefined)
+    this.workOrigins.saveOrigin(live, live.record, true, undefined)
   }
 
   private failTurn(
@@ -43525,20 +43283,8 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Whether what the session does now is only what the user wrote there. Either all that may still
-   * run in it is, or their message alone started the running turn and nothing else can call tools
-   * beside that. A session that has run nothing yet counts as theirs.
-   */
   actsForUser(sessionId: string): boolean {
-    const called = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!called) return false
-    const record = this.rootRecordOf(called)
-    if (record.workOrigin === 'owner') return true
-    const live = this.live.get(record.id)
-    const running = live?.turn && !live.turn.ended
-    if (!running) return record.workOrigin === undefined && record.turnOrigin === undefined
-    return live.askedBy === 'owner' && !this.otherCallersRun(live)
+    return this.workOrigins.actsForUser(sessionId)
   }
 
   /** Whether the session's turn, or what else may run in it, goes by someone else's text. */
@@ -45468,7 +45214,7 @@ export class SessionManager {
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
-    await this.noteBeforeSteer(
+    await this.workOrigins.noteBeforeSteer(
       live,
       batch.map((item) => ({ ...item, own: false })),
     )
@@ -45582,7 +45328,7 @@ export class SessionManager {
     const prompts = batch.map((item) => ({ ...item, own: false }))
     this.noteTurnOrigin(live, prompts, { joins: !fromWaiting })
     // One that the agent held may reach it in a later turn than the one it was handed over in.
-    this.noteWorkOrigin(live, prompts, { joins: true })
+    this.workOrigins.noteWorkOrigin(live, prompts, { joins: true })
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
       live.turn.interSession = this.interSessionKindOfBatch(batch)

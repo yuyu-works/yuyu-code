@@ -161,7 +161,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
   ],
   // Only the queue makes it, of a `resume` that waits.
   late_resume: [],
-  agent: ['sessions.ts BY_AGENT'],
+  agent: ['sessions/work-origins.ts BY_AGENT'],
   answer: [
     'host/terminal-runs.ts command',
     'sessions.ts completeFileAccessFallback',
@@ -173,8 +173,8 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions/decision-cards.ts undoDecision',
     'sessions/genui-cards.ts submitGenUi',
   ],
-  own_report: ['bots/manager.ts reportSource'],
-  report: ['bots/manager.ts reportSource', 'sessions.ts deliverReport'],
+  own_report: ['bots/work-origins.ts reportSource'],
+  report: ['bots/work-origins.ts reportSource', 'sessions.ts deliverReport'],
   session: [
     'bots/manager.ts deliverToWorkSession',
     'bots/manager.ts openSiblingChat',
@@ -231,12 +231,14 @@ const PASSED_ON_IN = [
 const FILES = [
   'bots/channel-inbound.ts',
   'bots/manager.ts',
+  'bots/work-origins.ts',
   'bots/work-stall.ts',
   'host.ts',
   'host/terminal-runs.ts',
   'sessions.ts',
   'sessions/decision-cards.ts',
   'sessions/genui-cards.ts',
+  'sessions/work-origins.ts',
 ]
 const FEEDS = [
   'create',
