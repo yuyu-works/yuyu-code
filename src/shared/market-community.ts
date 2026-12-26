@@ -5,7 +5,7 @@
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
 import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
-import type { CatalogServer } from './marketplace'
+import { skillTitle, type CatalogServer, type MarketServer, type MarketSkill } from './marketplace'
 import type { ListedNative } from './plugin-native'
 import type { Workflow } from './workflow'
 import {
@@ -241,6 +241,20 @@ export interface ItemFilesText {
   name: string
   description?: string | null
   locales?: Record<string, MarketLocaleText>
+}
+
+export function installedToolSource(
+  tool:
+    | Pick<MarketSkill, 'id' | 'source' | 'name' | 'displayName' | 'description'>
+    | Pick<MarketServer, 'id' | 'source' | 'title'>,
+): { listingId: string | null; files: ItemFilesText } {
+  return {
+    listingId: tool.source === 'kettu' ? listingIdOf(tool.id) : null,
+    files:
+      'title' in tool
+        ? { name: tool.title }
+        : { name: skillTitle(tool), description: tool.description },
+  }
 }
 
 /**
