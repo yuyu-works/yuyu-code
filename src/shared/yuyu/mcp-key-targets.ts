@@ -12,6 +12,7 @@ import {
   sanitizeStdioArgs,
 } from '../left-out-values'
 import { specInputs, type MarketServer, type McpSpec, type McpValue } from '../marketplace'
+import { pluginVariables } from '../plugin-secret-refs'
 import { NPX_PACKAGE } from '../mcp-fingerprint'
 import {
   addressIn,
@@ -120,7 +121,7 @@ export function syncedTargets(raw: unknown): string[] {
 }
 
 /** A server as far as its target goes. */
-type TargetServer = Pick<MarketServer, 'id' | 'spec'>
+type TargetServer = Pick<MarketServer, 'id' | 'spec'> & Partial<Pick<MarketServer, 'source'>>
 
 /** The parts of a command line, as a spec or a target has them. An address has none. */
 function lineOf(from: McpSpec | string): string[] {
@@ -310,7 +311,25 @@ function targetOf(spec: McpSpec, marks: Marks, given?: ReadonlyMap<string, Given
  * parameters, with its headers, or what it runs with its variables, since those can name an address
  * that it connects to. Another key in one changes nothing.
  */
-export function mcpTargetOf({ id, spec }: TargetServer): string {
+export function mcpTargetOf({ id, source, spec }: TargetServer): string {
+  // Each installation has its own package directory. Compare the paths inside it.
+  if (source === 'plugin' && spec.type === 'stdio') {
+    const root = spec.env.find((item) => item.name === 'PLUGIN_ROOT')
+    if (root && 'value' in root && root.value) {
+      const portable = (text: string) => text.replaceAll(root.value, '${PLUGIN_ROOT}')
+      return targetOf(
+        {
+          ...spec,
+          command: portable(spec.command),
+          args: spec.args.map(portable),
+          env: spec.env.map((item) =>
+            'value' in item ? { ...item, value: portable(item.value) } : item,
+          ),
+        },
+        digestsOf(id),
+      )
+    }
+  }
   return targetOf(spec, digestsOf(id))
 }
 
@@ -358,21 +377,29 @@ export function shownTargets(lists: readonly (readonly string[])[]): string[] {
   return [...new Set(lists.flat().filter(isTarget).map(mcpTargetText))]
 }
 
+/** Each referenced variable has its own approval, including in ordinary arguments and values. */
+export function pluginReferences(server: Pick<MarketServer, 'source' | 'spec'>): string[] {
+  return server.source === 'plugin'
+    ? pluginVariables(server.spec).map((name) => '${' + name + '}')
+    : []
+}
+
 /**
  * Where a server's keys go, line by line as the user who confirms them reads it: with the inputs
  * that are no keys, such as a host's name, and with the variables of this computer that its keys
  * name.
  */
 export function shownTarget(
-  { spec }: MarketServer,
+  server: MarketServer,
   given: ReadonlyMap<string, GivenKey> | undefined,
 ): string[] {
+  const { spec } = server
   const variables = fixedKeysOf(spec).flatMap(({ name, value }) =>
     (value.match(REFERENCES) ?? []).map((variable) => seenText(`${name}: ${variable}`)),
   )
   const target = targetOf(spec, asItIs, given)
   const lines = spec.type === 'http' ? target.split('\n').map(seenText) : [mcpTargetText(target)]
-  return [...new Set([...lines, ...variables])]
+  return [...new Set([...lines, ...variables, ...pluginReferences(server)])]
 }
 
 /** The keys a spec itself holds, such as a header typed with its token or one in its address. */
@@ -407,8 +434,14 @@ export function carriedKeyTargets(
   isTyped: boolean,
   stored?: ReadonlyMap<string, GivenKey>,
 ): KeyTargets | undefined {
-  // An update that changes a plugin's servers is approved as a whole.
-  if (next.source === 'plugin') return undefined
+  // The plugin service supplies the package approval. Runtime additions have no such approval.
+  if (next.source === 'plugin') {
+    const names = pluginReferences(next)
+    if (!names.length) return undefined
+    return Object.fromEntries(
+      names.map((name) => [name, next.keyTargets?.[name] ?? previous?.keyTargets?.[name] ?? []]),
+    )
+  }
   const here = mcpTargetOf(next)
   const before = previous && mcpTargetOf(previous)
   const given = new Map<string, readonly string[]>()
@@ -473,7 +506,8 @@ export function confirmedTargets(targets: KeyTargets, target: string, from?: str
 
 /** The server with its own keys confirmed for what it is now, as `confirmedTargets` does it. */
 export function withConfirmedKeys(server: MarketServer, from?: string): MarketServer {
-  const { keyTargets } = server
+  const keyTargets =
+    server.source === 'plugin' ? carriedKeyTargets(undefined, server, false) : server.keyTargets
   if (!keyTargets) return server
   return { ...server, keyTargets: confirmedTargets(keyTargets, mcpTargetOf(server), from) }
 }
@@ -588,7 +622,8 @@ export function waitingKeys(
     ({ name, value }) =>
       waiting(name, given?.get(value)?.targets) ?? waiting(name, keyTargets?.[name]),
   )
-  return [...inputs, ...own].filter((key) => key !== null)
+  const variables = pluginReferences(server).map((name) => waiting(name, keyTargets?.[name] ?? []))
+  return [...inputs, ...own, ...variables].filter((key) => key !== null)
 }
 
 /**

@@ -15,6 +15,8 @@ import { foldName } from '../plugin-runtime/git-folder'
 import { SERVICE_NAME } from '../service-name'
 import { OWN_READ_TOOLS } from './own-read-tools'
 import { readPackageFolder, type PackageFile } from './package'
+import { fingerprintOf } from './recall-hold'
+import type { PluginRecord } from './store'
 
 type Items = Pick<PluginContents, 'skills' | 'commands'>
 type Allowed = Pick<PluginAllowance, 'kind' | 'what' | 'high' | 'digest'>
@@ -62,50 +64,89 @@ function placeOf(
   return { item: 'skill', name: skill.name, at: `skills/${skill.name}/${inner}` }
 }
 
+/** A shell can choose its own directory, so compare every file with the name it mentions. */
+function scriptDigests(files: readonly PackageFile[]) {
+  const byName = new Map<string, PackageFile[]>()
+  for (const file of files) {
+    const name = foldName(path.posix.basename(file.path))
+    const list = byName.get(name)
+    if (list) list.push(file)
+    else byName.set(name, [file])
+  }
+  const hashes = new Map<string, string>()
+  return (from: string, grant: TextGrant, allowed: Allowed): Allowed => {
+    if (grant.kind === 'unknown' || (allowed.kind === 'tool' && !allowed.high)) return allowed
+    const source = allowed.kind === 'tool' ? allowed.what : String(grant.basis)
+    const found = new Map<string, string>()
+    const words = new Set(source.match(/[^\s"'\x60;&|()<>=/\\:]+/g))
+    for (const match of source.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g))
+      words.add(path.posix.basename((match[1] ?? match[2]!).replaceAll('\\', '/')))
+    for (const word of words) {
+      for (const file of byName.get(foldName(word)) ?? []) {
+        if (file.path === from || found.has(file.path)) continue
+        let digest = hashes.get(file.path)
+        if (!digest) {
+          digest = createHash('sha256').update(file.data).digest('hex')
+          hashes.set(file.path, digest)
+        }
+        found.set(file.path, digest)
+      }
+    }
+    if (!found.size) return allowed
+    const digest = createHash('sha256')
+      .update(JSON.stringify([allowed.digest ?? allowed.what, [...found]]))
+      .digest('hex')
+    return { ...allowed, digest }
+  }
+}
+
 /** What the skills and commands of a package allow, each thing of an item once. */
 export function allowancesIn(items: Items, files: readonly PackageFile[]): PluginAllowance[] {
   const found = new Map<string, PluginAllowance>()
+  const withScripts = scriptDigests(files)
   for (const file of files) {
     const place = placeOf(items, file.path)
     const text = place && textAt('.agents', place.at.split('/').map(foldName))
     if (!text) continue
     const { item, name } = place
-    for (const allowed of grantsOf(text, file.data).flatMap(allowedBy)) {
-      const allowance = { item, name, ...allowed }
-      found.set(allowanceKey(allowance), allowance)
+    for (const grant of grantsOf(text, file.data)) {
+      for (const allowed of allowedBy(grant)) {
+        const allowance = { item, name, ...withScripts(file.path, grant, allowed) }
+        found.set(allowanceKey(allowance), allowance)
+      }
     }
   }
   return [...found.values()]
 }
 
 /**
- * Reads what installed plugins allow whose records are from before that was kept, each from its
- * package in `root`. One that cannot be read goes on without, so all of its next version is new.
+ * Refresh an older baseline from the installed version only. Keep the previous record if the
+ * package cannot be read or no longer matches its recorded fingerprint.
  */
-export async function readAllowances<T extends { contents: PluginContents }>(
-  records: readonly T[],
-  root: (record: T) => string,
-): Promise<void> {
+export async function readAllowances<
+  T extends Pick<PluginRecord, 'contents' | 'allowanceVersion' | 'fingerprint'>,
+>(records: readonly T[], root: (record: T) => string): Promise<boolean> {
+  let changed = false
   for (const record of records) {
     const { contents } = record
-    if (contents.allows) continue
+    if (contents.allows && record.allowanceVersion === 2) continue
     const { skills, commands } = contents
-    const folders = new Set([
-      ...skills.map((skill) => skill.path),
-      ...commands.map((command) => path.posix.dirname(command.path)),
-    ])
-    const files: PackageFile[] = []
+    if (!skills.length && !commands.length) continue
     try {
-      for (const at of folders) {
-        const read = await readPackageFolder(path.join(root(record), ...at.split('/')))
-        files.push(...read.map((file) => ({ ...file, path: `${at}/${file.path}` })))
-      }
-      // Reconstructing a missing record cannot establish consent to a live check.
-      contents.allows = allowancesIn(contents, files).filter((item) => !allowsServerCheck(item))
+      const files = await readPackageFolder(root(record))
+      if (record.fingerprint && fingerprintOf(files) !== record.fingerprint) continue
+      const previous = new Set((contents.allows ?? []).filter(allowsServerCheck).map(allowanceKey))
+      // Only an explicit approval can cover a live server check.
+      contents.allows = allowancesIn(contents, files).filter(
+        (item) => !allowsServerCheck(item) || previous.has(allowanceKey(item)),
+      )
+      record.allowanceVersion = 2
+      changed = true
     } catch {
       continue
     }
   }
+  return changed
 }
 
 function allowedBy(grant: TextGrant): Allowed[] {
@@ -115,10 +156,12 @@ function allowedBy(grant: TextGrant): Allowed[] {
     grant.kind === 'field' && grant.says
       ? [`${grant.what}:`, grant.says.value, ...grant.says.below].join(' ')
       : grant.what
+  const literal = grant.says?.below.some((line) => line.trimStart().startsWith('#'))
+  const fenced = grant.kind === 'runs' && String(grant.basis).trimStart().startsWith('```!')
   return [
     {
       kind: grant.kind,
-      what: normalize(what),
+      what: literal ? String(grant.basis) : fenced ? what : normalize(what),
       high: true,
       // One text may allow two things, such as a command and a line in it, so what is allowed is in
       // the digest too: as JSON, which tells where it ends whatever characters it has.
@@ -177,6 +220,8 @@ export function addedAllowances(
               now.kind === 'tool' &&
               was.item === now.item &&
               was.name === now.name &&
+              !now.digest &&
+              !was.digest &&
               covers(was.what, now.what))),
       ),
   )

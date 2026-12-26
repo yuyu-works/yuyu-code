@@ -9,8 +9,10 @@ import {
   mentionsPluginSecret,
   pluginSecretKeys,
   pluginSecretRef,
+  pluginVariables,
+  serverSecretKeys,
 } from '@shared/plugin-secret-refs'
-import { PLUGIN_ITEM_NAME, type PluginSetting } from '@shared/plugins'
+import { PLUGIN_ITEM_NAME, type PluginServer, type PluginSetting } from '@shared/plugins'
 import { t } from '../i18n'
 import { packagePath } from './manifest'
 
@@ -215,6 +217,21 @@ export function expand(text: string, root: string, data: string): string {
   return text.replace(/\$\{PLUGIN_(ROOT|DATA)\}/g, (_, which: string) =>
     which === 'ROOT' ? root : data,
   )
+}
+
+/** What the user agrees to when installing the package, without any resolved values. */
+export function serverConsent(portable: PortableServer): PluginServer {
+  const { name, type, runs } = portable
+  const spec = serverSpec(portable, '', '')
+  const variables = pluginVariables(spec)
+  const usesSecrets = serverSecretKeys({ source: 'plugin', spec }).length > 0
+  return {
+    name,
+    type,
+    runs,
+    ...(variables.length ? { variables } : {}),
+    ...(usesSecrets ? { usesSecrets } : {}),
+  }
 }
 
 /**
