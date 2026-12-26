@@ -5601,6 +5601,12 @@ export class AppStore implements BotGrantLabelStore {
       draft.attachments?.length ?? 0, ATTACHMENT_COUNT);
   }
 
+  private sharedBoxCurrent(key: string, hostId: string): boolean {
+    return !key.startsWith(NEW_SESSION_DRAFT + ':') || (!this.isAppLocked() &&
+      pendingShares().some((s: PendingSystemShare): boolean =>
+        this.newDraftKey(s.payload.id) === key && s.newSession && s.hostId === hostId));
+  }
+
   private importingShares: Set<string> = new Set();
 
   async importSessionShare(id: string, hostId: string, path: string, text: string, uris: string[], names: string[],
@@ -5627,7 +5633,7 @@ export class AppStore implements BotGrantLabelStore {
       if (!previous || moving) {
         const held = draft.attachments ?? [];
         const box = this.attachmentDrafts.get(key);
-        if (box && !box.ready || held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
+        if ((box && !box.ready) || held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
           throw new Error('extra');
         }
         const indexes: number[] = [];
@@ -8825,18 +8831,24 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  makeAttachmentDraft(hostId: string, saved: AttachmentRecord[], changed: () => void): AttachmentDraft {
+  makeAttachmentDraft(hostId: string, saved: AttachmentRecord[], changed: () => void,
+    current?: () => boolean): AttachmentDraft {
     return new AttachmentDraft(hostId, saved, {
       add: async (name: string, data: UploadData): Promise<AttachmentRecord> => {
         const client = this.clientFor(hostId);
-        const result = await client.call(client.wire.addAttachment(name, data.mimeType, data.thumb), data.bytes);
+        if (current && !current()) throw new Error('stale');
+        const result = await client.call(client.wire.addAttachment(name, data.mimeType, data.thumb), data.bytes, current);
+        if (current && !current()) throw new Error('stale');
         if (result.attachment === undefined) throw new Error('Invalid attachment response');
         return result.attachment;
       },
-      remove: (recordId: string): void => this.discardAttachment(hostId, recordId),
+      remove: (recordId: string): void => {
+        if (!current || current()) this.discardAttachment(hostId, recordId);
+      },
       held: async (ids: string[]): Promise<string[]> => {
         const client = this.clientFor(hostId);
-        const result = await client.call(client.wire.heldAttachments(ids));
+        const result = await client.call(client.wire.heldAttachments(ids), undefined, current);
+        if (current && !current()) throw new Error('stale');
         if (result.heldAttachments === undefined) throw new Error('Invalid held attachments');
         return result.heldAttachments;
       },
@@ -8856,13 +8868,15 @@ export class AppStore implements BotGrantLabelStore {
       for (const record of state.attachments ?? []) this.discardAttachment(state.attachmentHost, record.id);
     }
     const saved = state.attachmentHost === undefined || state.attachmentHost === hostId ? state.attachments ?? [] : [];
+    const current = id.startsWith(NEW_SESSION_DRAFT + ':')
+      ? (): boolean => this.attachmentDrafts.get(id) === box && this.sharedBoxCurrent(id, hostId) : undefined;
     const box: AttachmentDraft = this.makeAttachmentDraft(hostId, saved, (): void => {
-      if (this.attachmentDrafts.get(id) !== box) return;
+      if (this.attachmentDrafts.get(id) !== box || (current && !current())) return;
       if (id === this.activeSessionId) this.activeTiles = box.items;
       if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
       this.changeDraft(id, { attachments: box.records(), attachmentHost: hostId });
       this.tileWatchers.get(id)?.();
-    });
+    }, current);
     this.attachmentDrafts.set(id, box);
     if (id === this.activeSessionId) this.activeTiles = box.items;
     if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
@@ -8881,9 +8895,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async pickFiles(id: string, hostId: string, source: AttachmentSource, context: common.UIAbilityContext,
     language: AppLanguage): Promise<void> {
-    if (!this.canUpload(hostId)) return;
+    if (!this.canUpload(hostId) || !this.sharedBoxCurrent(id, hostId)) return;
     const box = this.attachmentBox(id, hostId);
-    await this.pickDraftFiles(box, source, context, language, (): boolean => this.attachmentDrafts.get(id) === box);
+    await this.pickDraftFiles(box, source, context, language, (): boolean =>
+      this.attachmentDrafts.get(id) === box && this.sharedBoxCurrent(id, hostId));
   }
 
   async pickDraftFiles(box: AttachmentDraft, source: AttachmentSource, context: common.UIAbilityContext,
@@ -8927,6 +8942,7 @@ export class AppStore implements BotGrantLabelStore {
     if (record?.type !== 'image') return undefined;
     const generation = this.hostConnectionGeneration(hostId);
     const current = (): boolean => open() && generation === this.hostConnectionGeneration(hostId) &&
+      this.sharedBoxCurrent(draftId, hostId) &&
       box.items.some((item: DraftTile): boolean => item.record === record && !item.error) &&
       (transient !== undefined ? draftId.startsWith(hostId + '/') :
         this.attachmentDrafts.get(draftId) === box && (draftId === NEW_SESSION_DRAFT || draftId.startsWith(NEW_SESSION_DRAFT + ':')
@@ -11897,7 +11913,8 @@ export class AppStore implements BotGrantLabelStore {
     const allowed = shareId ? this.hostWriteGuard(hostId) : undefined;
     const current = (): boolean => !allowed || (allowed() && share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share);
-    if (shareId && (!current() || this.loadDraft(key).attachmentHost !== hostId ||
+    if (shareId && (!current() || !this.hasSharedDraft(shareId) || this.loadDraft(key).attachmentHost !== hostId ||
+      this.loadDraft(key).text.trim() !== (promptText ?? '') ||
       this.loadDraft(key).options?.projectPath !== path)) throw new Error('stale');
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
@@ -13364,7 +13381,9 @@ export class AppStore implements BotGrantLabelStore {
     void this.refreshDevices();
     this.releaseAttachments(host.id);
     this.attachmentDrafts.forEach((box: AttachmentDraft, draftId: string): void => {
-      if (box.hostId === host.id) void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
+      if (box.hostId === host.id && this.sharedBoxCurrent(draftId, host.id)) {
+        void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
+      }
     });
     const active = this.activeSessionId;
     this.cancelSessionShow(host.id);

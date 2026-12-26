@@ -450,8 +450,10 @@ struct Index {
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
   @State shareView: ShareSheetView = closedShareSheet();
+  @State shareInbox: PendingSystemShare[] = [];
   private inboxOwner: string = '';
   private restoredInbox: boolean = false;
+  private busyShareId: string = '';
   private shareIntake: ShareIntake = new ShareIntake(
     (uris: string[]): void => cleanupStagedShareFiles(uris),
     (view: ShareSheetView): void => {
@@ -850,7 +852,7 @@ struct Index {
       return true;
     }
     if (this.shareView.open) {
-      this.shareIntake.close('paused');
+      this.closeShare('paused', this.shareView.payload?.id ?? '');
       return true;
     }
     if (this.isGated()) {
@@ -1960,6 +1962,7 @@ struct Index {
 
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
     if (!this.security.locked) {
@@ -2249,12 +2252,17 @@ struct Index {
     if (this.inboxOwner !== owner) {
       this.inboxOwner = owner;
       this.restoredInbox = false;
+      this.busyShareId = '';
       this.shareIntake.reset();
       if (this.navStack.some((r: NavRoute): boolean => !!r.shareId)) {
         this.navStack = this.navStack.filter((r: NavRoute): boolean => !r.shareId);
       }
     }
-    if (!owner || this.security.locked || securityLock.isLocked || this.isGated()) return;
+    if (!owner || this.security.locked || securityLock.isLocked || this.isGated()) {
+      this.shareInbox = [];
+      return;
+    }
+    this.shareInbox = pendingShares();
     const raw = this.pendingSystemShare;
     if (raw) {
       this.restoredInbox = true;
@@ -2265,8 +2273,7 @@ struct Index {
       } catch { /* Nothing to show. */ }
     } else if (!this.restoredInbox) {
       this.restoredInbox = true;
-      const shares = pendingShares();
-      if (shares.length > 0) this.resumeShare(shares[shares.length - 1].payload.id);
+      if (this.shareInbox.length) this.resumeShare(this.shareInbox[this.shareInbox.length - 1].payload.id);
     }
   }
 
@@ -2276,7 +2283,7 @@ struct Index {
 
   private resumeShare(id: string, hostId?: string, path?: string): void {
     const item = this.savedShare(id);
-    if (!item || this.security.locked || securityLock.isLocked || this.isGated()) return;
+    if (!item || this.shareView.open || this.security.locked || securityLock.isLocked || this.isGated()) return;
     if (hostId !== undefined) {
       if (this.topRoute()?.shareId !== id || !savePendingShare({ owner: item.owner, payload: item.payload,
         note: item.note, newSession: true, hostId, projectPath: path ?? '' })) return;
@@ -2291,6 +2298,7 @@ struct Index {
     if (id && (ending === 'handed_over' || ending === 'drafted' || ending === 'discarded')) {
       if (removePendingShare(id, ending !== 'handed_over') && ending === 'discarded') this.store.discardSharedDraft(id);
     }
+    this.shareInbox = this.security.locked || this.isGated() ? [] : pendingShares();
   }
 
   private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
@@ -2785,10 +2793,14 @@ struct Index {
         initialWorkflowId: route.workflowId ?? '',
         initialPrompt: route.initialPrompt ?? '',
         shareId: route.shareId ?? '',
-        inbox: this.security.locked || this.isGated() ? [] : pendingShares(),
+        inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
         onBack: (): void => { this.popRoute(); },
         onCreated: (id: string): void => {
+          if (route.shareId) {
+            if (this.topRoute()?.id !== route.id || this.security.locked || securityLock.isLocked || this.isGated()) return;
+            this.shareInbox = pendingShares();
+          }
           // Replace the create route with the newly created session on the stack.
           const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
           this.navStack = trimmed;
@@ -3782,10 +3794,15 @@ struct Index {
             lang: this.strings().language,
             isDark: this.isDark(),
             saved: (id: string): PendingSystemShare | undefined => this.savedShare(id),
-            save: (item: PendingSystemShare): boolean => item.owner === shareOwner() &&
+            save: (item: PendingSystemShare): boolean => !this.security.locked && !securityLock.isLocked &&
+              !this.isGated() && item.owner === shareOwner() &&
               item.payload.id === this.shareView.payload?.id && savePendingShare(item),
             onClose: (ending: ShareEnding, id: string): void => this.closeShare(ending, id),
-            onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
+            onBusyChange: (busy: boolean, id: string): void => {
+              if (id !== (busy ? this.shareView.payload?.id : this.busyShareId)) return;
+              this.busyShareId = busy ? id : '';
+              this.shareIntake.setBusy(busy);
+            },
             onNewSession: (host: string, path: string, id: string): void => {
               if (this.security.locked || securityLock.isLocked || this.isGated() || this.shareView.payload?.id !== id ||
                 !this.store.shareTarget(id, host, path) || !this.store.isHostConnected(host)) return;

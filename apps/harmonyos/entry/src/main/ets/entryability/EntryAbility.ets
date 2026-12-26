@@ -635,7 +635,8 @@ export default class EntryAbility extends UIAbility {
     }
 
     const params = want.parameters;
-    const text = params?.['ohos.intent.param.TEXT'] ?? params?.['text'];
+    const intentText = params?.['ohos.intent.param.TEXT'];
+    const text = typeof intentText === 'string' ? intentText : params?.['text'];
     const direct = (want.uri ?? '').trim();
     if (direct || typeof text === 'string') {
       records.push({ uri: direct, content: typeof text === 'string' ? text : '', mimeType: want.type });

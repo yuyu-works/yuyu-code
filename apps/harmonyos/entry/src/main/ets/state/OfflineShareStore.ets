@@ -27,6 +27,7 @@ let stageDir: string = '';
 let inboxPath: string = '';
 let inbox: PendingSystemShare[] | undefined;
 let arrivalSequence: number = 0;
+let persistTail: Promise<void> = Promise.resolve();
 
 export function nextShareSequence(): number { return ++arrivalSequence; }
 
@@ -44,17 +45,20 @@ function stagedPath(uri: string): string {
   if (!stageDir || !uri) return '';
   const path = new fileUri.FileUri(uri).path;
   const name = path.slice(stageDir.length + 1);
-  return path.startsWith(stageDir + '/') && /^[a-f0-9]{12}-[^/\\]+$/.test(name) &&
+  return path.startsWith(stageDir + '/') && /^[a-f0-9]{12}-[^/\\]+$/i.test(name) &&
     fileUri.getUriFromPath(path) === uri ? path : '';
 }
 
 function validShare(share: PendingSystemShare): boolean {
   const p = share.payload;
-  return typeof share.owner === 'string' && typeof share.note === 'string' && typeof share.hostId === 'string' &&
+  if (!Array.isArray(p.items) || !Array.isArray(p.fileItems)) return false;
+  const listed = p.items.filter((item: IncomingShareItem): boolean => item.kind === 'image' || item.kind === 'file');
+  return listed.length === p.fileItems.length && listed.length === p.imageCount + p.fileCount &&
+    typeof share.owner === 'string' && typeof share.note === 'string' && typeof share.hostId === 'string' &&
     typeof share.projectPath === 'string' && typeof share.newSession === 'boolean' && /^share-[a-z0-9-]+$/i.test(p.id) &&
-    typeof p.combinedText === 'string' && Array.isArray(p.items) && Array.isArray(p.fileItems) &&
-    Array.isArray(p.oversizedNames) && p.fileItems.every((item: IncomingShareItem): boolean =>
-      (item.kind === 'file' || item.kind === 'image') && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
+    typeof p.combinedText === 'string' && Array.isArray(p.oversizedNames) &&
+    p.fileItems.every((item: IncomingShareItem, i: number): boolean => item.kind === listed[i].kind &&
+      item.uri === listed[i].uri && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
 }
 
 function readInbox(): PendingSystemShare[] | undefined {
@@ -73,7 +77,7 @@ function writeInbox(next: PendingSystemShare[]): boolean {
     const bytes = utf8Encode(JSON.stringify(next));
     const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
     try {
-      if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) return false;
+      if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('Incomplete write');
       fileIo.fsyncSync(file.fd);
     } finally {
       fileIo.closeSync(file);
@@ -82,6 +86,7 @@ function writeInbox(next: PendingSystemShare[]): boolean {
     inbox = next;
     return true;
   } catch {
+    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
     return false;
   }
 }
@@ -101,10 +106,17 @@ export function savePendingShare(share: PendingSystemShare): boolean {
 export function removePendingShare(id: string, discard: boolean): boolean {
   const share = pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
   if (!share || !inbox || !writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
-  if (discard) cleanupStagedShareFiles(share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? ''));
+  if (discard) {
+    // A crash after a Bot accepted the files may have left both records.
+    const queued = readOfflineShares();
+    if (queued) {
+      const files = share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? '');
+      cleanupStagedShareFiles(files.filter((uri: string): boolean =>
+        !queued.some((bot: QueuedBotShare): boolean => bot.fileUris.includes(uri))));
+    }
+  }
   return true;
 }
-let persistTail: Promise<void> = Promise.resolve();
 
 export interface StagedShareFileResult {
   stagedUri: string;

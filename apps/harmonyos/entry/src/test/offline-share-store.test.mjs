@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/OfflineShareStore.ets', import.meta.url), 'utf8'))
@@ -54,12 +60,6 @@ test('a shared file is copied to its end, and a part of it never passes for the 
   assert.deepEqual(await stage(0, 'quo', 'te'), { staged: whole, copies: ['quote'] });
   assert.deepEqual(await stage(9, 'quo', 'te'), { staged: null, copies: [] });
 });
-
-import * as fs from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
 
 function inbox(t) {
   const filesDir = fs.mkdtempSync(join(tmpdir(), 'yuyu-share-'));
@@ -123,7 +123,7 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   switchScope('official');
   accountSession.state = { status: 'loading' };
   assert.equal(second.shareOwner(), '');
-  assert.equal(second.savePendingShare({ ...record, owner: '', payload: { ...payload, id: 'share-unknown', fileItems: [], items: [] } }), true);
+  assert.equal(second.savePendingShare({ ...record, owner: '', payload: kit.normalizeIncomingShareRecords('share-unknown', 1, [{ content: 'private' }]) }), true);
   accountSession.state = { status: 'signedIn', reading: { account: { id: 'new' } } };
   assert.deepEqual(restart().pendingShares(), []);
   accountSession.state = { status: 'signedOut' };
@@ -170,6 +170,9 @@ test('ShareKit and direct Wants keep unique links, captions and only complete pr
   assert.equal(await capture({ uri: '/private/local' }), null);
   assert.equal(await capture({ uri: 'https:///bad' }), null);
   assert.equal((await capture({ parameters: { text: 'plain' } })).combinedText, 'plain');
+  const direct = await capture({ uri: 'file://other/quote.pdf', type: 'application/pdf', parameters: { text: 'note' } });
+  assert.deepEqual([direct.fileItems[0].title, direct.fileItems[0].kind, direct.combinedText], ['quote.pdf', 'file', 'note']);
+  assert.equal(direct.fileItems[0].sizeBytes, 20 * 1024 * 1024);
   const mixed = await capture({ uri: url, records: [
     { uri: url, utd: 'general.hyperlink' }, { uri: 'file://other/a.jpg', content: 'caption' },
     { uri: 'file://other/denied' }, { uri: 'file://other/large' }, { uri: 'file://own.app/secret' },
@@ -182,4 +185,16 @@ test('ShareKit and direct Wants keep unique links, captions and only complete pr
   assert.equal(mixed.imageCount, 20);
   assert.equal(mixed.fileItems[0].title, 'a.jpg');
   assert.ok(!opened.includes('file://own.app/secret') && !JSON.stringify(mixed).includes('file://other/'));
+});
+
+test('even a parseable but incomplete file list prevents a sweep', (t) => {
+  const { restart, filesDir, deps } = inbox(t);
+  restart();
+  const path = join(filesDir, 'shared-intake', '123456789abc-kept.jpg');
+  fs.writeFileSync(path, 'photo');
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, [{ uri: pathToFileURL(path).href }]);
+  payload.fileItems = [];
+  deps.fileIo.readTextSync = () => JSON.stringify([{ owner: 'a', note: '', newSession: false, projectPath: '', hostId: '', payload }]);
+  restart();
+  assert.equal(fs.readFileSync(path, 'utf8'), 'photo');
 });

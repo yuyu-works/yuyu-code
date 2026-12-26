@@ -1,6 +1,4 @@
-// The sheet for what other apps share with this one (#408). A Bot gets it through the store's queue,
-// or it waits in a draft. Without a computer that offers a personal assistant, sessions' drafts are
-// all there is.
+// A Bot can take ownership of a share. A project always opens an editable draft.
 
 import {
   BOT_SHARE_QUEUE_MAX,
@@ -68,7 +66,7 @@ export struct SystemShareSheet {
   save: (item: PendingSystemShare) => boolean = () => false;
   onClose: (ending: ShareEnding, id: string) => void = () => {};
   /** While true the files are in use: the sheet must stay, and a newer share has to wait. */
-  onBusyChange: (busy: boolean) => void = () => {};
+  onBusyChange: (busy: boolean, id: string) => void = () => {};
   onPairComputer: () => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -88,6 +86,7 @@ export struct SystemShareSheet {
     const id = this.payload?.id ?? '';
     if (id === this.shownPayloadId) return;
     this.shownPayloadId = id;
+    this.submitting = false;
     const item = this.saved(id);
     this.noteText = item?.note ?? '';
     this.submitError = '';
@@ -104,6 +103,8 @@ export struct SystemShareSheet {
   private rememberShare(): boolean {
     const item = this.saved(this.shownPayloadId);
     if (!item) return false;
+    if (item.note === this.noteText && item.hostId === this.selectedHostId &&
+      item.projectPath === this.projectPath && item.newSession === this.newSession) return true;
     const ok = this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
       hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession });
     if (!ok) this.submitError = this.copy().shareNotStored;
@@ -143,7 +144,7 @@ export struct SystemShareSheet {
   }
 
   private pickProject(path: string): void {
-    if (this.submitting) return;
+    if (this.submitting || (path && !this.projects.some((p: Project): boolean => p.path === path))) return;
     this.projectPath = path;
     this.submitError = '';
     this.rememberShare();
@@ -257,7 +258,7 @@ export struct SystemShareSheet {
       case 'connecting':
       case 'offline': return c.shareDraftNeedsComputer;
       case 'unsupported': return c.shareUploadUnsupported;
-      case 'full': return c.shareDraftFull;
+      case 'full': return c.shareDraftFull + ' ' + (this.payload ? this.fileNamesOf(this.payload).join(', ') : '');
       default: return '';
     }
   }
@@ -311,6 +312,13 @@ export struct SystemShareSheet {
     return parts.length > 0 ? parts.join(' · ') : c.shareCountItems.replace('{n}', String(p.items.length));
   }
 
+  private previewText(): string {
+    if (this.newSession && this.store.hasSharedDraft(this.shownPayloadId)) {
+      return this.store.draftText(this.store.newDraftKey(this.shownPayloadId));
+    }
+    return this.payload?.combinedText ?? '';
+  }
+
   private firstImageUri(p: IncomingSharePayload): string {
     for (let i = 0; i < p.fileItems.length; i++) {
       if (p.fileItems[i].kind === 'image' && (p.fileItems[i].uri ?? '').length > 0) {
@@ -344,9 +352,9 @@ export struct SystemShareSheet {
     return out;
   }
 
-  private setSubmitting(busy: boolean): void {
-    this.submitting = busy;
-    this.onBusyChange(busy);
+  private setSubmitting(busy: boolean, id: string): void {
+    if (this.shownPayloadId === id) this.submitting = busy;
+    this.onBusyChange(busy, id);
   }
 
   private async submitHandToIt(): Promise<void> {
@@ -354,7 +362,7 @@ export struct SystemShareSheet {
     const p = this.payload;
     if (bot === undefined || p === null || !this.canSubmitNow()) return;
     const c = this.copy();
-    this.setSubmitting(true);
+    this.setSubmitting(true, p.id);
     this.submitError = '';
     try {
       const accepted = await this.store.handOverToBot(
@@ -375,11 +383,11 @@ export struct SystemShareSheet {
           .replace('{name}', bot.name), '', undefined, 'clock');
       }
       this.onClose('handed_over', p.id);
-      this.onOpenBot(bot.hostId, bot.id);
+      if (this.active && this.shownPayloadId === p.id) this.onOpenBot(bot.hostId, bot.id);
     } catch {
       this.submitError = c.shareNotStored;
     } finally {
-      this.setSubmitting(false);
+      this.setSubmitting(false, p.id);
     }
   }
 
@@ -393,7 +401,7 @@ export struct SystemShareSheet {
       if (!this.rememberShare()) return;
       const current = (): boolean => this.active && this.projectRequest === request && this.payload?.id === p.id &&
         this.selectedHostId === host && this.projectPath === path && this.newSession;
-      this.setSubmitting(true);
+      this.setSubmitting(true, p.id);
       this.submitError = '';
       try {
         await this.store.importSessionShare(p.id, host, path, composeSharedPrompt(p, this.noteText),
@@ -409,7 +417,7 @@ export struct SystemShareSheet {
           reason === 'project' ? this.copy().shareMissingProject :
           reason === 'extra' ? this.copy().shareExtraFiles : this.copy().shareImportFailed;
       } finally {
-        this.setSubmitting(false);
+        this.setSubmitting(false, p.id);
       }
       return;
     }
@@ -418,7 +426,7 @@ export struct SystemShareSheet {
     const targetName = bot?.name ?? session?.title ?? '';
     const targetHostId = bot?.hostId ?? session?.hostId ?? '';
 
-    this.setSubmitting(true);
+    this.setSubmitting(true, p.id);
     this.submitError = '';
     try {
       await this.store.saveSharedToDraft(
@@ -432,12 +440,13 @@ export struct SystemShareSheet {
       );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
       this.onClose('drafted', p.id);
+      if (!this.active || this.shownPayloadId !== p.id) return;
       if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
       else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {
       this.submitError = this.store.shareErrorText(error as Error, targetName, targetHostId);
     } finally {
-      this.setSubmitting(false);
+      this.setSubmitting(false, p.id);
     }
   }
 
@@ -564,8 +573,8 @@ export struct SystemShareSheet {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-        if (this.payload!.combinedText.length > 0) {
-          Text(this.payload!.combinedText)
+        if (this.previewText().length > 0) {
+          Text(this.previewText())
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .maxLines(3)
@@ -717,6 +726,11 @@ export struct SystemShareSheet {
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .textAlign(TextAlign.Center);
+                if (this.payload?.unreadableNames?.length) {
+                  Text(this.copy().shareReadFailed + ' ' + (this.payload?.unreadableNames ?? []).join(', '))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning);
+                }
                 if (this.payload !== null && this.payload.oversizedNames.length > 0) {
                   ForEach(this.payload.oversizedNames, (name: string) => {
                     Text(this.copy().shareOversizedNotice.replace('{name}', name))
@@ -837,7 +851,7 @@ export struct SystemShareSheet {
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.warning)
                     .width('100%');
-                }, (n: string): string => `ov-${n}`);
+                }, (n: string, i: number): string => `ov-${i}-${n}`);
               }
 
               if (this.payload.droppedCount > 0) {
@@ -868,7 +882,7 @@ export struct SystemShareSheet {
                 .borderRadius(12)
                 .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                 .width('100%')
-                .enabled(!this.submitting)
+                .enabled(!this.submitting && (!this.newSession || !this.store.hasSharedDraft(this.shownPayloadId)))
                 .onChange((val: string): void => { this.noteText = val; this.rememberShare(); });
 
               // Handing over also works while the computer is not there: the share waits for it.

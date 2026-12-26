@@ -1065,7 +1065,7 @@ export struct NewSessionPage {
           worktree,
         };
         const started = await this.store.startTask(host.id, input);
-        this.store.setDraft(this.draftId(), '');
+        this.store.setDraft(NEW_SESSION_DRAFT, '');
         if (this.visible) {
           if (this.onCreatedTask !== undefined) {
             this.onCreatedTask(host.id, started.summary.id);

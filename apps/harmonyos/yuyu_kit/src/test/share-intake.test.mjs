@@ -4,7 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isForeignShareUri, sharedDraftState, ShareIntake } from '../main/ets/index.ts';
+import * as kit from '../main/ets/index.ts';
+import { load, open } from './ets-page.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+
+const { isForeignShareUri, sharedDraftState, ShareIntake } = kit;
 
 const loading = (seq) => ({ seq, loading: true, payload: null });
 const ready = (seq, ...names) => ({
@@ -138,12 +144,6 @@ test('saved shares survive closing, replacement and late copies, even during a h
   assert.equal(seen.view.open, false);
 });
 
-import * as kit from '../main/ets/index.ts';
-import { load, open } from './ets-page.mjs';
-import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
-import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
-
 const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
@@ -255,11 +255,12 @@ test('a lock, account change or disconnect during upload keeps the original and 
       if (stop === 'account') app.owner = 'second';
       if (stop === 'lock') { app.lock.isLocked = true; app.lock.lockCount++; }
       if (stop === 'disconnect') app.store.hosts[1].signal = 'offline';
-      assert.equal(guard(), false);
+      app.guarded = !guard();
       if (stop === 'disconnect') throw new Error('offline');
     };
     await choose(app);
     assert.equal(count, 2);
+    assert.equal(app.guarded, true);
     assert.deepEqual(app.routes, []);
     assert.equal(app.disk.size, 0);
     assert.equal(app.removed, undefined);
@@ -326,6 +327,7 @@ test('moving the edited share rechecks the host, uploads only retained originals
 
 test('a failed draft write can retry without uploading the same share again', async () => {
   const app = computers([photo, { content: 'keep' }]);
+  app.sheet.noteText = 'note';
   const storage = app.store.draftStorage;
   const write = storage.write.bind(storage);
   storage.write = async () => { throw new Error('full'); };
@@ -335,7 +337,7 @@ test('a failed draft write can retry without uploading the same share again', as
   storage.write = write;
   await app.sheet.submitSaveDraft();
   assert.equal(app.routes.length, 1);
-  assert.equal(app.disk.get(app.store.newDraftKey('share-one')).text, 'keep');
+  assert.equal(app.disk.get(app.store.newDraftKey('share-one')).text, 'note\n\nkeep');
   assert.equal(app.writes.length, 1);
   assert.equal(app.removed, undefined);
 });
@@ -349,9 +351,75 @@ test('an unavailable or replaced target cannot upload, and an empty share cannot
   await sheet.submitSaveDraft();
   assert.equal(sheet.canSaveDraft(), false);
   assert.deepEqual(app.writes, []);
-  sheet.onPayloadChanged();
   sheet.payload = null;
   sheet.onPayloadChanged();
   assert.equal(sheet.canSaveDraft(), false);
   assert.equal(kit.normalizeIncomingShareRecords('none', 1, []), null);
+});
+
+test('locked and gated arrivals wait, and a different account cannot resume the sheet or its editor', () => {
+  const saved = { payload: kit.normalizeIncomingShareRecords('share-locked', 1, [{ content: 'private' }]), owner: 'one' };
+  let seq = 1;
+  let owner = 'one';
+  let gated = true;
+  const securityLock = { isLocked: true };
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock, shareOwner: () => owner, nextShareSequence: () => ++seq,
+    pendingShares: () => owner === saved.owner ? [saved] : [],
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    backSteps: { notifyCover() {} },
+  });
+  const page = Object.assign(new Index.struct(), { isGated: () => gated,
+    pendingSystemShare: JSON.stringify({ seq, owner, payload: saved.payload, loading: false }) });
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  gated = false;
+  page.consumeSystemShare();
+  assert.equal(page.shareView.payload.id, 'share-locked');
+  page.closeShare('paused', 'share-locked');
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.resumeShare('share-locked');
+  assert.equal(page.shareView.open, true);
+  page.navStack = [{ kind: 'create', shareId: 'share-locked' }, { kind: 'settings' }];
+  page.security.locked = securityLock.isLocked = true;
+  owner = 'two';
+  page.consumeSystemShare();
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  page.resumeShare('share-locked');
+  assert.deepEqual(page.navStack, [{ kind: 'settings' }]);
+  assert.equal(page.shareView.open, false);
+  assert.deepEqual(page.shareInbox, []);
+});
+
+test('a share must not consume a different payload or silently lose a file on retry', async () => {
+  const app = computers([photo]);
+  app.sheet.payload = { ...app.record.payload, fileItems: [{ ...photo, uri: 'file://another/item', kind: 'image' }] };
+  await choose(app);
+  assert.deepEqual(app.writes, []);
+  assert.deepEqual(app.routes, []);
+  app.sheet.payload = app.record.payload;
+  await choose(app);
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.routes.length, 1);
+});
+
+test('a late attachment picker cannot upload into a share from a different account', async () => {
+  const app = computers();
+  await choose(app);
+  const key = app.store.newDraftKey('share-one');
+  const box = app.store.attachmentDrafts.get(key);
+  let active;
+  app.store.pickDraftFiles = async (draft, _source, _context, _lang, current) => {
+    assert.equal(draft, box);
+    app.owner = 'second';
+    active = current();
+  };
+  await app.store.pickFiles(key, 'h2', 'photos', {}, 'en');
+  assert.equal(active, false);
+  assert.equal(app.writes.length, 1);
 });

@@ -591,3 +591,18 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
     page.aboutToDisappear?.();
   }
 });
+
+test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.listProjects = async () => [{ name: 'Project', path: '/p' }];
+  await press(page, copy.shareNewSession);
+  assert.ok(!labels(page).includes(HAND));
+  await press(page, 'Mac');
+  await press(page, 'Project Mac · /p');
+  assert.ok(labels(page).includes(copy.shareEdit));
+  await page.submitHandToIt();
+  assert.deepEqual(mac.asked, []);
+  await press(page, CANCEL);
+  assert.deepEqual(ends, ['paused']);
+});
