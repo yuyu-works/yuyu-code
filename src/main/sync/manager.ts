@@ -6296,6 +6296,7 @@ export class ConfigSyncManager {
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}
+      const outgoing = pluginIds.forUpload(entry.record)
       this.checkLive()
       const stopped = await this.upload(round, limits, {
         domain,
@@ -6304,7 +6305,7 @@ export class ConfigSyncManager {
         payload: () => ({
           kind: 'collection_item',
           itemId,
-          ...sentItem(entry.record.value),
+          ...sentItem(outgoing.value),
           lamport: entry.record.lamport,
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
@@ -6319,7 +6320,7 @@ export class ConfigSyncManager {
         isSame: (remote) =>
           computeSyncChecksum(
             portableBookmark(receivedItem(remote as SyncedCollectionItemPayload)),
-          ) === entry.record.checksum &&
+          ) === outgoing.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),
           ) &&

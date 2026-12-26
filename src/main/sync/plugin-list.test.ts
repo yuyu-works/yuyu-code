@@ -13,7 +13,7 @@ import {
   SHIP_KIT,
 } from '../../agent-host/plugins/sync-fixture'
 import { CONFIG_SYNC_SCHEMA_VERSION, encodeSyncItemId } from '@shared/config-sync'
-import { encryptSyncJson, syncKeyId } from './crypto'
+import { decryptSyncJson, encryptSyncJson, syncKeyId } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { createActiveRecord, sentItem } from './merge'
 import { sanitizePluginItem } from './provider'
@@ -360,6 +360,28 @@ it.each([MIXED, FOLDER])(
     expect(gateway.writes('acc', 'plugins')).toEqual(writes)
   },
 )
+
+it('keeps the old id and download URL together after a settings edit', async () => {
+  const { a, gateway, live } = await legacyPair(MIXED)
+  const [plugin] = await a.host().plugins.list()
+  await a.host().plugins.setSetting(plugin!.id, 'team', 'blue')
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok', pushed: 1, conflicts: [] })
+  const itemId = encodeSyncItemId(`github:${MIXED}`)
+  expect(live()).toEqual([itemId])
+  const { masterKey } = (await a.keys.loadKey('acc'))!
+  const { schemaVersion, blob } = gateway.item('acc', itemId)
+  const sent = decryptSyncJson({
+    masterKey,
+    accountId: 'acc',
+    domain: 'plugins',
+    itemId,
+    schemaVersion,
+    ciphertext: blob,
+  })
+  expect(sent).toMatchObject({
+    value: { id: `github:${MIXED}`, source: { url: MIXED }, values: { team: 'blue' } },
+  })
+})
 
 it('converges after both computers upgrade with two old ids for one plugin', async () => {
   const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)

@@ -1,4 +1,5 @@
 import { encodeSyncItemId } from '@shared/config-sync'
+import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
 import type { SyncRunResult } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
@@ -60,6 +61,26 @@ export function withSyncedSource(value: unknown): unknown {
   if (source?.kind !== 'github' || typeof source.url !== 'string') return value
   const url = syncedGithubSource(source.url)
   return url === source.url ? value : { ...item, source: { ...source, url } }
+}
+
+/** A newly joined older client computes the key from the URL it installs. Keep them paired. */
+export function forUpload(
+  record: CollectionItemRecord,
+): Pick<CollectionItemRecord, 'value' | 'checksum'> {
+  if (record.domain !== 'plugins' || !record.itemId.startsWith('github:')) return record
+  const item = record.value as { source?: { kind?: string; url?: unknown } } | null
+  const source = item?.source
+  if (source?.kind !== 'github' || typeof source.url !== 'string') return record
+  const url = record.itemId.slice('github:'.length)
+  if (
+    url === source.url ||
+    sanitizeUrlSecrets(url).url !== url ||
+    syncedGithubSource(url) !== source.url
+  ) {
+    return record
+  }
+  const value = { ...item, source: { ...source, url } }
+  return { value, checksum: computeSyncChecksum(value) }
 }
 
 /** Normalize the saved baseline too, without marking an unsent local edit as synced. */
