@@ -4,6 +4,12 @@ export interface VoiceDraft {
   target: string;
   text: string;
   caret: number;
+  systemOnce?: boolean;
+}
+
+export interface VoiceIssue {
+  kind: 'cloud' | 'system' | 'readError';
+  reason?: AsrFailure;
 }
 
 export interface VoiceListener {

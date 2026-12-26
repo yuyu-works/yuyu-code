@@ -4,8 +4,8 @@ import * as kit from '@yuyu/kit';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
-import { all, controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 
@@ -327,7 +327,7 @@ function recordingBar(t, options = {}) {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
     VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
-    supportsVoiceInput: () => true, voiceText, emptySecuritySnapshot: () => security,
+    supportsVoiceInput: () => options.supported ?? true, voiceText, voiceFailure, emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
     AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
     requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
@@ -343,6 +343,7 @@ function recordingBar(t, options = {}) {
   return {
     bar, calls, changes,
     preview: result => callbacks.onResult(session, { result, isFinal: false }),
+    fail: () => callbacks.onError(session),
     lock: () => screenChanged?.(null, { event: 'lock' }),
     complete: () => {
       callbacks.onResult(session, { result: 'late', isFinal: true });
@@ -685,6 +686,106 @@ test('a native confirmation releases capture before the dialog appears', async t
   complete();
   assert.deepEqual(changes, []);
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
+
+test('cloud errors offer a fresh system recording only once without saving a preference or sending', async t => {
+  const { ComposerBar } = load('components/ComposerBar.ets');
+  const composer = Object.assign(Object.create(ComposerBar.struct.prototype), {
+    currentSession: () => 'mac/session', currentPrompt: () => 'ab', caret: 1,
+  });
+  const issues = [];
+  const engines = [];
+  let reads = 0;
+  const options = {
+    cloud: true,
+    vault: { load() { reads++; return { selected: true }; }, revision: 1 },
+    cloudEngine: class {
+      start(listener) { engines.push(listener); listener.started(); }
+      finish() {}
+      cancel() {}
+      shutdown() {}
+    },
+    props: {
+      onFailure: issue => issues.push(issue), onDirectSend: () => assert.fail('unexpected send'),
+      guardSend: () => () => true, canSendDirectly: true,
+    },
+  };
+  const first = recordingBar(t, options);
+  await settled();
+  engines[0].result('partial', true);
+  first.bar.finishAndSend();
+  engines[0].failed('network');
+  assert.deepEqual(first.changes, ['apartialb']);
+  assert.equal(issues[0].kind, 'cloud');
+  const { VoiceErrorBanner } = load('components/VoiceRecordingBar.ets', {
+    voiceText, voiceFailure, supportsVoiceInput: () => true,
+  });
+  let dismissed = false;
+  let retry;
+  const banner = open(VoiceErrorBanner, {
+    issue: issues[0], palette: {}, language: 'en', onDismiss: () => { dismissed = true; },
+    onRetry: () => {
+      retry = recordingBar(t, { ...options, props: { ...options.props, original: composer.voiceDraft(true) } });
+    },
+  });
+  assert.ok(textOn(banner).includes(voiceText('en').network));
+  controls(banner).find(b => b.label === 'Use system recognition').press();
+  assert.equal(dismissed, true);
+  await settled();
+  assert.equal(retry.calls.includes('startListening'), true);
+  assert.equal(reads, 1);
+  controls(retry.bar).find(b => b.label === 'Done').press();
+  retry.complete();
+  assert.deepEqual(retry.changes, ['alateb']);
+  recordingBar(t, { ...options, props: { ...options.props, original: composer.voiceDraft() } });
+  await settled();
+  assert.equal(reads, 2);
+  assert.equal(engines.length, 2);
+});
+
+test('failed services link to voice settings and only offer a usable fallback', async t => {
+  const issues = [];
+  const props = { onFailure: issue => issues.push(issue) };
+  const local = recordingBar(t, { props });
+  await settled();
+  local.fail();
+  recordingBar(t, { cloud: true, vault: { load: () => null }, props });
+  assert.deepEqual(issues.map(issue => issue.kind), ['system', 'readError']);
+  for (const issue of issues) {
+    const { VoiceErrorBanner } = load('components/VoiceRecordingBar.ets', {
+      voiceText, voiceFailure, supportsVoiceInput: () => issue.kind === 'system',
+    });
+    const actions = [];
+    const banner = open(VoiceErrorBanner, {
+      issue, palette: {}, language: 'zh-CN', onDismiss: () => actions.push('dismiss'),
+      onSettings: () => actions.push('settings'),
+    });
+    assert.doesNotMatch(textOn(banner), /本次改用系统识别/);
+    assert.ok(textOn(banner).includes(issue.kind === 'system' ? voiceText('zh').systemFailed : voiceText('zh').readError));
+    controls(banner).find(b => b.label === '语音设置').press();
+    assert.deepEqual(actions, ['dismiss', 'settings']);
+  }
+});
+
+test('both session layouts and Bot chats open the voice subpage directly', () => {
+  let page;
+  const remember = props => { page = props; };
+  const { Index } = load('pages/Index.ets', { SessionDetailPage: remember, BotChatPage: remember });
+  for (const route of [{ kind: 'session' }, { kind: 'bot_chat', botId: 'bot' }, undefined]) {
+    const routes = [];
+    const shell = Object.assign(Object.create(Index.struct.prototype), {
+      store: { activeSessionId: 'mac/session' }, palette: () => ({}), strings: () => ({}),
+      topRoute: () => route, activeBotId: '', currentTab: 0, showsSplitWorkbenchToggle: () => false,
+      isDark: () => false, isSwarmPanelOpen: () => false,
+      settingsScroll: { clear() {} }, nextRouteId: () => 1, pushRoute: item => routes.push(item.kind),
+    });
+    page = undefined;
+    if (route) shell.ActiveNavRoute(route);
+    else shell.SplitDetailSlot();
+    page.onOpenVoiceSettings();
+    assert.deepEqual(routes, ['settings']);
+    assert.equal(shell.settingsSubPage, 'voice');
+  }
 });
 
 test('switching engines during microphone permission cancels the pending recording', async t => {

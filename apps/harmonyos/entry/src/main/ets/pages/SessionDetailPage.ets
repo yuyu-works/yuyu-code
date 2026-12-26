@@ -348,6 +348,7 @@ export struct SessionDetailPage {
   onOpenSwarm?: () => void;
   onOpenSwarmApproval?: (approval: SwarmPendingApproval) => void;
   onOpenComputerPanel?: () => void;
+  onOpenVoiceSettings?: () => void;
 
   private isBotWorkSession(): boolean {
     return this.store.activeSummary?.origin === 'bot_work' || this.store.activeThread.origin === 'bot_work';
@@ -3109,6 +3110,7 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
             guardVoiceSend: (): () => boolean => {
