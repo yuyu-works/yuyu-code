@@ -1529,6 +1529,17 @@ test('relay storage faults never surface or change the sign-in', async () => {
   assert.ok(!f.reopen().hasRelayToken);
 });
 
+test('a changed account is published and no longer busy when its record cannot be written', async () => {
+  const f = setup();
+  await f.login();
+  f.vault.fail = true;
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...reading, account: { ...reading.account, id: 'new' } }) });
+  await f.session.check();
+  assert.equal(f.session.state.reading.account.id, 'new');
+  assert.equal(f.session.state.busy, false);
+  assert.equal(f.session.state.error, 'storage');
+});
+
 test('a changed account reading and a failed cache removal cannot revive an old grant', async () => {
   const { f, saved } = await withRelay();
   saved.remove = () => { throw new Error('cannot unlink'); };

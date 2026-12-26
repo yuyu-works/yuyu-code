@@ -2179,7 +2179,7 @@ export class AccountSession {
   }
 
   private async checkAccount(): Promise<void> {
-    const generation = this.generation;
+    let generation = this.generation;
     this.publish('', true);
     try {
       if (this.saved.renews === true) {
@@ -2188,7 +2188,7 @@ export class AccountSession {
       const reading = await this.authorized(async (token: string): Promise<AccountReading> =>
         this.service.me(token, this.language));
       if (reading !== null && generation === this.generation) {
-        if (reading.account.id !== this.saved.reading?.account.id) this.advanceGeneration();
+        if (reading.account.id !== this.saved.reading?.account.id) generation = this.advanceGeneration();
         this.saved.reading = reading;
         this.persist();
         this.publish();
