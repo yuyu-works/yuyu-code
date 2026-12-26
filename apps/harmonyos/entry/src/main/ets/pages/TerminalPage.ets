@@ -17,13 +17,13 @@ import {
   TERMINAL_FG,
   terminalDisplayName,
   TerminalLockMachine,
+  terminalNeedsCloseConfirm,
   Vt100Emulator,
 } from '@yuyu/kit';
 import type { TerminalInfoFull } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { parseTerminalWireEvent } from '../state/TerminalProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
@@ -33,6 +33,7 @@ import {
   formatLiveCopy,
   SurfaceOperatorCard,
   SurfaceTapGuardBubble,
+  TerminalKillConfirmSheet,
 } from '../components/LiveSurfaceParts';
 import { TerminalKeyBar } from '../components/TerminalKeyBar';
 import { TurnDots } from '../components/TurnDots';
@@ -83,6 +84,7 @@ export struct TerminalPage {
   private unackedChars: number = 0;
   private sentCols: number = 0;
   private sentRows: number = 0;
+  private panStartScrollOffset: number = 0;
   private inputChain: Promise<void> = Promise.resolve();
   private unsub: HostEventUnsubscribe | null = null;
   onClose: () => void = () => {};
@@ -98,6 +100,11 @@ export struct TerminalPage {
   }
 
   onTerminalChanged(): void {
+    clearTimeout(this.resizeTimer);
+    this.resizeTimer = -1;
+    this.sentCols = 0;
+    this.sentRows = 0;
+    this.killConfirmOpen = false;
     this.info = this.initialInfo;
     this.tapGuardOpen = false;
     this.scrollOffset = 0;
@@ -284,9 +291,13 @@ export struct TerminalPage {
     const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 16) / CELL_W_VP)));
     const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 12) / CELL_H_VP)));
     this.emulator.resize(cols, rows);
+    if (this.scrollOffset > this.emulator.scrollbackLength) {
+      this.scrollOffset = this.emulator.scrollbackLength;
+    }
     this.redraw();
-    if (cols === this.sentCols && rows === this.sentRows) return;
     clearTimeout(this.resizeTimer);
+    this.resizeTimer = -1;
+    if (cols === this.sentCols && rows === this.sentRows) return;
     const send = (): void => {
       this.sentCols = cols;
       this.sentRows = rows;
@@ -416,16 +427,12 @@ export struct TerminalPage {
 
   @Builder
   private KillConfirmBuilder() {
-    Column({ space: 14 }) {
-      Text(this.copy().killConfirmTitle).fontSize(17).fontWeight(600).fontColor(resolveProtectedPalette(this.isDark).ink).width('100%');
-      Text(this.copy().killConfirmHint).fontSize(13.5).fontColor(resolveProtectedPalette(this.isDark).ink2).width('100%');
-      Row({ space: 10 }) {
-        Button(this.copy().cancel).height(40).layoutWeight(1).fontColor(resolveProtectedPalette(this.isDark).ink)
-          .backgroundColor(resolveProtectedPalette(this.isDark).subtle).borderRadius(12).onClick((): void => { this.killConfirmOpen = false; });
-        Button(this.copy().killTerminal).height(40).layoutWeight(1).fontWeight(600).fontColor('#FFFFFF')
-          .backgroundColor(resolveProtectedPalette(this.isDark).dangerStrong).borderRadius(12).onClick((): void => { void this.handleKill(); });
-      }.width('100%');
-    }.padding(20).width('100%').backgroundColor(resolveProtectedPalette(this.isDark).card);
+    TerminalKillConfirmSheet({
+      language: this.language,
+      isDark: this.isDark,
+      onCancel: (): void => { this.killConfirmOpen = false; },
+      onConfirm: (): void => { if (this.killConfirmOpen) void this.handleKill(); },
+    });
   }
 
   build() {
@@ -460,7 +467,7 @@ export struct TerminalPage {
               {
                 value: this.copy().killTerminal,
                 action: (): void => {
-                  if (this.info?.busy === true && !this.isEnded()) this.killConfirmOpen = true;
+                  if (this.info?.id !== this.terminalId || terminalNeedsCloseConfirm(this.info)) this.killConfirmOpen = true;
                   else void this.handleKill();
                 },
               },
@@ -550,14 +557,18 @@ export struct TerminalPage {
             }
           })
           .gesture(
-            PanGesture({ direction: PanDirection.Vertical }).onActionUpdate((ev: GestureEvent): void => {
-              const deltaLines = Math.round(ev.offsetY / CELL_H_VP);
-              const next = Math.max(0, Math.min(this.emulator.scrollbackLength, this.scrollOffset + deltaLines));
-              if (next !== this.scrollOffset) {
-                this.scrollOffset = next;
-                this.redraw();
-              }
-            }),
+            PanGesture({ direction: PanDirection.Vertical })
+              .onActionStart((): void => {
+                this.panStartScrollOffset = this.scrollOffset;
+              })
+              .onActionUpdate((ev: GestureEvent): void => {
+                const deltaLines = Math.round(ev.offsetY / CELL_H_VP);
+                const next = Math.max(0, Math.min(this.emulator.scrollbackLength, this.panStartScrollOffset + deltaLines));
+                if (next !== this.scrollOffset) {
+                  this.scrollOffset = next;
+                  this.redraw();
+                }
+              }),
           );
 
         if (this.loading) {
