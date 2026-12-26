@@ -111,8 +111,23 @@ export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
 
 export class PreferencesDraftStorage implements DraftStorage {
   read(id: string): string {
-    const encoded = storage?.getSync(legacyKey && id === legacyKey ? LEGACY_DRAFT : id, '');
-    return typeof encoded === 'string' ? encoded : '';
+    if (storage === undefined) throw new Error('Session draft storage is unavailable');
+    const key = legacyKey && id === legacyKey ? LEGACY_DRAFT : id;
+    const encoded = storage.getSync(key, '');
+    if (typeof encoded !== 'string' || (!encoded && storage.hasSync(key))) throw new Error('Invalid session draft');
+    return encoded;
+  }
+
+  removePrefix(prefix: string): Promise<void> {
+    const write = writes.then(async (): Promise<void> => {
+      if (storage === undefined) throw new Error('Session draft storage is unavailable');
+      for (const key of Object.keys(storage.getAllSync())) {
+        if (key.startsWith(prefix)) storage.deleteSync(key);
+      }
+      await storage.flush();
+    });
+    writes = write.catch((): void => {});
+    return write;
   }
 
   write(id: string, encoded: string | null): Promise<void> {

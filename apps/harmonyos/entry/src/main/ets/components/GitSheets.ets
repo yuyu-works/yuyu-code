@@ -166,6 +166,7 @@ export struct CommitSheet {
           Column({ space: 6 }) {
             Row({ space: 8 }) {
               TextInput({ text: this.summary, placeholder: this.copy().summaryPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(15, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
@@ -192,6 +193,7 @@ export struct CommitSheet {
             Divider().color(this.palette.lineSubtle);
 
             TextArea({ text: this.description, placeholder: this.copy().descriptionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink2)
               .backgroundColor(Color.Transparent)
@@ -436,6 +438,7 @@ export struct CreatePullRequestSheet {
           Column({ space: 6 }) {
             Text(this.copy().prTitleLabel).fontSize(12.5).fontColor(this.palette.ink3);
             TextInput({ text: this.title, placeholder: this.copy().prTitleLabel })
+              .placeholderColor(this.palette.faint)
               .fontSize(15).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12)
               .onChange((val: string): void => {
@@ -447,6 +450,7 @@ export struct CreatePullRequestSheet {
           Column({ space: 6 }) {
             Text(this.copy().descriptionPlaceholder).fontSize(12.5).fontColor(this.palette.ink3);
             TextArea({ text: this.body, placeholder: this.copy().descriptionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12).height(128).width('100%')
               .onChange((val: string): void => {
@@ -619,6 +623,7 @@ export struct BranchSheet {
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 
       TextInput({ text: this.query, placeholder: this.copy().findOrCreateBranch })
+        .placeholderColor(this.palette.faint)
         .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
         .borderRadius(12).padding({ left: 12, right: 12, top: 9, bottom: 9 })
         .margin({ left: 16, right: 16, bottom: 10 })
@@ -752,6 +757,7 @@ export struct PublishRepoSheet {
       Text(this.copy().publishRepoHint).fontSize(13).fontColor(this.palette.ink3).width('100%');
 
       TextInput({ text: this.repoName, placeholder: this.copy().repoNameLabel })
+        .placeholderColor(this.palette.faint)
         .fontSize(14.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
         .backgroundColor(this.palette.subtle).borderRadius(12).padding(12)
         .onChange((v: string): void => { this.repoName = v; });
