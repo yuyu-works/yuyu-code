@@ -131,3 +131,71 @@ describe('a synced plugin that does more now', () => {
     expect(await c.names()).toEqual(['review-kit'])
   })
 })
+
+it('delays automatic plugin download retries across restarts', async () => {
+  const { a, b, repos } = await setup()
+  delete repos.files[REVIEW_KIT]
+  const before = repos.downloads
+  await a.sync.sync()
+  await b.sync.sync({ automatic: true })
+  expect((await b.sync.getStatus()).issues).toEqual([
+    { ...BY_HAND, reason: 'plugin_download_failed' },
+  ])
+  expect(repos.downloads).toBe(before + 1)
+  const restarted = b.open()
+  b.clock.offset += 5 * 60_000
+  await restarted.sync({ automatic: true })
+  expect(repos.downloads).toBe(before + 1)
+  expect((await restarted.getStatus()).issues).toMatchObject([{ reason: 'plugin_download_failed' }])
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+  b.clock.offset += 60 * 60_000
+  await restarted.sync({ automatic: true })
+  expect(repos.downloads).toBe(before + 2)
+  expect(await b.names()).toEqual(['review-kit'])
+  expect((await restarted.getStatus()).issues).toEqual([])
+})
+
+it('retries a failed plugin download immediately on manual sync and clears the issue', async () => {
+  const { a, b, repos } = await setup()
+  await a.sync.sync()
+  delete repos.files[REVIEW_KIT]
+  await b.sync.sync({ automatic: true })
+  expect((await b.sync.getStatus()).issues).toMatchObject([{ reason: 'plugin_download_failed' }])
+  const { downloads } = repos
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+  await b.sync.sync()
+  expect(repos.downloads).toBe(downloads + 1)
+  expect(await b.names()).toEqual(['review-kit'])
+  expect((await b.sync.getStatus()).issues).toEqual([])
+})
+
+it('leaves an incompatible plugin to the user without retrying the download', async () => {
+  const { a, b, repos } = await setup()
+  await a.sync.sync()
+  repos.files[REVIEW_KIT] = pluginPackage(
+    'review-kit',
+    {},
+    {
+      'sh.kettu': { format: 1, kettu: '>=9.0.0' },
+    },
+  )
+  await b.sync.sync()
+  expect((await b.sync.getStatus()).issues).toEqual([BY_HAND])
+  const { downloads } = repos
+  b.clock.offset += 61 * 60_000
+  await b.sync.sync({ automatic: true })
+  expect(repos.downloads).toBe(downloads)
+  expect(await b.names()).toEqual([])
+})
+
+it('takes the settings immediately after the user replaces a failed download', async () => {
+  const { a, b, id, repos, settle } = await setup()
+  await a.host().plugins.setEnabled(id, false)
+  delete repos.files[REVIEW_KIT]
+  await settle()
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+  await b.host().install(REVIEW_KIT)
+  await settle()
+  expect((await b.host().plugins.list())[0]).toMatchObject({ enabled: false })
+  expect((await b.sync.getStatus()).issues).toEqual([])
+})

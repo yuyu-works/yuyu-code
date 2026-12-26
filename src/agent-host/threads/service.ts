@@ -275,6 +275,8 @@ function runPlain(
     }
     case 'sentRefs':
       return db.sentRefs(request.after)
+    case 'sentRefsOf':
+      return db.sentRefsOf(request.sessionIds)
     case 'mentions':
       return db.mentions(request.sessionId, request.text)
     case 'outline':

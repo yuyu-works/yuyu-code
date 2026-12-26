@@ -7,8 +7,10 @@ import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { Phone } from './team-phone.mjs';
 import { paymentsTeam, PHONE } from './team-world.mjs';
 
-export const OFFICIAL = { id: 'official', scope: 'official', isHosted: true };
-export const SHANQUE = { id: 'shanque', scope: 'self-hosted:shanque', isHosted: false };
+export const OFFICIAL = { id: 'official', scope: 'official', isHosted: true, origin: 'https://code.anzhiyu.com' };
+export const SHANQUE = {
+  id: 'shanque', scope: 'self-hosted:shanque', isHosted: false, origin: 'https://yuyu.shanque.example',
+};
 export const soon = () => new Promise((resolve) => setImmediate(resolve));
 
 export async function until(check) {
@@ -36,6 +38,8 @@ export class App {
   others = [];
   /** Gives what comes instead of an answer. */
   broken = null;
+  /** Hears of every change that pages would show. */
+  told = () => {};
 
   /** As after a start of the app: only the files are left. */
   start() {
@@ -48,7 +52,11 @@ export class App {
         this.timers.add(timer);
         return () => this.timers.delete(timer);
       },
-      changed: (state) => this.states.push(state), log: (line) => this.logged.push(line),
+      changed: (state) => {
+        this.states.push(state);
+        this.told();
+      },
+      log: (line) => this.logged.push(line),
     });
   }
 
@@ -113,7 +121,7 @@ export async function appOf(name, server = SHANQUE, before = () => {}) {
   const phone = Object.assign(new Phone(world, who), { files: app.files, safe: app.safe, scope: server.scope });
   phone.start();
   await phone.holds(device);
-  await before({ ...team, who, device });
+  await before({ ...team, who, device, app, phone });
   app.start();
   await app.desk.setInFront(true);
   await app.use(server, who);

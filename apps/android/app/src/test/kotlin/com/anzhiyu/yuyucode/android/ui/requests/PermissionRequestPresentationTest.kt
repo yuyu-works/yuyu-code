@@ -118,6 +118,27 @@ class PermissionRequestPresentationTest {
         resolveInboxRowTitle(entry(request), RequestStore.Snapshot()).first
 
     @Test
+    fun fileRequestsKeepAllTargetsForReview() {
+        val notice = LivePendingApproval(allowOnce = HostAttention.AllowOnce("r1", "allow-r1"), summary = TITLE)
+        for (input in listOf("""{"changes":["a.ts","b.ts"]}""", """{"source":"a.ts","destination":"a.ts "}""")) {
+            val req = request(
+                input = input,
+                kind = ToolEntry.Kind.EDIT,
+                content = listOf(ToolContent.Diff(path = "a.ts", oldText = "a", newText = "b")),
+            )
+            val shown = buildPermissionRequestPresentation(req)
+            assertEquals(input, shown.inputText)
+            assertFalse(buildPermissionRequestPresentation(request(input = input, kind = ToolEntry.Kind.EDIT)).fitsOneLine)
+            assertFalse(buildPermissionRequestPresentation(request(input = input, kind = ToolEntry.Kind.MOVE)).fitsOneLine)
+            assertNull(notice.heldTo(listOf(req)).allowOnce)
+            assertFalse(isInboxEntryBatchEligible(entry(req)))
+            assertNull(widget(null, listOf(req)).allowOptionId)
+            assertEquals(AllowStep.SHOW, allowStep(shown, inOwnSession = true, folded = true))
+            assertEquals(AllowStep.ANSWER, allowStep(shown, inOwnSession = true, folded = false))
+        }
+    }
+
+    @Test
     fun `the command is shown with a description, a reason, both or none`() {
         for ((description, reason) in listOf(null to null, WORDS to null, null to WHY, WORDS to WHY)) {
             val req = request(description = description, reason = reason, label = "Tidy up")

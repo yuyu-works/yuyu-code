@@ -79,6 +79,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.BotChannelReplyAskLine
 import com.anzhiyu.yuyucode.android.ui.requests.BotChannelReplyFilesSection
 import com.anzhiyu.yuyucode.android.ui.requests.ExpandableRequestText
 import com.anzhiyu.yuyucode.android.ui.requests.buildBotTargetAccessCardSummary
+import com.anzhiyu.yuyucode.android.ui.requests.buildBotSshAccessCardSummary
+import com.anzhiyu.yuyucode.android.ui.requests.serverLabel
 import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
 import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
@@ -1240,16 +1242,15 @@ fun BotSshAccessCard(
                     tint = if (entry.production) colors.dangerStrong else colors.att,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val summary = buildBotSshAccessCardSummary(entry)
+                    FlowRow(
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = visibleRequestText(entry.alias.ifBlank { entry.endpoint.ifBlank { YuyuStrings.t("SSH server") } }),
+                            text = summary.title,
                             style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                         if (entry.production) {
                             BotMiniTag(
@@ -1260,9 +1261,9 @@ fun BotSshAccessCard(
                             )
                         }
                     }
-                    if (entry.endpoint.isNotBlank()) {
+                    if (summary.endpoint != null) {
                         Text(
-                            text = visibleRequestText(entry.endpoint),
+                            text = summary.endpoint,
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
                             softWrap = true,
@@ -1327,7 +1328,7 @@ private fun BotSshAccessLine(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val target = entry.alias.ifBlank { entry.endpoint.ifBlank { YuyuStrings.t("SSH server") } }
+    val target = entry.serverLabel(YuyuStrings.t("SSH server"))
     val (label, tint) = when (outcome) {
         is BotSshAccessOutcome.Allowed -> {
             val prefix = if (outcome.permanent) YuyuStrings.t("Always allowed") else YuyuStrings.t("Allowed once")

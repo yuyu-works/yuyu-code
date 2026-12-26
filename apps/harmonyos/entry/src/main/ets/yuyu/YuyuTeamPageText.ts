@@ -30,7 +30,7 @@ export interface TeamPageRow {
   badge: string;
   isGoodBadge: boolean;
   /** What a tap does: opens a skill or prompt, or shows `code` and `note` below the row. */
-  tap: '' | 'resource' | 'code';
+  tap: '' | 'resource' | 'code' | 'waiting';
   code: string;
   note: string;
 }
@@ -96,29 +96,31 @@ export function teamForPage(state: TeamDeskState | null, teamId: string): OpenTe
 
 function row(id: string, icon: string, title: string, detail: string, more: Partial<TeamPageRow> = {}): TeamPageRow {
   return {
-    id, icon, title, detail, personId: '', person: '', digits: '', badge: '', isGoodBadge: false, tap: '', code: '',
-    note: '', ...more,
+    id, icon, title, detail, personId: more.personId ?? '', person: more.person ?? '',
+    digits: more.digits ?? '', badge: more.badge ?? '', isGoodBadge: more.isGoodBadge ?? false,
+    tap: more.tap ?? '', code: more.code ?? '', note: more.note ?? '',
   };
 }
 
 function group(title: string, rows: TeamPageRow[], more: Partial<TeamPageGroup> = {}): TeamPageGroup {
   return {
-    title, count: rows.length, isWaiting: false, rows, isLoading: false, note: '', emptyTitle: '', emptyBody: '',
-    ...more,
+    title, rows, count: more.count ?? rows.length, isWaiting: more.isWaiting ?? false,
+    isLoading: more.isLoading ?? false, note: more.note ?? '', emptyTitle: more.emptyTitle ?? '',
+    emptyBody: more.emptyBody ?? '',
   };
 }
 
-function personRow({ accountId, name, detail, badge }: TeamPersonRow): TeamPageRow {
-  return row(accountId, '', name, detail, { personId: accountId, person: name, badge });
+function personRow(personEntry: TeamPersonRow): TeamPageRow {
+  return row(personEntry.accountId, '', personEntry.name, personEntry.detail, { personId: personEntry.accountId, person: personEntry.name, badge: personEntry.badge });
 }
 
-function resourceRow({ key, kind, title, detail }: TeamResourceRow): TeamPageRow {
-  return row(key, kind === 'skill' ? 'sparkles' : 'quote', title, detail, { tap: 'resource' });
+function resourceRow(resourceValue: TeamResourceRow): TeamPageRow {
+  return row(resourceValue.key, resourceValue.kind === 'skill' ? 'sparkles' : 'quote', resourceValue.title, resourceValue.detail, { tap: 'resource' });
 }
 
 /** A device that waits. The face goes by the request, since a face without an ID is that of the user. */
-function waitingRow({ requestId, kind, isMine, person, title, detail }: TeamWaitingRow): TeamPageRow {
-  return row(requestId, kind, title, detail, isMine ? {} : { personId: requestId, person });
+function waitingRow(device: TeamWaitingRow): TeamPageRow {
+  return row(device.requestId, device.kind, device.title, device.detail, { tap: 'waiting', personId: device.isMine ? '' : device.requestId, person: device.isMine ? '' : device.person });
 }
 
 /** Six groups of digits, three to a line. */
@@ -127,10 +129,10 @@ function codeOf(fingerprint: string): string {
   return `${digits.slice(0, 3).join(' ')}\n${digits.slice(3).join(' ')}`;
 }
 
-function repositoryRow({ name, url, branch }: TeamRepository, language: string): TeamPageRow {
+function repositoryRow(repositoryEntry: TeamRepository, language: string): TeamPageRow {
   const { mainBranch } = yuyuTeamCopy(language);
-  const detail = branch.length > 0 ? formatInstanceTemplate(mainBranch, 'branch', branch) : '';
-  return row('repository', 'branch', teamRepositoryName(name, url), detail);
+  const detail = repositoryEntry.branch.length > 0 ? formatInstanceTemplate(mainBranch, 'branch', repositoryEntry.branch) : '';
+  return row('repository', 'branch', teamRepositoryName(repositoryEntry.name, repositoryEntry.url), detail);
 }
 
 /** Says that what is shown was saved, and why nothing newer is there. */
@@ -146,7 +148,7 @@ function staleLines(team: TeamSnapshot, server: TeamServerLook, now: number, lan
 }
 
 function keyNoteOf(lines: TeamLine[], canTryAgain: boolean): TeamKeyNote | null {
-  const line = lines.find(({ icon }: TeamLine): boolean => icon === 'key');
+  const line = lines.find((line: TeamLine): boolean => line.icon === 'key');
   return line === undefined ? null : { title: line.title, body: line.body, canTryAgain };
 }
 
@@ -185,7 +187,7 @@ function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now:
   return {
     title: teamProjectName(project, language), subtitle: teamProjectSubtitle(team, project, me, language),
     keyNote: keyNoteOf(lines, keyState === 'waiting'),
-    lines: lines.filter(({ icon }: TeamLine): boolean => icon !== 'key'), groups,
+    lines: lines.filter((line: TeamLine): boolean => line.icon !== 'key'), groups,
     history: isPartial && !team.pauses.has(project.id) ? teamFillingLines(team, language) : [], historyTitle: '',
     foot: words.projectNote,
   };
@@ -218,8 +220,8 @@ function resourceParts(team: TeamSnapshot, language: string): Parts {
   };
 }
 
-function deviceRow({ id, kind, title, detail, fingerprint, approver }: TeamDeviceRow): TeamPageRow {
-  return row(id, kind, title, detail, { tap: 'code', code: codeOf(fingerprint), note: approver });
+function deviceRow(device: TeamDeviceRow): TeamPageRow {
+  return row(device.id, device.kind, device.title, device.detail, { tap: 'code', code: codeOf(device.fingerprint), note: device.approver });
 }
 
 /** Whether every key is here, or what goes on with them. Nothing when that is not known. */
@@ -228,7 +230,7 @@ function keyRows(team: TeamSnapshot, me: string, now: number, language: string):
     return [row('keys', 'key', yuyuTeamCopy(language).keysFresh, '')];
   }
   const line = [...teamResourceLines(team, language), ...teamLines(team, me, now, language)]
-    .find(({ icon }: TeamLine): boolean => icon === 'key' || icon === 'refresh');
+    .find((line: TeamLine): boolean => line.icon === 'key' || line.icon === 'refresh');
   return line === undefined ? [] : [row('keys', 'key', line.title, line.body)];
 }
 
@@ -236,15 +238,15 @@ function deviceParts(team: TeamSnapshot, me: string, now: number, language: stri
   const words = yuyuTeamCopy(language);
   const content = team.content as TeamContent;
   const devices = teamDeviceRows(team, me, now, language);
-  const own = devices.find(({ id }: TeamDeviceRow): boolean => id === team.deviceId);
-  const others = devices.filter(({ id }: TeamDeviceRow): boolean => id !== team.deviceId);
+  const own = devices.find((device: TeamDeviceRow): boolean => device.id === team.deviceId);
+  const others = devices.filter((device: TeamDeviceRow): boolean => device.id !== team.deviceId);
   const here = own === undefined ? [] : [
-    row(own.id, 'phone', own.title, own.detail, { badge: words.approvedDevice, isGoodBadge: true }),
+    row(own.id, 'phone', own.title, own.detail, { badge: words.approvedDevice, isGoodBadge: true, tap: 'code' }),
     row('fingerprint', 'shield', words.fingerprint, '', {
       digits: own.fingerprint, tap: 'code', code: codeOf(own.fingerprint), note: own.approver,
     }),
   ];
-  const notices = content.notices.filter(({ isNew }: TeamContentNotice): boolean => !isNew);
+  const notices = content.notices.filter((notice: TeamContentNotice): boolean => !notice.isNew);
   return {
     title: words.devicesRow, subtitle: teamTitle(team, language), keyNote: null, lines: [],
     groups: [
@@ -262,20 +264,20 @@ function deviceParts(team: TeamSnapshot, me: string, now: number, language: stri
 }
 
 function partsOf(
-  { kind, id }: TeamPagePlace, { team, server }: OpenTeam, now: number, language: string,
+  place: TeamPagePlace, open: OpenTeam, now: number, language: string,
 ): Parts | null {
-  const me = server.accountId;
-  switch (kind) {
+  const me = open.server.accountId;
+  switch (place.kind) {
     case 'project': {
-      const project = (team.content as TeamContent).projects.find((one: TeamProject): boolean => one.id === id);
-      return project === undefined ? null : projectParts(team, project, me, now, language);
+      const project = (open.team.content as TeamContent).projects.find((one: TeamProject): boolean => one.id === place.id);
+      return project === undefined ? null : projectParts(open.team, project, me, now, language);
     }
     case 'resources':
-      return resourceParts(team, language);
+      return resourceParts(open.team, language);
     case 'devices':
-      return deviceParts(team, me, now, language);
+      return deviceParts(open.team, me, now, language);
     default:
-      return memberParts(team, me, now, language);
+      return memberParts(open.team, me, now, language);
   }
 }
 
@@ -310,7 +312,7 @@ export function teamPageView(
 /** How many rows such a page would have. */
 export function teamPageSize(place: TeamPagePlace, open: OpenTeam, now: number, language: string): number {
   return (partsOf(place, open, now, language)?.groups ?? [])
-    .reduce((count: number, { rows }: TeamPageGroup): number => count + rows.length, 0);
+    .reduce((count: number, group: TeamPageGroup): number => count + group.rows.length, 0);
 }
 
 export interface TeamResourceView {
