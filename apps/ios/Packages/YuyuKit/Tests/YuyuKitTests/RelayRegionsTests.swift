@@ -717,6 +717,39 @@ private final class TokenAsk: Sendable {
     relays.main.open()
   }
 
+  @Test func aLoneSponsorWaitsFromRenewalEvenWithANodeTokenInThePlan() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    await service.setForeground(false)
+    relays.clock.withLock { $0 += 3600 - 20 }
+    let endpoint = RelayEndpoint(origin: relays.origin("hk-1"))
+    var planned = try #require(await service.authorized([endpoint]).first)
+    planned.isSponsor = true
+    planned.proPool = .sponsor
+    #expect(planned.token == nodeToken("hk-1"))
+
+    relays.exchange.shut()
+    defer { relays.exchange.open() }
+    let lookup = DialToken(timeout: nil, waiting: nil)
+    let scheduled = ContinuousClock.now
+    let ask = Task { await lookup.value { await service.token(refused: nil) } }
+    try await waitFor { relays.exchange.held == 1 }
+    let released = ContinuousClock.now
+    relays.exchange.open()
+    #expect(await ask.value == "kr1.2")
+    // In auto mode the first sponsor is a batch of one. Nobody else awaited this lookup.
+    let start = await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true)
+    let delayed = try #require(start)
+    #expect(delayed >= released + Relay.sponsorStartDelay)
+    let cached = DialToken(timeout: nil, waiting: nil)
+    let held = await cached.value { await service.token(refused: nil) }
+    #expect(held == "kr1.2")
+    #expect(await cached.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
+    planned.proPool = .premium
+    #expect(await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
+  }
+
   @Test func givesATokenARelayRefusedToNoOneAgain() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)

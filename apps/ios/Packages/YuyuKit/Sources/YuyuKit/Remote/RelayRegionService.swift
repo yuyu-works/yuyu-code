@@ -766,6 +766,7 @@ public actor RelayRegionService {
       features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty)
     guard active, supportsRelayTokens else { return nil }
     if let held = relayTokenInHand(), held.expiresAt.timeIntervalSince(now()) > timing.renew { return held.token }
+    DialToken.onRenewal?()
     return await renewRelayToken()?.token
   }
 

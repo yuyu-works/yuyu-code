@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// How asking a host's relays to join it ended.
 public enum RelayDialResult: Sendable {
@@ -70,7 +71,11 @@ struct RelayTokenWait {
 
 /// All official attempts in a dial share one lookup, including a negative answer. The
 /// attempts are cancelled together, so the first cancellation can end the shared wait.
-private actor DialToken {
+actor DialToken {
+  /// Scoped to this lookup so simultaneous dials can share a renewal independently.
+  @TaskLocal static var onRenewal: (@Sendable () -> Void)?
+  private var waitedForRenewal = false
+
   let timeout: Duration?
   private let start = ContinuousClock.now
   private let waiting: (@Sendable (Bool) async -> Void)?
@@ -99,6 +104,7 @@ private actor DialToken {
       pending = nil
       receivedAt = nil
       waitedTogether = false
+      waitedForRenewal = false
     } else if pending != nil, receivedAt == nil {
       waitedTogether = true
     }
@@ -111,12 +117,14 @@ private actor DialToken {
     }
   }
 
-  /// A missing node grant or concurrent waiters tell us the lookup held up the dial.
+  /// Even a plan with a node grant may have had to wait for renewal.
   /// Otherwise even an immediate answer arrives after the first attempt was scheduled.
   func sponsorStart(
-    scheduled: ContinuousClock.Instant, mixed: Bool, needsGrant: Bool
+    for endpoint: RelayEndpoint, scheduled: ContinuousClock.Instant, mixed: Bool, hasRegions: Bool
   ) -> ContinuousClock.Instant? {
-    if let receivedAt, receivedAt > scheduled, needsGrant || waitedTogether {
+    guard endpoint.isSponsor, endpoint.proPool != .premium else { return nil }
+    let needsGrant = hasRegions && endpoint.token == nil
+    if let receivedAt, receivedAt > scheduled, waitedForRenewal || needsGrant || waitedTogether {
       return receivedAt + Relay.sponsorStartDelay
     }
     return mixed ? scheduled + Relay.sponsorStartDelay : nil
@@ -127,9 +135,11 @@ private actor DialToken {
     guard !Task.isCancelled else { return nil }
     waits.update(true, at: .now)
     await waiting?(true)
+    let renewed = Mutex(false)
     let (answers, answer) = AsyncStream<String?>.makeStream()
     Task {
-      answer.yield(await fetch())
+      let token = await Self.$onRenewal.withValue({ renewed.withLock { $0 = true } }) { await fetch() }
+      answer.yield(token)
       answer.finish()
     }
     var iterator = answers.makeAsyncIterator()
@@ -138,6 +148,7 @@ private actor DialToken {
     if let token {
       given = token
       receivedAt = now
+      waitedForRenewal = renewed.withLock { $0 }
     }
     waits.update(false, at: now)
     await waiting?(false)
@@ -249,9 +260,8 @@ extension Relay {
         guard allowed(), let token = await shared.value(token) else {
           return .settled(nil, tierIndex: tierIndex)
         }
-        if endpoint.isSponsor, endpoint.proPool != .premium,
-          let start = await shared.sponsorStart(
-            scheduled: scheduled, mixed: mixed, needsGrant: regions != nil && endpoint.token == nil)
+        if let start = await shared.sponsorStart(
+          for: endpoint, scheduled: scheduled, mixed: mixed, hasRegions: regions != nil)
         {
           do {
             try await Task.sleep(until: start)
