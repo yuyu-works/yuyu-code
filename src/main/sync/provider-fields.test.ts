@@ -35,7 +35,7 @@ const providerFields = {
   currency: 'sync',
   balanceSpec: 'derive',
   balance: 'reset',
-  quotaSpec: 'reset', // An explicit URL belongs to the previous endpoints.
+  quotaSpec: 'reset', // Drop a custom URL only if the new endpoints no longer allow it.
   budget: 'sync',
   status: 'reset',
   models: 'derive', // Merge the portable rows below with this computer's edit marks.
@@ -171,6 +171,19 @@ async function changeAddress() {
   })
   return result
 }
+
+it('keeps a custom quota URL when sync adds a same-origin endpoint', async () => {
+  const { dir } = await device()
+  const library = await open(dir)
+  const quotaSpec = { mode: 'kettu-v1' as const, url: 'https://first.example/quotas' }
+  const provider = await library.create({ id, name: 'Relay', endpoints: old, quotaSpec })
+  const item = sanitizeModelProviderStructure(provider)
+  const endpoints = { ...old, responses: old.chat }
+  await library.syncUpsertStructure({ ...item, endpoints })
+  const received = (await open(dir)).get(id)
+  expect(received?.endpoints).toEqual(endpoints)
+  expect(received?.quotaSpec).toEqual(quotaSpec)
+})
 
 it('resets the quota URL when another computer changes the provider address', async () => {
   expect((await changeAddress()).quotaSpec).toBeNull()

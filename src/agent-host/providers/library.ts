@@ -87,7 +87,7 @@ import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, hasBalanceReader, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
-import { probeProviderQuota } from './quota'
+import { checkQuotaUrl, probeProviderQuota } from './quota'
 import type { ProviderLibraryService } from './index'
 import {
   allowedOrigins,
@@ -2098,8 +2098,8 @@ export class ProviderLibrary implements ProviderLibraryService {
           updatedAt: now,
         }
         if (endpointsChanged) {
-          if (updated.quotaSpec?.url) {
-            const { mode } = updated.quotaSpec
+          const { mode, url } = updated.quotaSpec ?? {}
+          if (url && mode && !checkQuotaUrl({ mode: 'kettu-v1', url }, endpoints).ok) {
             updated.quotaSpec = mode === 'kettu-v1' ? null : { mode }
           }
           // An older peer can leave a locally edited model in the merge, including its old flags.
