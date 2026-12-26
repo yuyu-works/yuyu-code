@@ -13,6 +13,7 @@ import {
   type BotSyncMode,
   type PortableBotRoutingProfile,
 } from '@shared/bots'
+import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
 import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
@@ -1619,8 +1620,7 @@ export function sanitizePluginItem(
   if (plugin.source.kind === 'kettu') {
     source = { kind: 'kettu', id: plugin.source.id }
   } else {
-    const { url } = sanitizeUrlSecrets(plugin.source.url)
-    source = { kind: 'github', url }
+    source = { kind: 'github', url: syncedGithubSource(plugin.source.url) }
   }
 
   // A plugin that lists none must not end the sync of everything else.
@@ -1658,7 +1658,8 @@ export function sanitizePluginItem(
     plugin.contents?.native === true ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
-  const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
+  const stableId =
+    source.kind === 'kettu' ? `kettu:${source.id}` : canonicalPluginId(`github:${source.url}`)
 
   return {
     id: stableId,

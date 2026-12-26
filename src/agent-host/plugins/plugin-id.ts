@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { PluginSource } from '@shared/plugins'
-import { githubSource } from '../marketplace/tarball'
+import { githubSource } from '@shared/github-source'
+import { githubPluginLocation } from '@shared/plugin-sync-id'
 import { pathKey } from '../paths'
 
 function sourceKey(source: PluginSource, platform: Platform): string {
@@ -16,9 +17,9 @@ function sourceKey(source: PluginSource, platform: Platform): string {
   }
   if (source.kind === 'kettu') return `kettu:${source.id}`
   const github = githubSource(source.url)
-  return github
-    ? `github:${github.owner}/${github.repo}/${github.path}`.toLowerCase()
-    : `github:${source.url}`
+  if (!github) return `github:${source.url}`
+  const { owner, repo, path: folder } = githubPluginLocation(github)
+  return `github:${owner}/${repo}/${folder}`
 }
 
 export function pluginId(
