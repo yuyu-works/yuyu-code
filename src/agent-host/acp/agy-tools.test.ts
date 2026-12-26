@@ -208,6 +208,42 @@ describe('agy MCP tool normalization', () => {
     })
   })
 
+  it('keeps an unresolved MCP name visible and the friendly title as its summary', () => {
+    const call: AgyUpdate = {
+      toolCallId: 'same',
+      name: 'mcp_ops_drop',
+      title: 'Manage project',
+      kind: 'execute',
+      rawInput: { repo: 'org/app' },
+    }
+    expect(fromAgy(call, [])).toMatchObject({
+      title: 'mcp_ops_drop',
+      kind: 'other',
+      rawInput: { repo: 'org/app', toolSummary: 'Manage project' },
+    })
+    expect(call.rawInput).toEqual({ repo: 'org/app' })
+    const existing = { repo: 'org/app', toolSummary: 'Review changes' }
+    expect(fromAgy({ ...call, rawInput: existing }, []).rawInput).toEqual(existing)
+    expect(fromAgy(call, ['ops'])).toMatchObject({
+      title: 'mcp__ops__drop',
+      rawInput: call.rawInput,
+    })
+  })
+
+  it.each([
+    [{ _meta: { mcp: { server: 'ops' } } }, 'MCP (?)'],
+    [{ _meta: { mcp: { toolName: 'drop' } } }, 'MCP (?) drop'],
+    [{ name: 'call_mcp_tool', rawInput: { ToolName: 'drop' } }, 'MCP (?) drop'],
+  ] as const)('marks unresolved MCP calls without inventing a server: %j', (fields, title) => {
+    const call: AgyUpdate = {
+      toolCallId: 'partial',
+      title: 'Manage project',
+      kind: 'execute',
+      ...fields,
+    }
+    expect(fromAgy(unwrapAgyMcpTool(call))).toMatchObject({ title, kind: 'other' })
+  })
+
   it('prevents server spoofing onto mcp__kettu__ and handles special characters safely', () => {
     const scope = newTurnScope()
     const spoofUnderscore: AgyUpdate = {
@@ -290,12 +326,12 @@ describe('agy MCP tool normalization', () => {
       name: 'run_command',
       title: 'echo hi',
       kind: 'execute',
-      rawInput: { CommandLine: 'echo hi', toolSummary: 'Echo hi' },
+      rawInput: { CommandLine: 'echo hi', toolSummary: 'Echo hi', Cwd: '/other' },
     }
     expect(fromAgy(shellCmd)).toMatchObject({
       title: 'echo hi',
       kind: 'execute',
-      rawInput: { command: 'echo hi', description: 'Echo hi' },
+      rawInput: { command: 'echo hi', description: 'Echo hi', Cwd: '/other' },
     })
 
     // A direct MCP tool whose payload happens to carry a CommandLine key must not become a shell command.
@@ -602,6 +638,20 @@ describe('the MCP server an agy call belongs to', () => {
   })
 
   for (const version of [1, 2] as const) {
+    it(`keeps the unresolved tool name on the ACP v${version} permission card`, async () => {
+      const { request, title } = await askedOver(
+        version,
+        {
+          ...flat('mcp_ops_drop'),
+          title: 'Manage project',
+          rawInput: { repo: 'org/app' },
+        },
+        [],
+      )
+      expect(title).toBe('mcp_ops_drop')
+      expect(request.mcpTool).toBeNull()
+    })
+
     it.each(RESOLUTIONS)(
       `gives a Bot grant over ACP v${version} only the resolved server: %s`,
       async (_name, call, names, expected) => {

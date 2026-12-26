@@ -472,8 +472,13 @@ export function parseExternalQuotaResponse(
         ? rawCard.state
         : 'ready'
 
-    const rawError = cleanText(rawCard.error, EXTERNAL_QUOTA_LIMITS.maxErrorChars)
-    const error = rawError ? (opts.redactError ? opts.redactError(rawError) : rawError) : null
+    // Redact the complete value before normalizing or shortening it for display.
+    const error = cleanText(
+      typeof rawCard.error === 'string' && opts.redactError
+        ? opts.redactError(rawCard.error)
+        : rawCard.error,
+      EXTERNAL_QUOTA_LIMITS.maxErrorChars,
+    )
 
     // Cards must have at least one limit, balance, or explicit error state.
     if (limits.length === 0 && balances.length === 0 && state !== 'error') continue

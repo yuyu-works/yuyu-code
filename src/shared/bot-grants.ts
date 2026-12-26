@@ -18,6 +18,7 @@ import {
   type BotAuthorizedFolder,
   type BotAuthorizedHost,
   type BotGrant,
+  type BotGrantAsk,
   type BotGrantLevel,
   type BotMcpToolGrant,
   type BotRequest,
@@ -558,6 +559,71 @@ export function botTargetAccessMigrationLevel(
 }
 
 /**
+ * Resolves the effective permanent grant outcome when registering a local folder as a project:
+ * preserves any higher exact-path grant via `botTargetAccessMigrationLevel`, and checks whether an
+ * existing local computer grant already covers that level without saving a separate project grant.
+ */
+export function botTargetAccessRegisterOutcome(
+  selectedLevel: BotGrantLevel,
+  existingFolderGrantLevel?: BotGrantLevel,
+  existingComputerGrantLevel?: BotGrantLevel,
+): {
+  targetLevel: BotGrantLevel
+  raisesLevel: boolean
+  inheritedByComputer: boolean
+} {
+  const migration = botTargetAccessMigrationLevel(selectedLevel, existingFolderGrantLevel)
+  const inheritedByComputer =
+    existingComputerGrantLevel !== undefined &&
+    RANK[existingComputerGrantLevel] >= RANK[migration.targetLevel]
+  return {
+    targetLevel: inheritedByComputer ? existingComputerGrantLevel : migration.targetLevel,
+    raisesLevel: !inheritedByComputer && migration.raisesLevel,
+    inheritedByComputer,
+  }
+}
+
+/** Keep folder-only decisions at the selected level even when registration would inherit more. */
+export function botTargetAccessGrantDisplay(
+  card: Pick<
+    BotGrantAsk,
+    | 'hostId'
+    | 'requestedFolder'
+    | 'grantsChecked'
+    | 'registerProjectOnly'
+    | 'unregisterProjectOnly'
+    | 'existingFolderGrantLevel'
+    | 'existingComputerGrantLevel'
+  >,
+  level: BotGrantLevel,
+) {
+  const canPromoteProject = card.requestedFolder === true && card.hostId === null
+  const isFolderMigration =
+    !card.registerProjectOnly &&
+    !card.unregisterProjectOnly &&
+    !card.requestedFolder &&
+    !!(card.existingFolderGrantLevel || card.existingComputerGrantLevel)
+  const project = card.registerProjectOnly || isFolderMigration
+  const unchecked = !!(card.registerProjectOnly || canPromoteProject) && !card.grantsChecked
+  const registration =
+    !unchecked && (project || canPromoteProject)
+      ? botTargetAccessRegisterOutcome(
+          level,
+          card.existingFolderGrantLevel,
+          card.existingComputerGrantLevel,
+        )
+      : null
+  return {
+    canPromoteProject,
+    unchecked,
+    isFolderMigration,
+    registration,
+    effectiveLevel: project && registration ? registration.targetLevel : level,
+    inheritedByComputer: project && registration?.inheritedByComputer === true,
+  }
+}
+
+/**
  * Grants for an allowlist of computers: a whole computer, its selected projects and its extra
  * folders at `level`; a read-only extra folder stays read-only.
  */
@@ -815,17 +881,57 @@ export function grantNotHeldBy(
   return held === null || RANK[grant.level] > RANK[held]
 }
 
-/** Returns sorted indices of `proposed` grants that `holderGrants` does not cover. */
+function grantUnchangedOrNarrowed(
+  grant: BotGrant,
+  existingGrants: readonly BotGrant[],
+  platform: Platform,
+): boolean {
+  if (grant.kind === 'mcp_tool') {
+    return hasBotMcpToolGrant(existingGrants, grant.server, grant.tool)
+  }
+  if (grant.kind === 'ssh') {
+    return existingGrants.some(
+      (was) =>
+        was.kind === 'ssh' &&
+        was.serverId === grant.serverId &&
+        SSH_RANK[grant.level] <= SSH_RANK[was.level],
+    )
+  }
+  if (grant.kind === 'computer') {
+    return existingGrants.some(
+      (was) =>
+        was.kind === 'computer' &&
+        was.hostId === grant.hostId &&
+        RANK[grant.level] <= RANK[was.level],
+    )
+  }
+  const want = normalizeBotProjectPath(grant.path, platform)
+  return existingGrants.some(
+    (was) =>
+      was.kind === grant.kind &&
+      was.hostId === grant.hostId &&
+      normalizeBotProjectPath(was.path, platform) === want &&
+      RANK[grant.level] <= RANK[was.level],
+  )
+}
+
+/**
+ * Returns sorted indices of `proposed` grants that `holderGrants` does not cover. When updating a
+ * Bot (`existingGrants` given), grants matching an existing item at the same or lower level are
+ * excluded so only added or raised grants are flagged.
+ */
 export function widerGrantIndices(
   proposed: readonly BotGrant[],
   holderGrants: readonly BotGrant[],
   platformOfHost: (hostId: string | null) => Platform,
+  existingGrants?: readonly BotGrant[],
 ): number[] {
   const out: number[] = []
   for (let i = 0; i < proposed.length; i++) {
     const grant = proposed[i]!
     const platform =
       grant.kind === 'ssh' || grant.kind === 'mcp_tool' ? 'linux' : platformOfHost(grant.hostId)
+    if (existingGrants && grantUnchangedOrNarrowed(grant, existingGrants, platform)) continue
     if (grantNotHeldBy(grant, holderGrants, platform)) out.push(i)
   }
   return out

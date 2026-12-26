@@ -1,6 +1,6 @@
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
-import { useMemo, useRef, type ReactNode, type Ref } from 'react'
+import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   Cancel01Icon,
   File01Icon,
@@ -12,10 +12,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { approvalInputOf } from '@shared/command-input'
+import { markHidden } from '@shared/hidden-text'
 import { isMcpToolDisplay } from '@shared/mcp-call'
+import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  resolveSessionAlwaysAllowAction,
 } from '@shared/permission-modes'
 import {
   askedAccessOf,
@@ -42,20 +46,40 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
+  choiceWords,
   descriptionWords,
   isGenericRejectAlwaysOption,
   optionName,
+  toolText,
   toolTitle,
 } from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { useOptionNames } from '../composer/option-names'
+import { Clamp } from '../clamp'
 import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
+import { isRealCommandInput, unshownRawParams } from './raw-params'
+import { useWorkChangesNotice } from './work-changes-state'
 import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
-import { ContentBlock, ToolMedia, UnlistedAccess } from './tool-parts'
+import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
+import {
+  hasMarkedHidden,
+  hasMarkedHiddenLines,
+  isHostTruncatedInput,
+  markHiddenLines,
+} from './approval-text'
+import {
+  ContentBlock,
+  HiddenTextNotice,
+  ToolMedia,
+  TruncatedInputNotice,
+  UnlistedAccess,
+} from './tool-parts'
 import { UntrustedFolderNote } from './untrusted-folder-note'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
@@ -210,6 +234,12 @@ const plainName = (name: string): string =>
 const isAllow = (option: PermissionOption): boolean =>
   option.kind === 'allow_once' || option.kind === 'allow_always'
 
+const isSessionAllowOption = (option: PermissionOption): boolean =>
+  option.kind === 'allow_always' && option.id === KETTU_ALLOW_SESSION_OPTION_ID
+
+const isBotMcpAllowOption = (option: PermissionOption): boolean =>
+  option.kind === 'allow_always' && option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
+
 /** How an answered request reads on the folded card. */
 function decisionOf(result: NonNullable<ToolEntry['permissionResult']>): PermissionDecision {
   if (typeof result !== 'object') return { allow: false, scope: 'once', at: 0 }
@@ -234,7 +264,7 @@ function previewOf(
     const counts = stats(content)
     items.push({
       id: `diff:${i}`,
-      label: relativePath(content.path, projectPath),
+      label: markHidden(relativePath(content.path, projectPath)),
       icon: <Icon icon={FileEditIcon} size={14} />,
       meta: counts && (
         <span className="tabular">
@@ -250,7 +280,7 @@ function previewOf(
       seen.add(location.path)
       items.push({
         id: `path:${i}`,
-        label: relativePath(location.path, projectPath),
+        label: markHidden(relativePath(location.path, projectPath)),
         icon: <Icon icon={entry.toolKind === 'edit' ? FileEditIcon : File01Icon} size={14} />,
       })
     })
@@ -275,6 +305,7 @@ export function PermissionEntry({
   hostIdOverride,
   hideStepCard = false,
   respondSessionId,
+  configSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -287,6 +318,7 @@ export function PermissionEntry({
   hostIdOverride?: string | null
   hideStepCard?: boolean
   respondSessionId?: string
+  configSessionId?: string
 }) {
   const { t } = useTranslation(['session', 'routines'])
   const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -298,19 +330,33 @@ export function PermissionEntry({
     routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
   )
   const targetSessionId = respondSessionId ?? sessionId
+  const configTargetSessionId = configSessionId ?? targetSessionId
+  const sessionView = useThreadsStore((s) => s.replicas[configTargetSessionId]?.state?.session)
+  const isScratch = useSessionsStore((s) => Boolean(s.byId[configTargetSessionId]?.scratch))
+  const optionNames = useOptionNames()
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const untrusted = useUntrustedFolder(targetSessionId, agentId)
   const toolLabels = useToolCallLabels()
   const root = useRef<HTMLDivElement>(null)
+  const previewRef = useRef<HTMLElement>(null)
+  const folds = useCardRequestFolds()
+  const workChangesNotice = useWorkChangesNotice()
   useDiffStats(entry.content)
   const permission = entry.permission
+  const requestId = permission?.requestId ?? null
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [seenRequestId, setSeenRequestId] = useState(requestId)
+  if (requestId !== seenRequestId) {
+    setSeenRequestId(requestId)
+    setPreviewOpen(false)
+  }
   const result = entry.permissionResult
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
   const risk = permission?.risk ?? (risky ? 'risky' : 'safe')
   const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
   const label = toolLabel(entry, projectPath)
-  const command = label.kind === 'command' ? label.target : null
+  const command = label.kind === 'command' && isRealCommandInput(entry) ? label.target : null
   const displayKind =
     entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
   const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
@@ -324,11 +370,18 @@ export function PermissionEntry({
           ? labelText(label)
           : label.target
   const preview = previewOf(entry, projectPath, (diff) => cachedStats([diff]))
+  const previewFoldKey = `${requestId ?? entry.id}:${preview.map((item) => item.id).join('\0')}`
+  useRegisterRequestFold(
+    Boolean(permission) && preview.length > 3 && !previewOpen,
+    () => setPreviewOpen(true),
+    { folds, element: () => previewRef.current, contentKey: previewFoldKey },
+  )
   const decision = permission ? null : result ? decisionOf(result) : null
   const busy = away || answering !== null
 
   const respond = async (option: PermissionOption | null | undefined) => {
     if (!option || !permission || busy) return
+    if (isAllow(option) && folds.interceptAllow(true)) return
     // An answer from the card's own buttons would leave the focus on nothing once the card folds;
     // after a denial the user says what to do instead in the composer.
     const focused = containsActiveElement(root.current)
@@ -338,23 +391,82 @@ export function PermissionEntry({
     if (sent && (focused || !isAllow(option))) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  // Enter takes the allow that lasts shortest; the others follow it as buttons of their own.
-  // Destructive requests never offer "Always allow".
-  const first =
-    answers.scopes.find((s) => answers.allows[s]?.kind === 'allow_once') ?? answers.scopes[0]
-  const rest = answers.scopes.filter(
-    (s) => s !== first && (risk !== 'destructive' || answers.allows[s]?.kind !== 'allow_always'),
+  const approvalInput = useMemo(
+    () => (permission ? approvalInputOf(entry) : undefined),
+    [entry, permission],
   )
-  const others =
-    risk === 'destructive'
-      ? answers.others.filter((option) => option.kind !== 'allow_always')
-      : answers.others
+  const inputTruncated = isHostTruncatedInput(approvalInput)
+  const disallowAlways = risk === 'destructive' || inputTruncated
+
+  const sessionAllowTarget = useMemo(() => {
+    if (!permission || !agentId) return null
+    const sessionOption = permission.options.find(
+      (o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID && o.kind === 'allow_always',
+    )
+    if (!sessionOption) return null
+    const config = sessionView?.config
+    if (config && config.length > 0) {
+      const baseOptions = permission.options.filter(
+        (o) => o.id !== KETTU_ALLOW_SESSION_OPTION_ID && o.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
+      )
+      const resolved = resolveSessionAlwaysAllowAction({
+        agentId,
+        origin: sessionView.origin ?? 'user',
+        config,
+        hasRoutineScope: Boolean(routine),
+        isPlainToolRequest: true,
+        toolKind: entry.toolKind,
+        risk,
+        heuristicRisky: false,
+        options: baseOptions,
+        allowFullAccess: true,
+      })
+      if (!resolved || resolved.kind !== 'mode') return null
+      const modeOpt = config.find((o) => o.id === resolved.optionId)
+      const rawName = choiceWords(modeOpt, resolved.value) ?? resolved.value
+      return {
+        buttonLabel: t('permission.card.allowSessionMode', { mode: optionNames.choice(rawName) }),
+        fullAccess: isFullAccessMode(resolved.value),
+      }
+    }
+    // Gate-only Pi task sessions keep the plain label when loaded without mode choices.
+    if (agentId === 'pi' && sessionView?.origin === 'task') return null
+    // When the work session's config table is not loaded locally, fall back to the host's
+    // synthesized description naming the target mode so the user still sees what changes.
+    const hostDesc = descriptionWords(sessionOption)?.trim() ?? ''
+    if (
+      !hostDesc ||
+      /^(allow tool requests for the rest of this session|本会话中后续工具请求不再询问)$/i.test(
+        hostDesc,
+      )
+    ) {
+      return null
+    }
+    return {
+      buttonLabel: hostDesc,
+      fullAccess: /(full[\s-]?access|bypass|完全访问|全部访问)/i.test(hostDesc),
+    }
+  }, [permission, agentId, sessionView, routine, entry.toolKind, risk, optionNames, t])
+
+  const sessionAllowLabel = sessionAllowTarget
+    ? sessionAllowTarget.buttonLabel
+    : t('permission.card.allowSession')
+
+  // The primary allow button binds strictly to allow_once; when none is offered it stays disabled
+  // so longer-lasting options are never triggered implicitly as Allow once.
+  const first = answers.scopes.find((s) => answers.allows[s]?.kind === 'allow_once')
+  const rest = answers.scopes.filter(
+    (s) => s !== first && (!disallowAlways || answers.allows[s]?.kind !== 'allow_always'),
+  )
+  const others = disallowAlways
+    ? answers.others.filter((option) => option.kind !== 'allow_always')
+    : answers.others
 
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
-    if (!option) return ''
-    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return t('permission.card.allowSession')
-    if (option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID) return t('permission.card.allowBotMcp')
+    if (!option) return t('permission.card.allowOnce')
+    if (isSessionAllowOption(option)) return sessionAllowLabel
+    if (isBotMcpAllowOption(option)) return t('permission.card.allowBotMcp')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
@@ -365,10 +477,7 @@ export function PermissionEntry({
   const allowNote = (s: PermissionScope): string | undefined => {
     const option = answers.allows[s]
     if (!option) return undefined
-    if (
-      option.id === KETTU_ALLOW_SESSION_OPTION_ID ||
-      option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-    ) {
+    if (isSessionAllowOption(option) || isBotMcpAllowOption(option)) {
       return descriptionWords(option)
     }
     const name = plainName(optionName(option))
@@ -428,8 +537,10 @@ export function PermissionEntry({
         note: t('permission.card.note.withdrawn', { agent: agentName }),
       }
     }
-    const isSessionAllow = result.optionId === KETTU_ALLOW_SESSION_OPTION_ID
-    const isBotMcpAllow = result.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID
+    const isSessionAllow =
+      result.kind === 'allow_always' && result.optionId === KETTU_ALLOW_SESSION_OPTION_ID
+    const isBotMcpAllow =
+      result.kind === 'allow_always' && result.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID
     const key = isSessionAllow
       ? 'allowSession'
       : isBotMcpAllow
@@ -461,9 +572,27 @@ export function PermissionEntry({
 
   const allowed = typeof result === 'object' && result !== null && decision?.allow === true
   const facts = allowed ? stepFacts(sessionId, entry) : null
+  const hiddenDetected = Boolean(
+    permission &&
+    (hasMarkedHidden(
+      target,
+      ...entry.locations.map((loc) => loc.path),
+      ...entry.content.flatMap((item) => {
+        if (item.type === 'diff') return [item.path]
+        if (item.type === 'ref' && item.ref.kind === 'link') return [item.ref.name, item.ref.uri]
+        return []
+      }),
+    ) ||
+      hasMarkedHiddenLines(
+        command,
+        approvalInput,
+        ...entry.content.flatMap((item) => (item.type === 'markdown' ? [toolText(item)] : [])),
+      )),
+  )
   const more: ReactNode[] = []
   if (permission) {
-    if (command && previewsCommand(command)) {
+    if (hiddenDetected) more.push(<HiddenTextNotice key="hidden-text" />)
+    if (command && !entry.commandInput && previewsCommand(command)) {
       more.push(
         <div
           key="command"
@@ -475,13 +604,35 @@ export function PermissionEntry({
             <span aria-hidden className="select-none">
               ${' '}
             </span>
-            {command}
+            {markHiddenLines(command)}
           </pre>
-          <span className="ks-permission__cwd">{basename(projectPath)}</span>
+          <span className="ks-permission__cwd">{markHidden(basename(projectPath))}</span>
         </div>,
       )
     }
+    const rawParams = unshownRawParams({
+      toolKind: entry.toolKind,
+      title: entry.title,
+      rawInput: approvalInput,
+      locations: entry.locations,
+      content: entry.content,
+      projectPath,
+      commandShown: Boolean(command) && !entry.commandInput,
+    })
+    if (rawParams) {
+      more.push(
+        <div key="raw-input" data-selectable="" data-search-body="" className="min-w-0">
+          <Clamp maxHeight={320} more={t('tool.showAll')} contentKey={rawParams}>
+            <div className="ks-permission__command">
+              <pre>{markHiddenLines(rawParams)}</pre>
+            </div>
+          </Clamp>
+        </div>,
+      )
+    }
+    if (inputTruncated) more.push(<TruncatedInputNotice key="truncated" />)
     if (askedAccessOf(entry)?.length === 0) more.push(<UnlistedAccess key="unlisted" />)
+    if (workChangesNotice) more.push(workChangesNotice)
     entry.content.forEach((content, i) => {
       if (command && isCommandEcho(content, command)) return
       more.push(
@@ -492,13 +643,20 @@ export function PermissionEntry({
           index={i}
           content={content}
           projectPath={projectPath}
+          markHiddenText
+          scratch={isScratch}
+          gateOutsideDiffs
         />,
       )
     })
     if (media.length > 0) {
       more.push(<ToolMedia key="media" sessionId={sessionId} entryId={entry.id} media={media} />)
     }
-    if (untrusted && !permission.options.some((option) => option.kind === 'allow_always')) {
+    if (
+      !inputTruncated &&
+      untrusted &&
+      !permission.options.some((option) => option.kind === 'allow_always')
+    ) {
       more.push(
         <UntrustedFolderNote
           key="untrusted"
@@ -536,79 +694,101 @@ export function PermissionEntry({
     >
       <div ref={root} className="min-w-0">
         <ProtectedSurface surface="permission" scope="thread" elevated={Boolean(permission)}>
-          <PermissionRequest
-            className="ks-permission"
-            agent={{
-              name: agentName,
-              avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
-            }}
-            action={action}
-            target={target ?? undefined}
-            toolIcon={<Icon icon={KIND_GLYPH[displayKind]} size={12} />}
-            risk={risk}
-            reason={reasonNode}
-            previewTitle={t('permission.card.touches')}
-            preview={preview}
-            scopes={[first ?? 'once']}
-            decision={decision}
-            onDecisionChange={(next) => {
-              if (!next) return
-              void respond(next.allow ? answers.allows[next.scope] : answers.deny)
-            }}
-            revocable={false}
-            disabled={busy}
-            actions={others.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className="ui-prc__btn ks-permission__other"
-                disabled={busy}
-                title={descriptionWords(option)}
-                onClick={() => void respond(option)}
-              >
-                {answering === option.id && (
-                  <Spinner
-                    aria-hidden
-                    role={undefined}
-                    aria-label={undefined}
-                    className="size-3.5"
-                  />
-                )}
-                {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-                  ? t('permission.card.allowBotMcp')
-                  : option.id === KETTU_ALLOW_SESSION_OPTION_ID
-                    ? t('permission.card.allowSession')
-                    : isGenericRejectAlwaysOption(option)
-                      ? t('permission.card.denyAlways')
-                      : plainName(optionName(option))}
-              </button>
-            ))}
-            trailingActions={rest.map((s) => (
-              <button
-                key={s}
-                type="button"
-                className="ui-prc__btn ks-permission__always"
-                disabled={busy}
-                title={allowNote(s)}
-                onClick={() => void respond(answers.allows[s])}
-              >
-                {answering !== null && answering === answers.allows[s]?.id ? (
-                  <Spinner
-                    aria-hidden
-                    role={undefined}
-                    aria-label={undefined}
-                    className="size-3.5"
-                  />
-                ) : (
-                  <Icon icon={TickDouble02Icon} size={14} />
-                )}
-                {allowWords(s)}
-              </button>
-            ))}
-            labels={labels}
-          >
-            {more.length > 0 ? more : undefined}
-          </PermissionRequest>
+          <RequestFoldsContext value={folds}>
+            <PermissionRequest
+              className="ks-permission"
+              agent={{
+                name: agentName,
+                avatar: agentId ? (
+                  <AgentMark agent={agentId} size={14} hostId={hostId} />
+                ) : undefined,
+              }}
+              action={action}
+              target={target ? markHidden(target) : undefined}
+              toolIcon={<Icon icon={KIND_GLYPH[displayKind]} size={12} />}
+              risk={risk}
+              reason={reasonNode}
+              previewTitle={t('permission.card.touches')}
+              preview={preview}
+              previewOpen={previewOpen}
+              onPreviewOpenChange={setPreviewOpen}
+              previewRef={previewRef}
+              scopes={[first ?? 'once']}
+              decision={decision}
+              onAllowIntercept={() => folds.interceptAllow(true)}
+              onDecisionChange={(next) => {
+                if (!next) return
+                void respond(
+                  next.allow ? (first ? answers.allows[next.scope] : null) : answers.deny,
+                )
+              }}
+              revocable={false}
+              disabled={busy}
+              allowDisabled={!first}
+              actions={others.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className="ui-prc__btn ks-permission__other"
+                  disabled={busy}
+                  title={descriptionWords(option)}
+                  onClick={() => void respond(option)}
+                >
+                  {answering === option.id && (
+                    <Spinner
+                      aria-hidden
+                      role={undefined}
+                      aria-label={undefined}
+                      className="size-3.5"
+                    />
+                  )}
+                  {isBotMcpAllowOption(option)
+                    ? t('permission.card.allowBotMcp')
+                    : isSessionAllowOption(option)
+                      ? sessionAllowLabel
+                      : isGenericRejectAlwaysOption(option)
+                        ? t('permission.card.denyAlways')
+                        : plainName(optionName(option))}
+                </button>
+              ))}
+              trailingActions={rest.map((s) => {
+                const option = answers.allows[s]
+                const isFullSessionSwitch =
+                  option !== undefined &&
+                  isSessionAllowOption(option) &&
+                  sessionAllowTarget?.fullAccess === true
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    data-danger={isFullSessionSwitch ? 'true' : undefined}
+                    className={cn(
+                      'ui-prc__btn ks-permission__always',
+                      isFullSessionSwitch && 'text-(--danger)! hover:bg-(--danger-tint)!',
+                    )}
+                    disabled={busy}
+                    title={allowNote(s)}
+                    onClick={() => void respond(option)}
+                  >
+                    {answering !== null && answering === answers.allows[s]?.id ? (
+                      <Spinner
+                        aria-hidden
+                        role={undefined}
+                        aria-label={undefined}
+                        className="size-3.5"
+                      />
+                    ) : (
+                      <Icon icon={TickDouble02Icon} size={14} />
+                    )}
+                    {allowWords(s)}
+                  </button>
+                )
+              })}
+              labels={labels}
+            >
+              {more.length > 0 ? more : undefined}
+            </PermissionRequest>
+          </RequestFoldsContext>
           {error && permission && (
             <p role="alert" className="ks-card-error">
               {error}

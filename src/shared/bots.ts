@@ -2449,6 +2449,9 @@ export interface BotGrantAsk {
   level: BotGrantLevel
   /** When the card stops waiting. */
   expiresAt: number
+  requestedFolder?: boolean
+  /** The host checked both path and computer grants, including when neither exists. */
+  grantsChecked?: true
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when this card asks to unregister one or more registered local sidebar projects. */
@@ -2457,6 +2460,8 @@ export interface BotGrantAsk {
   unregisterProjectCount?: number
   /** Existing exact same-path permanent folder grant level when migrating to a project grant. */
   existingFolderGrantLevel?: BotGrantLevel
+  /** Existing local whole-computer grant level when registering a local folder as a project. */
+  existingComputerGrantLevel?: BotGrantLevel
   /** An ask to hand work to another Bot instead, `hostName` being its handle. */
   handoff?: BotHandoffAsk
   /** An ask for an SSH server instead, `hostName` being its endpoint. */

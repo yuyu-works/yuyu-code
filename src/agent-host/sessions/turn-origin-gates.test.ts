@@ -601,7 +601,7 @@ describe('who a Full access session works for (#9132)', () => {
     const h = await setup([
       record('routine', FULL, {
         origin: 'routine',
-        routine: { routineId: 'r-1', runId: 'run-1' } as never,
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
       }),
       record('child', FULL, { startedBy: 'own' }),
       record('remote', FULL, {
@@ -1727,7 +1727,7 @@ describe("Kettu's own setup below Full access (#8694)", () => {
     const records = [
       record('routine', AUTO, {
         origin: 'routine',
-        routine: { routineId: 'r-1', runId: 'run-1' } as never,
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
       }),
       record('work', AUTO, { origin: 'bot_work', bot: botRef('main') }),
       record('child', AUTO, { startedBy: 'own', parentId: 'own' }),
@@ -1759,7 +1759,7 @@ describe("the user's own turns in a Routine's session (#10232)", () => {
   const routine = () =>
     record('routine', FULL, {
       origin: 'routine',
-      routine: { routineId: 'r-1', runId: 'run-1' } as never,
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
     })
   const owns = (h: Awaited<ReturnType<typeof setup>>, id = 'routine') =>
     h.sessions.sessionInfo(id)?.routineOwnerTurn

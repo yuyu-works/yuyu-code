@@ -1,6 +1,7 @@
 // What waits for the user in a session, read from the entries `sessions.requests` gives, as the
 // menu bar panel and the notch island show it.
 
+import { approvalInputOf } from './command-input'
 import type { ControlStep } from './control'
 import type { FileAccessMode } from './file-access'
 import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
@@ -38,7 +39,12 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
   switch (entry.kind) {
     case 'tool':
       return entry.permission
-        ? { kind: 'tool', entryId: entry.id, tool: entry, permission: entry.permission }
+        ? {
+            kind: 'tool',
+            entryId: entry.id,
+            tool: entry.commandInput ? { ...entry, rawInput: approvalInputOf(entry) } : entry,
+            permission: entry.permission,
+          }
         : null
     case 'bot_work_request':
       // Bot 工作会话上报到主对话的权限/提问/计划/表单请求，复用工具审批模型并通过主对话 sessionId 转发应答。
@@ -51,7 +57,7 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
               title: entry.toolTitle,
               ...(entry.toolTitleTemplate ? { titleTemplate: entry.toolTitleTemplate } : {}),
               locations: entry.locations,
-              ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+              rawInput: approvalInputOf(entry),
               ...(entry.content ? { content: entry.content } : {}),
             },
             permission: entry.permission,

@@ -145,6 +145,7 @@ import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './prox
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
+import type { AgentSubscription, SubscriptionChange } from './agent-subscription'
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
 import type { CompactUnit } from './auto-compact'
 import type {
@@ -1184,6 +1185,11 @@ export interface AgentStatus {
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
+  /**
+   * When the account's subscription renews or ends, and whether it has stopped; absent for an agent
+   * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
+   */
+  subscription?: AgentSubscription
   providers?: AgentProvider[]
   providersError?: string | null
   /**
@@ -1320,6 +1326,7 @@ export interface AgentStatus {
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
+    rereadHistory?: true // Can replay to a separate target without resuming the session.
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
     /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
@@ -2649,6 +2656,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { agentId: AgentId; force?: boolean; afterSignIn?: boolean }
     result: void
   }
+  // Sets the day (`YYYY-MM-DD`) the account's subscription ends and whether it renews by itself,
+  // each as the user says; null goes back to what is known without them.
+  'agents.setSubscription': { params: { agentId: AgentId } & SubscriptionChange; result: void }
   'agents.listSessions': {
     params: { agentId: AgentId; projectPath: string; cursor?: string; allFolders?: boolean }
     result: { sessions: ImportableSession[]; nextCursor: string | null }
@@ -4181,6 +4191,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: void }
   // Reads the native conversation branch tree inside a single session (Pi).
   'sessions.branches': {
     params: { sessionId: string }
@@ -5717,6 +5728,7 @@ export const HOST_METHODS = [
   'agents.codebuddySettings',
   'agents.setCodebuddySite',
   'agents.refreshAccount',
+  'agents.setSubscription',
   'agents.listSessions',
   'agents.options',
   'agents.pinModel',
@@ -5934,6 +5946,7 @@ export const HOST_METHODS = [
   'sessions.previewUndoTurn',
   'sessions.undoTurn',
   'sessions.fork',
+  'sessions.rereadHistory',
   'sessions.branches',
   'sessions.switchBranch',
   'worktrees.inspect',
