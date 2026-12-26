@@ -361,6 +361,50 @@ class RelayRestTest {
     }
 
     @Test
+    fun `pending peers count for rest fallback only after the shared lookup grants them access`() = runTest {
+        for ((grantFar, stalePin) in listOf(false to false, true to false, true to true)) {
+            stored = null
+            val service = start(grants = if (grantFar) listOf("gz-1", "jp-1") else listOf("gz-1"))
+            try {
+                service.setForeground(false)
+                advanceTimeBy(60_000)
+                repeat(3) { service.failed(near) }
+                advanceTimeBy(3_540_001)
+                val cold = host.copy(urls = listOf(main))
+                val pending = service.rankedEndpoints("cold", cold, true, awaitingToken = true).map {
+                    if (stalePin && it.origin == far) it.copy(pin = "old") else it
+                }
+                assertTrue(pending.any { it.origin == near && it.token == null })
+                assertTrue(pending.any { it.origin == far && it.token == null })
+
+                val opened = mutableSetOf<String>()
+                var lookups = 0
+                val access = RemoteChannel.RelayAccess(
+                    main = main, regions = service,
+                    token = {
+                        lookups++
+                        service.token(it)
+                    },
+                    open = { url, _ ->
+                        opened.add(url)
+                        throw IOException()
+                    },
+                )
+                access.dial(
+                    id = host.id, timeoutMs = 5_000, tokenTimeoutMs = 5_000,
+                    clock = RelayTokenWait { testScheduler.currentTime },
+                    plan = { pending to RelayRoutingMode.AUTO },
+                )
+                assertEquals(1, lookups)
+                val expected = setOf(main, if (grantFar && !stalePin) far else near)
+                assertEquals(expected.map { Relay.socketUrl(it, Relay.connectPath(host.id)) }.toSet(), opened)
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
     fun `egress denial neither extends a rest nor starts a retry loop`() = runTest {
         val service = start()
         try {
@@ -386,7 +430,7 @@ class RelayRestTest {
     fun `a socket blocked by instance policy reports no node failure`() = runTest {
         val attempts = mutableListOf<RelayAttempt>()
         val result = RelayDial.dial(
-            relays = listOf(RelayEndpoint(near)), id = host.id, token = "token", timeoutMs = 5_000,
+            relays = listOf(RelayEndpoint(near)), id = host.id, token = { "token" }, timeoutMs = 5_000,
             open = { url, _ -> throw InstanceEgressBlockedException(url, EgressCategory.RELAY, EgressBlockReason.POLICY_DISABLED) },
             attempted = { _, attempt -> attempts.add(attempt) },
         )
