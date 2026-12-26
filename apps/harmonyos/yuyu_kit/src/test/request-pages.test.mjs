@@ -743,7 +743,7 @@ test('Overview skips note delivery and resolved records when a permission was al
 
     assert.equal(noteCalls.length, 0, buttonLabel);
     assert.equal(resolved.length, 0, buttonLabel);
-    assert.equal(toasts.length, 0, buttonLabel);
+    assert.deepEqual(toasts, [needWords('en').elsewhere], buttonLabel);
     // The answered-elsewhere item was dismissed from the queue and the next item is shown.
     assert.equal(store.pendingAsksBySession['mac/Publish'].answeredHere, true, buttonLabel);
     assert.match(textOn(page), new RegExp(CLEAN), buttonLabel);

@@ -100,6 +100,7 @@ export async function answerChoices(
   let skipped = false;
   let unconfirmed = false;
   let answered = 0;
+  const elsewhere = new Set<string>();
   for (const pick of picked) {
     if (!active()) return;
     if (!confirmed()) {
@@ -121,12 +122,17 @@ export async function answerChoices(
     try {
       const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
       if (!active()) return;
-      if (!store.isCurrentOverviewResolution(pick) || result.status === 'already_answered') {
+      if (!store.isCurrentOverviewResolution(pick)) {
         skipped = true;
         if (stopOnChange) break;
         continue;
       }
-      if (result.status !== 'answered') {
+      if (result.status === 'already_answered') {
+        elsewhere.add(target.sessionId);
+        if (stopOnChange) break;
+        continue;
+      }
+      if (result.status === 'failed') {
         if (result.error) failure = result.error;
         else unconfirmed = true;
         if (stopOnChange) break;
@@ -155,13 +161,22 @@ export async function answerChoices(
   if (!active()) return;
   const ids = Array.from(sessions).filter(id =>
     picked.some(p => p.target.sessionId === id && p.connected() && store.isCurrentOverviewResolution(p)));
-  if (ids.length) store.refreshPendingAsks(ids);
-  if (stopOnChange && (unconfirmed || failure || skipped)) {
-    store.showToast(words.stopped.replace('{n}', String(answered)).replace('{total}', String(picked.length)),
-      '', undefined, 'alert');
-  } else if (unconfirmed || failure || skipped) store.showToast(unconfirmed ? words.writeFailed : failure || words.skipped,
-    '', undefined, 'alert');
-  else store.showToast(label, '', undefined, 'check-circle', 3);
+  const reload = ids.filter(id => elsewhere.has(id));
+  const refresh = ids.filter(id => !elsewhere.has(id));
+  if (reload.length) store.refreshPendingAsks(reload, true);
+  if (refresh.length) store.refreshPendingAsks(refresh);
+  if (unconfirmed || failure || skipped || elsewhere.size > 0) {
+    const messages: string[] = [];
+    if (elsewhere.size) messages.push(words.elsewhere);
+    if (stopOnChange && (picked.length > 1 || !elsewhere.size)) {
+      messages.push(words.stopped.replace('{n}', String(answered)).replace('{total}', String(picked.length)));
+    } else if (unconfirmed || failure || skipped) {
+      messages.push(unconfirmed ? words.writeFailed : failure || words.skipped);
+    }
+    store.showToast(messages.join(' '), '', undefined, 'alert');
+  } else {
+    store.showToast(label, '', undefined, 'check-circle', 3);
+  }
 }
 
 export interface NeedDestination {

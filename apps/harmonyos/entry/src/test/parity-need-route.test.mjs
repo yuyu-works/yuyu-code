@@ -850,7 +850,7 @@ function overviewBatch(t, size = 3) {
   assert.equal(page.selectedBatchKeys.length, size);
   const finish = (index, error) => {
     const { call, client } = sent[index];
-    client.receive({ type: 'response', id: call.id, ...(error ? { error } : { result: null }) });
+    client.receive({ type: error ? 'error' : 'response', id: call.id, ...(error ? { error } : { result: null }) });
   };
   return { store, sent, notices, lock, versions, page, finish };
 }
@@ -986,4 +986,24 @@ test('a stale list arriving between batch receipts cannot put either permission 
   replacement.requests = [nextPermission('token1', 'moved'), nextPermission('fresh', 'entry2')];
   page.refreshReview();
   assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['fresh']);
+});
+
+test('overview distinguishes a local answer, an answer elsewhere and an unconfirmed answer', async t => {
+  for (const result of ['not_found', 'internal', 'answered']) {
+    const { store, page, sent, notices, finish } = overviewBatch(t, 1);
+    delete store.refreshPendingAsks;
+    const pending = page.runBatchAction('allow_once');
+    finish(0, result === 'answered' ? undefined : { code: result, message: result });
+    await pending;
+    assert.equal(store.overviewResolvedRecords.length, result === 'answered' ? 1 : 0);
+    assert.equal(notices.at(-1) === scope.overviewStrings('en').detailAnsweredAllowed, result === 'answered');
+    if (result === 'not_found') {
+      assert.match(notices.at(-1), /already.*elsewhere/i);
+      assert.equal(sent[1]?.call.method, 'sessions.requests');
+      sent[1].client.receive({ type: 'response', id: sent[1].call.id,
+        result: { entries: [permissionEntry('next')], askedAt: { entry: 100 } } });
+      await tick();
+      assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['next']);
+    }
+  }
 });

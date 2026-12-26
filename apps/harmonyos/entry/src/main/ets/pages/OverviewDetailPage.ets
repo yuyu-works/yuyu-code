@@ -84,6 +84,7 @@ import type {
   PendingOverviewNote,
   PermissionResolveResult,
 } from '../state/OverviewDecisionNote';
+import { needWords } from '../yuyu/parity/YuyuNeedText';
 import { overviewNoteStrings } from '../yuyu/YuyuOverviewNoteStrings';
 import type { NeedItem } from '../state/RequestStore';
 import { discardQuestion } from '../state/WorktreeQuestions';
@@ -637,6 +638,8 @@ export struct OverviewDetailPage {
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
@@ -735,6 +738,8 @@ export struct OverviewDetailPage {
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
