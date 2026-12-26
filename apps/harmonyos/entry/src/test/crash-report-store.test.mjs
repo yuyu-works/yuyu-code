@@ -355,6 +355,33 @@ test('internal errors and transport failures never make a draft safe to retry on
   }
 });
 
+test('a short backward clock correction keeps recent drafts and their collection time', t => {
+  const { start, env, files, root } = fixture(t);
+  const at = env.now - 5000;
+  const store = start('JS_ERROR', at);
+  const [draft] = store.list();
+  env.now -= 60_000;
+  assert.deepEqual(store.list(), [draft]);
+  assert.deepEqual(start('JS_ERROR', at).list(), [draft]);
+  assert.equal(files().length, 1);
+  assert.equal(fs.readFileSync(join(root, 'exit-reports', 'last-exit'), 'utf8'), String(at));
+  env.now += 62_000;
+  assert.deepEqual(store.list(), [draft]);
+  assert.ok(store.remove(draft.id));
+  env.now -= 60_000;
+  assert.deepEqual(start('JS_ERROR', at).list(), []);
+  env.now += 60_000;
+  assert.deepEqual(start('JS_ERROR', at).list(), []);
+});
+
+test('timestamps far ahead of the clock cannot block collecting new reports', t => {
+  const { start, env } = fixture(t);
+  start('JS_ERROR');
+  env.now -= day;
+  const list = start('APP_FREEZE').list();
+  assert.deepEqual(list.map(draft => draft.kind), ['freeze']);
+});
+
 test('the deduplication timestamp expires with the drafts, even if the account is gone', t => {
   const { start, env, root } = fixture(t);
   start('JS_ERROR');
