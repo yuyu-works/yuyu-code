@@ -218,7 +218,7 @@ test('only the same server and account restore draft workflow steps, keeping tex
   const attachments = [{ id: 'file', type: 'image', name: 'draft.png' }];
   const initial = { text: 'unfinished', held: [], attachmentHost: 'h1', attachments };
   const reopen = async (server, account, saved, remembered) => {
-    const data = new Map([['new-session', structuredClone(saved)]]);
+    const data = new Map([[kit.newSessionDraftKey(server, account), structuredClone(saved)]]);
     const { store } = openApp(data, {
       currentHostStorageScope: () => server,
       loadStoredStringPref: (key, fallback) => data.get(key) ?? fallback,
@@ -244,8 +244,9 @@ test('only the same server and account restore draft workflow steps, keeping tex
   first.page.taskPins = { step: { agentId: 'pi' } };
   first.page.taskPace = 'quick';
   first.page.keepOptions();
-  await first.page.store.persistDraft('new-session');
-  const saved = first.data.get('new-session');
+  const key = first.page.store.newDraftKey('');
+  await first.page.store.persistDraft(key);
+  const saved = first.data.get(key);
   const legacy = structuredClone(saved);
   delete legacy.options.workflowOwner;
   for (const [server, account, draft, expected] of [
@@ -256,9 +257,10 @@ test('only the same server and account restore draft workflow steps, keeping tex
     assert.equal(page.selectedWorkflow()?.id, expected);
     assert.equal(page.taskPins.step?.agentId, expected === 'one' ? 'pi' : undefined);
     assert.equal(page.taskPace, expected === 'one' ? 'quick' : 'balanced');
-    await page.store.persistDraft('new-session');
-    assert.equal(data.get('new-session').text, 'unfinished');
-    assert.deepEqual(data.get('new-session').attachments, attachments);
+    const draftKey = page.store.newDraftKey('');
+    await page.store.persistDraft(draftKey);
+    assert.equal(data.get(draftKey).text, 'unfinished');
+    assert.deepEqual(data.get(draftKey).attachments, attachments);
   }
 
   first.page.store.signedInAccount = 'b';
@@ -268,7 +270,7 @@ test('only the same server and account restore draft workflow steps, keeping tex
   assert.equal(first.page.selectedWorkflow()?.id, 'two');
   assert.deepEqual(first.page.taskPins, {});
   assert.equal(first.page.taskPace, 'balanced');
-  first.page.store.flushDraft('new-session');
+  first.page.store.flushDraft(key);
 });
 
 test('an explicit workflow takes priority over the same project draft and remembered choice', async () => {
@@ -293,5 +295,117 @@ test('an explicit workflow takes priority over the same project draft and rememb
     assert.equal(page.selectedWorkflow()?.id, initialWorkflowId || 'draft');
     assert.equal(!!page.taskPins.step, !initialWorkflowId);
     assert.equal(runs, 0);
+  }
+});
+
+test('ordinary new-session drafts restore per server and account, including pending edits', async () => {
+  const disk = new Map();
+  const accountSession = { state: { status: 'signedOut' } };
+  let scope = 'official';
+  const openStore = () => {
+    const { store } = openApp(disk, { accountSession, currentHostStorageScope: () => scope,
+      relayRegions: { accountChanged() {} } });
+    store.botShareQueue = () => ({ accountChanged() {} });
+    store.connections.get('h1').accountChanged = () => {};
+    store.closePairingSheet = store.refreshDevices = () => {};
+    store.accountChanged();
+    return store;
+  };
+  let store = openStore();
+  function select(id, server = 'official') {
+    scope = server;
+    accountSession.state = id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    store.accountChanged();
+  }
+  const attachment = { id: 'image', name: 'note.png', type: 'image' };
+  const options = { agentId: 'pi', hostId: 'h1', projectPath: '/p', picks: { model: 'small' } };
+  select('one');
+  const first = store.newDraftKey('');
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', { ...parts, NEW_SESSION_DRAFT: 'new-session' });
+  const page = Object.assign(new NewSessionPage.struct(), { store, hosts: [], strings, chooseHost() {} });
+  page.aboutToAppear();
+  page.editPrompt('dictated');
+  assert.equal(store.newSessionText(), 'dictated');
+  store.setDraftOptions(first, options);
+  const box = store.attachmentBox(first, 'h1');
+  box.putBack([{ key: 'photo', record: attachment, name: attachment.name }]);
+  assert.equal(store.newTiles[0].record, attachment);
+  const index = Object.assign(pageWithMethods('Index', ['syncHostAccount'], { accountSession }), {
+    store, navStack: [{ kind: 'create', initialPrompt: 'draft' }, { kind: 'settings' }],
+    consumeSystemShare() {}, teamFlowAccountId: '',
+  });
+  index.syncHostAccount();
+  assert.equal(index.navStack.length, 2);
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'two' } } };
+  index.syncHostAccount();
+  assert.deepEqual(index.navStack, [{ kind: 'settings' }]);
+  assert.equal(store.newSessionText(), '');
+  assert.equal(store.draftOptions(store.newDraftKey('')), undefined);
+  assert.equal(store.newSessionDraftHost(), undefined);
+  assert.deepEqual(store.newTiles, []);
+  page.editPrompt('late voice result');
+  assert.equal(store.newSessionText(), '');
+  store.setDraft(store.newDraftKey(''), 'second');
+  select('one', 'company');
+  assert.equal(store.newSessionText(), '');
+  store.setDraft(store.newDraftKey(''), 'other server');
+  select(undefined);
+  assert.equal(store.newSessionText(), '');
+  store.setDraft(store.newDraftKey(''), 'guest');
+  select('one');
+  page.editPrompt('still late after switching back');
+  assert.equal(store.newSessionText(), 'dictated');
+  assert.equal(store.newTiles[0].record, attachment);
+  assert.equal(store.newSessionDraftHost(), 'h1');
+  assert.deepEqual(store.draftOptions(first).picks, options.picks);
+  await tick();
+  store = openStore();
+  assert.equal(store.newSessionText(), 'dictated');
+  assert.deepEqual(store.loadDraft(first).attachments, [attachment]);
+  assert.equal(store.draftOptions(first).projectPath, '/p');
+  select('one', 'company');
+  assert.equal(store.newSessionText(), 'other server');
+  select('two');
+  assert.equal(store.newSessionText(), 'second');
+  select(undefined);
+  assert.equal(store.newSessionText(), 'guest');
+});
+
+test('legacy drafts use the restored account only when the saved owner matches', async () => {
+  const first = kit.newSessionDraftKey('official', 'one');
+  const second = kit.newSessionDraftKey('official', 'two');
+  const guest = kit.newSessionDraftKey('official');
+  const company = kit.newSessionDraftKey('company', 'one');
+  const signedIn = id => ({ status: 'signedIn', reading: { account: { id } } });
+  for (const [owner, state, expected] of [
+    [['official', 'one'], signedIn('one'), first],
+    [['official', 'one'], signedIn('two'), guest],
+    [['company', 'one'], signedIn('one'), guest],
+    [['official', 'one'], { ...signedIn('one'), status: 'signedOut' }, guest],
+    [['official', 'one'], { ...signedIn('one'), error: 'storage' }, guest],
+    [undefined, signedIn('one'), guest],
+  ]) {
+    const encoded = JSON.stringify({ text: 'kept', held: [], options: { workflowOwner: JSON.stringify(owner) },
+      attachments: [{ id: 'file', type: 'image', name: 'draft.png' }] });
+    const saved = new Map([['new-session', encoded]]);
+    const prefs = { hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+      putSync: (key, value) => saved.set(key, value), deleteSync: key => saved.delete(key), flush: async () => {} };
+    const open = account => {
+      const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
+      storage.initializeDrafts({}, 'official', account);
+      return new storage.PreferencesDraftStorage();
+    };
+    for (const current of [state, signedIn('one'), signedIn('two')]) {
+      const storage = open(current);
+      for (const key of [first, second, guest, company]) {
+        assert.equal(storage.read(key), key === expected ? encoded : '');
+      }
+    }
+    const storage = open(state);
+    await storage.write(second, 'new draft');
+    assert.equal(open(signedIn('two')).read(expected), encoded);
+    await storage.write(expected, null);
+    assert.equal(open(state).read(expected), '');
+    assert.equal(open(state).read(second), 'new draft');
   }
 });

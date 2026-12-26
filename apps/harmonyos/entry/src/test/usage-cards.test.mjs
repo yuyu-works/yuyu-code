@@ -172,7 +172,7 @@ test('foreground discovery and lock changes go through the actual launcher and e
   };
   const widget = load('form/SessionWidget.ets', {
     ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
-    securityLock: { snapshot: () => ({ enabled }) },
+    securityLock: { snapshot: () => ({ enabled, loaded: true }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
   const { calls, ask } = cards();

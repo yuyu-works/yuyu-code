@@ -19,6 +19,11 @@ export interface YuyuUiCopy {
   prReviewRequired: string;
   prChangesRequested: string;
   githubIssue: string;
+  githubLoading: string;
+  githubOffline: string;
+  githubUnsupported: string;
+  githubFailed: string;
+  githubRetry: string;
   githubClosedBy: string;
   githubNotPlanned: string;
   prChecksCompact: string;
@@ -110,6 +115,11 @@ const EN: YuyuUiCopy = {
   prReviewRequired: 'Review required',
   prChangesRequested: 'Changes requested',
   githubIssue: 'Issue',
+  githubLoading: 'Loading details…',
+  githubOffline: 'Computer offline.',
+  githubUnsupported: 'This computer does not support GitHub details.',
+  githubFailed: 'Could not load details.',
+  githubRetry: 'Retry',
   githubClosedBy: 'Closed by',
   githubNotPlanned: 'Not planned',
   prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
@@ -196,6 +206,11 @@ const ZH: YuyuUiCopy = {
   prReviewRequired: '等待审核',
   prChangesRequested: '需要修改',
   githubIssue: '议题',
+  githubLoading: '正在读取详情…',
+  githubOffline: '电脑已离线。',
+  githubUnsupported: '这台电脑不支持查看 GitHub 详情。',
+  githubFailed: '读取详情失败。',
+  githubRetry: '重试',
   githubClosedBy: '关闭此议题的 PR',
   githubNotPlanned: '不计划处理',
   prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',

@@ -84,6 +84,7 @@ import {
 import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
 import { InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { SecuritySettings } from './SecuritySettings';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
@@ -1366,7 +1367,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'lock',
       title: this.strings.youSecurity,
-      value: this.security.enabled ? this.strings.youOn : this.strings.youOff,
+      value: this.security.readFailed ? yuyuSecurityText(this.strings.language).statusUnknown :
+        this.security.enabled ? this.strings.youOn : this.strings.youOff,
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
