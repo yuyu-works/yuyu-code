@@ -6,6 +6,7 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
+import { launch } from './external-arrival.mjs';
 
 const computer = { id: 'h', connection: 'direct', addresses: ['192.0.2.1'], relayOrigin: 'https://relay.invalid' };
 const session = (id, phase = 'running', updatedAt = 1) => ({
@@ -35,9 +36,10 @@ function widget() {
   };
   let showDetails = true;
   let locked = false;
+  let loaded = true;
   const card = load('form/SessionWidget.ets', {
     ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
-    securityLock: { snapshot: () => ({ enabled: locked }) },
+    securityLock: { snapshot: () => ({ enabled: locked, loaded }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails } }) },
   });
   return {
@@ -46,6 +48,7 @@ function widget() {
       locked = appLock;
       card.updateSessionCard({ sessionCardHosts: () => hosts, sessions }, freshHost);
     },
+    setLoaded(value) { loaded = value; },
     setLanguage(value) { language = value; },
     files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
     add: () => data.storedSessionCard('app'),
@@ -72,6 +75,22 @@ test('the widget saves only three display rows, waiting before running, newest f
   assert.ok(saved.updatedAt > 0);
   assert.deepEqual(card.read(), saved);
   assert.deepEqual(card.add().rows.map(row => row.title), ['answer', 'review', '新会话']);
+});
+
+test('a restored account sees the saved lock and notification settings on the first card update', () => {
+  let lockReady = false;
+  let notificationsReady = false;
+  const updates = [];
+  const { ability } = launch({}, {
+    securityLock: { initialize() { lockReady = true; } },
+    notificationController: { initialize() { notificationsReady = true; }, takePress: () => null },
+    accountAvatarStore: { ensureStorageInitialized() {}, onAccountState() {} },
+    voiceVault: { bind() {} },
+    observeAccountState: observer => observer(account('user')),
+    observeCardAccount: () => updates.push([lockReady, notificationsReady]),
+  });
+  ability.onCreate({});
+  assert.deepEqual(updates, [[true, true]]);
 });
 
 test('session timestamps trigger a save only when they change the displayed order', () => {
@@ -102,6 +121,10 @@ test('hidden details replace titles on disk and on the launcher without losing t
   const rows = [{ ...session('one'), title: 'private title' }];
   card.updateSessionCard([computer], rows, true, 'h');
   assert.equal(card.read().rows[0].title, 'private title');
+  card.setLoaded(false);
+  card.updateSessionCard([computer], rows, true);
+  assert.equal(card.read().rows[0].title, '');
+  card.setLoaded(true);
   card.updateSessionCard([computer], rows, false);
   await settle();
   assert.equal(card.read().rows[0].title, '');

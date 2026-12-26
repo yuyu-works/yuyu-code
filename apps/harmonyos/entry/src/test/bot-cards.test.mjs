@@ -219,7 +219,7 @@ function launcher(files = new Map(), hide = false) {
   };
   const api = load('form/SessionWidget.ets', {
     ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
-    securityLock: { snapshot: () => ({ locked: false, enabled: hide }) },
+    securityLock: { snapshot: () => ({ loaded: true, locked: false, enabled: hide }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
   const store = { sessionCardHosts: () => [host, other], sessions, bots, projectsForHost: () => projects };
