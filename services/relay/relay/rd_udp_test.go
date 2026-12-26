@@ -411,3 +411,30 @@ func TestRDUDPNodeLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestRDUDPClosingPair(t *testing.T) {
+	for _, side := range []string{"accept", "device"} {
+		t.Run(side, func(t *testing.T) {
+			r, a := testRDRelay(t)
+			_, port := startUDP(t, r)
+			s := udpPair(t, r, a, "host", "one")
+			p := connectUDP(t, s, port, "")
+			udpQuiet(t, p.a)
+			before := r.Stats()
+
+			// The writer can signal close before the reader reaches end.
+			closing := s
+			if side == "device" {
+				closing = s.pair
+			}
+			closing.close(CloseGoingAway)
+			udpSend(t, p.a, []byte{128, 1})
+			udpSend(t, p.b, []byte{128, 2})
+			udpQuiet(t, p.a)
+			udpQuiet(t, p.b)
+			if after := r.Stats(); after != before {
+				t.Fatalf("traffic after close signal: %+v -> %+v", before, after)
+			}
+		})
+	}
+}

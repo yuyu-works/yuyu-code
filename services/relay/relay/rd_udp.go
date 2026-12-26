@@ -97,6 +97,10 @@ func (r *Relay) reserveUDP(s *socket, reg *udpRegistration, n int) bool {
 	if s.ended || s.udp != reg || !r.rd.active(r.rd.policy.Generation) || !r.checkRDPair(s.pair) {
 		return false
 	}
+	// A writer can signal close before the reader removes the pair.
+	if !waitForRate(0, s.dead) || !waitForRate(0, s.pair.dead) {
+		return false
+	}
 	usage := r.rd.usage(s)
 	now, free := time.Now(), usage.free
 	if reserveRate(&free, r.rd.share(), n, now, 0) > 0 || r.rd.rate.reserveWithin(n, now, 0) > 0 {
