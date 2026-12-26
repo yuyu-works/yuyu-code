@@ -206,6 +206,15 @@ export interface McpServerLog {
   text: string
 }
 
+/** Stops one instance; the next request of its sessions starts it again. */
+export interface McpStopContract {
+  'market.mcpStop': {
+    // With a start time, only the process that started then is stopped.
+    params: { serverId: string; instance: string; startedAt?: number }
+    result: void
+  }
+}
+
 /** Most of a server's stderr kept per instance, the end of it. */
 export const MCP_STDERR_BYTES = 1024 * 1024
 

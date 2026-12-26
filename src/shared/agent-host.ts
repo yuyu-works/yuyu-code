@@ -461,6 +461,7 @@ import type {
   McpInstanceInfo,
   McpServerInsight,
   McpServerLog,
+  McpStopContract,
   McpToolChanges,
   McpToolDiff,
   McpToolsAcceptance,
@@ -2539,7 +2540,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract, McpStopContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2756,11 +2757,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'market.mcpCalls': { params: McpCallQuery; result: { calls: McpCallRecord[] } }
   // The last stderr of each instance of a command server, its keys masked.
   'market.mcpLogs': { params: { serverId: string }; result: McpServerLog[] }
-  // Stops one instance; the next request of its sessions starts it again.
-  'market.mcpStop': {
-    params: { serverId: string; instance: string; startedAt?: number }
-    result: void
-  }
   // Any window's or device's answer to a card an agent's MCP tool shows: do it or not; the first
   // counts.
   'market.answerMcpChange': {
