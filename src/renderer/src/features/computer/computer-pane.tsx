@@ -315,7 +315,7 @@ function RemoteScreenWatch({
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
-      if (!canvas) return
+      if (!canvas) return false
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
         canvas.height = height
@@ -329,9 +329,10 @@ function RemoteScreenWatch({
         ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
         canvasCtxRef.current = ctx
       }
-      if (!ctx) return
+      if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
       drawnCanvasRef.current = canvas
+      return true
     },
     [],
   )
@@ -547,8 +548,13 @@ function RemoteScreenWatch({
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
   const awaitsFrame = !showErrorState && !session?.hasFirstFrame
-  const showReconnecting = awaitsFrame && session?.heldFrame === true
-  const showConnecting = awaitsFrame && !showReconnecting && !session?.lastFrameDataUrl
+  const waitingMessage =
+    phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
+      ? trd('yuyu:remoteDesktop.displayWaiting')
+      : null
+  const showStatus =
+    awaitsFrame && (session?.heldFrame || (waitingMessage && session?.lastFrameDataUrl))
+  const showConnecting = awaitsFrame && !showStatus && !session?.lastFrameDataUrl
   const at =
     box && act && act.x !== null && act.y !== null
       ? { x: act.x * box.width, y: act.y * box.height }
@@ -620,16 +626,16 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {showReconnecting && (
+          {showStatus && (
             <p className="kp-cwin-line" role="status">
-              {trd('viewer.reconnecting')}
+              {waitingMessage ?? trd('viewer.reconnecting')}
             </p>
           )}
           {showConnecting && (
             <div className="kp-cwin-overlay">
               <PaneEmpty
                 icon={<PaneSpinner />}
-                title={t('computerPane.remoteConnecting', { host: hostName })}
+                title={waitingMessage ?? t('computerPane.remoteConnecting', { host: hostName })}
               />
             </div>
           )}

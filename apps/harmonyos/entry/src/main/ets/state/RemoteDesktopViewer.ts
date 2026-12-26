@@ -2,7 +2,7 @@ import {
   sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
-  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
+  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
@@ -231,6 +231,7 @@ export class RemoteDesktopViewer {
   private closed = false;
   private revision = 0;
   private displayRevision = 0;
+  private readonly display = new RemoteDesktopDisplayTarget();
   private startupRecoveryRevision = 0;
   private selecting?: number;
   private readonly widths = new Map<number, number>();
@@ -498,9 +499,17 @@ export class RemoteDesktopViewer {
       if (status) {
         const issue = desktopSetup(status);
         const controller = record(status.activeController);
-        if (issue) this.close(issue);
+        if (issue) { this.close(issue); return; }
+        if (this.ready && this.selecting === undefined && Array.isArray(status.displays)) {
+          this.binary?.displayStatus(status.displays);
+          if (this.display.replaced(status.displays)) {
+            this.displayRevision++;
+            this.changeDisplay(this.state.screen);
+            this.publish();
+          }
+        }
         // Without a controller, the owner shown here has left.
-        else if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
+        if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
           this.mode('view', status);
         }
       }
@@ -520,7 +529,7 @@ export class RemoteDesktopViewer {
       if (!frame) { this.decodeFailed(); return; }
       for (const ack of this.acks.onPacketReceived(frame.seq, Math.floor(this.output.nowMs() * 1000),
         frame.payload.length, this.output.depth())) this.send(this.client!.ack(this.id, ack.seq, ack.recvAtUs, ack.bytes));
-      if (frame.displayIndex === this.state.screen) this.video(frame);
+      this.video(frame);
     } else if (e.type === 'remoteDesktop.modeChanged') this.control({ ...e, type: 'mode.changed' });
     else if (e.type === 'remoteDesktop.displays') this.control({ ...e, type: 'displays.changed' });
     else if (e.type === 'remoteDesktop.cursor') this.control({ ...e, type: 'cursor.state' });
@@ -575,26 +584,23 @@ export class RemoteDesktopViewer {
           this.widths.set(index, pointsWide(row));
         }
       }
+      const pending = this.selecting !== undefined && this.selecting !== e.activeDisplayIndex &&
+        (!screens.length || screens.includes(this.selecting));
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
       this.state.screens = screens;
-      if (type === 'displays.changed') {
-        if (this.selecting !== undefined && e.activeDisplayIndex !== this.selecting && screens.includes(this.selecting)) {
-          this.publish();
-          return;
-        }
-        this.displayRevision++;
-        if (this.selecting !== undefined || this.state.screen !== e.activeDisplayIndex) {
-          if (this.selecting === undefined) this.release();
-          this.changeDisplay(e.activeDisplayIndex);
-        }
-      } else {
-        // The host and the capture program can each announce readiness on a different display.
+      // Either report can confirm the selection. An empty list does not prove an unplug.
+      if (!pending) {
+        const changed = this.display.report(e.activeDisplayIndex, e.displays);
+        const reset = this.ready && (this.selecting !== undefined || changed);
+        if (type === 'displays.changed' || reset) this.displayRevision++;
         if (!this.ready) this.state.screen = e.activeDisplayIndex;
-        else if (this.selecting === e.activeDisplayIndex ||
-          (this.selecting === undefined && this.state.screen !== e.activeDisplayIndex)) {
-          this.displayRevision++;
+        else if (reset) {
+          if (type === 'displays.changed' && this.selecting === undefined &&
+            this.state.screen !== e.activeDisplayIndex) this.release();
           this.changeDisplay(e.activeDisplayIndex);
         }
+      }
+      if (type === 'session.ready') {
         this.id = String(e.viewerId);
         this.cancelPaste();
         this.resetClipboard();
@@ -746,7 +752,7 @@ export class RemoteDesktopViewer {
       else this.earlyVideo.push(packet);
       return;
     }
-    if (this.selecting !== undefined || packet.displayIndex !== this.state.screen) return;
+    if (this.selecting !== undefined || !this.display.accepts(packet.displayIndex)) return;
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
     if (packet.kind === 'key' || packet.kind === 'jpeg') {
@@ -986,7 +992,8 @@ export class RemoteDesktopViewer {
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number): void {
     this.cancelPaste();
-    if (this.streaming() || this.selecting !== undefined) this.deadline(15000);
+    // A pending selection already started its deadline, even if the confirmation arrived late.
+    if (this.streaming()) this.deadline(15000);
     this.selecting = undefined;
     this.choices.screen = index;
     this.state.screen = index;
@@ -1021,11 +1028,20 @@ export class RemoteDesktopViewer {
     else if (this.legacy) {
       this.release();
       const revision = ++this.displayRevision;
-      this.send(this.client!.selectDisplay(this.id, index).then(value => {
-        if (this.closed || revision !== this.displayRevision || record(value)?.activeDisplayIndex !== index) return;
-        this.changeDisplay(index);
+      const client = this.client!;
+      void client.selectDisplay(this.id, index).catch(() => undefined).then(value => {
+        if (this.closed || revision !== this.displayRevision) return;
+        const reply = record(value);
+        if (reply?.activeDisplayIndex === index) {
+          this.display.report(index, [reply.display]);
+          this.changeDisplay(index);
+        } else {
+          this.changeDisplay(this.state.screen);
+          this.updateNotice('display_ready');
+          if (!this.state.screenLocked && !this.state.notice) void client.requestKeyframe(this.id).catch(() => {});
+        }
         this.publish();
-      }));
+      });
     }
   }
 

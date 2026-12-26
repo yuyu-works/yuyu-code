@@ -122,6 +122,7 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(target.report(0, displays)).toBe(0)
     const original = target.revision
     target.select(1)
+    expect(target.accepts(1)).toBe(false)
     expect(target.report(0, displays)).toBe(1)
     expect(target.accepts(0)).toBe(false)
     expect(target.report(1, displays)).toBe(1)
@@ -129,8 +130,72 @@ describe('remote-desktop protocol codecs & validators', () => {
     target.select(0)
     expect(target.revision).not.toBe(original)
     expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(0, displays)).toBe(0)
+    expect(target.accepts(0)).toBe(true)
+    target.select(0)
     expect(target.report(1, [{ index: 1 }])).toBe(1)
     expect(target.accepts(0)).toBe(false)
+  })
+
+  it('blocks a quick switch back until confirmed even if the other display never replied', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    target.report(0, displays)
+    const old = target.select(1)
+    target.select(0)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, [])).toBe(0)
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.reject(old)).toBeUndefined()
+    expect(target.accepts(0)).toBe(false)
+    target.report(0, displays)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('rolls back only the outstanding selection to the last confirmed display', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }, { index: 2 }]
+    target.report(1, displays)
+    target.select(0)
+    const old = target.revision
+    target.select(2)
+    expect(target.reject(old)).toBeUndefined()
+    expect(target.accepts(1)).toBe(false)
+    const current = target.revision
+    expect(target.reject(current)).toBe(1)
+    expect(target.accepts(1)).toBe(true)
+    expect(target.accepts(2)).toBe(false)
+    target.select(0)
+    const confirmed = target.revision
+    target.report(0, displays)
+    expect(target.reject(confirmed)).toBeUndefined()
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('accepts an unnumbered stream without a display list until an explicit switch', () => {
+    const target = new RemoteDesktopPictureTarget()
+    target.report(1, [])
+    expect(target.accepts(0)).toBe(true)
+    expect(target.accepts(1)).toBe(true)
+    expect(target.accepts(2)).toBe(false)
+    target.select(2)
+    expect(target.accepts(2)).toBe(false)
+    target.report(2, [])
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(2)).toBe(true)
+  })
+
+  it('detects a replaced display at the same index using only valid IDs', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const atZero = (id: number) => target.replaced(0, [{ index: 0, id }])
+    expect(atZero(0)).toBe(false)
+    expect(atZero(-1)).toBe(false)
+    expect(atZero(0)).toBe(false)
+    expect(atZero(99)).toBe(true)
+    expect(atZero(99)).toBe(false)
   })
 
   it('declares desktop.control as a high-risk plugin permission', () => {

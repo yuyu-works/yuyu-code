@@ -559,6 +559,145 @@ test('display waits keep startup and display switch recovery and deadlines', asy
   }
 });
 
+for (const event of ['session.ready', 'displays.changed']) {
+  test(event + ' replacing the same index invalidates presentation and the decoder', async t => {
+    const f = await binary(t);
+    const report = id => f.control(event, { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0, id }] });
+    f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0, id: 0 }] });
+    f.video(1);
+    const old = f.presented;
+    report(0);
+    report(-1);
+    assert.equal(f.presented, old);
+    report(99);
+    f.control('notice', { code: 'display_waiting' });
+    old();
+    f.viewer.input(move);
+    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.state.notice, 'display_waiting');
+    assert.ok(!f.messages.some(m => m.type === 'input'));
+    f.video(2);
+    f.presented();
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.notice, '');
+    report(100);
+    assert.equal(f.state.phase, 'opening');
+  });
+
+  test(event + ' confirming a selection at 14s keeps the original deadline', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    t.mock.timers.tick(14000);
+    f.control(event, { mode: 'control', activeDisplayIndex: 1, displays });
+    f.control('notice', { code: 'display_waiting' });
+    t.mock.timers.tick(999);
+    assert.equal(f.state.phase, 'opening');
+    t.mock.timers.tick(1);
+    assert.equal(f.state.issue, 'timeout');
+  });
+}
+
+test('an unnumbered stream stays visible on a host with no display list', async t => {
+  const lane = await binary(t);
+  const legacy = fixture(t);
+  const screen = { ...opened, activeDisplayIndex: 1, displays: [] };
+  legacy.answers.open = () => screen;
+  await legacy.start();
+  lane.control('session.ready', { ...screen, viewerId: lane.id });
+  lane.control('notice', { code: 'display_waiting' });
+  legacy.emit('notice', { code: 'display_waiting' });
+  lane.video(1, 2);
+  legacy.frame(1, 2);
+  lane.video(2);
+  legacy.frame(2);
+  for (const f of [lane, legacy]) {
+    assert.deepEqual(f.packets.map(p => p.seq), [2]);
+    f.presented();
+    assert.equal(f.state.notice, '');
+    assert.equal(f.state.screen, 1);
+  }
+});
+
+test('a status list replacing the same index retires the pending picture without changing control', async t => {
+  const f = fixture(t);
+  f.answers.open = () => ({ ...opened, displays: [{ index: 0, id: 111 }] });
+  await f.start();
+  f.frame(1);
+  const previous = f.presented;
+  f.emit('status', { status: { ...ready, displays: [{ index: 0, id: 222 }] } });
+  f.emit('notice', { code: 'display_waiting' });
+  previous();
+  assert.equal(f.state.phase, 'opening');
+  assert.equal(f.state.notice, 'display_waiting');
+  assert.equal(f.state.control, true);
+  f.frame(2);
+  f.presented();
+  assert.equal(f.state.phase, 'live');
+});
+
+test('a failed selection restores the confirmed display and ignores a late failure', async t => {
+  for (const confirmed of [false, true]) {
+    const f = fixture(t);
+    const reply = Promise.withResolvers();
+    f.answers.selectDisplay = () => reply.promise;
+    await f.start();
+    f.frame(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    if (confirmed) f.emit('displays', { activeDisplayIndex: 1, displays });
+    reply.reject(new Error('Selection failed'));
+    await setImmediate();
+    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.sent('requestKeyframe').length, confirmed ? 0 : 1);
+    f.frame(2, confirmed ? 0 : 1);
+    f.frame(3, confirmed ? 1 : 0);
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+    f.presented();
+    assert.equal(f.state.phase, 'live');
+  }
+});
+
+test('a status update invalidates binary video configuration without confirming a switch', async t => {
+  const f = await binary(t);
+  const report = id => f.emit('status', { status: { ...ready, displays: [{ index: 0, id }] } });
+  f.ready();
+  report(10);
+  f.video(1, 0, 'config');
+  f.video(2, 0, 'key');
+  f.presented();
+  report(20);
+  f.video(3, 0, 'key');
+  f.video(4, 0, 'config');
+  f.video(5, 0, 'key');
+  f.presented();
+  f.viewer.selectDisplay(1);
+  report(30);
+  f.video(6);
+  f.video(7, 1);
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1, 2, 4, 5]);
+  assert.equal(f.state.phase, 'opening');
+});
+
+test('legacy selection replies at 14s keep the original deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const reply = Promise.withResolvers();
+  f.answers.selectDisplay = () => reply.promise;
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  t.mock.timers.tick(14000);
+  reply.resolve({ activeDisplayIndex: 1 });
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  assert.equal(f.state.issue, 'timeout');
+});
+
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);

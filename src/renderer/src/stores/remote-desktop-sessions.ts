@@ -122,7 +122,7 @@ export interface RemoteDesktopActivityEntry {
 export interface RemoteDesktopCanvasSink {
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   interactive?: boolean
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean
   resizeCanvas(width: number, height: number): void
 }
 
@@ -339,10 +339,10 @@ function commitSnapshot(
   patch: Partial<RemoteDesktopSessionSnapshot>,
   options?: { setLastActive?: boolean },
 ): void {
-  const switched =
-    patch.activeDisplayIndex !== undefined &&
-    patch.activeDisplayIndex !== entry.snapshot.activeDisplayIndex
-  if (switched) {
+  const index = patch.activeDisplayIndex ?? entry.snapshot.activeDisplayIndex
+  const switched = index !== entry.snapshot.activeDisplayIndex
+  const replaced = patch.displays && entry.target.replaced(index, patch.displays)
+  if (switched || replaced) {
     entry.jpeg = null
     closeDecoder(entry)
     if (entry.snapshot.hasFirstFrame) {
@@ -694,7 +694,6 @@ function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, messa
   const shown = entry.snapshot.notice
   const notice = remoteDesktopNoticeAfter(shown, { code, message }, entry.snapshot.hasFirstFrame)
   if (notice === shown) return
-  if (code === 'display_waiting') entry.target.expect(entry.snapshot.activeDisplayIndex)
   const atUs = nowMonotonicUs()
   entry.asleep =
     code === 'display_asleep'
@@ -807,7 +806,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
         const height = bitmap.height
         try {
           if (entry.jpeg !== packet || !entry.target.accepts(packet.displayIndex)) return
-          if (!entry.sink || entry.sink.drawFrame(bitmap, width, height) === false) return
+          if (entry.sink?.drawFrame(bitmap, width, height) !== true) return
         } finally {
           bitmap.close()
         }
@@ -851,7 +850,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           const width = frame.displayWidth || frame.codedWidth
           const height = frame.displayHeight || frame.codedHeight
           try {
-            if (entry.sink && entry.sink.drawFrame(frame, width, height) !== false)
+            if (entry.sink?.drawFrame(frame, width, height) === true)
               recordFrameMetrics(entry, meta.wakes, elapsed, width, height)
           } finally {
             frame.close()
@@ -1037,7 +1036,6 @@ function applyDisplays(
 ): void {
   const { displays, activeDisplayIndex } = change
   const index = entry.target.report(activeDisplayIndex, displays)
-  entry.target.expect(index)
   const restored = displays.length > 0 && entry.snapshot.notice?.code === 'no_active_display'
   commitSnapshot(entry, {
     displays,
@@ -1891,30 +1889,40 @@ export async function selectRemoteDesktopDisplay(
   index: number,
 ): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || entry.snapshot.activeDisplayIndex === index) return
+  const { viewerId } = entry.snapshot
+  if (!viewerId && !entry.binary) return
   releaseEntryInputs(entry)
-  entry.target.select(index)
+  const revision = entry.target.select(index)
   commitSnapshot(entry, { activeDisplayIndex: index })
   if (entry.binary) {
     entry.binary.send({ type: 'session.selectDisplay', displayIndex: index })
     return
   }
-  const id = entry.snapshot.viewerId
-  if (!id) return
+  if (!viewerId) return
   const epoch = entry.connectEpoch
-  const display = entry.target.revision
-  try {
-    const res = await transport.request(entry.hostId, 'remoteDesktop.selectDisplay', {
-      viewerId: id,
-      displayIndex: index,
-    })
-    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
-    if (entry.target.revision !== display) return
-    entry.target.report(res.activeDisplayIndex, [])
-    commitSnapshot(entry, { activeDisplayIndex: res.activeDisplayIndex })
-  } catch {
-    // Ignore transient display change failures.
+  const res = await transport
+    .request(entry.hostId, 'remoteDesktop.selectDisplay', { viewerId, displayIndex: index })
+    .catch(() => undefined)
+  if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
+  if (entry.target.revision !== revision) return
+  if (res?.activeDisplayIndex === index) {
+    entry.target.report(index, [])
+    if (res.display) entry.target.replaced(index, [res.display])
+    return
   }
+  const previous = entry.target.reject(revision)
+  if (previous === undefined) return
+  const { notice, phase, attached } = entry.snapshot
+  commitSnapshot(entry, {
+    activeDisplayIndex: previous,
+    ...(notice?.code === 'display_waiting' ? { notice: null } : {}),
+  })
+  if (phase !== 'live' || !attached || entry.documentHidden || entry.snapshot.locked) return
+  if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code)) return
+  void transport
+    .request(entry.hostId, 'remoteDesktop.requestKeyframe', { viewerId })
+    .catch(() => {})
 }
 
 export async function changeRemoteDesktopQuality(

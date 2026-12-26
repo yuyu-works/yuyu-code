@@ -64,6 +64,43 @@ function displayIndex(value: unknown): value is number {
 
 export type DesktopEvent = Record<string, unknown>;
 
+/** Video only carries the index. A new ID at the same index invalidates the old decoder too. */
+export class RemoteDesktopDisplayTarget {
+  private index?: number;
+  private id?: number;
+  private numbered = false;
+
+  report(index: number, displays: unknown): boolean {
+    const switched = this.index !== index;
+    if (this.index !== undefined && switched) this.numbered = true;
+    if (switched) this.id = undefined;
+    this.index = index;
+    if (Array.isArray(displays) && displays.length) this.numbered = true;
+    const replaced = this.replaced(displays);
+    return switched || replaced;
+  }
+
+  // A status update can replace a monitor, but cannot confirm a selection.
+  replaced(displays: unknown): boolean {
+    if (this.index === undefined || !Array.isArray(displays)) return false;
+    for (const item of displays) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as DesktopEvent;
+      const id = row.id;
+      if (row.index !== this.index || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) continue;
+      const replaced = this.id !== undefined && this.id !== id;
+      this.id = id;
+      return replaced;
+    }
+    return false;
+  }
+
+  accepts(index: number): boolean {
+    // Older hosts may advertise a nonzero index but send the only stream on zero.
+    return this.index === undefined || this.index === index || (!this.numbered && index === 0);
+  }
+}
+
 export interface RemoteDesktopSink {
   trace?: ViewerTrace;
   language?: string;
@@ -223,7 +260,7 @@ export class RemoteDesktopBinarySession {
   private pending?: PendingViewer;
   private ended = false;
   private mode: RemoteDesktopMode = 'view';
-  private display?: number;
+  private readonly display = new RemoteDesktopDisplayTarget();
   private previousUs = 0;
   private unsubscribe?: () => void;
 
@@ -352,10 +389,7 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'displays.changed') {
         const index = message.activeDisplayIndex;
         if (!displayIndex(index)) throw new Error('Invalid desktop display');
-        if (index !== this.display) {
-          this.gate.lost(false);
-          this.display = index;
-        }
+        if (this.display.report(index, message.displays)) this.gate.lost(false);
       }
       if (type === 'session.ready' || type === 'mode.changed') {
         this.mode = message.mode === 'control' ? 'control' : 'view';
@@ -410,7 +444,7 @@ export class RemoteDesktopBinarySession {
       this.previousUs = Math.max(now, this.previousUs);
       this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
         REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
-      if (this.display !== undefined && packet.displayIndex !== this.display) continue;
+      if (!this.display.accepts(packet.displayIndex)) continue;
       if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
         this.gate.lost(false);
         this.requestRecovery();
@@ -430,6 +464,10 @@ export class RemoteDesktopBinarySession {
 
   decoderDrained(): void {
     this.sendAcks(this.acks.onDecoderQueueDrained(this.sink.decoderQueueDepth()));
+  }
+
+  displayStatus(displays: unknown): void {
+    if (this.display.replaced(displays)) this.gate.lost(false);
   }
 
   decoded(seq: number, decodeMs: number): void {

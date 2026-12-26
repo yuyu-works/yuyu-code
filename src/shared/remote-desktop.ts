@@ -235,37 +235,7 @@ export interface RemoteDesktopPermissions {
   accessibility: boolean
 }
 
-/** Video and display reports travel separately. A selection wins until confirmed or unplugged. */
-export class RemoteDesktopPictureTarget {
-  private index?: number
-  private pending?: number
-  revision = 0
-
-  select(index: number): void {
-    this.revision++
-    this.pending = index
-    this.expect(index)
-  }
-
-  expect(index: number): void {
-    this.index = index
-  }
-
-  report(index: number, displays: readonly { index: number }[]): number {
-    const pending = this.pending
-    if (pending !== undefined && index !== pending && displays.some((d) => d.index === pending))
-      return pending
-    this.revision++
-    this.pending = undefined
-    // A host with no display list can still send a single unnumbered stream.
-    if (displays.length || this.index !== undefined) this.expect(index)
-    return index
-  }
-
-  accepts(index: number): boolean {
-    return this.index === undefined || this.index === index
-  }
-}
+export { RemoteDesktopPictureTarget } from './remote-desktop-picture'
 
 export interface RemoteDesktopDisplay {
   id: number

@@ -311,7 +311,7 @@ export function RemoteDesktopViewer({
         ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
         canvasCtxRef.current = ctx
       }
-      if (!ctx) return false
+      if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
       hasDrawnLiveFrameRef.current = true
       return true

@@ -918,7 +918,7 @@ function createFakeBinaryHandle() {
 }
 
 const noopCanvasSink: RemoteDesktopCanvasSink = {
-  drawFrame: () => {},
+  drawFrame: () => true,
   resizeCanvas: () => {},
 }
 
@@ -1413,8 +1413,14 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       idleSuspendMs: 5 * 60_000,
     })
 
-    const sidePaneSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
-    const fullViewerSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+    const sidePaneSink: RemoteDesktopCanvasSink = {
+      drawFrame: vi.fn(() => true),
+      resizeCanvas: vi.fn(),
+    }
+    const fullViewerSink: RemoteDesktopCanvasSink = {
+      drawFrame: vi.fn(() => true),
+      resizeCanvas: vi.fn(),
+    }
 
     // 1. Embedded side pane attaches in read-only 'view' mode so it never blocks an active Agent.
     attachRemoteDesktopViewer('host-agent', 'Studio Mac', sidePaneSink, { initialMode: 'view' })
@@ -2542,7 +2548,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
     function watch() {
       const opens: Opened[] = []
-      const sink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+      const sink = { drawFrame: vi.fn(() => true), resizeCanvas: vi.fn() }
       vi.stubGlobal(
         'createImageBitmap',
         vi.fn(async () => ({ width: 640, height: 480, close: () => {} })),
@@ -3123,7 +3129,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       idleSuspendMs: 5 * 60_000,
     })
 
-    const drawFrame = vi.fn()
+    const drawFrame = vi.fn(() => true)
     const sink: RemoteDesktopCanvasSink = { drawFrame, resizeCanvas: vi.fn() }
     attachRemoteDesktopViewer('host-jpeg', 'Mac', sink)
     const conn1 = opens[0]!
