@@ -1,3 +1,4 @@
+import { isUnsentHostRequest } from './HostSessions';
 import { HostStorageClient } from './HostStorageProtocol';
 import type { StorageCategory, StorageClean, StorageCleanItem, StorageHost, StorageScan } from './HostStorageProtocol';
 
@@ -17,6 +18,7 @@ export class HostStorageState {
   cleaning: boolean = false;
   loadFailed: boolean = false;
   cleanFailed: boolean = false;
+  cleanNotSent: boolean = false;
   scan?: StorageScan;
   result?: StorageClean;
   selected: Set<string> = new Set<string>();
@@ -30,6 +32,7 @@ export class HostStorageState {
   async sync(hostId: string, online: boolean, connection: number = 0): Promise<void> {
     if (this.hostId === hostId && this.online === online && this.connection === connection) return;
     this.epoch++;
+    this.cleanNotSent = false;
     this.cleanFailed = this.hostId === hostId && (this.cleaning || this.cleanFailed);
     this.hostId = hostId;
     this.connection = connection;
@@ -49,6 +52,7 @@ export class HostStorageState {
     if (!this.online || this.loading || this.cleaning) return;
     const epoch = this.epoch;
     this.loading = true;
+    this.cleanNotSent = false;
     this.confirmation = [];
     this.loadFailed = false;
     this.changed();
@@ -111,6 +115,7 @@ export class HostStorageState {
     }
     const epoch = this.epoch;
     this.cleaning = true;
+    this.cleanNotSent = false;
     this.cleanFailed = false;
     this.result = undefined;
     this.changed();
@@ -122,11 +127,15 @@ export class HostStorageState {
       for (const item of result.items) {
         if (item.ok) this.selected.delete(item.id);
       }
-    } catch {
+    } catch (error) {
       if (epoch !== this.epoch) return;
-      this.cleanFailed = true;
-      this.selected.clear();
-      this.scan = undefined;
+      if (isUnsentHostRequest(error as Error)) {
+        this.cleanNotSent = true;
+      } else {
+        this.cleanFailed = true;
+        this.selected.clear();
+        this.scan = undefined;
+      }
     }
     this.cleaning = false;
     this.changed();

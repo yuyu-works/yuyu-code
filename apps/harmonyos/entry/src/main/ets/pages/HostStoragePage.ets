@@ -178,7 +178,9 @@ export struct HostStoragePage {
             if (this.data().loadFailed) {
               Text(this.copy().scanFailed).fontColor(this.palette.warning).width('100%');
             }
-            if (this.data().cleanFailed) {
+            if (this.data().cleanNotSent) {
+              Text(this.copy().cleanNotSent).fontColor(this.palette.warning).width('100%');
+            } else if (this.data().cleanFailed) {
               Text(this.copy().unconfirmed).fontColor(this.palette.warning).width('100%');
             }
             if (this.data().result !== undefined) {

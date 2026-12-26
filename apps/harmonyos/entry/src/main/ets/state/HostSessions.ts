@@ -66,6 +66,11 @@ export class HostCallError extends Error {
   }
 }
 
+/** Only a local offline rejection guarantees that a non-replayable request never left the device. */
+export function isUnsentHostRequest(error: Error): boolean {
+  return !(error instanceof HostCallError) && error?.message === 'offline';
+}
+
 /** False for an event that was read but changes nothing, such as one whose content did not parse. */
 function saysSomething(update: LiveSessionUpdate): boolean {
   return Object.values(update).some((value: unknown): boolean => value !== undefined);

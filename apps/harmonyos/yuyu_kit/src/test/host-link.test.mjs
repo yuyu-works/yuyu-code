@@ -3,9 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
+  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
 } from '../main/ets/index.ts';
+import { controls, load, open, textOn } from './ets-page.mjs';
+import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/HostStorageState.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
@@ -1759,7 +1761,7 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
 }
 
 /** The store's connection callbacks and cancellation path, with the real request queue. */
-async function gitWatchFixture(t, resumeFirst = true) {
+async function connectedAppFixture(t, resumeFirst = true) {
   const f = await fixture(t, round => ({
     relay: { id: 'a'.repeat(26), urls: ['https://relay.invalid'] },
     features: ['bytes'], ...(round > 1 && (resumeFirst || round > 2) ? { resumed: { request: 0 } } : {}),
@@ -1814,7 +1816,7 @@ async function gitWatchFixture(t, resumeFirst = true) {
 }
 
 test('Git panel reads do not accumulate across four resumes with unread requests', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   void f.store.watchPanelGit('h1', '/work');
   const counts = [];
   for (let round = 0; round <= 4; round++) {
@@ -1827,7 +1829,7 @@ test('Git panel reads do not accumulate across four resumes with unread requests
 
 for (const resume of [true, false]) {
   test(`GitHub watches queued behind an upload die on disconnect before ${resume ? 'resume' : 'a fresh connection'}`, async t => {
-    const f = await gitWatchFixture(t, resume);
+    const f = await connectedAppFixture(t, resume);
     const blocked = Promise.withResolvers();
     t.after(blocked.resolve);
     f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
@@ -1860,7 +1862,7 @@ async function openGitPanel(f) {
 
 for (const resume of [true, false]) {
   test(`Git panel folders left offline are ${resume ? 'unwatched once on resume' : 'forgotten on a fresh link'}`, async t => {
-    const f = await gitWatchFixture(t, resume);
+    const f = await connectedAppFixture(t, resume);
     await openGitPanel(f);
     await f.offline();
     const left = ['/one', '/two', '/three'];
@@ -1884,7 +1886,7 @@ for (const resume of [true, false]) {
 
 for (const offline of [true, false]) {
   test(`Git panel reopened offline cancels an ${offline ? 'offline' : 'unacknowledged'} unwatch`, async t => {
-    const f = await gitWatchFixture(t);
+    const f = await connectedAppFixture(t);
     await openGitPanel(f);
     if (offline) await f.offline();
     f.store.unwatchPanelGit('h1', '/one');
@@ -1900,7 +1902,7 @@ for (const offline of [true, false]) {
 }
 
 test('Git watches restore once per welcome even with relay.own and a rename', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   for (const folder of ['/one', '/two', '/closed']) void f.store.watchPanelGit('h1', folder);
   const sent = [];
   for (let round = 0; round <= 4; round++) {
@@ -1930,7 +1932,7 @@ test('Git watches restore once per welcome even with relay.own and a rename', as
 });
 
 test('Git watches cancel the old queue before moving from relay to direct without a disconnect', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   const { link, store } = f;
   f.dialer.dialRelay = f.dialer.dialDirect;
   const move = async kind => {
@@ -1979,7 +1981,7 @@ test('Git watches cancel the old queue before moving from relay to direct withou
 
 for (const replacement of [false, true]) {
   test(`Git watches restore once when ${replacement ? 'a new link has the same generation' : 'computer live is ready first'}`, async t => {
-    const f = await gitWatchFixture(t);
+    const f = await connectedAppFixture(t);
     await openGitPanel(f);
     if (replacement) {
       const next = f.store.newLink('h1');
@@ -2003,9 +2005,65 @@ for (const replacement of [false, true]) {
 }
 
 test('Git watches forget a folder when its last page closes after host removal', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   await openGitPanel(f);
   f.store.closeClient('h1');
   f.store.unwatchPanelGit('h1', '/one');
   assert.equal(f.store.gitPanelWatches.size, 0);
+});
+
+async function storagePage(t, name, method, result) {
+  const f = await connectedAppFixture(t);
+  const parts = { HostStorageState, canClean, formatDiskBytes, scaledFont: n => n,
+    ...load('theme/HostAdminStrings.ets'), ...load('yuyu/HostStorageStrings.ets') };
+  let dialog;
+  const page = open(load('pages/' + name + '.ets', parts)[name], {
+    store: f.store, hostId: f.hostInfo.id, palette: {}, strings: { language: 'en' },
+    getUIContext: () => ({ showAlertDialog(d) { dialog = d; } }),
+  });
+  t.after(() => page.aboutToDisappear());
+  const peer = f.rounds[0];
+  const read = () => peer.requests.find(r => r.method === method);
+  await until(read);
+  await peer.send({ type: 'response', id: read().id, result });
+  await until(() => page.model.ready());
+  const press = label => controls(page).find(c => c.label.includes(label)).press();
+  return { ...f, page, press, confirm: () => dialog.secondaryButton.action() };
+}
+
+async function duringFailedMove(f, submit) {
+  const from = f.link.connection;
+  const target = f.link.makeConnection();
+  const welcome = Promise.withResolvers();
+  target.connectPrepared = () => welcome.promise;
+  const moving = f.link.move(from, target, false);
+  assert.equal(f.link.moving, true);
+  submit();
+  await new Promise(setImmediate);
+  welcome.reject(new Error('Failed to switch paths'));
+  assert.equal(await moving, false);
+  assert.equal(f.link.connection, from);
+  await f.delivered(0);
+  assert.deepEqual(f.rounds.flatMap(round => round.requests.filter(r =>
+    r.method === 'storage.clean' || r.method === 'sessions.importBatch')), []);
+}
+
+test('cleanup during a failed move keeps the scan and requires a new confirmation', async t => {
+  const category = { id: 'caches', bytes: 10, fileCount: 1, cleanable: true, protected: false };
+  const f = await storagePage(t, 'HostStoragePage', 'storage.scan',
+    { scannedAt: 5, totalBytes: 10, cleanableBytes: 10, categories: [category] });
+  const scan = f.page.model.scan;
+  f.press('HTTP');
+  f.press('Clean selected');
+  await duringFailedMove(f, f.confirm);
+  assert.match(textOn(f.page), /Cleanup request was not sent/);
+  assert.doesNotMatch(textOn(f.page), /couldn’t be confirmed/);
+  assert.equal(f.page.model.scan, scan);
+  assert.deepEqual([...f.page.model.selected], ['caches']);
+  assert.deepEqual(f.page.model.confirmation, []);
+  f.page.strings = { language: 'zh-CN' };
+  assert.match(textOn(f.page), /清理请求没有发出去，什么都没清/);
+  f.confirm();
+  await f.delivered(0);
+  assert.equal(f.rounds[0].requests.some(r => r.method === 'storage.clean'), false);
 });

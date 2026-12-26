@@ -241,6 +241,25 @@ test('late cleanup and import replies cannot update another host', async () => {
   assert.equal(imports.selected.size, 0);
 });
 
+test('a cancelled cleanup or a host error with offline text still needs a new scan', async () => {
+  for (const error of [new Error('Request cancelled'), new HostCallError('internal', 'offline')]) {
+    let writes = 0;
+    const state = new HostStorageState({ async requestHost(id, method) {
+      if (method === 'storage.scan') return scan(category('caches'));
+      writes++;
+      throw error;
+    } }, silent);
+    await state.sync('a', true);
+    state.toggle('caches');
+    state.prepare();
+    await state.clean();
+    assert.equal(state.cleanNotSent, false);
+    assert.equal(state.cleanFailed, true);
+    assert.equal(state.scan, undefined);
+    assert.equal(writes, 1);
+  }
+});
+
 test('a cleanup with a missing receipt cannot be repeated from the old scan', async () => {
   let writes = 0;
   const state = new HostStorageState({ async requestHost(id, method) {

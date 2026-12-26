@@ -13,6 +13,7 @@ export interface HostStorageStrings {
   scanning: string;
   freed: string;
   scanFailed: string;
+  cleanNotSent: string;
   unconfirmed: string;
   itemFailed: string;
   finding: string;
@@ -54,6 +55,7 @@ const en: HostStorageStrings = {
   scanning: 'Scanning…',
   freed: 'Freed {size}',
   scanFailed: 'Couldn’t scan storage. Try again.',
+  cleanNotSent: 'Cleanup request was not sent. Nothing was removed. Confirm again to retry.',
   unconfirmed: 'Cleanup couldn’t be confirmed. Scan again before trying again.',
   itemFailed: 'Couldn’t clean this category.',
   finding: 'Looking for external sessions…',
@@ -113,6 +115,7 @@ const zh: HostStorageStrings = {
   scanning: '正在扫描…',
   freed: '已释放 {size}',
   scanFailed: '扫描存储空间失败，请重试。',
+  cleanNotSent: '清理请求没有发出去，什么都没清。请重新确认后再试。',
   unconfirmed: '未收到完整的清理结果，请重新扫描后再试。',
   itemFailed: '此项清理失败。',
   finding: '正在查找外部会话…',
