@@ -78,8 +78,10 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     kind = 'desktop',
     id = 'one',
     media = false,
+    laneId?: symbol,
   ) {
     const stream = signals()
+    Object.assign(stream.host, { end: async () => {} })
     const wrote: Uint8Array[] = []
     stream.host.write = async (bytes) => {
       wrote.push(bytes)
@@ -87,6 +89,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     const accept = vi.fn(() => stream.host as unknown as MuxStream)
     const reject = vi.fn<(error?: PortError) => void>()
     await router.dispatch({
+      laneId,
       streamId: 1,
       initWindow: 1024,
       device: { id, kind, name: 'Viewer' } as IncomingLaneRequest['device'],
@@ -219,6 +222,83 @@ describe('existing Remote Desktop traffic', () => {
       expect(sent).toEqual(acks.map((ack) => encodeRemoteDesktopControlMessage(ack)))
       expect(packets).toEqual(frames)
       viewer.close()
+    },
+  )
+})
+
+const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
+
+describe('the signaling stream belongs to one live video stream', () => {
+  it('refuses strangers, routes without media and a seventh attempt', async () => {
+    const b = bridge()
+    const refused = async (
+      route: DataLaneRouteKind,
+      id: string,
+      code: string,
+      kind = 'desktop',
+    ) => {
+      const attempt = await b.open(MEDIA_CHANNEL, route, kind, id)
+      expect(attempt.reject).toHaveBeenCalledWith(expect.objectContaining({ code }))
+      expect(attempt.accept).not.toHaveBeenCalled()
+    }
+    await refused('direct', 'one', 'forbidden')
+    const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+    await refused('direct', 'one', 'forbidden')
+    video.port.send(limits)
+    await refused('direct', 'two', 'forbidden')
+    expect(
+      (await b.open(MEDIA_CHANNEL, 'direct', 'desktop', 'one', false, Symbol())).accept,
+    ).not.toHaveBeenCalled()
+    await refused('direct', 'one', 'forbidden', 'web')
+    await refused('own-relay', 'one', 'forbidden')
+    await refused('ssh', 'one', 'forbidden')
+    await refused('main-relay', 'one', 'restricted')
+    for (let n = 0; n < 6; n++) {
+      const attempt = await b.open(MEDIA_CHANNEL)
+      expect(attempt.accept).toHaveBeenCalledOnce()
+      await attempt.stream.cancel()
+    }
+    await refused('direct', 'one', 'busy')
+    video.port.close()
+    const absent = bridge(false, null)
+    expect((await absent.open(MEDIA_CHANNEL)).reject).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+  })
+
+  it.each(['end', 'cancel', 'owner', 'port', 'eof', 'bad video', 'detach'])(
+    'cancels signaling immediately on %s',
+    async (reason) => {
+      const b = bridge()
+      const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+      video.port.send(limits)
+      const media = await b.open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      switch (reason) {
+        case 'end':
+          video.stream.finish()
+          break
+        case 'cancel':
+          void video.stream.cancel()
+          break
+        case 'owner':
+          video.port.send({ type: 'lane.close' })
+          break
+        case 'port':
+          video.port.close()
+          break
+        case 'eof':
+          video.port.send({ type: 'lane.end' })
+          break
+        case 'bad video':
+          video.port.send({ type: 'lane.data', data: new Uint8Array(64) })
+          break
+        case 'detach':
+          b.off()
+          break
+      }
+      expect(media.stream.closed).toBe(true)
+      expect((await b.open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
     },
   )
 })
