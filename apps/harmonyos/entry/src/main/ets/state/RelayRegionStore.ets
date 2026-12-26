@@ -25,16 +25,17 @@ import {
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
   regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
   relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
-  RdGrant, RdGrantStore, RdNode, RdRead, SponsorNode, verifyRdSponsors,
+  currentCryptoPrimitives, encodeHex, utf8Encode, RdApproval, RdGrant, RdGrantStore, RdNode, RdRead, SponsorNode, verifyRdSponsors,
 } from '@yuyu/kit';
 import { pinnedHttpGet, pinnedPing } from '@yuyu/kit';
-import { accountSession } from './AccountState';
+import { accountScopeKey, accountSession } from './AccountState';
 
 export const RELAY_REGION_STATE_KEY: string = 'kettu_relay_region_state';
 
 const PREFS_NAME: string = 'kettu-relay';
 const KEY_RELAY_ON: string = 'relayOn';
 const KEY_RD_HISTORY: string = 'rdHistory';
+const KEY_RD_APPROVAL: string = 'rdApproval';
 const KEY_OFFICIAL_ONLY: string = 'officialOnly';
 const KEY_PREFERRED: string = 'preferredRelay';
 const CACHE_FILE: string = 'relay-regions.json';
@@ -203,6 +204,7 @@ class RelayRegionStore {
   private manualMeasurementToken: number = 0;
   private manualCancelResolve: (() => void) | null = null;
   private lastOfficialSession: number = -1;
+  private rdApproved: string = '';
   private readonly measureScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
     now: (): number => this.now(),
     canMeasure: (target: RelayMeasureTarget): boolean => this.canMeasure(target),
@@ -254,6 +256,7 @@ class RelayRegionStore {
       this.preference = parseRelayPreference(this.readString(KEY_PREFERRED, 'auto'));
       this.officialOnly = this.readBool(KEY_OFFICIAL_ONLY, false);
       this.rd.restore(this.readString(KEY_RD_HISTORY, ''));
+      this.rdApproved = this.readString(KEY_RD_APPROVAL, '');
     } catch {
       this.prefs = undefined;
     }
@@ -444,6 +447,11 @@ class RelayRegionStore {
     if (!this.officialActive() || (this.lastOfficialSession !== -1 && this.lastOfficialSession !== generation)) {
       this.cancelOfficialMeasurements();
     }
+    if (this.rdApproved && (accountSession.state.status === 'signedOut' ||
+      (this.lastOfficialSession !== -1 && this.lastOfficialSession !== generation))) {
+      this.rdApproved = '';
+      this.writePref(KEY_RD_APPROVAL, '');
+    }
     this.lastOfficialSession = generation;
     this.nodeTokensAskedAt = null;
     const previous = this.sponsorList;
@@ -614,6 +622,25 @@ class RelayRegionStore {
 
   isRdGrantCurrent(grant: RdGrant): boolean {
     return this.rd.current(grant);
+  }
+
+  // A yes follows one signed node across desktops and windows, never a grant or its token.
+  async rdApproval(account: string, node: RdNode): Promise<RdApproval> {
+    const generation = accountSession.sessionGeneration;
+    const scope = accountScopeKey();
+    const binding = [scope, account, node.id, String(node.generation), node.pin].join('\0');
+    const digest = encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(binding)));
+    const current = (): boolean => accountSession.sessionGeneration === generation &&
+      accountScopeKey() === scope && this.rdAccountCurrent(account) && this.rdAccount() === account;
+    const approval: RdApproval = {
+      approved: (): boolean => current() && this.rdApproved === digest,
+      remember: (): void => {
+        if (!current()) return;
+        this.rdApproved = digest;
+        this.writePref(KEY_RD_APPROVAL, digest);
+      },
+    };
+    return approval;
   }
 
   async rdGrant(previous?: RdGrant): Promise<RdGrant | null> {

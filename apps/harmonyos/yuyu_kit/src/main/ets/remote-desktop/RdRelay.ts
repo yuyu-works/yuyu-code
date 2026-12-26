@@ -1,6 +1,6 @@
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import type { ViewerAttempt } from './ViewerDial';
-import type { RdGrant } from '../protocol/RdCatalog';
+import type { RdGrant, RdNode } from '../protocol/RdCatalog';
 import { isRelayHostId } from '../protocol/Relay';
 import { localizedRegionName } from '../protocol/RelayRegions';
 import type { HostRelay } from '../protocol/ProtocolTypes';
@@ -14,7 +14,13 @@ type Reply = typeof reasons[number];
 export type RdFailure = 'signed-out' | 'host-signed-out' | 'policy' | 'host-policy' | 'unsupported' |
   'no-node' | 'declined' | 'approval-timeout' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
 
+export interface RdApproval {
+  approved(): boolean;
+  remember(): void;
+}
+
 export interface RdRelayAccess {
+  rdApproval?(account: string, node: RdNode): Promise<RdApproval>;
   rdAccountCurrent(account: string): boolean;
   allowsRdRelay(hostId: string, relay: HostRelay): boolean;
   isSponsorOrigin(origin: string): boolean;
@@ -188,15 +194,21 @@ export class RdSession {
     const node = offered.node;
     this.name = localizedRegionName(node.name, node.names, request.language ?? '');
     this.maxStreams = node.maxStreams;
-    if (path) await path.turn();
+    const approval = access.rdApproval ? await access.rdApproval(this.account, node) : undefined;
     this.check();
-    if (!request.consent) throw new RdDenied('declined');
-    path?.asking(true);
-    try {
-      if (!await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) throw new RdDenied('declined');
-    } finally {
-      path?.asking(false);
-      request.withdraw?.();
+    if (!approval?.approved()) {
+      if (path) await path.turn();
+      this.check();
+      if (!request.consent) throw new RdDenied('declined');
+      path?.asking(true);
+      try {
+        if (!await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) throw new RdDenied('declined');
+        this.check();
+        approval?.remember();
+      } finally {
+        path?.asking(false);
+        request.withdraw?.();
+      }
     }
     this.check();
     this.active = request.purpose !== undefined

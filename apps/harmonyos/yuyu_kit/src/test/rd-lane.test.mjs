@@ -354,7 +354,7 @@ async function nodeFixture(t) {
     transport.renew = async next => { assert.ok(current(next)); log.push('renewed'); };
     return transport;
   };
-  return { options, opened, log, grant, cancel, rd, state, watched, notify: () => watched.forEach(fn => fn()) };
+  return { options, opened, log, grant, cancel, rd, state, socket, watched, notify: () => watched.forEach(fn => fn()) };
 }
 
 test('RD node 16-way compatibility matrix sends no traffic on ordinary relays', async t => {
@@ -636,4 +636,70 @@ test('desktop paths start after 300ms, let direct catch up and dispose the peer 
   assert.equal(lane.route, 'direct');
   assert.deepEqual(opened.filter(s => !s.closed).map(s => s.name), ['direct']);
   assert.equal(ends.length, 0);
+});
+
+test('desktop and window use the same approval only after rechecking the live grant', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const f = await nodeFixture(t);
+  const { options, rd, log, grant } = f;
+  let agreed = false, prompts = 0;
+  rd.access.rdApproval = async (accountId, node) => {
+    assert.equal(accountId, account);
+    assert.equal(node, grant.node);
+    return { approved: () => agreed, remember: () => { agreed = true; } };
+  };
+  const consent = async () => { prompts++; return true; };
+  const first = await ClientDataLane.dial(options, { ...rdRequest, consent });
+  first.close();
+  assert.equal(agreed, true, 'remember a checked yes');
+  options.controlFeatures = [...features, 'computer-live-v1'];
+  f.state.reply.features = options.controlFeatures;
+  const { lane } = await ClientDataLane.openComputerLive(options, '01234567-1234-1234-1234-0123456789ab', { consent });
+  lane.close();
+  assert.equal(prompts, 1);
+  agreed = false;
+  log.length = 0;
+  await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, consent: async () => {
+    rd.access.isRdGrantCurrent = () => false;
+    return true;
+  } }));
+  assert.equal(agreed, false);
+  assert.deepEqual(log, ['grant']);
+});
+
+test('a prepared node loses to a punch, or wins after 3s and cancels the outstanding punch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  for (const result of ['peer', 'late', 'failedHere']) {
+    const { options, log, opened, rd, cancel, socket } = await nodeFixture(t);
+    const punch = Promise.withResolvers(), notes = [];
+    options.punchFailed = result === 'failedHere';
+    options.notePunch = through => notes.push(through);
+    options.controlFeatures = [...features, 'p2p-data'];
+    let aborted = false;
+    options.openPeer = signal => { signal.onCancel(() => { aborted = true; }); return punch.promise; };
+    rd.access.rdApproval = async () => ({ approved: () => true, remember: assert.fail });
+    const dial = ClientDataLane.dial(options, { ...rdRequest, consent: assert.fail });
+    t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+    await delay(1);
+    assert.ok(log.includes('dedicated'), 'an approved node dials alongside the punch');
+    await until(() => opened[0]?.messages.length);
+    if (result === 'peer') {
+      punch.resolve(await socket('peer'));
+      const lane = await dial;
+      assert.equal(lane.route, 'p2p');
+      assert.ok(opened[0].closed);
+      assert.equal(log.at(-1)[0], 'cancel');
+      assert.deepEqual(notes, [true]);
+    } else {
+      if (result === 'late') t.mock.timers.tick(3000);
+      const lane = await dial;
+      assert.equal(lane.route, 'rdRelay');
+      assert.ok(aborted);
+      assert.deepEqual(notes, result === 'late' ? [false] : []);
+      assert.equal(opened[0].closed, false);
+    }
+    cancel.abort();
+    assert.ok(opened.every(s => s.closed));
+    assert.equal(log.filter(entry => entry[0] === 'cancel').length, 1);
+  }
 });

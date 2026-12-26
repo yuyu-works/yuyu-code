@@ -6,7 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const source = readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-const factory = new Function(...Object.keys(kit), 'http', 'fileIo', 'preferences', 'accountSession',
+const factory = new Function(...Object.keys(kit), 'http', 'fileIo', 'preferences', 'accountSession', 'accountScopeKey',
   'AppStorage', 'Date', 'setTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
   stripTypeScriptTypes(source) + '\nreturn { store: relayRegions, relayRowsForDisplay };');
 const main = kit.RELAY_URL;
@@ -90,7 +90,7 @@ function setup() {
     },
   };
   const values = Object.keys(kit).map(key => overrides[key] ?? kit[key]);
-  const result = factory(...values, http, fileIo, prefs, f.account,
+  const result = factory(...values, http, fileIo, prefs, f.account, () => f.scope ?? '',
     { setOrCreate: (_key, snapshot) => f.snapshots.push(snapshot) }, { now: () => f.wall },
     callback => { f.timers.push(callback); return f.timers.length; },
     async (origin, pin, timeoutMs, signal) => {
@@ -2936,4 +2936,40 @@ test('relay.prefer-sponsor carries the leg to each sponsor node, unless the user
   pins.clear();
   await f.store.measureAll();
   assert.equal(pins.size, 0);
+});
+
+test('only the last approved server, account, node, generation and pin survive a restart', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  f.store.accountChanged();
+  const { node } = await f.store.rdGrant();
+  const consent = (change = {}, id = 'alice') => f.store.rdApproval(id, { ...node, ...change });
+  const first = await consent();
+  assert.equal(first.approved(), false);
+  first.remember();
+  assert.equal((await consent({ name: 'New name' })).approved(), true);
+  for (const edit of [{ id: 'elsewhere' }, { generation: node.generation + 1 }, { pin: 'other' }]) {
+    assert.equal((await consent(edit)).approved(), false);
+  }
+  assert.equal((await consent({}, 'bob')).approved(), false);
+  f.scope = 'elsewhere';
+  assert.equal((await consent()).approved(), false);
+  f.scope = '';
+  const other = await consent({ id: 'second' });
+  other.remember();
+  assert.equal(first.approved(), false);
+  first.remember();
+  const next = desktopFixture();
+  next.prefs = new Map(f.prefs);
+  await next.initialize();
+  assert.equal((await next.store.rdApproval('alice', node)).approved(), true);
+  const saved = f.prefs.get('rdApproval');
+  assert.match(saved, /^[a-f0-9]{64}$/);
+  f.account.sessionGeneration++;
+  f.account.state = { status: 'signedOut' };
+  f.store.accountChanged();
+  first.remember();
+  f.account.state = { status: 'signedIn', reading: { account: { id: 'alice' } } };
+  f.store.accountChanged();
+  assert.equal((await consent()).approved(), false);
 });
