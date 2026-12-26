@@ -751,6 +751,7 @@ import {
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from './HostSessions';
+import type { ApprovalCheck } from './HostSessions';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -878,6 +879,13 @@ interface BotShareClaim {
   item: QueuedBotShare;
   result: Promise<boolean>;
 }
+
+// Scope a completed verification to its original operation, separately from the outgoing request.
+const VERIFIED_BOT_CHANGE = 'bots.answerChange';
+const VERIFIED_BOT_TARGET = 'sessions.answerBotTargetAccess';
+const VERIFIED_PERMISSION = 'permissions.respond';
+const VERIFIED_PLUGIN_INSTALL = 'plugins.install';
+const VERIFIED_PLUGIN_UPDATE = 'plugins.applyUpdate';
 
 interface PendingHostSwitch {
   field: string;
@@ -1837,6 +1845,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   queuedSend: string = '';
   pageLoading: boolean = false;
   private foreground: boolean = true;
+  private approvalEpoch: number = 0;
   private desktopLocked: boolean = false;
   private accountConnectionEpoch: number = 0;
   private readonly hostConnectionGenByHost: Map<string, number> = new Map();
@@ -7017,8 +7026,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.botArchivedCount ?? 0;
   }
 
-  private botApproval(sessionId: string, entryId: string): ThreadEntry | PendingBotAsk | undefined {
-    const thread = this.getThread(sessionId).entries.find((item: ThreadEntry): boolean => item.id === entryId);
+  private approvalThread(sessionId: string): SessionThread {
+    const target = this.target(sessionId);
+    return target?.client.pendingThread?.(target.id) ?? this.getThread(sessionId);
+  }
+
+  private approvalEntry(sessionId: string, entryId: string): ThreadEntry | PendingBotAsk | undefined {
+    const thread = this.approvalThread(sessionId).entries.find((item: ThreadEntry): boolean => item.id === entryId);
     if (thread !== undefined) return thread;
     const ask = this.botPendingAsks[sessionId];
     if (ask?.requestId === entryId) return ask;
@@ -7032,14 +7046,97 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   botWriteGuard(hostId: string): () => boolean {
     const paired = this.hostPairingKey(hostId);
     const allowed = this.hostWriteGuard(hostId);
-    return (): boolean => allowed() && this.hostPairingKey(hostId) === paired;
+    const client = this.clients.get(hostId);
+    const disconnects = client?.disconnectCount;
+    const epoch = this.approvalEpoch;
+    return (): boolean => allowed() && this.hostPairingKey(hostId) === paired &&
+      client?.disconnectCount === disconnects && this.approvalEpoch === epoch;
+  }
+
+  // The thread and the Bot list can receive an answer in either order.
+  private botAnswerState(hostId: string, id: string, botId?: string): string {
+    const client = this.clients.get(hostId);
+    const prefix = hostId + '/';
+    for (const sid of Object.keys(this.threads)) {
+      if (!sid.startsWith(prefix)) continue;
+      const thread = client?.pendingThread(sid.substring(prefix.length)) ?? this.threads[sid];
+      for (const entry of thread.entries) {
+        if (botId !== undefined && entry.botChannelReply?.botId === botId && entry.botChannelReply.replyId === id) {
+          return JSON.stringify(entry.botChannelReply);
+        }
+        if (botId === undefined && entry.botDelivery?.requestId === id) return JSON.stringify(entry.botDelivery);
+      }
+    }
+    return '';
+  }
+
+  // Compare only the request being answered. Unrelated updates can arrive during the prompt.
+  private approvalState(hostId: string, request: LiveSessionRequest): string {
+    const params = request.params;
+    if (!params) return '';
+    if (typeof params.sessionId === 'string') {
+      const id = hostId + '/' + params.sessionId;
+      if (typeof params.entryId === 'string') {
+        const pending = this.pendingAsksBySession[id];
+        return JSON.stringify([this.approvalEntry(id, params.entryId),
+          pending?.answeredRequestIds?.includes(params.entryId),
+          pending?.requests.find(item => item.entryId === params.entryId)]);
+      }
+      if (typeof params.requestId === 'string') return JSON.stringify([this.permissionForAnswer(id, params.requestId)]);
+    }
+    if (typeof params.taskId === 'string') {
+      const view = this.taskViewFor(hostId, params.taskId);
+      const task = this.tasks.find(item => item.hostId === hostId && item.id === params.taskId);
+      return JSON.stringify([view?.rounds.find(item => item.id === params.roundId),
+        view?.needs.find(item => item.roundId === params.roundId), task?.status, task?.needsYou]);
+    }
+    if (typeof params.workflowId === 'string') {
+      const workflow = this.workflowFor(hostId, params.workflowId);
+      return JSON.stringify([workflow?.hash, workflow?.approval]);
+    }
+    if (request.method === 'workflows.answerSuggestion' && typeof params.id === 'string') {
+      for (const id of Object.keys(this.workflowSuggestionsBySession)) {
+        if (!id.startsWith(hostId + '/')) continue;
+        const card = this.workflowSuggestionsFor(id).find(item => item.id === params.id);
+        if (card) return JSON.stringify(card);
+      }
+    }
+    if (typeof params.botId === 'string' && typeof params.replyId === 'string') {
+      const bot = this.botById(hostId, params.botId);
+      return JSON.stringify([bot?.channelReplies?.find(item => item.id === params.replyId),
+        this.botAnswerState(hostId, params.replyId, params.botId)]);
+    }
+    if (request.method === 'bots.deliveryAction' && typeof params.requestId === 'string') {
+      return JSON.stringify([this.botRequests.find(item => item.hostId === hostId && item.id === params.requestId),
+        this.botAnswerState(hostId, params.requestId)]);
+    }
+    return '';
+  }
+
+  requiresApprovalVerification(): boolean {
+    return notificationController.snapshot().prefs.requireAuthBeforeAllow;
+  }
+
+  private installApprovalCheck(hostId: string, client: HostSessions): void {
+    client.isAppLocked = (): boolean => this.isAppLocked();
+    client.approvalCheck = (request: LiveSessionRequest): ApprovalCheck | undefined => {
+      if (!this.requiresApprovalVerification()) return undefined;
+      const allowed = this.botWriteGuard(hostId);
+      const before = this.approvalState(hostId, request);
+      const copy = yuyuSecurityText(this.effectiveAppLanguage());
+      return {
+        current: (): boolean => this.clients.get(hostId) === client && allowed() &&
+          this.approvalState(hostId, request) === before,
+        verify: async (): Promise<boolean> => await securityLock.verifySensitiveAction(copy.promptAllow) === 'success',
+      };
+    };
   }
 
   async mayApproveBotChange(full: boolean, creating: boolean = false): Promise<boolean> {
     if (this.isAppLocked()) return false;
     const language = this.effectiveAppLanguage();
     const title = fullAccessVerifyPrompt(language);
-    if (notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+    if (this.requiresApprovalVerification()) {
       const copy = yuyuSecurityText(language);
       const result = await securityLock.verifySensitiveAction(full ? title : copy.promptAllow);
       if (this.isAppLocked()) return false;
@@ -7064,15 +7161,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    const entry = this.botApproval(fullSessionId, entryId)?.botChange;
+    const entry = this.approvalEntry(fullSessionId, entryId)?.botChange;
     let canSend = current;
+    let verified = createdBotId !== undefined && current !== undefined;
     if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete') {
       const before = JSON.stringify(entry);
-      const allowed = this.hostWriteGuard(fullSessionId.split('/')[0]);
-      canSend = (): boolean => allowed() && (current === undefined || current()) &&
+      const allowed = this.botWriteGuard(fullSessionId.split('/')[0]);
+      canSend = (resending?: boolean): boolean => !resending && allowed() && (current === undefined || current()) &&
         this.sameSessionConnection(fullSessionId, target) && entry?.outcome === undefined &&
-        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) === before;
+        JSON.stringify(this.approvalEntry(fullSessionId, entryId)?.botChange) === before;
       const full = entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess) === true;
+      verified = this.requiresApprovalVerification();
       if (!await this.mayApproveBotChange(full) || !canSend()) {
         throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       }
@@ -7080,7 +7179,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
-      undefined, canSend, canSend ? 'noReplay' : undefined,
+      undefined, canSend, canSend ? 'noReplay' : undefined, undefined, verified ? VERIFIED_BOT_CHANGE : undefined,
     );
   }
 
@@ -7097,13 +7196,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    const entry = this.botApproval(fullSessionId, entryId)?.botTargetAccess;
+    const entry = this.approvalEntry(fullSessionId, entryId)?.botTargetAccess;
     if (decision !== 'decline' && entry?.unregisterProjectOnly === true) throw new AnswerNotShown(entryId);
+    let canSend: HostSendCheck | undefined = undefined;
     if (decision !== 'decline' && (level ?? entry?.level) === 'full') {
       const before = JSON.stringify(entry);
-      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
-        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
-        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botTargetAccess) !== before) {
+      const allowed = this.botWriteGuard(fullSessionId.split('/')[0]);
+      canSend = (resending?: boolean): boolean => !resending && allowed() &&
+        this.sameSessionConnection(fullSessionId, target) && entry?.outcome === undefined &&
+        JSON.stringify(this.approvalEntry(fullSessionId, entryId)?.botTargetAccess) === before;
+      if (!await this.mayApproveBotChange(true) || !canSend()) {
         throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       }
     }
@@ -7119,6 +7221,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         registerProject,
         shown,
       ),
+      undefined, canSend, canSend ? 'noReplay' : undefined, undefined,
+      canSend ? VERIFIED_BOT_TARGET : undefined,
     );
   }
 
@@ -8358,6 +8462,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return resolveBotWorkApprovalRoute(routeInput);
   }
 
+  private approvalRecipient(sessionId: string): () => boolean {
+    const hostId = sessionId.split('/')[0];
+    const target = this.target(sessionId);
+    if (!target || !this.hostOnline(hostId)) return (): boolean => false;
+    const allowed = this.botWriteGuard(hostId);
+    return (): boolean => allowed() && this.sameSessionConnection(sessionId, target);
+  }
+
+  // One prompt can cover both attempts only while the original recipients and request still match.
+  private approvalRouteGuard(sessionId: string, kind: OpenRequestKind, pending: () => boolean):
+    (fallback: boolean, resending?: boolean) => boolean {
+    const shown = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, kind));
+    const source = this.approvalRecipient(sessionId);
+    const primary = shown.primary === sessionId ? source : this.approvalRecipient(shown.primary);
+    const alternate = shown.fallback === undefined ? undefined : this.approvalRecipient(shown.fallback);
+    return (fallback: boolean, resending?: boolean): boolean => {
+      const current = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, kind));
+      return !resending && source() && primary() && current.primary === shown.primary &&
+        (!fallback || (current.fallback === shown.fallback && alternate !== undefined && alternate())) && pending();
+    };
+  }
+
   private async callSessionApprovalWithBotWorkFallback(
     sessionId: string,
     requestKind: OpenRequestKind,
@@ -8381,13 +8507,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
       return { status: 'failed', error: this.fallbackError('computer_offline') };
     }
+    if (requestKind === 'mcp_ask' && (recipients.fallback !== undefined || primaryFullId !== sessionId) &&
+      this.requiresApprovalVerification()) {
+      const copy = yuyuSecurityText(this.effectiveAppLanguage());
+      const before = JSON.stringify(this.permissionForAnswer(sessionId, requestId));
+      verified = this.approvalRouteGuard(sessionId, requestKind,
+        (): boolean => JSON.stringify(this.permissionForAnswer(sessionId, requestId)) === before);
+      if (!verified(false) || await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' || !verified(false)) {
+        return { status: 'failed', verificationFailed: true, error: copy.verificationRequired };
+      }
+    }
     this.clearIssue(sessionId);
     try {
       const guard = (resending?: boolean): boolean =>
         (!batchCurrent || (!resending && batchCurrent())) && (!verified || verified(false, resending));
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          verified || batchCurrent ? guard : undefined, batchCurrent ? 'noReplay' : undefined));
+          verified || batchCurrent ? guard : undefined, verified || batchCurrent ? 'noReplay' : undefined,
+          undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
@@ -8406,7 +8543,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!batchCurrent && shouldFallbackFromBotWorkDirectError(code)) {
         const fallbackFullId = recipients.fallback;
         if (fallbackFullId !== undefined && route?.fallbackHostId !== undefined) {
-          if (verified !== undefined && !verified(true)) {
+          const fallbackCheck = verified;
+          if (fallbackCheck !== undefined && !fallbackCheck(true)) {
             return { status: 'failed', verificationFailed: true,
               error: yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired };
           }
@@ -8415,7 +8553,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             try {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
-                  verified === undefined ? undefined : (resending?: boolean): boolean => verified(true, resending)));
+                  fallbackCheck === undefined ? undefined : (resending?: boolean): boolean => fallbackCheck(true, resending),
+                  fallbackCheck ? 'noReplay' : undefined, undefined, fallbackCheck ? VERIFIED_PERMISSION : undefined));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -8450,7 +8589,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private permissionForAnswer(sessionId: string, requestId: string): PermissionRequest | undefined {
-    const entries = this.getThread(sessionId).entries;
+    const entries = this.approvalThread(sessionId).entries;
     for (let i = entries.length - 1; i >= 0; i--) {
       const permission = entries[i].permission ?? entries[i].botWorkRequest?.permission;
       if (permission?.requestId === requestId) return permission;
@@ -8479,7 +8618,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let verified: ((fallback: boolean, resending?: boolean) => boolean) | undefined = undefined;
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
-    if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+    if (verifyFull || this.requiresApprovalVerification()) {
       const permission = this.permissionForAnswer(sessionId, requestId);
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
       const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
@@ -8488,28 +8627,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const language = this.effectiveAppLanguage();
         const copy = yuyuSecurityText(language);
         const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
-        const target = this.target(sessionId);
         const before = permissionToVerify(permission, optionId);
-        const shown = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, 'permission'));
-        const primary = this.target(shown.primary);
-        const alternate = shown.fallback === undefined ? undefined : this.target(shown.fallback);
-        // Recheck after authentication, before an older host's fallback and as the send queue drains.
-        const epoch = this.accountConnectionEpoch;
-        verified = (fallback: boolean, resending?: boolean): boolean => {
-          const current = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, 'permission'));
-          // Only the recipient resuming this unread request can have a new connection generation.
-          const recipient = fallback ? alternate : primary;
-          const matches = (id: string, original: LiveSessionTarget): boolean =>
-            resending && original.client === recipient?.client
-              ? this.target(id)?.client === original.client : this.sameSessionConnection(id, original);
-          return epoch === this.accountConnectionEpoch && target !== undefined && matches(sessionId, target) &&
-            shown.primary === current.primary && primary !== undefined && matches(shown.primary, primary) &&
-            (!fallback || (shown.fallback !== undefined && shown.fallback === current.fallback &&
-              alternate !== undefined && matches(shown.fallback, alternate))) &&
-            before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before;
-        };
-        if (target === undefined || primary === undefined || before === undefined ||
-          await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
+        verified = this.approvalRouteGuard(sessionId, 'permission', (): boolean =>
+          before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before);
+        if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }
@@ -10935,6 +11056,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return;
     }
     this.desktopLocked = locked;
+    if (locked) this.approvalEpoch++;
     this.publishDeviceJoins();
     if (locked && this.pairing.active) this.closePairingSheet();
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
@@ -10955,6 +11077,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const returning = foreground && !this.foreground;
     if (this.foreground && !foreground) {
       // An unsent choice expires even when the same connection survives a short absence.
+      this.approvalEpoch++;
       this.updateForegroundEpoch++;
       this.fleetInBatchHosts.clear();
     }
@@ -14893,7 +15016,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.deviceCache?.pictures?.of(id),
       (): void => this.notifyReadAheadUpdate(),
     );
-    client.isAppLocked = (): boolean => this.isAppLocked();
+    this.installApprovalCheck(id, client);
     client.writeGuard = (): (() => boolean) => {
       if (this.clients.get(id) !== client || !this.hostOnline(id)) return (): boolean => false;
       return this.hostWriteGuard(id);
@@ -15525,7 +15648,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         undefined,
         (slow: boolean): void => this.setHostSlow(host.id, slow),
       );
-      client.isAppLocked = (): boolean => this.isAppLocked();
+      this.installApprovalCheck(host.id, client);
       this.clients.set(host.id, client);
       this.connected(host, false, 'demo-harmony-phone');
     }
@@ -16480,17 +16603,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
-  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean): Promise<void> {
+  // One click can install on several computers or apply several reviewed updates.
+  // Capture ownership before the prompt and keep the resulting checks local to this submission.
+  async verifyPluginBatch(hostIds: string[]): Promise<((hostId: string) => boolean) | undefined> {
+    if (!this.requiresApprovalVerification() || !hostIds.length) return undefined;
+    const checks = new Map<string, () => boolean>();
+    for (const id of hostIds) checks.set(id, this.botWriteGuard(id));
+    const current = (id: string): boolean => checks.get(id)?.() === true;
+    const copy = yuyuSecurityText(this.effectiveAppLanguage());
+    if (!hostIds.every(current) || await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' ||
+      !hostIds.every(current)) {
+      throw new HostRequestNotStarted(copy.verificationRequired);
+    }
+    return current;
+  }
+
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean,
+    verified?: (hostId: string) => boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const held = shown.held;
+    const heldRevision = shown.held?.revision;
+    const updateToken = shown.held?.updateToken;
+    const held = shown.held !== undefined;
     const availableRevision = shown.availableUpdate?.revision;
     const currentOffer = (): InstalledYuyuPlugin | undefined => {
       const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
       if (plugin === undefined) return undefined;
-      if (held === undefined) {
+      if (!held) {
         if (plugin.held !== undefined || availableRevision === undefined ||
           plugin.availableUpdate?.revision !== availableRevision) return undefined;
-      } else if (plugin.held?.revision !== held.revision || plugin.held?.updateToken !== held.updateToken) {
+      } else if (!plugin.held || plugin.held.revision !== heldRevision || plugin.held.updateToken !== updateToken) {
         return undefined;
       }
       return plugin;
@@ -16503,10 +16644,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
     }
     try {
-      await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
+      const current = (resending?: boolean): boolean => {
         const latest = currentOffer();
-        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend());
-      }, canSend ? 'noReplay' : undefined);
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend()) &&
+          (!verified || (!resending && verified(hostId)));
+      };
+      if (verified && !current()) throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      await client.call(client.wire.applyPluginUpdate(shown.id, updateToken), undefined, current,
+        canSend || verified ? 'noReplay' : undefined, undefined, verified ? VERIFIED_PLUGIN_UPDATE : undefined);
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -17295,8 +17440,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.requestHost(hostId, 'artifacts.frameRuntime', buildArtifactFrameRuntimeParams(path, message, stream));
   }
 
-  async answerArtifactConsent(hostId: string, requestId: string, allow: boolean): Promise<void> {
-    await this.requestHost(hostId, 'artifacts.consent', buildArtifactConsentAnswerParams(requestId, allow));
+  async answerArtifactConsent(hostId: string, requestId: string, allow: boolean, current?: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'artifacts.consent', buildArtifactConsentAnswerParams(requestId, allow),
+      undefined, allow ? current : undefined);
   }
 
   async listArtifactConsents(hostId: string): Promise<ArtifactConsent[]> {
@@ -18144,8 +18290,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseInspectedPluginPlan(raw);
   }
 
-  async installInspectedPlugin(hostId: string, token: string, current?: () => boolean): Promise<void> {
-    await this.requestHost(hostId, 'plugins.install', buildPluginTokenParams(token), undefined, current, 'noReplay');
+  async installInspectedPlugin(hostId: string, token: string, current?: () => boolean,
+    verified?: (hostId: string) => boolean): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    const canSend = (resending?: boolean): boolean => !resending && (!current || current()) &&
+      (!verified || verified(hostId));
+    if (!canSend()) {
+      throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+    }
+    await client.call(client.wire.request('plugins.install', buildPluginTokenParams(token)),
+      undefined, canSend, 'noReplay', undefined, verified ? VERIFIED_PLUGIN_INSTALL : undefined);
     void this.refreshHostPlugins(hostId);
   }
 
