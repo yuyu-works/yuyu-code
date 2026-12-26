@@ -2187,6 +2187,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
+  it('keeps fractional pixels across frames but forgets them after 200 ms', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-0.75, { deltaX: 0.8 })
+    frame()
+    wheel(-0.75, { deltaX: 0.8 })
+    frame()
+    expect(t.inputs()).toMatchObject([{ kind: 'wheel', deltaX: 1, deltaY: -1 }])
+    vi.advanceTimersByTime(200)
+    wheel(-0.6, { deltaX: 0.6 })
+    frame()
+    expect(t.inputs()).toHaveLength(1)
+  })
+
+  it.each([
+    ['win32', 'win32', -40],
+    ['win32', 'darwin', -80],
+    ['darwin', 'win32', -80],
+  ] as const)('scales only a Windows-to-Windows notch from %s to %s', (local, remote, expected) => {
+    const t = cursorSession()
+    const wheel = wheelCanvas(local, remote, 1.25)
+    wheel(-80, { wheelDeltaY: 96 })
+    frame()
+    wheel(4, { wheelDeltaY: -12 })
+    frame()
+    expect(t.inputs()).toMatchObject([{ deltaY: expected }, { deltaY: 4 }])
+  })
+
   it('captures the pointer before waiting for the mouse click count', () => {
     const presses = new RemoteDesktopMousePresses()
     const setPointerCapture = vi.fn()

@@ -60,10 +60,11 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       if (amount) send({ kind: 'zoom', phase: 'change', amount: Math.max(-0.9, Math.min(9, amount)), ...point })
       return
     }
-    const deltaX = dx
-    const units = turn === 'steps' ? Math.trunc(dy / PINCH_STEP) : dy
-    dx = 0
-    dy = turn === 'steps' ? dy - units * PINCH_STEP : 0
+    const deltaX = Math.trunc(dx)
+    const step = turn === 'steps' ? PINCH_STEP : 1
+    const units = Math.trunc(dy / step)
+    dx -= deltaX
+    dy -= units * step
     if (!deltaX && !units) return
     pressModifier()
     send({ kind: 'wheel', deltaX, deltaY: turn === 'steps' ? units * WINDOWS_STEP : units, ...point })
@@ -117,7 +118,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     const first = turn === null
     turn = next
     if (first && zooming()) send({ kind: 'zoom', phase: 'begin', amount: 0, ...point })
-    const notches = turn === 'ctrlZoom'
+    const notches = local === 'win32' && (remote === 'win32' || turn === 'ctrlZoom')
       ? wheelNotches((event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY ?? 0, session.zoom())
       : 0
     if (turn === 'ctrlZoom') {
@@ -126,7 +127,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       dy += event.deltaY
     } else {
       dx += event.deltaX
-      dy += event.deltaY
+      dy += notches ? Math.sign(event.deltaY) * notches * WINDOWS_STEP : event.deltaY
     }
     if (frame === undefined) frame = requestAnimationFrame(flush)
     clearTimeout(idle)
