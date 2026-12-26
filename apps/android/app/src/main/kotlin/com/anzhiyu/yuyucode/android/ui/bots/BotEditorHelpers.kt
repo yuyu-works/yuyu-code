@@ -66,7 +66,7 @@ internal object BotStarterTemplates {
             limits = BotLimits.STANDARD,
             roleMarkdown = """
                 # PR Reviewer
-                - Inspect pull requests strictly in read-only mode.
+                - Review pull requests without editing files. Include this constraint in review prompts and omit mode unless the user specifies one.
                 - Prioritize correctness, concurrency hazards, security risks, and missing tests.
                 - Return crisp, actionable review notes with exact file paths.
             """.trimIndent(),

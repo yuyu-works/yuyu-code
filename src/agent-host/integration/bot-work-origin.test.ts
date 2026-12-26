@@ -39,7 +39,7 @@ import { isBotToolAllowedForRole } from '../bots/tools'
 import type { ComputerUseDeps } from '../computer/service'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import type { MapperEffect } from '../session-updates'
-import { FakeAppServer } from '../testing/fake-app-server'
+import { FakeAppServer, turn } from '../testing/fake-app-server'
 import {
   inProcessLauncher,
   loadFakeAgent,
@@ -162,7 +162,7 @@ interface SetUp {
   /** Whether Antigravity takes a message into its running turn. */
   steers?: boolean
   /** Scripted Codex app-server, when a test runs Codex beside the ACP agents. */
-  fakeAppServer?: () => FakeAppServer
+  fakeAppServer?: (hostId: string) => FakeAppServer
 }
 
 async function setUp(options: SetUp = {}) {
@@ -177,7 +177,7 @@ async function setUp(options: SetUp = {}) {
           }
         : {}),
       launcher: await agents(options),
-      ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer() } : {}),
+      ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer(self) } : {}),
       ...(userDataPath ? { userDataPath } : {}),
       onBotRemoteCall: (call) =>
         handleBotRemoteCall({
@@ -624,6 +624,105 @@ it('runs what the user asks for in the app without a card, on both computers', a
   await tell(h.home, chat, { id: works[0] })
   await tell(h.home, chat, { id: works[1], host: FAR })
   for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
+})
+
+describe.each(['local', 'paired'])('%s Codex review', (computer) => {
+  async function review(mode?: 'read-only') {
+    const there = computer === 'paired'
+    const server = new FakeAppServer().on('turn/start', () => ({ turn: turn('review') }))
+    const h = await setUp({
+      fakeAppServer: (id) => (id === (there ? FAR : HOME) ? server : new FakeAppServer()),
+    })
+    const target = there ? h.far : h.home
+    const cwd = await addProject(target, there ? h.farWindow : h.window, 'review')
+    const prompt = 'Review the PR and check CI. Do not edit files.'
+    const chat = await h.say(mode ? 'Review the PR in read-only mode.' : prompt)
+    const started = await callTool(h.home, chat, 'start_session', {
+      ...(there ? { host: FAR } : {}),
+      project: 'review',
+      agent: 'codex',
+      title: 'Review',
+      prompt,
+      ...(mode ? { mode } : {}),
+    })
+    const id = started.id as string
+    const start = await vi.waitFor(() => {
+      const params = server.sent('turn/start').find((p) => JSON.stringify(p.input).includes(prompt))
+      if (!params) throw new Error('Waiting for the review turn')
+      return params
+    }, PATIENT)
+    const work = (await h.home.host.bots.workOf(h.botId)).find((item) => item.sessionId === id)
+    expect(work?.requestedMode).toBe(mode)
+    const cards = async () =>
+      (await h.home.host.sessions.snapshot(chat)).entries.filter(
+        (e) => e.kind === 'bot_work_request',
+      )
+    const run = { threadId: start.threadId, turnId: 'review' }
+    server.notify('turn/started', { ...run, turn: turn(run.turnId) })
+    // Model Codex at the app-server boundary. An unsandboxed command completes directly,
+    // while a command needing approval waits for the host. Never answer a card in this test.
+    const execute = (itemId: string, command: string, output: string) => {
+      const item = { type: 'commandExecution', id: itemId, command, cwd, commandActions: [] }
+      server.notify('item/started', { ...run, item: { ...item, status: 'inProgress' } })
+      if (start.approvalPolicy !== 'never') {
+        server.request('item/commandExecution/requestApproval', { ...run, itemId, command, cwd })
+        return
+      }
+      server.notify('item/completed', {
+        ...run,
+        item: { ...item, status: 'completed', aggregatedOutput: output, exitCode: 0 },
+      })
+    }
+    const finish = async () => {
+      server.notify('turn/completed', { ...run, turn: turn(run.turnId, 'completed') })
+      await turnsEnded(target, id, 1)
+      return target.host.sessions.snapshot(id)
+    }
+    return { work, start, cards, execute, finish }
+  }
+
+  it('inherits Full access and returns successive query results without user cards', async () => {
+    const { work, start, cards, execute, finish } = await review()
+    expect(work?.level).toBe('full')
+    expect(start).toMatchObject({
+      sandboxPolicy: { type: 'dangerFullAccess' },
+      approvalPolicy: 'never',
+    })
+    const queries = [
+      ['ls src', 'queue.ts'],
+      ['cat src/queue.ts', 'export const maxJobs = 4'],
+      ['rg maxJobs src', 'src/queue.ts:export const maxJobs = 4'],
+      ['git diff --stat', '1 file changed'],
+      ['gh pr view 42', 'Fix queue scheduling'],
+      ['git log -1 --oneline', 'abcd123 Fix queue scheduling'],
+      ['gh run view 17', 'in_progress'],
+      ['gh run view 17', 'success'],
+      ['pnpm test queue', '3 tests passed'],
+    ]
+    queries.forEach(([command, output], index) => execute('query-' + index, command, output))
+    const { entries } = await finish()
+    const results = entries.filter(
+      (entry) => entry.kind === 'tool' && entry.id.startsWith('t:query-'),
+    )
+    expect(results).toMatchObject(
+      queries.map(([, output]) => ({
+        status: 'completed',
+        content: [{ type: 'markdown', markdown: expect.stringContaining(output) }],
+      })),
+    )
+    expect(await cards()).toHaveLength(0)
+  })
+
+  it('keeps an explicit read-only mode and asks before going beyond it', async () => {
+    const { work, start, execute, cards } = await review('read-only')
+    expect(work?.level).toBe('read')
+    expect(start).toMatchObject({
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: 'on-request',
+    })
+    execute('query', 'gh pr view 42', 'Fix queue scheduling')
+    await expect.poll(cards, PATIENT).toHaveLength(1)
+  })
 })
 
 it('runs what a Routine sends out as it starts without a card, on both computers', async () => {
