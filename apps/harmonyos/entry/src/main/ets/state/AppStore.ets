@@ -4613,9 +4613,9 @@ export class AppStore implements BotGrantLabelStore {
     this.syncSelection();
   }
 
-  async refreshHostSettings(hostId: string): Promise<void> {
+  async refreshHostSettings(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
+    if (client === undefined || !this.hostOnline(hostId)) return false;
     try {
       const update = await this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings());
       if (update.cloudEnabled !== undefined) this.setHostCloudEnabled(hostId, update.cloudEnabled);
@@ -4625,8 +4625,10 @@ export class AppStore implements BotGrantLabelStore {
       if (update.result !== undefined && update.result !== null) {
         this.applyRemoteSettingsRaw(hostId, update.result as Object);
       }
+      return update.hostSettings !== undefined;
     } catch {
       // Older hosts may not answer settings.get; keep defaults.
+      return false;
     }
   }
 
@@ -6085,23 +6087,24 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async refreshAgentOptions(hostId: string): Promise<void> {
+  async refreshAgentOptions(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return;
+    if (!client || !this.hostOnline(hostId)) return false;
     const generation = this.hostConnectionGeneration(hostId);
     const changes = new Map<string, AgentStartOptions>();
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
       if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
-        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return;
+        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return false;
       const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions =>
         changes.get(option.agentId) ?? option);
       changes.forEach((option: AgentStartOptions): void => {
         if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
-    } catch { /* Older hosts omit agents.options */ }
+      return true;
+    } catch { return false; }
     finally {
       if (this.optionUpdates.get(hostId) === changes) this.optionUpdates.delete(hostId);
     }

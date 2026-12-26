@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
-import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
+import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { newSessionCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as format from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
@@ -327,6 +327,35 @@ test('Overview asks to sign in a signed-out agent none of whose providers can be
 
 test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
   assert.match(signInAlert({}), /Out needs you to sign in again/);
+});
+
+test('the agent program path keeps edits across the opening refresh, including an empty draft', async () => {
+  for (const edit of [undefined, '/new/tool', '']) {
+    const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+    const store = paired(status);
+    const read = Promise.withResolvers();
+    store.refreshHostAgents = () => read.promise;
+    const page = show(HostAgentDetailPage, store);
+    assert.equal(page.binaryDraft, '/cached/tool');
+    if (edit !== undefined) all(page, 'TextInput').at(-1).onChange[0](edit);
+    store.report({ ...status, binaryOverride: '/fresh/tool' });
+    read.resolve();
+    await new Promise(setImmediate);
+    assert.equal(page.binaryDraft, edit ?? '/fresh/tool');
+    assert.equal(page.canSaveBinary(), edit === '/new/tool');
+  }
+});
+
+test('the agent program path stays editable after a failed refresh or save', async () => {
+  const store = paired({ ...installed, program: 'tool', binaryOverride: '/cached/tool' });
+  const page = show(HostAgentDetailPage, store);
+  all(page, 'TextInput').at(-1).onChange[0]('/custom/tool');
+  await new Promise(setImmediate);
+  store.setHostAgentBinary = async () => { throw refusal; };
+  await page.saveBinary();
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/custom/tool');
+  assert.equal(page.canSaveBinary(), true);
 });
 
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
