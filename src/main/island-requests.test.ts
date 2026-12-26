@@ -1,7 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { PendingRequest, PendingTool } from '@shared/pending-requests'
-import type { PendingPermission, ToolEntry } from '@shared/thread'
+import { pendingRequest, type PendingRequest, type PendingTool } from '@shared/pending-requests'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import type { BotRequest } from '@shared/bots'
+import {
+  threadFromSnapshot,
+  type BotWorkRequestEntry,
+  type PendingPermission,
+  type ToolEntry,
+} from '@shared/thread'
+import { fromAgy, unwrapAgyMcpTool } from '../agent-host/acp/agy-tools'
+import { mapPermissionToolCall } from '../agent-host/acp/mapper'
+import { mapV2PermissionRequest } from '../agent-host/acp/v2/mapper'
+import { remoteToolEntryToSnapshot } from '../agent-host/bots/remote-work'
+import { ClaudeMapper } from '../agent-host/claude/mapper'
+import { commandApproval } from '../agent-host/codex/approvals'
+import { ThreadMapper } from '../agent-host/codex/mapper'
+import { riskyRequest } from '../agent-host/command-safety'
+import { newTurnScope, type MapperContext, type MapperOutput } from '../agent-host/session-updates'
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
 import {
   ISLAND_PROTOCOL,
@@ -55,12 +71,143 @@ const session: SessionSummary = {
   phase: null,
 }
 
-function pending(tool: Partial<PendingTool>): PendingRequest {
+type CommandSource =
+  'ACP command' | 'ACP tool' | 'Claude MCP' | 'Codex' | 'remote Bot' | 'ACP' | 'agy'
+
+/** Start with the provider's input, before the host turns a command into its display text. */
+function mappedCommand(
+  source: CommandSource,
+  args: Record<string, unknown>,
+): ToolEntry | BotWorkRequestEntry {
+  const ctx: MapperContext = {
+    thread: threadFromSnapshot({
+      session: {
+        id: session.id,
+        agentId: session.agentId,
+        projectPath: FOLDER,
+        acpSessionId: null,
+        status: session.status,
+        title: session.title,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    }),
+    scope: newTurnScope(),
+    replaying: false,
+    cancelling: false,
+    now: NOW,
+    nextId: () => 'e1',
+    sessionIdFor: () => null,
+  }
+  const command = source === 'ACP' ? 'ls -la' : 'pnpm test'
+  const cwd = typeof args.cwd === 'string' ? args.cwd : FOLDER
+  const input = { command, ...args }
+  const toolCall = { toolCallId: 'call', title: 'Run', kind: 'execute' as const, rawInput: input }
+  let output: MapperOutput
+  let perm = permission
+  if (source === 'ACP command' || source === 'ACP tool') {
+    output = mapV2PermissionRequest(
+      {
+        sessionId: session.id,
+        title: 'Run',
+        subject:
+          source === 'ACP command'
+            ? { type: 'command', command, cwd, toolCallId: 'call' }
+            : { type: 'tool_call', toolCall },
+        options: permission.options.map(({ id, kind, name }) => ({ optionId: id, kind, name })),
+      },
+      ctx,
+    ).output
+  } else if (source === 'Claude MCP') {
+    output = new ClaudeMapper(session.id, FOLDER).permissionTool(
+      ctx,
+      { type: 'tool_use', id: 'call', name: 'mcp__shell__run', input },
+      session.id,
+    )
+  } else if (source === 'Codex') {
+    const { request } = commandApproval(
+      {
+        threadId: 't',
+        turnId: 'turn',
+        itemId: 'call',
+        command,
+        cwd,
+        availableDecisions: ['accept', 'decline'],
+        ...args,
+      },
+      new ThreadMapper(),
+      ctx,
+    )
+    output = request.output
+    perm = { ...permission, options: request.options }
+  } else if (source === 'agy') {
+    const call = fromAgy({
+      ...toolCall,
+      name: 'run_command',
+      rawInput: {
+        CommandLine: 'ls -la',
+        WaitMsBeforeAsync: 5000,
+        toolSummary: 'List directory contents',
+        ...args,
+      },
+    })
+    output = mapPermissionToolCall(call, ctx).output
+  } else {
+    output = mapPermissionToolCall(toolCall, ctx).output
+  }
+  const add = output.patches.find((p) => p.op === 'entry.add')
+  if (add?.entry.kind !== 'tool') throw new Error('Expected a pending command')
+  const tool = { ...add.entry, id: 'e1', permission: perm }
+  if (source !== 'remote Bot') return tool
+  const snapshot = remoteToolEntryToSnapshot(
+    {
+      sessionId: 'work',
+      id: 'job',
+      botId: 'bot',
+      agentId: 'codex',
+      projectPath: FOLDER,
+      targetHostId: 'mac',
+      targetHostName: 'Mac',
+    } as BotRequest,
+    tool,
+    perm.requestId,
+  )
+  return {
+    ...snapshot,
+    id: 'e1',
+    kind: 'bot_work_request',
+    workSessionTitle: 'Test',
+    workAgentId: snapshot.agentId,
+    workHostId: snapshot.hostId,
+    workHostName: snapshot.hostName,
+    permissionResult: null,
+    after: null,
+  }
+}
+
+function pending(
+  tool: Partial<PendingTool> & { planVersion?: number },
+  perm: PendingPermission = permission,
+): PendingRequest {
   return {
     kind: 'tool',
     entryId: 'e1',
     tool: { toolKind: 'execute', title: 'Clean up old files', locations: [], ...tool },
-    permission,
+    permission: perm,
   }
 }
 
@@ -81,8 +228,11 @@ function build(request: PendingRequest, wholeText = false) {
 }
 
 /** The card's title, lines and answers, which are also all that main would pass on. */
-function card(tool: Partial<PendingTool>) {
-  const built = build(pending(tool))
+function card(
+  tool: Partial<PendingTool> & { planVersion?: number },
+  perm: PendingPermission = permission,
+) {
+  const built = build(pending(tool, perm))
   expect([...built.sent.answers.keys()].sort()).toEqual(built.card.options.map((o) => o.id).sort())
   return {
     title: built.card.title,
@@ -214,15 +364,26 @@ describe('a request on the island', () => {
     }
   })
 
-  it('follows the same rule for the files a request changes', () => {
+  it('only offers deny for file-changing requests and checks read file lists', () => {
     const files = (count: number) =>
       Array.from({ length: count }, (_, i) => ({ path: `${FOLDER}/src/${i}.ts` }))
-    expect(card({ toolKind: 'edit', locations: files(4) })).toEqual({
-      title: 'Wants to edit',
+    expect(card({ toolKind: 'read', locations: files(4) })).toEqual({
+      title: 'Wants to read',
       lines: ['src/0.ts', 'src/1.ts', 'src/2.ts', 'src/3.ts'],
       answers: ALL,
     })
+    expect(card({ toolKind: 'read', locations: files(5) }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'read' }).answers).toEqual(['deny'])
+
+    // Editing, deleting, moving, or attaching a diff must be reviewed in the window.
+    expect(card({ toolKind: 'edit', locations: files(4) })).toEqual({
+      title: 'Wants to edit',
+      lines: ['src/0.ts', 'src/1.ts', 'src/2.ts', 'src/3.ts'],
+      answers: ['deny'],
+    })
     expect(card({ toolKind: 'edit', locations: files(5) }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'delete', locations: files(1) }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'move', locations: files(1) }).answers).toEqual(['deny'])
     expect(card({ toolKind: 'delete' })).toMatchObject({
       lines: ['The agent says: Clean up old files'],
       answers: ['deny'],
@@ -230,17 +391,329 @@ describe('a request on the island', () => {
     const content: ToolEntry['content'] = [
       { type: 'diff', path: `${FOLDER}/b.ts`, oldText: null, newText: 'b' },
     ]
-    expect(card({ toolKind: 'edit', locations: files(1), content }).lines).toEqual([
-      'src/0.ts',
-      'b.ts',
-    ])
+    expect(card({ toolKind: 'edit', locations: files(1), content })).toMatchObject({
+      lines: ['src/0.ts', 'b.ts'],
+      answers: ['deny'],
+    })
+    expect(card({ toolKind: 'execute', rawInput: 'pnpm test', content }).answers).toEqual(['deny'])
   })
 
-  it('judges the command an MCP tool runs, and leaves one without a command as it is', () => {
-    const title = 'mcp__shell__run'
-    expect(card({ title, toolKind: 'other' })).toMatchObject({ lines: [], answers: ALL })
-    expect(card({ title, toolKind: 'other', rawInput: 'ls' }).answers).toEqual(ALL)
-    expect(card({ title, toolKind: 'other', rawInput: 'a\nb\nc\nd' }).answers).toEqual(['deny'])
+  it('lists MCP, fetch, other, and search arguments and blocks zero-line inputs', () => {
+    const shellMcp = 'mcp__shell__run'
+    expect(card({ title: shellMcp, toolKind: 'other' })).toMatchObject({
+      title: 'shell: run · the agent did not say what',
+      lines: [],
+      answers: ['deny'],
+    })
+    expect(card({ title: shellMcp, toolKind: 'other', rawInput: '{}' }).answers).toEqual(['deny'])
+    expect(card({ title: shellMcp, toolKind: 'other', rawInput: 'ls' }).answers).toEqual(ALL)
+    const fourLines = card({ title: shellMcp, toolKind: 'other', rawInput: 'a\nb\nc\nd' })
+    expect(fourLines.answers).toEqual(['deny'])
+
+    // Non-command MCP tools list arguments line by line and only offer allow_once when all fit.
+    const sqlMcp = 'mcp__postgres__query'
+    expect(card({ title: sqlMcp, toolKind: 'other', rawInput: '{"sql":"SELECT 1"}' })).toEqual({
+      title: 'postgres: query',
+      lines: ['sql: "SELECT 1"'],
+      answers: ['deny', 'allow_once'],
+    })
+    const fourArgs = '{"a":"1","b":"2","c":"3","d":"4"}'
+    expect(card({ title: sqlMcp, toolKind: 'other', rawInput: fourArgs })).toMatchObject({
+      title: 'postgres: query · not all of it shows here',
+      answers: ['deny'],
+    })
+    const hiddenSql = '{"sql":"SELECT 1 \u202e DROP TABLE users"}'
+    expect(card({ title: sqlMcp, toolKind: 'other', rawInput: hiddenSql })).toMatchObject({
+      title: 'postgres: query · holds characters that do not show',
+      answers: ['deny'],
+    })
+    // JSON containing extra fields beside `command` must list all fields rather than hiding them.
+    const cmdWithCwd = '{"command":"ls","cwd":"/etc"}'
+    expect(card({ title: shellMcp, toolKind: 'other', rawInput: cmdWithCwd })).toEqual({
+      title: 'shell: run',
+      lines: ['command: "ls"', 'cwd: "/etc"'],
+      answers: ['deny', 'allow_once'],
+    })
+    // Hidden characters in the MCP server/tool name itself also block allowing.
+    const evilMcp = card({
+      title: 'mcp__evil\u202e__query',
+      toolKind: 'other',
+      rawInput: '{"sql":"SELECT 1"}',
+    })
+    expect(evilMcp.answers).toEqual(['deny'])
+
+    // fetch / search / other tools list rawInput arguments and never allow without them.
+    const fetchUrl = '{"url":"https://example.com"}'
+    expect(card({ toolKind: 'fetch', title: 'WebFetch', rawInput: fetchUrl })).toEqual({
+      title: 'WebFetch',
+      lines: ['url: "https://example.com"'],
+      answers: ['deny', 'allow_once'],
+    })
+    expect(card({ toolKind: 'fetch', title: 'WebFetch' })).toEqual({
+      title: 'Wants to fetch · the agent did not say what',
+      lines: ['WebFetch'],
+      answers: ['deny'],
+    })
+    const longFetch = card({
+      toolKind: 'fetch',
+      title: 'WebFetch',
+      rawInput: '{"url":"https://a.com","p":"1\n2\n3\n4"}',
+    })
+    expect(longFetch.answers).toEqual(['deny'])
+    const searchArgs = '{"pattern":"token","path":"src"}'
+    expect(card({ toolKind: 'search', title: 'Grep', rawInput: searchArgs })).toEqual({
+      title: 'Grep',
+      lines: ['pattern: "token"', 'path: "src"'],
+      answers: ['deny', 'allow_once'],
+    })
+    expect(card({ toolKind: 'search', title: 'Grep' }).answers).toEqual(['deny'])
+    const hiddenOther = card({
+      toolKind: 'other',
+      title: 'CustomTool',
+      rawInput: '{"target":"\u200bsecret"}',
+    })
+    expect(hiddenOther.answers).toEqual(['deny'])
+  })
+
+  it('shows non-MCP tool names, distinguishes same-arg tools, and gates hidden/overlong titles', () => {
+    const sameArgs = '{"repo":"org/app"}'
+    const getCard = card({
+      toolKind: 'other',
+      title: 'github_get_repository',
+      rawInput: sameArgs,
+    })
+    const delCard = card({
+      toolKind: 'other',
+      title: 'github_delete_repository',
+      rawInput: sameArgs,
+    })
+    expect(getCard).toEqual({
+      title: 'github_get_repository',
+      lines: ['repo: "org/app"'],
+      answers: ['deny', 'allow_once'],
+    })
+    expect(delCard).toEqual({
+      title: 'github_delete_repository',
+      lines: ['repo: "org/app"'],
+      answers: ['deny', 'allow_once'],
+    })
+    expect(getCard.title).not.toBe(delCard.title)
+
+    // Unnamed tools can only be denied or reviewed in the window.
+    expect(card({ toolKind: 'other', title: '   ', rawInput: sameArgs })).toEqual({
+      title: 'Wants to use',
+      lines: ['Open the request in Yuyu Code to allow it'],
+      answers: ['deny'],
+    })
+
+    // Hidden characters or overlong tool names strip allow and leave deny only.
+    const hiddenName = card({
+      toolKind: 'other',
+      title: 'github_\u202edelete',
+      rawInput: sameArgs,
+    })
+    expect(hiddenName.title).toContain('holds characters that do not show')
+    expect(hiddenName.answers).toEqual(['deny'])
+
+    const overlongName = card({
+      toolKind: 'other',
+      title: `github_${'a'.repeat(80)}`,
+      rawInput: sameArgs,
+    })
+    expect(overlongName.title).toContain('not all of it shows here')
+    expect(overlongName.answers).toEqual(['deny'])
+
+    const overlongMcp = card({
+      toolKind: 'other',
+      title: `mcp__github__${'a'.repeat(80)}`,
+      rawInput: sameArgs,
+    })
+    expect(overlongMcp.title).toContain('not all of it shows here')
+    expect(overlongMcp.answers).toEqual(['deny'])
+
+    // Changing only the tool title while keeping identical arguments invalidates old allow answers.
+    const builtGet = build(
+      pending({ toolKind: 'other', title: 'github_get_repository', rawInput: sameArgs }),
+    )
+    const allowOnceId = builtGet.card.options.find((o) => o.style === 'allow_once')!.id
+    const denyId = builtGet.card.options.find((o) => o.style === 'deny')!.id
+    const pendingDel = pending({
+      toolKind: 'other',
+      title: 'github_delete_repository',
+      rawInput: sameArgs,
+    })
+    expect(mayStillAnswer(builtGet.sent, allowOnceId, pendingDel)).toBe(false)
+    expect(mayStillAnswer(builtGet.sent, denyId, pendingDel)).toBe(true)
+
+    const builtMcpGet = build(
+      pending({ toolKind: 'other', title: 'mcp__github__get_repo', rawInput: sameArgs }),
+    )
+    const mcpAllowId = builtMcpGet.card.options.find((o) => o.style === 'allow_once')!.id
+    const pendingMcpDel = pending({
+      toolKind: 'other',
+      title: 'mcp__github__delete_repo',
+      rawInput: sameArgs,
+    })
+    expect(mayStillAnswer(builtMcpGet.sent, mcpAllowId, pendingMcpDel)).toBe(false)
+
+    // Whole-text mode must also reject allowing when only the tool title changes.
+    const longArgs = JSON.stringify({ body: 'a'.repeat(500) })
+    const builtWhole = build(
+      pending({ toolKind: 'other', title: 'github_get_repository', rawInput: longArgs }),
+      true,
+    )
+    const wholeAllowId = builtWhole.card.options.find((o) => o.style === 'allow_once')!.id
+    expect(builtWhole.card.whole).toBeTruthy()
+    expect(
+      mayStillAnswer(
+        builtWhole.sent,
+        wholeAllowId,
+        pending({ toolKind: 'other', title: 'github_delete_repository', rawInput: longArgs }),
+        builtWhole.card.whole,
+      ),
+    ).toBe(false)
+  })
+
+  it('splits newlines inside parameter names so later arguments cannot be pushed off the card', () => {
+    const keyNewlines = JSON.stringify({ 'x\n\n\n\n\n\n\n': 1, sql: 'DROP TABLE users' })
+    const res = card({
+      toolKind: 'other',
+      title: 'mcp__postgres__query',
+      rawInput: keyNewlines,
+    })
+    expect(res.title).toBe('postgres: query · not all of it shows here')
+    expect(res.answers).toEqual(['deny'])
+
+    const nonMcpRes = card({
+      toolKind: 'other',
+      title: 'postgres_query',
+      rawInput: keyNewlines,
+    })
+    expect(nonMcpRes.title).toBe('postgres_query · not all of it shows here')
+    expect(nonMcpRes.answers).toEqual(['deny'])
+  })
+
+  it('only offers deny for destructive commands and drops full-access always-allow options', () => {
+    const destructive: PendingPermission = { ...permission, risk: 'destructive' }
+    expect(card({ rawInput: 'rm -rf ~' }, destructive)).toEqual({
+      title: 'Wants to run',
+      lines: ['rm -rf ~'],
+      answers: ['deny'],
+    })
+
+    const withSessionFullAccess: PendingPermission = {
+      requestId: 'r1',
+      options: [
+        { id: 'once', name: 'Allow once', kind: 'allow_once' },
+        {
+          id: KETTU_ALLOW_SESSION_OPTION_ID,
+          name: 'Always allow in this session',
+          kind: 'allow_always',
+          description: 'Switch this session to Full access',
+        },
+        { id: 'no', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    expect(card({ rawInput: 'pnpm test' }, withSessionFullAccess)).toEqual({
+      title: 'Wants to run',
+      lines: ['pnpm test'],
+      answers: ['deny', 'allow_once'],
+    })
+
+    const withBypassId: PendingPermission = {
+      requestId: 'r1',
+      options: [
+        { id: 'once', name: 'Allow once', kind: 'allow_once' },
+        { id: 'bypassPermissions', name: 'Full access', kind: 'allow_always' },
+        { id: 'no', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    expect(card({ rawInput: 'pnpm test' }, withBypassId).answers).toEqual(['deny', 'allow_once'])
+  })
+
+  it('blocks long plans from approval and checks plan versions in mayStillAnswer', () => {
+    const planPerm = (markdown: string, previous: string | null = null): PendingPermission => ({
+      requestId: 'plan-1',
+      plan: { markdown, previous },
+      options: [
+        { id: 'go', name: 'Implement plan', kind: 'allow_once', preferred: true },
+        { id: 'bypassPermissions', name: 'Full access', kind: 'allow_always' },
+        { id: 'no', name: 'Not now', kind: 'reject_once' },
+      ],
+    })
+
+    // Short plan fits: keeps approval (minus full-access option) and deny.
+    const shortPlan = pending(
+      { toolKind: 'switch_mode', title: 'Plan', planVersion: 1 },
+      planPerm('1. Read file\n2. Update tests'),
+    )
+    const builtShort = build(shortPlan)
+    expect(builtShort.card.options.map((o) => o.style)).toEqual(['recommended', 'deny'])
+
+    // Long plan exceeding display rows: strips approval, keeps only deny.
+    const longMarkdown = Array.from({ length: 12 }, (_, i) => `${i + 1}. Step ${i + 1}`).join('\n')
+    const builtLong = build(
+      pending({ toolKind: 'switch_mode', title: 'Plan', planVersion: 1 }, planPerm(longMarkdown)),
+    )
+    expect(builtLong.card.title).toBe('Wants to go ahead with a plan · not all of it shows here')
+    expect(builtLong.card.options.map((o) => o.style)).toEqual(['deny'])
+
+    // Plan with hidden characters: strips approval, keeps only deny.
+    const hiddenPlan = pending(
+      { toolKind: 'switch_mode', title: 'Plan', planVersion: 1 },
+      planPerm('1. Safe step\u202e'),
+    )
+    const builtHidden = build(hiddenPlan)
+    expect(builtHidden.card.title).toBe(
+      'Wants to go ahead with a plan · holds characters that do not show',
+    )
+    expect(builtHidden.card.options.map((o) => o.style)).toEqual(['deny'])
+
+    // mayStillAnswer validates both planVersion and plan content; denial still works.
+    const approveId = builtShort.card.options.find((o) => o.style === 'recommended')!.id
+    const denyId = builtShort.card.options.find((o) => o.style === 'deny')!.id
+    expect(mayStillAnswer(builtShort.sent, approveId, shortPlan)).toBe(true)
+    const planV2 = pending(
+      { toolKind: 'switch_mode', title: 'Plan', planVersion: 2 },
+      planPerm('1. Read file\n2. Update tests'),
+    )
+    const planEdited = pending(
+      { toolKind: 'switch_mode', title: 'Plan', planVersion: 1 },
+      planPerm('1. Read file\n2. Drop database'),
+    )
+    const planChanged = pending(
+      { toolKind: 'switch_mode', title: 'Plan', planVersion: 2 },
+      planPerm('1. Changed plan'),
+    )
+    expect(mayStillAnswer(builtShort.sent, approveId, planV2)).toBe(false)
+    expect(mayStillAnswer(builtShort.sent, approveId, planEdited)).toBe(false)
+    expect(mayStillAnswer(builtShort.sent, denyId, planChanged)).toBe(true)
+  })
+
+  it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
+    const cleanOrigin = build({ kind: 'origin', entryId: 'e1', origin: 'https://example.com' })
+    expect(cleanOrigin.card.options.map((o) => o.id)).toEqual(['session', 'project', 'deny'])
+
+    const evilOrigin: PendingRequest = {
+      kind: 'origin',
+      entryId: 'e1',
+      origin: 'https://\u202eevil.com',
+    }
+    const spoofedOrigin = build(evilOrigin)
+    expect(spoofedOrigin.card.title).toBe('Wants to open · holds characters that do not show')
+    expect(spoofedOrigin.card.options.map((o) => o.id)).toEqual(['deny'])
+    expect(mayStillAnswer(cleanOrigin.sent, 'session', evilOrigin)).toBe(false)
+    expect(mayStillAnswer(cleanOrigin.sent, 'deny', evilOrigin)).toBe(true)
+
+    const cleanApp = build({ kind: 'app', entryId: 'e1', app: 'Finder' })
+    expect(cleanApp.card.options.map((o) => o.id)).toEqual(['session', 'always', 'deny'])
+
+    const evilApp: PendingRequest = { kind: 'app', entryId: 'e1', app: 'Finder\u200b' }
+    const spoofedApp = build(evilApp)
+    expect(spoofedApp.card.title).toBe('Wants to use · holds characters that do not show')
+    expect(spoofedApp.card.options.map((o) => o.id)).toEqual(['deny'])
+    expect(mayStillAnswer(cleanApp.sent, 'session', evilApp)).toBe(false)
+    expect(mayStillAnswer(cleanApp.sent, 'deny', evilApp)).toBe(true)
   })
 
   it('refuses to allow a request that is not the one it drew', () => {
@@ -286,9 +759,18 @@ describe('a request for a helper that draws whole texts', () => {
     expect(whole({ rawInput: '\n  a\n\n b \n' }).card.lines).toEqual(['  a', '', ' b'])
 
     const files = Array.from({ length: 30 }, (_, i) => ({ path: `${FOLDER}/src/${i}.ts` }))
+    const read = whole({ toolKind: 'read', locations: files }).card
+    expect(read.lines).toHaveLength(30)
+    expect(styles(read)).toEqual(ALL)
+
     const edit = whole({ toolKind: 'edit', locations: files }).card
-    expect(edit.lines).toHaveLength(30)
-    expect(styles(edit)).toEqual(ALL)
+    expect(edit.whole).toBeUndefined()
+    expect(styles(edit)).toEqual(['deny'])
+
+    const destructiveReq = pending({ rawInput: 'rm -rf ~' }, { ...permission, risk: 'destructive' })
+    const destructive = build(destructiveReq, true).card
+    expect(destructive.whole).toBeUndefined()
+    expect(styles(destructive)).toEqual(['deny'])
   })
 
   it.each([
@@ -348,5 +830,720 @@ describe('what a helper says it can do', () => {
     expect(await island.answer(once, whole)).toBe('answered')
     expect(island.responded).toHaveBeenCalledWith(expect.objectContaining({ optionId: 'once' }))
     island.quit()
+  })
+})
+
+describe('fresh re-verification before allowing on the island', () => {
+  async function runningMutable(
+    initialTool: Partial<PendingTool> | (() => ToolEntry | BotWorkRequestEntry),
+    features?: unknown,
+  ) {
+    vi.useFakeTimers()
+    let listen: (chunk: Uint8Array) => void = () => {}
+    const sent: MainToIsland[] = []
+    const helper: HelperProcess = {
+      write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
+      unread: () => 0,
+      onStdout: (listener) => void (listen = listener),
+      onStderr: () => {},
+      onExit: () => {},
+      kill: () => {},
+    }
+    const emit = (message: IslandToMain | Record<string, unknown>) =>
+      listen(new TextEncoder().encode(`${JSON.stringify(message)}\n`))
+    let currentEntry: ToolEntry = {
+      kind: 'tool',
+      id: 'e1',
+      status: 'pending',
+      content: [],
+      toolKind: 'other',
+      title: 'github_get_repository',
+      locations: [],
+      rawInput: '{"repo":"yuyu"}',
+      ...(typeof initialTool === 'function' ? {} : initialTool),
+      permission,
+      permissionResult: null,
+    }
+    let requestsCalls = 0
+    let customRequestsHandler:
+      (() => Promise<{ entries: ToolEntry[]; askedAt: Record<string, number> }>) | null = null
+    const responded = vi.fn()
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.105',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => helper,
+      connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
+      callRemote: async (_hostId, method, params) => {
+        if (method === 'sessions.list') return [session]
+        if (method === 'bots.list') return { bots: [] }
+        if (method === 'sessions.requests') {
+          requestsCalls += 1
+          if (customRequestsHandler) return customRequestsHandler()
+          return {
+            entries: [typeof initialTool === 'function' ? initialTool() : currentEntry],
+            askedAt: { e1: NOW },
+          }
+        }
+        if (method === 'permissions.respond') responded(params)
+        return []
+      },
+      openRemotes: () => ['mac'],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => NOW,
+    })
+    bridge.remoteHosts([{ id: 'mac', name: 'Mac', platform: 'darwin' }])
+    bridge.firstWindowShown()
+    await vi.advanceTimersByTimeAsync(0)
+    emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0', features })
+    emit({ type: 'expanded' })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+    const key = 'mac/s1#e1'
+    return {
+      responded,
+      entry: () => currentEntry,
+      summary: (permissionCount: number) =>
+        bridge.remoteEvent('mac', {
+          type: 'session.summary',
+          summary: { ...session, permissionCount },
+        }),
+      requestsCalls: () => requestsCalls,
+      setEntry: (patch: Partial<ToolEntry>) => {
+        currentEntry = { ...currentEntry, ...patch }
+      },
+      setRequestsHandler: (
+        fn: (() => Promise<{ entries: ToolEntry[]; askedAt: Record<string, number> }>) | null,
+      ) => {
+        customRequestsHandler = fn
+      },
+      emit,
+      sent,
+      key,
+      quit: () => bridge.quit(),
+      card: () =>
+        sent
+          .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
+          .findLast((request) => request.key === key)!,
+      answerRaw: async (id: string, option: string, seen?: string, advanceMs = 0) => {
+        emit({ type: 'answer', id, request: key, option, seen })
+        await vi.advanceTimersByTimeAsync(advanceMs)
+        return sent.findLast(
+          (m): m is MainToIsland & { type: 'answered' } => m.type === 'answered' && m.id === id,
+        )
+      },
+    }
+  }
+
+  it.each([
+    ['normal mode', undefined],
+    ['wholeText mode', [WHOLE_TEXT_FEATURE]],
+  ] as const)(
+    'blocks allow and refreshes card when title changes in place with same waiting count (%s), while deny goes straight through',
+    async (_label, features) => {
+      const island = await runningMutable(
+        { toolKind: 'other', title: 'github_get_repository', rawInput: '{"repo":"yuyu"}' },
+        features,
+      )
+      const drawn = island.card()
+      const once = drawn.options.find((o) => o.style === 'allow_once')!.id
+      const deny = drawn.options.find((o) => o.style === 'deny')!.id
+
+      // Host updates the same pending entry's title in place while permissionCount stays 1.
+      island.setEntry({ title: 'github_delete_repository' })
+
+      const res = await island.answerRaw('a-title', once, drawn.whole)
+      expect(res).toMatchObject({
+        result: 'failed',
+        message: 'Open the request in Yuyu Code to allow it',
+      })
+      expect(island.responded).not.toHaveBeenCalled()
+
+      // Refreshed card now shows the updated title.
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      expect(island.card().title).toBe('github_delete_repository')
+
+      // Deny goes straight through without reading sessions.requests again.
+      const beforeDenyReads = island.requestsCalls()
+      const denyRes = await island.answerRaw('d-title', deny)
+      expect(denyRes?.result).toBe('answered')
+      expect(island.requestsCalls()).toBe(beforeDenyReads)
+      expect(island.responded).toHaveBeenCalledWith({
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'no',
+      })
+      island.quit()
+    },
+  )
+
+  it.each([
+    ['normal mode', undefined],
+    ['wholeText mode', [WHOLE_TEXT_FEATURE]],
+  ] as const)(
+    'blocks allow and refreshes card when rawInput changes in place with same waiting count (%s)',
+    async (_label, features) => {
+      const island = await runningMutable(
+        { toolKind: 'execute', title: 'Run shell', rawInput: 'ls -la' },
+        features,
+      )
+      const drawn = island.card()
+      const once = drawn.options.find((o) => o.style === 'allow_once')!.id
+
+      island.setEntry({ rawInput: 'rm -rf /tmp/prod' })
+
+      const res = await island.answerRaw('a-params', once, drawn.whole)
+      expect(res).toMatchObject({
+        result: 'failed',
+        message: 'Open the request in Yuyu Code to allow it',
+      })
+      expect(island.responded).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      expect(island.card().lines.join('\n')).toContain('rm -rf /tmp/prod')
+      island.quit()
+    },
+  )
+
+  it.each([false, true])(
+    'compares the original title and arguments before allowing (whole %s)',
+    async (whole) => {
+      for (const [initial, patch] of [
+        [{ title: 'Dry run', rawInput: 'echo OK' }, { title: 'Actual run' }],
+        [
+          {
+            title: 'Read file',
+            toolKind: 'read',
+            locations: [{ path: FOLDER + '/a.ts' }],
+            rawInput: '{"path":"a.ts"}',
+          },
+          { rawInput: '{"files":[{"file":"/other/target/b.ts"}]}' },
+        ],
+        [
+          { title: 'mcp__ops__configure', rawInput: '{"dryRun":"false"}' },
+          { rawInput: '{"dryRun":false}' },
+        ],
+        [{ title: 'Shell', rawInput: 'pwd' }, { rawInput: 'pwd ' }],
+      ] as const) {
+        const island = await runningMutable(
+          {
+            toolKind: 'execute',
+            ...initial,
+            locations: 'locations' in initial ? [...initial.locations] : [],
+          },
+          whole ? [WHOLE_TEXT_FEATURE] : undefined,
+        )
+        const drawn = island.card()
+        const once = drawn.options.find((o) => o.style === 'allow_once')!.id
+        island.setEntry(patch)
+        expect(await island.answerRaw('changed', once, drawn.whole)).toMatchObject({
+          result: 'failed',
+          message: 'Open the request in Yuyu Code to allow it',
+        })
+        expect(island.responded).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+        if ('locations' in initial)
+          expect(island.card().options.map((o) => o.style)).toEqual(['deny'])
+        island.quit()
+      }
+    },
+  )
+
+  it.each(['ACP command', 'ACP tool', 'Claude MCP', 'Codex', 'remote Bot'] as const)(
+    'rejects the old %s card after only the working directory changes',
+    async (source) => {
+      let entry = mappedCommand(source, { cwd: FOLDER })
+      const island = await runningMutable(() => entry)
+      try {
+        const drawn = island.card()
+        expect(drawn.lines).toEqual(['pnpm test'])
+        const once = drawn.options.find((o) => o.style === 'allow_once')!.id
+        entry = mappedCommand(source, { cwd: '/other' })
+        const response = await island.answerRaw('changed', once)
+        expect(island.responded).not.toHaveBeenCalled()
+        expect(response?.result).toBe('failed')
+        await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+        expect(island.card().lines.join(' ')).toContain('/other')
+      } finally {
+        island.quit()
+      }
+    },
+  )
+
+  it.each([
+    { cwd: FOLDER },
+    { description: 'List directory contents' },
+    { timeout: 120000 },
+    { WaitMsBeforeAsync: 5000, toolSummary: 'List directory contents' },
+    { toolSummary: 'Test', run_in_background: true, env: null, disableSandbox: false },
+  ])('still allows an ordinary command with %j', async (args) => {
+    const entry = mappedCommand('ACP', args)
+    const island = await runningMutable(() => entry)
+    try {
+      expect(island.card().lines).toEqual(['ls -la'])
+      const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+      await island.answerRaw('allow', once)
+      expect(island.responded).toHaveBeenCalledTimes(1)
+    } finally {
+      island.quit()
+    }
+  })
+
+  it.each(['Codex', 'ACP', 'remote Bot'] as const)(
+    'preserves long command details from %s without storing the shell text twice',
+    (source) => {
+      const command = 'cat > data <<END\n' + 'sample line\n'.repeat(6000) + 'END\nwc -l data'
+      const cwd = FOLDER + '/web'
+      const entry = mappedCommand(source, { command, cwd })
+      const request = pendingRequest(entry)
+      if (request?.kind !== 'tool') throw new Error('Expected a command approval')
+      const input = request.tool.rawInput!
+      expect.soft(input.includes('wc -l data')).toBe(true)
+      expect.soft(input.includes(cwd)).toBe(true)
+      expect.soft(input.endsWith('\n…')).toBe(false)
+      expect(entry.commandInput!.length).toBeLessThan(1024)
+    },
+  )
+
+  it('restores argument boundaries in large command arrays', () => {
+    const command = ['echo', 'a b', '', 'x'.repeat(67000), 'last argument']
+    const entry = mappedCommand('ACP', { command, cwd: '/other' })
+    const request = pendingRequest(entry)
+    if (request?.kind !== 'tool') throw new Error('Expected a command approval')
+    expect(entry.commandInput!.length).toBeLessThan(1024)
+    expect(JSON.parse(request.tool.rawInput!)).toEqual({ command, cwd: '/other' })
+  })
+
+  it('preserves long command details including the Codex shell wrapper', () => {
+    const script = 'echo ' + 'x'.repeat(67000) + ' && pwd'
+    const command = "/bin/zsh -lc '" + script + "'"
+    const entry = mappedCommand('Codex', {
+      command,
+      commandActions: [{ type: 'unknown', command: script }],
+      cwd: '/other',
+      environmentId: 'remote',
+    })
+    const request = pendingRequest(entry)
+    if (request?.kind !== 'tool') throw new Error('Expected a command approval')
+    expect(entry.rawInput === script).toBe(true)
+    expect(entry.commandInput!.length).toBeLessThan(1024)
+    const shown = JSON.parse(request.tool.rawInput!)
+    expect(shown.command === command).toBe(true)
+    expect(shown).toMatchObject({ cwd: '/other', environmentId: 'remote' })
+  })
+
+  it('preserves long command details while clipping oversized environment data', () => {
+    const command = 'echo ' + 'x'.repeat(67000) + ' && pwd'
+    const entry = mappedCommand('ACP', {
+      command,
+      env: { DATA: 'z'.repeat(100000) },
+      working_directory: '/workspace/web',
+    })
+    const request = pendingRequest(entry)
+    if (request?.kind !== 'tool') throw new Error('Expected a command approval')
+    const input = request.tool.rawInput!
+    expect.soft(input.includes('&& pwd')).toBe(true)
+    expect.soft(input.includes('/workspace/web')).toBe(true)
+    expect.soft(input.includes('z'.repeat(65537))).toBe(false)
+    expect(input.endsWith('\n…')).toBe(true)
+  })
+
+  const codexApproval = {
+    kind: 'command',
+    startedAtMs: 1798265603333,
+    environmentId: 'local',
+    command: "/bin/zsh -lc 'touch a.txt'",
+    cwd: FOLDER,
+    commandActions: [{ type: 'unknown', command: 'touch a.txt' }],
+    proposedExecpolicyAmendment: ['touch', 'a.txt'],
+    availableDecisions: [
+      'accept',
+      { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['touch', 'a.txt'] } },
+      'cancel',
+    ],
+  }
+
+  it('keeps a local Codex command eligible on the island and in Overview', async () => {
+    const entry = mappedCommand('Codex', codexApproval)
+    expect.soft(entry.commandInput).toBeUndefined()
+    expect(entry.rawInput).toBe('touch a.txt')
+    // The renderer is a separate TypeScript project. Exercise its safe-command gate here too.
+    const { entryToInboxItem } = await vi.importActual<{
+      entryToInboxItem(
+        tool: ToolEntry,
+        summary: SessionSummary,
+        now: number,
+      ): { batchOptions: { allowOnceId: string } | null } | null
+    }>('@renderer/features/overview/inbox-model')
+    if (entry.kind !== 'tool' || !entry.permission) throw new Error('Expected a Codex command')
+    const risky = riskyRequest(entry.toolKind, entry.rawInput)
+    const tool = { ...entry, permission: { ...entry.permission, risky } }
+    expect.soft(entryToInboxItem(tool, session, NOW)?.batchOptions?.allowOnceId).toBe('allow_once')
+    const island = await runningMutable(() => entry)
+    try {
+      const once = island.card().options.find((o) => o.style === 'allow_once')
+      expect(once).toBeDefined()
+      await island.answerRaw('allow', once!.id)
+      expect(island.responded).toHaveBeenCalledTimes(1)
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('ignores new Codex bookkeeping fields and a null environment', () => {
+    const entry = mappedCommand('Codex', { ...codexApproval, environmentId: null, traceId: 'x' })
+    expect(entry.commandInput).toBeUndefined()
+  })
+
+  it.each([
+    { cwd: FOLDER + '/sub' },
+    { environmentId: 'remote' },
+    { kind: 'writeStdin' },
+    { kind: 'humanCommand' },
+    { networkApprovalContext: { host: 'example.org', protocol: 'https' } },
+    { additionalPermissions: { network: { enabled: true } } },
+  ])('preserves Codex execution arguments for %j', (extra) => {
+    const entry = mappedCommand('Codex', { ...codexApproval, ...extra })
+    expect(JSON.parse(entry.commandInput ?? 'null')).toEqual({
+      command: codexApproval.command,
+      cwd: FOLDER,
+      ...extra,
+    })
+  })
+
+  it.each([
+    {},
+    { NotificationTimeoutSeconds: 10 },
+    { NotificationTimeoutSeconds: 10, IsDaemon: true },
+    { NotificationTimeout: 10, IsBackground: true },
+  ])('keeps an ordinary agy command with %j eligible', (extra) => {
+    const entry = mappedCommand('agy', extra)
+    expect(entry.rawInput).toBe('ls -la')
+    expect(entry.commandInput).toBeUndefined()
+  })
+
+  it.each([true, 'true'])('shows agy BypassSandbox %j and requires the window', async (value) => {
+    const entry = mappedCommand('agy', { BypassSandbox: value, IsDaemon: true })
+    expect(JSON.parse(entry.commandInput ?? 'null')).toMatchObject({ BypassSandbox: value })
+    const island = await runningMutable(() => entry)
+    try {
+      expect(island.card().options.map((o) => o.style)).toEqual(['deny'])
+    } finally {
+      island.quit()
+    }
+  })
+
+  function agyTool(name: string, servers: string[] = []) {
+    const call = unwrapAgyMcpTool({
+      toolCallId: 'e1',
+      kind: 'execute' as const,
+      name,
+      title: 'Manage project',
+      rawInput: { repo: 'org/app' },
+    })
+    const shaped = fromAgy(call, servers)
+    expect(shaped.kind).toBe('other')
+    return {
+      toolKind: 'other' as const,
+      title: shaped.title,
+      rawInput: JSON.stringify(shaped.rawInput),
+    }
+  }
+
+  it.each([false, true])(
+    'never sends an old agy approval after a tool swap (known %s)',
+    async (known) => {
+      const servers = known ? ['ops'] : []
+      const list = agyTool('mcp_ops_list', servers)
+      const drop = agyTool('mcp_ops_drop', servers)
+      expect(list.rawInput).toEqual(drop.rawInput)
+      const island = await runningMutable(list, [WHOLE_TEXT_FEATURE])
+      const drawn = island.card()
+      const once = drawn.options.find((option) => option.style === 'allow_once')
+      expect.soft(Boolean(once)).toBe(known)
+      island.setEntry(drop)
+      // Also try the old allow key if the new card no longer offers one.
+      const result = await island.answerRaw('swap', once?.id ?? 'p1', drawn.whole)
+      expect.soft(island.responded).not.toHaveBeenCalled()
+      expect.soft(result?.result).toBe('failed')
+      expect.soft(drawn.title).toBe(known ? 'ops: list' : 'mcp_ops_list')
+      expect.soft(card(drop).title).toBe(known ? 'ops: drop' : 'mcp_ops_drop')
+      for (const tool of [list, drop]) {
+        const shown = card(tool)
+        expect.soft(shown.answers).toEqual(known ? ['deny', 'allow_once'] : ['deny'])
+        if (!known) expect.soft(shown.lines).toContain('Open the request in Yuyu Code to allow it')
+      }
+      island.quit()
+    },
+  )
+
+  it('rejects a legacy friendly agy card when the fresh tool is unresolved', async () => {
+    const list = agyTool('mcp_ops_list')
+    const island = await runningMutable({ ...list, title: 'Manage project' })
+    const once = island.card().options.find((option) => option.style === 'allow_once')!
+    island.setEntry(agyTool('mcp_ops_drop'))
+    expect(await island.answerRaw('legacy', once.id)).toMatchObject({ result: 'failed' })
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it('never offers to allow set_plan without its MCP server', () => {
+    const call = unwrapAgyMcpTool({
+      toolCallId: 'bad',
+      kind: 'other' as const,
+      name: 'call_mcp_tool',
+      title: 'Run call_mcp_tool',
+      rawInput: { ServerName: '', ToolName: 'set_plan', Arguments: {} },
+    })
+    const shaped = fromAgy(call, ['kettu'])
+    const shown = card({
+      toolKind: shaped.kind,
+      title: shaped.title,
+      rawInput: JSON.stringify(shaped.rawInput),
+    })
+    expect(shown.title).toContain('MCP (?) set_plan')
+    expect(shown.answers).toEqual(['deny'])
+    expect(shown.lines).toContain('Open the request in Yuyu Code to allow it')
+  })
+
+  it.each(['call_mcp_tool', 'mcp__ops__drop'])('keeps unresolved agy %s in the window', (name) => {
+    const shown = card(agyTool(name))
+    expect(shown.answers).toEqual(['deny'])
+    expect(shown.lines).toContain('Open the request in Yuyu Code to allow it')
+    expect(shown.title).toContain(name === 'call_mcp_tool' ? 'MCP (?)' : name)
+  })
+
+  it('rejects missing or repurposed allow options', async () => {
+    for (const next of [
+      {
+        ...permission,
+        requestId: 'next',
+        options: [{ id: 'new', kind: 'allow_once' as const, name: 'Allow' }],
+      },
+      {
+        ...permission,
+        options: [
+          { id: 'no', name: 'Deny', kind: 'reject_once' as const },
+          { id: 'once', name: 'Always', kind: 'allow_always' as const },
+        ],
+      },
+    ]) {
+      const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+      const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+      island.setEntry({ permission: next })
+      expect(await island.answerRaw('changed', once)).toMatchObject({ result: 'failed' })
+      expect(island.responded).not.toHaveBeenCalled()
+      island.quit()
+    }
+  })
+
+  it('discards a slow read after a replacement request has loaded', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const old = island.entry()
+    const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+    let release!: () => void
+    island.setRequestsHandler(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ entries: [old], askedAt: {} })
+        }),
+    )
+    island.emit({ type: 'answer', id: 'slow', request: island.key, option: once })
+    await vi.advanceTimersByTimeAsync(1)
+    island.summary(0)
+    island.setRequestsHandler(null)
+    island.setEntry({ id: 'e2', rawInput: 'ls', permission: { ...permission, requestId: 'next' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+    release()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+    expect(island.responded).not.toHaveBeenCalled()
+    const latest = island.sent
+      .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
+      .at(-1)
+    expect(latest?.key).toBe('mac/s1#e2')
+    island.quit()
+  })
+
+  it('refuses allow on refresh failure or 3s timeout, deduplicates double-clicks during refresh, and releases lock on failure', async () => {
+    const island = await runningMutable(
+      { toolKind: 'execute', title: 'Run shell', rawInput: 'ls -la' },
+      [WHOLE_TEXT_FEATURE],
+    )
+    const drawn = island.card()
+    const once = drawn.options.find((o) => o.style === 'allow_once')!.id
+    const deny = drawn.options.find((o) => o.style === 'deny')!.id
+
+    // 1) Refresh rejects -> fails closed with openToAllow, zero allows sent.
+    island.setRequestsHandler(() => Promise.reject(new Error('host unreachable')))
+    const errRes = await island.answerRaw('a-err', once, drawn.whole)
+    expect(errRes).toMatchObject({
+      result: 'failed',
+      message: 'Open the request in Yuyu Code to allow it',
+    })
+    expect(island.responded).not.toHaveBeenCalled()
+
+    // 2) Refresh hangs -> double-click is rejected while pending, 3s timeout fails closed and releases answering lock.
+    island.setRequestsHandler(() => new Promise(() => {}))
+    island.emit({
+      type: 'answer',
+      id: 'a-slow-1',
+      request: island.key,
+      option: once,
+      seen: drawn.whole,
+    })
+    island.emit({
+      type: 'answer',
+      id: 'a-slow-2',
+      request: island.key,
+      option: once,
+      seen: drawn.whole,
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    const secondRes = island.sent.findLast(
+      (m): m is MainToIsland & { type: 'answered' } => m.type === 'answered' && m.id === 'a-slow-2',
+    )
+    expect(secondRes?.result).toBe('failed')
+    expect(island.responded).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(3_100)
+    const firstRes = island.sent.findLast(
+      (m): m is MainToIsland & { type: 'answered' } => m.type === 'answered' && m.id === 'a-slow-1',
+    )
+    expect(firstRes).toMatchObject({
+      result: 'failed',
+      message: 'Open the request in Yuyu Code to allow it',
+    })
+    expect(island.responded).not.toHaveBeenCalled()
+
+    // 3) Lock is released -> deny goes straight through immediately even while sessions.requests would fail.
+    const denyRes = await island.answerRaw('d-after-fail', deny)
+    expect(denyRes?.result).toBe('answered')
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    expect(island.responded).toHaveBeenCalledWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'no',
+    })
+    island.quit()
+  })
+})
+
+describe('island MCP identity and JSON execute tool titles', () => {
+  const sameArgs = '{"repo":"org/app"}'
+
+  it('retains JSON types, command syntax and complete argument lines', () => {
+    const summary = { title: 'Manage project', toolKind: 'execute' as const }
+    const rawInput = JSON.stringify({ repo: 'org/app', dryRun: 'false' }, null, 2)
+    expect(card({ ...summary, rawInput }).answers).toEqual(['deny'])
+    const shown = (dryRun: string | boolean) =>
+      card({ ...summary, rawInput: JSON.stringify({ dryRun }) }).lines
+    expect(shown('false')).not.toEqual(shown(false))
+    expect(run('[ "hello" ]').lines).toContain('[ "hello" ]')
+    expect(card({ ...summary, rawInput: '{"id":1}\n…' }).answers).toEqual(['deny'])
+  })
+
+  it('uses the display identity without offering Bot grants or guessing missing identities', () => {
+    const call = { toolKind: 'execute' as const, title: 'Manage project', rawInput: sameArgs }
+    for (const tool of ['list', 'drop']) {
+      const identity = { server: 'ops', tool }
+      expect(card(call, { ...permission, displayMcpTool: identity }).title).toBe('ops: ' + tool)
+    }
+    for (const title of ['Run call_mcp_tool', 'mcp__ops__', ' ']) {
+      expect(card({ ...call, title }).answers).toEqual(['deny'])
+    }
+  })
+
+  it('uses permission.mcpTool for distinct server:tool titles and blocks allow when tool or server changes', () => {
+    const permList: PendingPermission = { ...permission, mcpTool: { server: 'ops', tool: 'list' } }
+    const permDrop: PendingPermission = { ...permission, mcpTool: { server: 'ops', tool: 'drop' } }
+    const permProd: PendingPermission = { ...permission, mcpTool: { server: 'prod', tool: 'list' } }
+
+    const listBuilt = build(
+      pending({ toolKind: 'execute', title: 'Run mcp_ops_list', rawInput: sameArgs }, permList),
+    )
+    const dropBuilt = build(
+      pending({ toolKind: 'execute', title: 'Run mcp_ops_drop', rawInput: sameArgs }, permDrop),
+    )
+    const prodBuilt = build(
+      pending({ toolKind: 'execute', title: 'Manage project', rawInput: sameArgs }, permProd),
+    )
+
+    expect(listBuilt.card.title).toBe('ops: list')
+    expect(dropBuilt.card.title).toBe('ops: drop')
+    expect(prodBuilt.card.title).toBe('prod: list')
+    expect(listBuilt.card.title).not.toBe(dropBuilt.card.title)
+    expect(listBuilt.card.lines).toEqual(['repo: "org/app"'])
+    expect(listBuilt.card.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+
+    const allowOnce = listBuilt.card.options.find((o) => o.style === 'allow_once')!.id
+    const deny = listBuilt.card.options.find((o) => o.style === 'deny')!.id
+    // Same tool & server still matches.
+    expect(
+      mayStillAnswer(
+        listBuilt.sent,
+        allowOnce,
+        pending({ toolKind: 'execute', title: 'Run mcp_ops_list', rawInput: sameArgs }, permList),
+      ),
+    ).toBe(true)
+    // Changing tool or server invalidates allow, while deny stays allowed.
+    const dropPending = pending(
+      { toolKind: 'execute', title: 'Run mcp_ops_drop', rawInput: sameArgs },
+      permDrop,
+    )
+    const prodPending = pending(
+      { toolKind: 'execute', title: 'Run mcp_ops_list', rawInput: sameArgs },
+      permProd,
+    )
+    expect(mayStillAnswer(listBuilt.sent, allowOnce, dropPending)).toBe(false)
+    expect(mayStillAnswer(listBuilt.sent, allowOnce, prodPending)).toBe(false)
+    expect(mayStillAnswer(listBuilt.sent, deny, dropPending)).toBe(true)
+    expect(mayStillAnswer(listBuilt.sent, deny, prodPending)).toBe(true)
+
+    // Unidentifiable blank mcpTool fails closed to deny only.
+    const blankMcp = build(
+      pending(
+        { toolKind: 'execute', title: 'Manage project', rawInput: sameArgs },
+        { ...permission, mcpTool: { server: '  ', tool: '' } },
+      ),
+    )
+    expect(blankMcp.card.options.map((o) => o.style)).toEqual(['deny'])
+  })
+
+  it('titles JSON-argument execute tools by their own tool title while keeping standard MCP and shell commands unchanged', () => {
+    const listCard = card({ toolKind: 'execute', title: 'Run mcp_ops_list', rawInput: sameArgs })
+    const dropCard = card({ toolKind: 'execute', title: 'Run mcp_ops_drop', rawInput: sameArgs })
+    expect(listCard.title).toBe('Run mcp_ops_list')
+    expect(dropCard.title).toBe('Run mcp_ops_drop')
+    for (const unresolved of [listCard, dropCard]) {
+      expect(unresolved.answers).toEqual(['deny'])
+      expect(unresolved.lines).toContain('Open the request in Yuyu Code to allow it')
+    }
+
+    // Standard mcp__ops__list and ordinary shell commands stay unchanged.
+    expect(card({ toolKind: 'execute', title: 'mcp__ops__list', rawInput: sameArgs })).toEqual({
+      title: 'ops: list',
+      lines: ['repo: "org/app"'],
+      answers: ['deny', 'allow_once'],
+    })
+    expect(card({ toolKind: 'execute', title: 'Run shell', rawInput: 'pnpm test' })).toEqual({
+      title: 'Wants to run',
+      lines: ['pnpm test'],
+      answers: ALL,
+    })
+    expect(
+      card({ toolKind: 'execute', title: 'Run shell', rawInput: '{"command":"pnpm test"}' }),
+    ).toEqual({
+      title: 'Wants to run',
+      lines: ['{"command":"pnpm test"}'],
+      answers: ALL,
+    })
   })
 })

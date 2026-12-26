@@ -13,6 +13,7 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { ListingVisibility } from '@shared/market-publish'
 import { listedSystems } from '@shared/plugin-native'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
@@ -38,6 +39,9 @@ import { kettuPluginSubject, tileArt } from '../../marketplace/tile-art'
 import { Clamp } from '../clamp'
 import { Diff } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
+import { RequestFoldsContext, useCardRequestFolds } from './request-folds'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 const MAX_LIST_HEIGHT = 140
@@ -98,20 +102,20 @@ function ListingLine({ entry }: { entry: Ask }) {
       <PublishTile item={entry.item} />
       <span className="ks-pub-line__text">
         <span className="ks-pub-line__top">
-          <b>{entry.item.name}</b>
+          <b>{markHidden(entry.item.name)}</b>
           <KindLabel item={entry.item} />
           {entry.version && (
             <span className="ks-pub-line__version">
               {entry.previous && (
                 <>
-                  <span className="ks-pub-faint">{entry.previous}</span> →{' '}
+                  <span className="ks-pub-faint">{markHidden(entry.previous)}</span> →{' '}
                 </>
               )}
-              {entry.version}
+              {markHidden(entry.version)}
             </span>
           )}
         </span>
-        {entry.item.description && <small>{entry.item.description}</small>}
+        {entry.item.description && <small>{markHiddenLines(entry.item.description)}</small>}
       </span>
     </div>
   )
@@ -196,9 +200,9 @@ function Facts({
                   { defaultValue: group.label },
                 )}{' '}
                 <span className="ks-pub-mono">
-                  {(group.label === 'native' ? listedSystems(group.items) : group.items).join(
-                    group.label === 'steps' ? ' → ' : ', ',
-                  )}
+                  {(group.label === 'native' ? listedSystems(group.items) : group.items)
+                    .map(markHidden)
+                    .join(group.label === 'steps' ? ' → ' : ', ')}
                 </span>
               </span>
             ))}
@@ -213,7 +217,7 @@ function Facts({
             <LeftOutList>
               {entry.plugin.notes.map((note) => (
                 <li key={note}>
-                  <span>{note}</span>
+                  <span>{markHiddenLines(note)}</span>
                 </li>
               ))}
             </LeftOutList>
@@ -238,7 +242,7 @@ function Facts({
           <dd className="ks-pub-runs">
             {entry.runs.map((line) => (
               <span key={line} className="ks-pub-mono">
-                {line}
+                {markHidden(line)}
               </span>
             ))}
           </dd>
@@ -250,7 +254,7 @@ function Facts({
           <dd className="ks-pub-files">
             {entry.changes.map((change) => (
               <span key={change.path}>
-                <span className="ks-pub-mono">{change.path}</span>
+                <span className="ks-pub-mono">{markHidden(change.path)}</span>
                 {(change.added ?? 0) > 0 && <span className="ks-add">+{change.added}</span>}
                 {(change.removed ?? 0) > 0 && <span className="ks-del">−{change.removed}</span>}
                 {change.status !== 'changed' && (
@@ -271,7 +275,7 @@ function Facts({
                 size: bytes(entry.bytes),
               })}
               <span className="ks-pub-mono ks-pub-faint">
-                {t('marketPublish.from', { folder: entry.folder })}
+                {t('marketPublish.from', { folder: markHidden(entry.folder) })}
               </span>
               <button
                 type="button"
@@ -286,7 +290,7 @@ function Facts({
               <ul className="ks-pub-filelist" data-selectable="">
                 {entry.files.map((file) => (
                   <li key={file.path}>
-                    <span className="ks-pub-mono">{file.path}</span>
+                    <span className="ks-pub-mono">{markHidden(file.path)}</span>
                     <span className="ks-pub-faint">{bytes(file.size)}</span>
                   </li>
                 ))}
@@ -477,6 +481,21 @@ function FromTask({ from }: { from: NonNullable<Ask['fromTask']> }) {
 
 /** Keys typed into a field of the card stay there: Esc leaves the field instead of Not now. */
 /** What an unlisting or a deletion asks, as a session's card shows it. */
+function askHasHiddenText(ask: Ask): boolean {
+  return (
+    hasMarkedHidden(
+      ask.item.name,
+      ask.version,
+      ask.previous,
+      ask.folder,
+      ...ask.runs,
+      ...ask.adds.flatMap((group) => group.items),
+      ...ask.files.map((file) => file.path),
+      ...(ask.changes?.map((change) => change.path) ?? []),
+    ) || hasMarkedHiddenLines(ask.item.description, ...(ask.plugin?.notes ?? []))
+  )
+}
+
 function ManageForm({ ask }: { ask: Ask }) {
   const { t } = useTranslation('session')
   const visibilityRow = (
@@ -489,6 +508,7 @@ function ManageForm({ ask }: { ask: Ask }) {
   )
   return (
     <div className="ks-pub__body">
+      {askHasHiddenText(ask) && <HiddenTextNotice />}
       <ListingLine entry={ask} />
       <Facts entry={ask} visibility={visibilityRow} />
     </div>
@@ -531,11 +551,15 @@ function ReadyCard({
         <Icon icon={Store01Icon} size={15} />
         <span className="ks-pub-ready__title">
           {newVersion && entry.version
-            ? t('marketPublish.ready.version', { name: entry.item.name, version: entry.version })
+            ? t('marketPublish.ready.version', {
+                name: markHidden(entry.item.name),
+                version: markHidden(entry.version),
+              })
             : t('marketPublish.ready.title')}
         </span>
         <span className="ks-pub-ready__by">{agentName} · marketplace_publish</span>
       </div>
+      {askHasHiddenText(entry) && <HiddenTextNotice />}
       <ListingLine entry={entry} />
       <p className="ks-pub-ready__text">
         {entry.path ? t('marketPublish.ready.text') : t('marketPublish.ready.old')}
@@ -579,10 +603,12 @@ function ManageCard({
   const { t } = useTranslation('session')
   const { answering, error, away, send } = useAnswering(sessionId)
   const root = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
   const unlist = entry.action === 'unlist'
 
   const answer = async (decision: 'confirm' | 'later'): Promise<boolean> => {
     if (away || answering !== null) return false
+    if (decision === 'confirm' && folds.interceptAllow(true)) return false
     const focused = containsActiveElement(root.current)
     const sent = await send(decision, () =>
       host('market.answerPublish', { sessionId, entryId: entry.id, decision }),
@@ -598,28 +624,30 @@ function ManageCard({
   return (
     <div ref={root} className="min-w-0">
       <ProtectedSurface surface="publish" scope="thread" elevated>
-        <ApprovalCard
-          className="ks-pub"
-          title={
-            unlist
-              ? t('marketPublish.title.unlist', { name: entry.item.name })
-              : t('marketPublish.title.delete', { name: entry.item.name })
-          }
-          description={
-            unlist ? t('marketPublish.description.unlist') : t('marketPublish.description.delete')
-          }
-          icon={<Icon icon={Store01Icon} size={15} />}
-          label={`${agentName} · ${unlist ? 'marketplace_unlist' : 'marketplace_delete'}`}
-          approveLabel={unlist ? t('marketPublish.unlist') : t('marketPublish.delete')}
-          denyLabel={t('marketPublish.notNow')}
-          allowAlways={false}
-          actionsDisabled={away || answering !== null}
-          shortcuts
-          status="pending"
-          onApprove={confirm}
-          onDeny={() => void answer('later')}
-          preview={<ManageForm ask={entry} />}
-        />
+        <RequestFoldsContext value={folds}>
+          <ApprovalCard
+            className="ks-pub"
+            title={
+              unlist
+                ? t('marketPublish.title.unlist', { name: markHidden(entry.item.name) })
+                : t('marketPublish.title.delete', { name: markHidden(entry.item.name) })
+            }
+            description={
+              unlist ? t('marketPublish.description.unlist') : t('marketPublish.description.delete')
+            }
+            icon={<Icon icon={Store01Icon} size={15} />}
+            label={`${agentName} · ${unlist ? 'marketplace_unlist' : 'marketplace_delete'}`}
+            approveLabel={unlist ? t('marketPublish.unlist') : t('marketPublish.delete')}
+            denyLabel={t('marketPublish.notNow')}
+            allowAlways={false}
+            actionsDisabled={away || answering !== null}
+            shortcuts
+            status="pending"
+            onApprove={confirm}
+            onDeny={() => void answer('later')}
+            preview={<ManageForm ask={entry} />}
+          />
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
