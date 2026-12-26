@@ -739,7 +739,8 @@ test('held plugin updates retain desktop review requirements', () => {
   });
   assert.equal(plugin.held.updateToken, 'review');
   assert.equal(pluginUpdateNeedsComputer(plugin), false);
-  for (const held of [{ contents: {} }, { updateToken: 'review', contents: { name: 'Demo' } }]) {
+  for (const held of [{ contents: {} }, { updateToken: 'review', contents: { name: 'Demo' } },
+    { script: true }, { script: true, updateToken: 'review' }]) {
     assert.equal(pluginUpdateNeedsComputer(parseInstalledPlugin({ ...plugin, held })), true);
   }
   const wire = new LiveSessions('mac', 'Mac');

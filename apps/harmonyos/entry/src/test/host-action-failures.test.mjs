@@ -144,6 +144,29 @@ async function plugins(mac) {
   return page;
 }
 
+test('a first plugin script needs computer review on both pages with or without a token', async () => {
+  const mac = await paired();
+  const settings = await plugins(mac);
+  const strings = load('theme/MarketplaceStrings.ets', parts);
+  const { MarketplacePluginPage } = load('pages/MarketplacePluginPage.ets', { ...parts, ...strings });
+  const detail = await show(MarketplacePluginPage, mac);
+  detail.pluginId = plugin.id;
+  const approve = strings.marketplaceStrings('en').pluginApproveUpdate;
+  assert.ok(controls(detail).some((control) => control.label === approve));
+  for (const updateToken of [undefined, 'review']) {
+    mac.plugin = { ...plugin, held: { ...plugin.held, script: true, updateToken } };
+    const [shown] = await mac.store.refreshHostPlugins('h1');
+    for (const [page, label] of [[settings, copy.pluginsApplyUpdate], [detail, approve]]) {
+      assert.ok(textOn(page).includes(marketText.yuyuPluginUpdateOnComputer('en')));
+      assert.equal(controls(page).some((control) => control.label === label), false);
+    }
+    await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown), {
+      message: marketText.yuyuPluginUpdateOnComputer('en'),
+    });
+  }
+  assert.deepEqual(mac.applied, []);
+});
+
 test('plugin approval sends the displayed token once and rereads a changed update', async () => {
   const mac = await paired();
   const offer = (token) => ({ ...plugin, held: { ...plugin.held, updateToken: token } });
