@@ -50,7 +50,7 @@ internal class CardHomeDispatch(
             if (batch.size == 1 || owner == null) batch
             else listOf(
                 first.copy(
-                    key = "batch:${project.id}/${owner.key}", title = owner.bot.name, agent = owner.bot.agentId,
+                    key = first.batchKey(), title = owner.bot.name, agent = owner.bot.agentId,
                     route = AppRoute.BotWorkRecord(owner.host.id, owner.bot.id), batch = batch,
                     waiting = batch.sumOf { it.waiting }, running = batch.sumOf { it.running },
                     fresh = batch.any { it.fresh },
@@ -59,3 +59,5 @@ internal class CardHomeDispatch(
         }
     }
 }
+
+internal fun CardHomeRow.batchKey() = "batch:${project?.id}/${bot?.key}"
