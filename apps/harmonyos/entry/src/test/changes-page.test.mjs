@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+
+const parts = {
+  ...kit, ...load('theme/GitFilesStrings.ets'), scaledFont: size => size, MONO_FONT_FAMILY: 'mono', yuyuUiCopy,
+};
+const { ChangesPage } = load('components/ChangesPage.ets', parts);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const repo = {
+  projectPath: '/p', repo: { name: 'Test', root: '/p' },
+  head: { branch: 'branch', oid: 'abc', detached: false, unborn: false }, commits: [],
+  upstream: null, base: null, remote: null, defaultBranch: 'main', push: null, operation: null,
+  changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
+};
+
+function changes() {
+  const env = { issue: '', online: true, writes: 0, reads: 0 };
+  const store = {
+    hostOnline: () => env.online, textSizeIndex: 2,
+    gitFullStatus: async () => {
+      env.reads++;
+      if (!env.online || env.issue === 'status') throw new Error('private path');
+      return env.issue === 'repo' ? { ...repo, repo: null } : repo;
+    },
+    gitChangesDetailed: async () => {
+      if (env.issue === 'list') throw new Error('private path');
+      return [];
+    },
+    gitTools: async () => ({ gitFound: true, ghState: 'not-installed' }),
+    gitCurrentPullRequest: async () => null, gitFetch: async () => env.writes++, showToast() {},
+  };
+  const page = open(ChangesPage, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
+  return { page, env };
+}
+
+test('retry reads changes without fetching a remote, replaying a write or showing a failed read as clean', async () => {
+  const { page, env } = changes();
+  await tick();
+  assert.match(textOn(page), /No uncommitted changes/);
+  for (const issue of ['status', 'list', 'offline']) {
+    env.issue = issue;
+    env.online = issue !== 'offline';
+    await page.reloadAll();
+    assert.doesNotMatch(textOn(page), /No uncommitted changes|Not a Git repository|private path/);
+    assert.match(textOn(page), env.online ? /Could not load changes/ : /Computer offline/);
+    env.issue = '';
+    env.online = true;
+    const reads = env.reads;
+    controls(page).find(c => c.label === 'Retry').press();
+    await tick();
+    assert.equal(env.reads, reads + 1);
+    assert.match(textOn(page), /No uncommitted changes/);
+  }
+  const refresh = all(page, 'Row').find(row => row.accessibilityText?.[0] === 'Refresh');
+  const reads = env.reads;
+  refresh.onClick[0]();
+  await tick();
+  assert.equal(env.reads, reads + 1);
+  assert.equal(env.writes, 0);
+  env.issue = 'repo';
+  await page.reloadAll();
+  assert.match(textOn(page), /Not a Git repository/);
+});

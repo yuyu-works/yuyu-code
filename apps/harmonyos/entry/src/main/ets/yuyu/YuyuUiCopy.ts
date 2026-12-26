@@ -26,6 +26,8 @@ export interface YuyuUiCopy {
   githubRetry: string;
   githubClosedBy: string;
   githubNotPlanned: string;
+  gitLoadFailed: string;
+  gitRefresh: string;
   prChecksCompact: string;
   prChecksSummary: string;
   tokensLabel: string;
@@ -110,6 +112,8 @@ const EN: YuyuUiCopy = {
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
   keepsHistoricalSessions: 'Keeps {n} historical sessions',
   deletesHistoricalSessions: 'Deletes {n} historical sessions',
+  gitLoadFailed: 'Could not load changes.',
+  gitRefresh: 'Refresh',
   prChecksCompact: '{passed} passed / {failed} failed',
   prApproved: 'Approved',
   prReviewRequired: 'Review required',
@@ -201,6 +205,8 @@ const ZH: YuyuUiCopy = {
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
   keepsHistoricalSessions: '保留 {n} 个历史会话',
   deletesHistoricalSessions: '删除 {n} 个历史会话',
+  gitLoadFailed: '未能载入改动。',
+  gitRefresh: '刷新',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prApproved: '已批准',
   prReviewRequired: '等待审核',
