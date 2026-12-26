@@ -11,6 +11,7 @@ import * as limitFormat from '../main/ets/state/UsageLimitsFormat.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import { parseUsageStatus } from '../main/ets/state/UsageProtocol.ts';
 import { HostCallError, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
 function route(t, id = '', plans = new Map()) {
@@ -48,7 +49,7 @@ function route(t, id = '', plans = new Map()) {
     },
   };
   const parts = {
-    ...limitModel, ...limitFormat, ...words, HostCallError, isUnsentHostRequest, parseUsageStatus,
+    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, isUnsentHostRequest, parseUsageStatus,
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
     showAppToast: message => toast.push(message),
@@ -665,5 +666,51 @@ test('re-import follows the chosen log locations and history through a status re
     await settle();
     assert.equal(sent, false, change);
     assert.equal(writes(f).length, change === 'queued' ? 1 : 0, change);
+  }
+});
+
+test('clear, import and reset confirmations describe the computer, full scope and finality', async t => {
+  for (const language of ['en', 'zh-CN']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    f.page.language = language;
+    const zh = language === 'zh-CN';
+    const permanent = zh ? /无法撤销/ : /can.t be undone/i;
+    f.props().onOpenRecords('a', 'clear');
+    const clear = textOn(f.page);
+    assert.match(clear, zh ? /A.*所有日期.*所有智能体.*保留/ : /on A.*all dates.*all agents.*stay/i);
+    assert.match(clear, permanent);
+    press(f.page, zh ? '取消' : 'Cancel');
+    f.props().onOpenRecords('a', 'logs');
+    press(f.page, zh ? '重新导入…' : 'Re-import…');
+    const logs = textOn(f.page);
+    assert.match(logs, zh ? /Codex.*A.*所有日期.*共用.*原始日志/ : /codex.*on A.*all dates.*shar.*source logs/i);
+    assert.match(logs, permanent);
+    press(f.page, zh ? '关闭' : 'Close');
+    const reset = textOn(f.openReset());
+    assert.match(reset, /Codex · user@example.invalid · A/);
+    assert.match(reset, permanent);
+    assert.deepEqual(writes(f), []);
+  }
+});
+
+test('older computers are identified at the final read and at each usage action', async t => {
+  for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+    const read = action === 'reset' ? 'agents.list' : 'usage.status';
+    for (const failed of [read, method]) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      intercept(f, failed, () => { throw new HostCallError(failed === read ? 'unknown_method' : 'method_not_found', 'old'); });
+      if (action === 'reset') {
+        const sheet = f.openReset();
+        await sheet.confirm();
+        assert.equal(sheet.failure, words.usageWords('en').unsupported);
+      } else {
+        confirmRecords(f, action);
+        await settle();
+        assert.equal(f.toast.at(-1), words.usageWords('en').unsupported);
+      }
+      assert.equal(writes(f).length, failed === read ? 0 : 1);
+    }
   }
 });

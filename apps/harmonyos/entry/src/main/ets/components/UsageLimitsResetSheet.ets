@@ -5,6 +5,7 @@ import { usageLimitsDate, usageLimitsDuration, usageLimitsSpendError, usageLimit
   usageLimitsWindowName } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { usageWords } from '../yuyu/parity/YuyuUsageText';
 import { YuyuButton } from './YuyuControls';
 
 @Component
@@ -40,7 +41,7 @@ export struct UsageLimitsResetSheet {
   private accountLine(): string {
     const card = this.snapshot();
     const place = card.places.find(item => item.hostId === card.resets?.hostId && item.agentId === card.resets?.agentId);
-    return [place?.harnessName ?? card.name, card.email ?? ''].filter(value => value.length > 0).join(' · ');
+    return [place?.harnessName ?? card.name, card.email ?? '', place?.hostName ?? ''].filter(value => value.length > 0).join(' · ');
   }
 
   private agentTitle(): string {
@@ -100,7 +101,8 @@ export struct UsageLimitsResetSheet {
       const code = await this.request.spend(target, this.spendReset);
       completed = code === 'reset';
       if (!completed) {
-        this.failure = usageLimitsSpendError(code, this.agentTitle(), this.language);
+        this.failure = code === 'unsupported' ? usageWords(this.language).unsupported :
+          usageLimitsSpendError(code, this.agentTitle(), this.language);
       } else {
         try {
           await this.refreshAfterReset(card);

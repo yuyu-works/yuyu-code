@@ -51,13 +51,17 @@ export class UsageWords {
   requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
 
   confirmClear(name: string): string {
-    return this === zh ? `清除 ${name} 上鱼鱼 Code 的用量记录？智能体自身日志不受影响。` :
-      `Clear Yuyu Code's usage record on ${name}? Agents' own logs stay.`;
+    return this === zh ?
+      `清除 ${name} 上鱼鱼 Code 的用量记录？将删除所有日期、所有智能体的应用记录，不受当前筛选影响。已导入的日志和智能体原始日志都会保留。此操作无法撤销。` :
+      `Clear Yuyu Code's usage record on ${name}? This clears all dates and all agents regardless of filters. ` +
+      "Imported logs and agents' own files stay. This can't be undone.";
   }
 
-  confirmImport(name: string): string {
-    return this === zh ? `重新导入 ${name} 的日志？鱼鱼 Code 将清除已导入数据并重新读取日志。` :
-      `Re-import ${name}'s logs? Yuyu Code forgets what it imported and reads its logs again.`;
+  confirmImport(name: string, host: string): string {
+    return this === zh ?
+      `重新导入 ${name} 的日志？将先移除 ${host} 上所有日期的已导入记录，包括共用这份日志的实例，再读取原始日志。原始日志中已不存在的记录无法恢复。此操作无法撤销。` :
+      `Re-import ${name}'s logs on ${host}? This removes the imported history for all dates, including instances that share these logs, ` +
+      "then reads the source logs again. Entries missing from those files cannot be recovered. This can't be undone.";
   }
 
   prices(date: string): string {

@@ -17,6 +17,7 @@ import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLim
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
+import { isUnknownMethodError } from '../YuyuServerCopy';
 import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
   spendConfirmedReset, UsageRecordsSheet } from './YuyuUsageActions';
 import type { UsageTarget } from './YuyuUsageActions';
@@ -25,7 +26,6 @@ import { planSummary, usageCalendar } from './YuyuUsageModel';
 import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
 
-interface ReadError { code?: string; }
 interface ActiveRead { hostId: string; cancel: () => void; }
 
 // AppStore.openUsage() follows the global host selection. These two feeds belong to this route only.
@@ -156,8 +156,7 @@ export struct YuyuUsageRoute {
       }
       return reply;
     } catch (error) {
-      const code = (error as ReadError)?.code;
-      const old = code === 'unknown_method' || code === 'method_not_found';
+      const old = isUnknownMethodError(error);
       if (valid() && method === 'agents.list') (old ? this.missing : this.failed).add(id);
       if (valid() && old && method === 'usage.summary') this.unsupported.add(id);
       throw error as Error;
@@ -370,6 +369,9 @@ export struct YuyuUsageRoute {
     this.permitWrite = valid;
     try {
       return await spendConfirmedReset(this.store, this.limits, target, credit, request, valid);
+    } catch (error) {
+      if (isUnknownMethodError(error)) return 'unsupported';
+      throw error as Error;
     } finally {
       if (this.permitWrite === valid) this.permitWrite = undefined;
     }

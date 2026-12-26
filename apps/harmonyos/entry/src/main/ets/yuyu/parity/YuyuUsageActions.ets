@@ -12,6 +12,7 @@ import { parseUsageStatus } from '../../state/UsageProtocol';
 import type { UsageHostState, UsageLogStatus, UsageStatus } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
+import { isUnknownMethodError } from '../YuyuServerCopy';
 import type { UsageInput } from './YuyuUsageModel';
 import { usageWords } from './YuyuUsageText';
 import type { UsageWords } from './YuyuUsageText';
@@ -73,6 +74,7 @@ export async function checkUsageRecord(store: AppStore, target: UsageTarget, age
 }
 
 export function recordFailure(words: UsageWords, clear: boolean, sent: boolean, error: Error): string {
+  if (isUnknownMethodError(error)) return words.unsupported;
   const uncertain = sent && !(error instanceof HostCallError) && !isUnsentHostRequest(error);
   if (clear) return uncertain ? words.clearUnknown : words.clearFailed;
   return uncertain ? words.importUnknown : words.importFailed;
@@ -115,7 +117,7 @@ export struct UsageRecordsSheet {
   @Builder
   private Confirmation() {
     Column({ space: 12 }) {
-      Text(this.clear ? this.words().confirmClear(this.host.name) : this.words().confirmImport(this.name(this.agent)))
+      Text(this.clear ? this.words().confirmClear(this.host.name) : this.words().confirmImport(this.name(this.agent), this.host.name))
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.clear ? this.palette.danger : this.palette.ink2);
       Row({ space: 10 }) {
         Button(this.words().cancel).fontSize(scaledFont(14, this.textSizeIndex))
