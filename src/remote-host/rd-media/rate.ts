@@ -3,7 +3,18 @@ import { BLOCK, MAX_RTT, MTU, PAYLOAD } from './packet'
 import { Protection } from './protection'
 
 const FLOOR = 150_000
-const CEILING = 8_000_000
+export interface MediaLimits {
+  bps: number
+  fps: number
+}
+
+// Changing fps changes parity overhead. Leave room for that change before stepping down.
+const STEPS = [
+  { fps: 60, bps: 8_000_000 },
+  { fps: 30, bps: 2_500_000 },
+  { fps: 24, bps: 1_200_000 },
+  { fps: 15, bps: 0 },
+]
 const USE = 0.9
 const PROBE_INTERVAL = 6
 
@@ -26,7 +37,9 @@ export class MediaRate {
   bps = 2_500_000
   rtt = 0
   readonly protection = new Protection()
+  private limits: MediaLimits = { bps: 8_000_000, fps: 30 }
   private width = 3_250_000
+  private step = 24
   private resendShare = 0
   private starting = true
   private previousWidth = 0
@@ -48,12 +61,17 @@ export class MediaRate {
     this.current = this.open(1, now)
   }
 
+  setLimits(limits: MediaLimits): void {
+    this.limits = limits
+    this.retarget()
+  }
+
   get fps(): number {
-    return this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15
+    return Math.min(this.limits.fps, this.draining ? 30 : 60, this.step)
   }
 
   get spare(): boolean {
-    return this.bps >= CEILING * 0.95
+    return this.bps >= this.limits.bps * 0.95
   }
 
   get segment(): number {
@@ -79,13 +97,14 @@ export class MediaRate {
   }
 
   private get maximum(): number {
-    return (CEILING * this.overhead * 1.25) / USE
+    return (this.limits.bps * this.overhead * 1.25) / USE
   }
 
   private retarget(): void {
     this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
     const usable = this.width * (this.draining ? 0.7 : USE)
-    this.bps = Math.max(FLOOR, Math.min(CEILING, usable / this.overhead))
+    this.bps = Math.max(FLOOR, Math.min(this.limits.bps, usable / this.overhead))
+    this.step = STEPS.find(({ fps, bps }) => this.bps >= (fps <= this.step ? bps * 0.75 : bps))!.fps
   }
 
   private open(serial: number, start: number): Segment {
@@ -179,7 +198,10 @@ export class MediaRate {
     // A growing queue and a stretched packet train together can signal a
     // sudden capacity drop before the first full segment has been reported.
     const tail = latest.remote
-    const span = tail.last - tail.first
+    // Wi-Fi goes quiet for about 100 ms now and then and delivers the backlog in
+    // a burst. A narrower path spreads the packets out instead.
+    const spread = tail.last - tail.first
+    const span = spread - (tail.idle * tail.count > 4 * spread ? tail.idle : 0)
     const offered = tail.lastSent - tail.firstSent
     const carried = span > 0 ? this.delivered(tail.bytes, span) : 0
     const severe = offered < span * 0.4 && carried < this.width * 0.45
@@ -248,7 +270,11 @@ export class MediaRate {
     this.baseline = this.baseline.filter((s) => now - s.at <= 10_000)
     this.baseline.push({ at: now, low: sample.delay })
     const queue = this.queue(sample.delay)
-    const full = queue > this.normal + Math.max(40, 3 * this.variation)
+    // The queue of a segment caught in such a silence is gone by the time the
+    // backlog has arrived. A narrower path still has it in the latest report.
+    const newest = this.recent.at(-1)
+    const gone = !!newest && this.queue(newest.low) < this.normal + Math.max(10, this.variation)
+    const full = !gone && queue > this.normal + Math.max(40, 3 * this.variation)
     const delivered = this.delivered(sample.bytes, sample.last - sample.first)
     this.observeLoss(local, sample, full)
     if (full && this.draining && now - this.draining.at > Math.max(1000, 4 * this.rtt)) {

@@ -51,3 +51,20 @@ export function loadPeers(log: LogFn): Promise<RtcFactory | null> {
   })()
   return loaded
 }
+
+let media: Promise<typeof import('node-datachannel') | null> | undefined
+
+/** The data-channel polyfill does not expose media tracks. */
+export function loadMediaPeers(log: LogFn): Promise<typeof import('node-datachannel') | null> {
+  return (media ??= import('node-datachannel')
+    .then((mod) => {
+      if (typeof mod.PeerConnection !== 'function' || typeof mod.Video !== 'function') {
+        throw new Error('No media support')
+      }
+      return mod
+    })
+    .catch(() => {
+      log('warn', 'Remote desktop media disabled: native WebRTC unavailable')
+      return null
+    }))
+}

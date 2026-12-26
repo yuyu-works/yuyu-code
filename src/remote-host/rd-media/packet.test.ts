@@ -35,6 +35,7 @@ const feedback: Feedback = {
       last: 3,
       firstSent: 20,
       lastSent: 23,
+      idle: 2,
       delay: -20,
     },
   ],
@@ -99,6 +100,7 @@ describe('media datagrams', () => {
       { bytes: 2300 },
       { first: 4 },
       { lastSent: NaN },
+      { idle: 4 },
       { delay: Infinity },
     ]) {
       const samples = [{ ...feedback.samples[0], ...patch }]
