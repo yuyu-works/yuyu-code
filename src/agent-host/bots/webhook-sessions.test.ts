@@ -22,6 +22,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { HostError } from '../errors'
 import { BOT_WEBHOOK_CALLS_LOADED } from './bot-records'
+import type { BotTargets } from './bot-targets'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
@@ -672,6 +673,53 @@ describe('webhook calls with a key', () => {
     const runningKey = await send(second.hookId, { sessionKey: 'run-key', n: 1 })
     expect(fresh).toEqual({ status: 'rate_limited' })
     expect(runningKey).toEqual(fresh)
+  })
+
+  it('gives the next slot to earlier work while target discovery is pending', async () => {
+    const { hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'busy', n: 0 })
+    const first = created[0]!.sessionId
+    await send(hookId, { sessionKey: 'earlier' })
+    clock++
+    for (let n = 1; n <= 5; n++) {
+      expect(await send(hookId, { sessionKey: 'busy', n })).toEqual(ACCEPTED)
+    }
+
+    const { targets } = manager as unknown as { targets: BotTargets }
+    const discover = targets.discoverAllTargetsWithStatus.bind(targets)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    vi.spyOn(targets, 'discoverAllTargetsWithStatus').mockImplementationOnce(async () => {
+      await gate
+      return discover()
+    })
+    try {
+      await finish(first)
+      expect(sent).toEqual([])
+    } finally {
+      release()
+    }
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+  })
+
+  it('lets a follow-up run past earlier work waiting on another writer', async () => {
+    const project = { hostId: null, path: '/Users/dev/app', name: 'app' }
+    const writer = await botWith({ project, maxLevel: 'full' })
+    await send(writer.hookId, { sessionKey: 'writer' })
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    const blocked = await addHook(botId, { project, maxLevel: 'full' })
+    await send(hookId, { sessionKey: 'busy', n: 0 })
+    const first = created.at(-1)!.sessionId
+    await send(blocked.hookId, { sessionKey: 'earlier' })
+    expect(await manager.workOf(botId)).toContainEqual(
+      expect.objectContaining({ status: 'queued', waitsForWriter: true }),
+    )
+    clock++
+    await send(hookId, { sessionKey: 'busy', n: 1 })
+    await finish(first)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
   })
 
   it('waits again when other work took the free slot while the quota was read', async () => {

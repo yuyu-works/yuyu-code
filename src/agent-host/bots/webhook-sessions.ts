@@ -117,7 +117,7 @@ export interface WebhookSessionsHost {
   /** Whether the Bot currently has a free concurrency slot. */
   hasSlot(bot: Bot): boolean
   /** Whether work at `level` must wait for a free slot, or for other work in its folder. */
-  mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel): boolean
+  mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
   assertQueueRoom(bot: Bot): void
   assertQuota(bot: Bot, request: BotRequest): Promise<void>
   open(
@@ -574,7 +574,7 @@ export class WebhookSessions {
           if (this.host.bot(botId) !== bot) continue
           if (isOpen(request) || this.host.settling(request)) return
           if (fit !== 'new') {
-            if (this.host.mustWait(bot, request, fit.level)) return
+            if (this.host.mustWait(bot, request, fit.level, call.at)) return
             try {
               await this.host.assertQuota(bot, request)
             } catch (error) {
@@ -583,7 +583,7 @@ export class WebhookSessions {
             }
             if (this.host.bot(botId) !== bot || isOpen(request)) continue
             // Other work may have taken the free slot, or the folder, while the quota was read.
-            if (this.host.mustWait(bot, request, fit.level)) return
+            if (this.host.mustWait(bot, request, fit.level, call.at)) return
             const taken = await this.follow(bot, hook, session, request, call, fit.level)
             if (taken === 'wait') return
             if (taken === 'yes') {

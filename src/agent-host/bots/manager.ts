@@ -13889,6 +13889,28 @@ export class BotManager {
     this.scheduleDrainForBots(this.bots.keys())
   }
 
+  /** A keyed follow-up can be ready before the queue finishes looking up its targets. */
+  private earlierWorkReady(bot: Bot, at: number): boolean {
+    if (bot.limits.maxConcurrent === null && this.globalSettings().maxConcurrent === null) {
+      return false
+    }
+    for (const work of this.requests.values()) {
+      if (
+        work.botId !== bot.id ||
+        !isInLine(work) ||
+        work.archivedAt !== null ||
+        botQueueKey(work) > at ||
+        isQueuedResume(work) ||
+        this.awaitedState(work).kind !== 'go' ||
+        this.writerAhead(work)
+      ) {
+        continue
+      }
+      return true
+    }
+    return false
+  }
+
   private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
     if (this.deps.runsHeld?.()) return false
     const botLimit = bot.limits.maxConcurrent
@@ -17178,8 +17200,10 @@ export class BotManager {
             undefined,
           ),
       hasSlot: (bot) => this.hasConcurrencySlot(bot),
-      mustWait: (bot, request, level) =>
-        !this.hasConcurrencySlot(bot) || this.writerAhead({ ...request, level }) !== null,
+      mustWait: (bot, request, level, at) =>
+        !this.hasConcurrencySlot(bot) ||
+        this.writerAhead({ ...request, level }) !== null ||
+        this.earlierWorkReady(bot, at),
       assertQueueRoom: (bot) => this.assertQueueRoom(bot, 'outside'),
       assertQuota: (bot, request) =>
         this.assertUnattendedPlanQuota(
