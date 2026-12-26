@@ -747,6 +747,7 @@ import type {
   SessionDraft as CoordSessionDraft,
   SessionSwitchPick,
 } from './DraftTypes';
+import type { RevisionLookup } from './ArtifactRevision';
 import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
@@ -1134,7 +1135,7 @@ export interface OverviewResolvedRecord {
 }
 
 @Observed
-export class AppStore implements BotGrantLabelStore {
+export class AppStore implements BotGrantLabelStore, RevisionLookup {
   themePreference: ThemePreference = 'system';
   languagePreference: LanguagePreference = 'system';
   // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
@@ -5498,14 +5499,11 @@ export class AppStore implements BotGrantLabelStore {
     return this.persistDraft(id);
   }
 
-  /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
-  addRevisionToBotDraft(hostId: string, botId: string, prompt: string): void {
-    const sessionId = this.botDefaultSessionId(hostId, botId);
-    if (sessionId.length > 0) {
-      this.addToDraft(`${hostId}/${sessionId}`, prompt);
-    } else if (this.botFirstDraft(hostId, botId)?.text.includes(prompt) !== true) {
-      void this.addToBotDraft(hostId, botId, prompt);
-    }
+  /** Only change the text. Keep the session's references, attachments and options intact. */
+  prependRevision(id: string, prompt: string): void {
+    const current = this.draftText(id);
+    if (!prompt || current.startsWith(prompt)) return;
+    this.setDraft(id, current.length > 0 ? prompt + '\n\n' + current : prompt);
   }
 
   /** The chat that shares and drafts for a Bot go to. */
