@@ -4,6 +4,7 @@
 // - FileEditorPage: monospace text editor with line numbers + live Git diff gutter, Undo/Redo, Indent/Outdent,
 //   Find & Replace (match case / whole word / regex), unsaved-changes confirmation, and `files.write` conflict resolution.
 
+import type { UIContext } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   adjustEditorIndent,
@@ -28,6 +29,8 @@ import type {
   SyntaxToken,
 } from '@yuyu/kit';
 import type { FileEditorIO } from '../state/HostFilesState';
+import { fileDrafts, rejectedFileWrite } from '../state/FileDrafts';
+import type { FileDraftItem, FileDraftSession } from '../state/FileDrafts';
 import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -50,6 +53,10 @@ import { BackArrow, BackStep } from '../components/BackStep';
 
 const MAX_UNDO_STACK: number = 60;
 const EDITOR_LINE_HEIGHT: number = 20;
+
+export interface FileEditorExit {
+  cancel?: () => void;
+}
 
 interface EditorLineItem {
   num: number;
@@ -105,6 +112,9 @@ export struct FileEditorPage {
   @Prop projectPath: string = '';
   @Prop relativePath: string = '';
   access?: FileEditorIO;
+  draft?: FileDraftSession;
+  exit?: FileEditorExit;
+  @Prop writeLimit: number = 0;
   @Prop initialText: string = '';
   @Prop initialVersion: string = '';
   @Prop baselineOldText: string = '';
@@ -138,11 +148,38 @@ export struct FileEditorPage {
   private textController: TextAreaController = new TextAreaController();
   private suppressUndoPush: boolean = false;
 
+  private attempt: number = 0;
+  private closed: boolean = false;
+  private conflictGeneration: number = -1;
+  private cancel: () => void = (): void => this.handleCancelTap();
+
   aboutToAppear(): void {
-    this.text = this.access?.draftText ?? this.initialText;
-    this.saveUnconfirmed = this.access?.saveUnconfirmed ?? false;
-    this.savedText = this.initialText;
-    this.currentVersion = this.initialVersion;
+    const saved = this.session()?.snapshot();
+    this.text = saved?.text ?? this.initialText;
+    this.saveUnconfirmed = saved?.saveUnconfirmed ?? false;
+    this.savedText = saved?.savedText ?? this.initialText;
+    this.currentVersion = saved?.version ?? this.initialVersion;
+    if (this.exit !== undefined) this.exit.cancel = this.cancel;
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    if (this.exit !== undefined && this.exit.cancel === this.cancel) this.exit.cancel = undefined;
+  }
+
+  private session(): FileDraftSession | undefined {
+    return this.access?.draft ?? this.draft;
+  }
+
+  private current(attempt: number = this.attempt): boolean {
+    return !this.closed && this.attempt === attempt && this.session()?.current() !== false;
+  }
+
+  private closeEditor(): void {
+    if (!this.current()) return;
+    this.session()?.discard();
+    this.closed = true;
+    this.onClose();
   }
 
   private copy(): GitFilesCopy {
@@ -158,9 +195,9 @@ export struct FileEditorPage {
   }
 
   private rememberDraft(unconfirmed: boolean = this.saveUnconfirmed): void {
-    if (this.access === undefined) return;
+    if (!this.current()) return;
     this.saveUnconfirmed = unconfirmed;
-    this.access.remember?.(this.text, this.savedText, this.currentVersion, unconfirmed);
+    this.session()?.remember(this.text, this.savedText, this.currentVersion, unconfirmed);
   }
 
   private lineChanges(): EditorLineChanges {
@@ -282,10 +319,11 @@ export struct FileEditorPage {
   }
 
   private handleCancelTap(): void {
+    if (!this.current()) return;
     if (this.isDirty()) {
       this.unsavedConfirmOpen = true;
     } else {
-      this.onClose();
+      this.closeEditor();
     }
   }
 
@@ -293,9 +331,22 @@ export struct FileEditorPage {
     if (this.access !== undefined) return this.access;
     return {
       read: (): Promise<HostFileContent> => this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath),
-      write: async (text: string, version: string | null): Promise<FileWritten> => {
-        const raw = await this.store.requestHost(this.hostId, 'files.write',
-          buildFilesWriteParams(this.projectPath, this.relativePath, text, version));
+      write: async (text: string, version: string | null,
+        setUnconfirmed?: (value: boolean) => void): Promise<FileWritten> => {
+        const wasUnconfirmed = this.saveUnconfirmed;
+        const params = buildFilesWriteParams(this.projectPath, this.relativePath, text, version);
+        let started = false;
+        let raw: Object | null;
+        try {
+          raw = await this.store.requestHost(this.hostId, 'files.write', params, (): void => {
+            // requestHost has passed its offline check and is about to submit the write.
+            started = true;
+            setUnconfirmed?.(true);
+          });
+        } catch (error) {
+          if (!started || rejectedFileWrite(error as Error)) setUnconfirmed?.(wasUnconfirmed);
+          throw error as Error;
+        }
         const written = parseFileWrittenResult(raw);
         if (written === null) throw new Error('unconfirmed');
         return written;
@@ -305,8 +356,9 @@ export struct FileEditorPage {
 
   private fileError(err: Error): string {
     if (this.access !== undefined && err.message === 'retrySave') return hostFilesCopy(this.language).hostRetrySave;
-    if (err.message === 'unconfirmed') return this.access === undefined ?
-      hostFilesCopy(this.language).hostUnconfirmed : hostFilesCopy(this.language).hostSaveUnconfirmed;
+    if (err.message === 'unconfirmed' || (err.message === 'offline' && this.saveUnconfirmed)) {
+      return hostFilesCopy(this.language).hostSaveUnconfirmed;
+    }
     if (err.message === 'version') return hostFilesCopy(this.language).hostVersion;
     if (err.message === 'readOnly') return hostFilesCopy(this.language).hostReadOnly;
     if (err.message === 'offline') return this.access === undefined ?
@@ -314,23 +366,39 @@ export struct FileEditorPage {
     return err.message || hostFilesCopy(this.language).hostFailed;
   }
 
+  private projectGeneration(): number {
+    return this.draft === undefined ? 0 : this.store.hostConnectionGeneration(this.hostId);
+  }
+
   private async saveFile(forceOverwrite: boolean): Promise<void> {
-    if (this.saving || (forceOverwrite && !this.conflictConfirmOpen)) return;
+    if (!this.current() || this.saving || (forceOverwrite && !this.conflictConfirmOpen)) return;
+    const generation = this.projectGeneration();
+    if (forceOverwrite && generation !== this.conflictGeneration) {
+      this.conflictConfirmOpen = false;
+      this.errorText = hostFilesCopy(this.language).hostRetrySave;
+      return;
+    }
     if (!this.currentVersion) {
       this.errorText = hostFilesCopy(this.language).hostVersion;
       return;
     }
     const submittedText = this.text;
-    const limit = fileWriteLimitFor(this.relativePath);
+    const limit = this.writeLimit > 0 ? Math.min(this.writeLimit, fileWriteLimitFor(this.relativePath)) :
+      fileWriteLimitFor(this.relativePath);
     if (utf8ByteLength(submittedText) > limit) {
       this.errorText = this.copy().tooLargeSaveError;
       return;
     }
+    const attempt = ++this.attempt;
     this.saving = true;
     this.errorText = '';
     try {
       const written = await this.fileAccess().write(submittedText, forceOverwrite ? null : this.currentVersion,
-        (unconfirmed: boolean): void => this.rememberDraft(unconfirmed));
+        (unconfirmed: boolean): void => {
+          if (this.current(attempt)) this.rememberDraft(unconfirmed);
+        });
+      if (!this.current(attempt)) return;
+      if (this.projectGeneration() !== generation) throw new Error('unconfirmed');
       const nextVersion = written.version;
       const nextSize = written.size;
       this.currentVersion = nextVersion;
@@ -343,27 +411,36 @@ export struct FileEditorPage {
       this.onSaved(submittedText, nextVersion, nextSize);
       if (this.closeAfterSave) {
         this.closeAfterSave = false;
-        this.onClose();
+        this.closeEditor();
       }
     } catch (err) {
-      if (!forceOverwrite && isFileConflictError(err)) {
+      if (!this.current(attempt)) return;
+      if (!forceOverwrite && this.projectGeneration() === generation && isFileConflictError(err)) {
+        this.conflictGeneration = generation;
         this.conflictConfirmOpen = true;
       } else {
         this.conflictConfirmOpen = false;
         this.errorText = this.fileError(err as Error);
       }
     } finally {
-      this.saving = false;
+      if (this.current(attempt)) this.saving = false;
     }
   }
 
   private async reloadLatestFromHost(): Promise<void> {
-    if (this.saving) return;
+    if (!this.current() || this.saving) return;
+    const attempt = ++this.attempt;
+    const previous = this.text;
+    const generation = this.projectGeneration();
     this.saving = true;
     this.errorText = '';
     try {
       const content = await this.fileAccess().read();
-      if (content.kind !== 'text' || content.editable === false || content.text === undefined || !content.version) {
+      if (!this.current(attempt) || this.text !== previous) return;
+      if (this.projectGeneration() !== generation) throw new Error('offline');
+      if (content.kind !== 'text' || content.editable === false || content.text === undefined || !content.version ||
+          (this.draft !== undefined && content.path !== this.relativePath) ||
+          (content.size ?? utf8ByteLength(content.text)) > (content.limit ?? fileWriteLimitFor(this.relativePath))) {
         throw new Error('readOnly');
       }
       const nextText = content.text;
@@ -380,10 +457,11 @@ export struct FileEditorPage {
       this.store.showToast(this.copy().fileReloaded);
       this.onSaved(nextText, nextVersion, content.size ?? utf8ByteLength(nextText));
     } catch (err) {
+      if (!this.current(attempt)) return;
       this.conflictConfirmOpen = false;
       this.errorText = this.fileError(err as Error);
     } finally {
-      this.saving = false;
+      if (this.current(attempt)) this.saving = false;
     }
   }
 
@@ -520,7 +598,7 @@ export struct FileEditorPage {
         .fontWeight(600)
         .fontColor(this.palette.ink)
         .width('100%');
-      Text(this.copy().saveChangesMessage)
+      Text(this.saveUnconfirmed ? hostFilesCopy(this.language).hostSaveUnconfirmed : this.copy().saveChangesMessage)
         .fontSize(13.5)
         .fontColor(this.palette.ink2)
         .width('100%');
@@ -549,7 +627,7 @@ export struct FileEditorPage {
           .borderRadius(12)
           .onClick((): void => {
             this.unsavedConfirmOpen = false;
-            this.onClose();
+            this.closeEditor();
           });
         Button(this.copy().cancel)
           .height(40)
@@ -649,9 +727,7 @@ export struct FileEditorPage {
 
   build() {
     Column({ space: 0 }) {
-      if (this.access !== undefined) {
-        BackStep({ over: false, onBack: (): void => this.handleCancelTap() });
-      }
+      BackStep({ over: this.access === undefined, onBack: (): void => this.handleCancelTap() });
       // Top navigation bar
       Row({ space: 10 }) {
         Text(this.copy().cancel)
@@ -715,6 +791,12 @@ export struct FileEditorPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.saveUnconfirmed && !this.saving && this.errorText !== hostFilesCopy(this.language).hostSaveUnconfirmed) {
+        Text(hostFilesCopy(this.language).hostSaveUnconfirmed)
+          .fontSize(12.5).fontColor(this.palette.warning).width('100%')
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .backgroundColor(this.palette.warningTint);
+      }
       if (this.errorText.length > 0) {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
@@ -833,6 +915,84 @@ export struct FileEditorPage {
   }
 }
 
+export async function confirmFileDrafts(context: UIContext, language: AppLanguage, palette: ThemePalette,
+  items: FileDraftItem[], review: () => void): Promise<boolean> {
+  const words = hostFilesCopy(language);
+  const warning = items.some((item: FileDraftItem): boolean => item.draft.saveUnconfirmed)
+    ? '\n\n' + words.hostSaveUnconfirmed : '';
+  try {
+    const answer = await context.getPromptAction().showDialog({
+      title: gitFilesCopy(language).unsavedChanges,
+      message: words.hostDraftWarning + warning + '\n\n' + items.map((item: FileDraftItem): string => item.path).join('\n'),
+      buttons: [
+        { text: words.hostReviewDrafts, color: palette.ink },
+        { text: words.hostDiscardDrafts, color: palette.dangerStrong },
+      ],
+    });
+    if (answer.index === 0) review();
+    return answer.index === 1;
+  } catch {
+    return false;
+  }
+}
+
+@Component
+export struct FileDraftReview {
+  @ObjectLink store: AppStore;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  items: FileDraftItem[] = [];
+  onClose?: () => void;
+  private owner: number = 0;
+
+  aboutToAppear(): void {
+    this.owner = this.store.fileDraftRevision;
+  }
+
+  private async copyDraft(text: string): Promise<void> {
+    if (this.owner !== this.store.fileDraftRevision) return;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.store.showToast(hostFilesCopy(this.language).hostDraftCopied);
+    } catch {
+      this.store.showToast(hostFilesCopy(this.language).hostFailed);
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (this.owner === this.store.fileDraftRevision) {
+          Row({ space: 8 }) {
+            Text(hostFilesCopy(this.language).hostLocalDraft)
+              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
+            if (this.onClose !== undefined) {
+              Button(this.language === 'zh-CN' ? '完成' : 'Done')
+                .fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+                .onClick((): void => { this.onClose?.(); });
+            }
+          }.width('100%');
+          ForEach(this.items, (item: FileDraftItem) => {
+            Row({ space: 8 }) {
+              Text(item.path).fontSize(13).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(hostFilesCopy(this.language).hostCopyDraft)
+                .fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+                .onClick((): void => { void this.copyDraft(item.draft.text); });
+            }.width('100%');
+            if (item.draft.saveUnconfirmed) {
+              Text(hostFilesCopy(this.language).hostSaveUnconfirmed)
+                .fontSize(13).fontColor(this.palette.warning).width('100%');
+            }
+            Text(item.draft.text).fontSize(14).fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink).width('100%').copyOption(CopyOptions.LocalDevice);
+          }, (item: FileDraftItem): string => item.path);
+        }
+      }.width('100%').padding(16);
+    }.width('100%').height('100%');
+  }
+}
+
 // MARK: - Project File Preview Page with Bottom Liquid Glass Changes / Edit Capsule
 
 @Component
@@ -844,6 +1004,8 @@ export struct FilePreviewPage {
   @Prop focusLine: number = 0;
   @Prop gitStatus: string = '';
   @Prop editOnOpen: boolean = false;
+  exit?: FileEditorExit;
+  private draft?: FileDraftSession;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -861,8 +1023,13 @@ export struct FilePreviewPage {
   private autoEditTriggered: boolean = false;
 
   aboutToAppear(): void {
+    this.draft = fileDrafts(this.store).scope(this.hostId, this.projectPath).open(this.relativePath);
     this.markdownReading = isMarkdownPath(this.relativePath) && this.focusLine <= 0 && !this.editOnOpen;
     void this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.draft?.detach();
   }
 
   private copy(): GitFilesCopy {
@@ -886,9 +1053,11 @@ export struct FilePreviewPage {
         this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null)
           .catch((): GitFileDiffResult | null => null),
       ]);
+      if (!this.draft?.current()) return;
+      if (results[0].path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
       this.content = results[0];
       this.setDiffResult(results[1]);
-      if (this.editOnOpen && !this.autoEditTriggered && this.canEdit()) {
+      if ((this.editOnOpen || this.draft.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
       }
@@ -897,6 +1066,12 @@ export struct FilePreviewPage {
     } finally {
       this.loading = false;
     }
+  }
+
+  private localDrafts(): FileDraftItem[] {
+    const draft = this.draft?.snapshot();
+    if (draft === undefined || this.canEdit()) return [];
+    return [{ path: this.relativePath, draft }];
   }
 
   private fileText(): string {
@@ -914,8 +1089,8 @@ export struct FilePreviewPage {
   }
 
   private canEdit(): boolean {
-    if (this.content === null) return false;
-    if (this.content.kind !== 'text') return false;
+    if (this.errorText || this.content === null) return false;
+    if (this.content.kind !== 'text' || this.content.text === undefined || !this.content.version) return false;
     if (this.content.editable === false) return false;
     return this.fileSize() <= this.writeLimit();
   }
@@ -925,7 +1100,8 @@ export struct FilePreviewPage {
     if (this.content.kind === 'too-large' || this.fileSize() > this.writeLimit()) {
       return this.copy().readOnlyTooLarge;
     }
-    if (this.content.editable === false || this.content.kind !== 'text') {
+    if (!this.content.version && this.content.kind === 'text') return hostFilesCopy(this.language).hostVersion;
+    if (this.content.editable === false || this.content.kind !== 'text' || this.content.text === undefined) {
       return this.copy().readOnlyNonUtf8;
     }
     return '';
@@ -1013,6 +1189,9 @@ export struct FilePreviewPage {
         hostId: this.hostId,
         projectPath: this.projectPath,
         relativePath: this.relativePath,
+        draft: this.draft,
+        exit: this.exit,
+        writeLimit: this.writeLimit(),
         initialText: this.fileText(),
         initialVersion: this.content?.version ?? '',
         baselineOldText: this.diffResult?.oldText ?? '',
@@ -1156,7 +1335,7 @@ export struct FilePreviewPage {
               .backgroundColor(this.palette.subtle);
             }
 
-            if (this.content?.kind === 'text') {
+            if (this.content?.kind === 'text' && this.localDrafts().length === 0) {
               Row() { YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.ink2 }); }
                 .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
                 .justifyContent(FlexAlign.Center)
@@ -1169,7 +1348,21 @@ export struct FilePreviewPage {
 
           Divider().color(this.palette.lineSubtle);
 
-          if (this.loading) {
+          if (this.localDrafts().length > 0) {
+            Column({ space: 8 }) {
+              if (this.loading) {
+                TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
+              } else {
+                Text(this.errorText || this.readOnlyReason()).fontSize(13).fontColor(this.palette.ink2);
+                Button(this.zh() ? '重试' : 'Retry').height(36)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .onClick((): void => { void this.reload(); });
+              }
+              FileDraftReview({
+                store: this.store, palette: this.palette, language: this.language, items: this.localDrafts(),
+              }).layoutWeight(1);
+            }.layoutWeight(1).width('100%');
+          } else if (this.loading) {
             Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
               .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
           } else if (this.errorText.length > 0) {
@@ -1272,7 +1465,7 @@ export struct FilePreviewPage {
         .height('100%');
 
         // Bottom-trailing Liquid Glass `Changes` / `Edit` floating capsule
-        if (!this.loading && this.content !== null && (this.hasUncommittedDiff() || this.canEdit())) {
+        if (!this.loading && this.content !== null && this.localDrafts().length === 0 && (this.hasUncommittedDiff() || this.canEdit())) {
           Row({ space: 2 }) {
             if (this.hasUncommittedDiff()) {
               Row({ space: 6 }) {

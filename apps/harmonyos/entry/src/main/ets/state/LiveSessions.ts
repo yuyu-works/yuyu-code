@@ -13,7 +13,7 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult, FileDiffTooLargeReason,
-  DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
+  DeviceJoin, DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
@@ -44,7 +44,7 @@ import {
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseDeviceJoin, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
@@ -117,6 +117,8 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
+import { validSubscriptionDay } from './UsageSubscriptions';
+import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
@@ -637,6 +639,7 @@ export interface LiveSessionUpdate {
   modelRequestsPage?: ModelRequestsPageData | null;
   modelRequestRawText?: string;
   mutedSessions?: string[];
+  deviceJoin?: DeviceJoin;
   discoveryEvent?: DiscoveryRequestEvent;
   pendingDiscovery?: DiscoveryRequestEvent | null;
   answerDiscoveryResult?: DiscoveryAnswerResult;
@@ -4321,6 +4324,20 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
+  setAgentSubscription(agentId: string, change: SubscriptionChange): LiveSessionRequest {
+    const params: Record<string, Object | null> = { agentId: identifier(agentId) };
+    if (change.day === undefined && change.renews === undefined) throw new Error('Missing subscription change');
+    if (change.day !== undefined) {
+      if (change.day !== null && !validSubscriptionDay(change.day)) throw new Error('Invalid subscription day');
+      params['day'] = change.day;
+    }
+    if (change.renews !== undefined) {
+      if (change.renews !== null && typeof change.renews !== 'boolean') throw new Error('Invalid renewal choice');
+      params['renews'] = change.renews;
+    }
+    return this.request('agents.setSubscription', params);
+  }
+
   /** Saves a key for the agent, or for one of the providers it signs in to by itself. */
   setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
     if (providerId !== undefined && providerId.length > 0) {
@@ -4669,6 +4686,9 @@ export class LiveSessions {
       if (event.type === REMOTE_DISCOVERY_EVENT) {
         const discoveryEvent = parseDiscoveryRequestEvent(event.event);
         return discoveryEvent !== null ? { discoveryEvent } : {};
+      }
+      if (event.type === 'remote.deviceJoined') {
+        return { deviceJoin: parseDeviceJoin(event) };
       }
       if (event.type === 'remote.changed') {
         return { remoteChanged: (event.status ?? event) as Object | null };

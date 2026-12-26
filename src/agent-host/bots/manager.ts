@@ -9256,16 +9256,7 @@ export class BotManager {
    * existing session history, and optionally removes matching standalone local `project` grants
    * on the requesting Bot (never altering `computer`, `folder`, remote, or peer Bots' grants).
    */
-  applyUnregisterProjects(params: {
-    botId: string
-    projectPaths: readonly string[]
-    cleanupGrants?: boolean
-  }): Promise<{
-    hostName: string
-    removedProjects: { path: string; name: string }[]
-    alreadyGone: string[]
-    removedGrantCount: number
-  }> {
+  applyUnregisterProjects(params: Parameters<BotTargets['applyUnregisterProjects']>[0]) {
     return this.targets.applyUnregisterProjects(params)
   }
 

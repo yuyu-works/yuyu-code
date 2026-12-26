@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -606,6 +607,7 @@ const pageFactory = new Function(
   'relayRegions',
   'connectionSponsorStrings',
   'formatSponsorRouteLabel',
+  'accountUnreachableText',
   stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
 );
 const PageLogic = pageFactory(
@@ -620,6 +622,7 @@ const PageLogic = pageFactory(
   setup().store,
   connectionSponsorStrings,
   kit.formatSponsorRouteLabel,
+  remoteText.accountUnreachableText,
 );
 const strings = {
   language: 'en',
@@ -654,6 +657,7 @@ function pageLogic(regionStore = setup().store) {
     regionStore,
     connectionSponsorStrings,
     kit.formatSponsorRouteLabel,
+    remoteText.accountUnreachableText,
   );
   const view = new Logic();
   view.strings = { ...strings };
@@ -3222,6 +3226,82 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
 });
 
+test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+  const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
+  const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
+    read() { return this.value; }, write(value) { this.value = value; } };
+  const relay = {
+    read(binding) { return binding === this.binding ? this.value : null; },
+    write(binding, value) { this.binding = binding; this.value = value; },
+    remove() { this.value = null; },
+  };
+  const silent = deferred();
+  let online = true;
+  const now = () => f.wall;
+  const service = new kit.AccountService({
+    async request(path) {
+      if (!online) return silent.promise;
+      const body = path === '/api/oauth/token'
+        ? { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 }
+        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'] };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  }, now);
+  const open = () => Object.assign(new kit.AccountSession(service, vault, {}, () => {}, now), { relayVault: relay });
+  const f = setup(open());
+  assert.ok(await open().relayToken());
+  online = false;
+  assert.ok(f.account.initialize());
+  f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
+    version: 1, signed: f.answer, serial: 1, etag: f.etag,
+  }));
+  f.respond = () => silent.promise;
+  const start = deferred();
+  const verify = f.verify;
+  f.verify = async signed => { await start.promise; return verify(signed); };
+  const ready = f.initialize();
+  const near = region('hk').origin;
+  const calls = [];
+  const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+  const id = kit.encodeBase64Url(key.publicKey);
+  const link = new kit.HostConnection({
+    async dialRelay(origin, _id, token) {
+      calls.push([origin, token === 'kr1.near']);
+      throw new kit.HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: refused => f.store.token(refused),
+    relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+    resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  const attempt = link.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [main] }, lastRelay: near }, key)
+    .catch(error => error);
+  await turn();
+  start.resolve();
+  await ready;
+  await turn();
+  silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+  assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
+  assert.equal((await attempt).reason, 'offline');
+});
+
+test('the account service failure reaches the connection summary in both languages', async () => {
+  const f = setup();
+  const { host, relay } = await relayHost(13);
+  await f.store.registerOwnRelays([relay]);
+  await f.identify([host]);
+  const view = pageLogic(f.store);
+  const failed = { ...host, signal: 'unreachable', connectionReason: 'account_unreachable' };
+  for (const [language, label] of [['en', "Can't reach the account service"], ['zh-CN', '连不上账号服务']]) {
+    view.strings = { ...strings, language };
+    const summary = hosts => view.constructor.summaryOf({ status: 'signedIn' }, view.regions, hosts, view.strings);
+    assert.equal(summary([failed]), label);
+    assert.equal(view.reachLabel(failed), label);
+    assert.equal(summary([{ ...failed, connectionReason: undefined }]), "Can't reach");
+    assert.equal(summary([failed, { connection: 'relay' }]), 'Connected');
+  }
+});
+
 async function advanceWaits(f, count = 20) {
   for (let i = 0; i < count; i++) {
     for (const callback of f.waitTimers.splice(0)) callback();
@@ -3231,6 +3311,7 @@ async function advanceWaits(f, count = 20) {
 
 test('the first round is immediate and extra waits later rank local paths and the reported regions', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const fast = region('fast');
   const steady = region('steady');
   f.answer = f.signed(1, [fast, steady]);
@@ -3261,6 +3342,7 @@ test('the first round is immediate and extra waits later rank local paths and th
 
 test('sponsor legs include rounded wait cost, disappear on a manual pick and stay silent with no results', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const node = (id, ip) => region(id, { pin: 'pin-' + id, group: 'community', operator: 'sponsor',
     origin: 'https://203.0.113.' + ip + ':7443' });
   const fast = node('s-fast', 31);
@@ -3292,6 +3374,7 @@ test('sponsor legs include rounded wait cost, disappear on a manual pick and sta
 test('follow-up probes stop on background, policy denial, changed pin or network', async t => {
   for (const reason of ['background', 'policy', 'pin', 'network']) await t.test(reason, async () => {
     const f = setup();
+    f.store.networkChanged(false);
     const target = region('timed', { origin: 'https://203.0.113.51:7443', pin: 'pinned' });
     f.answer = f.signed(1, [target]);
     let count = 0;
@@ -3311,6 +3394,7 @@ test('follow-up probes stop on background, policy denial, changed pin or network
 
 test('a warm connection needs just one more GET per wait sample and none after permission is lost', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const near = region('quick');
   f.answer = f.signed(1, [near]);
   await f.start();
@@ -3324,6 +3408,7 @@ test('a warm connection needs just one more GET per wait sample and none after p
 
 test('a failed supplement keeps the last estimate until retry and a new network starts from raw timings', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const near = region('quick');
   const far = region('steady');
   f.answer = f.signed(1, [near, far]);
@@ -3343,6 +3428,7 @@ test('a failed supplement keeps the last estimate until retry and a new network 
 
 test('self-hosted waits use the owner pin and stop when that route is no longer permitted', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const own = { url: 'https://own.example', pin: kit.encodeBase64Url(new Uint8Array(32)) };
   const relay = { id: 'host', urls: [main], own };
   let count = 0;
@@ -3366,6 +3452,7 @@ test('self-hosted waits use the owner pin and stop when that route is no longer 
 
 test('one batch with several changed timings sends a single preference update', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   f.store.ping = async () => 80;
   await f.start();
   f.store.ping = async () => 120;
@@ -3373,4 +3460,26 @@ test('one batch with several changed timings sends a single preference update', 
   f.store.onStateChange = () => { updates++; };
   await advanceWaits(f);
   assert.equal(updates, 1);
+});
+
+test('without a paired host, unknown and cellular allow one reading and wifi starts the extra samples', async () => {
+  const f = setup();
+  const near = region('quick');
+  f.answer = f.signed(1, [near]);
+  await f.start();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 2, 'network not known');
+  f.store.networkChanged(true);
+  await f.store.measureAll();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 4, 'cellular');
+  f.store.networkChanged(false);
+  await advanceWaits(f, 2);
+  assert.equal(f.pings.length, 6, 'wifi');
+  f.store.networkChanged(true);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 6, 'the rest of the batch was cancelled');
+  f.store.networkChanged(false);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 26);
 });

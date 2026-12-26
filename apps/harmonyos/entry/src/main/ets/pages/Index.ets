@@ -113,6 +113,7 @@ import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, T
 import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
@@ -1908,7 +1909,8 @@ struct Index {
 
   syncHostNetwork(): void {
     this.store.setNetworkCost(this.hostNetworkCost);
-    this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+    const known = this.hostNetwork.length > 0 && !this.hostNetwork.endsWith(':');
+    this.store.networkChanged(known ? this.hostNetwork.endsWith(':cellular') : null);
   }
 
   syncHostNetworkCost(): void {
@@ -3796,6 +3798,23 @@ struct Index {
             ? TransitionEffect.IDENTITY
             : TransitionEffect.move(TransitionEdge.END).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
         );
+      }
+
+      if (!this.security.locked && !this.store.pairing.active && this.store.pairingReviews.length > 0) {
+        Column({ space: 12 }) {
+          Text(pairingText(this.strings().language).review.replace('%d', String(this.store.pairingReviews.length)))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.protectedPalette().ink);
+          Button(pairingText(this.strings().language).reviewed)
+            .fontColor(this.protectedPalette().primaryInk)
+            .backgroundColor(this.protectedPalette().primaryBg)
+            .onClick((): void => { void this.store.reviewedPairings(); });
+        }
+        .padding(18)
+        .width('90%')
+        .constraintSize({ maxWidth: 440 })
+        .backgroundColor(this.protectedPalette().subtle)
+        .borderRadius(18);
       }
 
       if (this.security.locked) {
