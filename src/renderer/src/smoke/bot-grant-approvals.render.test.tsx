@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BotGrantAsk, BotGrantLevel, BotWebhook } from '@shared/bots'
+import type { BotGrantAsk, BotGrantLevel, BotTargetAccessOutcome, BotWebhook } from '@shared/bots'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
@@ -37,7 +37,12 @@ function queryInProtected<T extends Element>(selector: string): T[] {
   return out
 }
 
-function seedTargetAsk(level: BotGrantLevel, path = PROJECT, extra: Partial<BotGrantAsk> = {}) {
+function seedTargetAsk(
+  level: BotGrantLevel,
+  path = PROJECT,
+  extra: Partial<BotGrantAsk> = {},
+  outcome: BotTargetAccessOutcome | null = null,
+) {
   const ask: BotGrantAsk = {
     sessionId: SESSION,
     entryId: `ask-${level}`,
@@ -83,7 +88,7 @@ function seedTargetAsk(level: BotGrantLevel, path = PROJECT, extra: Partial<BotG
               level,
               ...extra,
               expiresAt: ask.expiresAt,
-              outcome: null,
+              outcome,
               after: null,
             },
           },
@@ -734,6 +739,7 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         )
         await settle()
         const text = protectedText()
+        if (kind === 'register') expect(text).not.toContain('· 只读')
         expect(text.includes('添加后会保存为一直有效的「只读」授权')).toBe(checked)
         const warning = queryInProtected('[data-danger="true"]').find((el) =>
           el.textContent?.includes(
@@ -760,6 +766,37 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       }
     },
   )
+
+  it.each([
+    ['register', { existingComputerGrantLevel: 'full' }, '完全访问'],
+    ['register', { existingFolderGrantLevel: 'full' }, '完全访问'],
+    ['register', {}, '档位未知，请到那台电脑上看'],
+    ['migrate', { existingFolderGrantLevel: 'full' }, '完全访问'],
+    ['migrate', { existingComputerGrantLevel: 'full' }, '完全访问'],
+    ['register', { grantsChecked: true }, '只读'],
+  ] as const)('shows the recorded project access for %s with %o', async (kind, extra, expected) => {
+    await applyLanguage('zh-CN')
+    const register = kind === 'register'
+    seedTargetAsk(
+      'read',
+      PROJECT,
+      {
+        ...extra,
+        ...(register ? { requestedFolder: true, registerProjectOnly: true } : {}),
+      },
+      {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [PROJECT],
+        level: 'read',
+        ...(register ? { promotedProject: true } : {}),
+      },
+    )
+    const { container } = render(<BotTargetAccessEntry sessionId={SESSION} entryId="ask-read" />)
+    await settle()
+    expect(container.textContent).toContain(expected)
+    if (expected !== '只读') expect(container.textContent).not.toContain('只读')
+  })
 
   it('explains full access only for the project option on a read-only folder card', async () => {
     seedTargetAsk('read', PROJECT, {
