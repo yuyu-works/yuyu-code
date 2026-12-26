@@ -9870,6 +9870,8 @@ export class AppStore implements BotGrantLabelStore {
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
+    this.draftImageReads.clear();
+    void this.deviceCache?.pictures?.clearAll().catch((): void => {});
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;

@@ -602,6 +602,46 @@ test('only an old message without a thumbnail says that its picture is loading',
   assert.ok(textOn(row).includes('Loading image'));
 });
 
+test('signing out or switching accounts clears offline draft originals and rejects pending reads', async t => {
+  for (const next of [undefined, 'second']) {
+    const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'first' } } } };
+    const attachments = ['kept', 'pending'].map(id => ({ id, name: id, type: 'image', mimeType: 'image/png' }));
+    const draft = { text: 'still here', held: [], attachmentHost: 'h1', attachments };
+    const { store } = openApp(new Map([['new-session', draft]]), { accountSession, relayRegions: { accountChanged() {} } });
+    const pictures = new PictureStore(await place(t), files);
+    store.deviceCache = { pictures };
+    store.signedInAccount = 'first';
+    store.botShareQueue = () => ({ accountChanged() {} });
+    store.connections.get('h1').accountChanged = () => {};
+    store.closePairingSheet = store.refreshDevices = () => {};
+    store.attachmentBox('new-session', 'h1');
+    const read = id => store.readDraftImage('new-session', 'h1', id, () => true);
+    const reply = seed => ({ draftImage: { bytes: picture(seed), dataUrl: urlOf(picture(seed)), mimeType: 'image/png' } });
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    store.clients.get('h1').call = async request => {
+      if (request.params.id === 'kept') return reply(1);
+      started.resolve();
+      return pending.promise;
+    };
+    assert.equal(await read('kept'), urlOf(picture(1)));
+    store.accountChanged();
+    assert.equal(await pictures.of('h1').attached('kept'), urlOf(picture(1)));
+    const late = read('pending');
+    await started.promise;
+    accountSession.state = next ? { status: 'signedIn', reading: { account: { id: next } } } : { status: 'signedOut' };
+    store.accountChanged();
+    pending.resolve(reply(2));
+    assert.equal(await late, undefined);
+    store.clients.clear();
+    assert.equal(await read('kept'), undefined, 'previous original is still available offline');
+    assert.equal(await read('pending'), undefined);
+    assert.equal(await pictures.size(), 0);
+    assert.equal(store.newSessionText(), draft.text);
+    assert.deepEqual(store.loadDraft('new-session').attachments, attachments);
+  }
+});
+
 test('a restored draft opens the original this phone kept', async (t) => {
   const root = await place(t);
   const mac = computer();
