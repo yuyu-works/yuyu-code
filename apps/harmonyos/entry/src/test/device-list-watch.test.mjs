@@ -441,3 +441,17 @@ test('only a successful current read can show an empty device picker', async t =
   assert.ok(!textOn(page).includes('No other devices'));
   assert.ok(textOn(page).includes('Retry'));
 });
+
+test('device rows identify the system, connection and owning session, keeping availability warnings', async t => {
+  const { page } = await deviceList(t, [{ ...used, model: 'iPad Pro', osVersion: '18.5' }]);
+  assert.match(textOn(page), /Simulator · iPadOS 18.5 · Used by My session/);
+  const phone = { ...free, name: 'Phone', kind: 'physical', state: 'connected', osVersion: '18' };
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /iOS 18 · Connected by USB/);
+  assert.match(page.detail({ ...phone, connection: 'network' }), /On the same Wi-Fi/);
+  assert.doesNotMatch(page.detail(phone), /Wi-Fi|USB|not connected/i);
+  assert.match(page.detail({ ...phone, state: 'unavailable' }), /isn't connected/);
+  assert.match(page.detail({ ...free, kind: 'emulator', platform: 'android', state: 'shutdown' }),
+    /Emulator · Android · This device is shut down/);
+  page.language = 'zh-CN';
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /通过 USB 连接/);
+});
