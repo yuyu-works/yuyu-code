@@ -10,21 +10,28 @@ struct OverviewCapsule: View {
     GlassButton {
       app.open(.overview)
     } label: {
-      HStack(spacing: 5) {
-        Image(icon: .overview).font(.system(size: 20)).frame(width: 20)
-        if count > 0 {
-          DotMatrix(size: 13, tint: Palette.attDot).padding(.leading, 3)
-          Text(verbatim: count > 99 ? "99+" : String(count))
-            .font(.system(size: 16, weight: .semibold)).monospacedDigit()
-            .contentTransition(reduceMotion ? .identity : .numericText())
-        }
+      ViewThatFits(in: .horizontal) {
+        face(showDots: true)
+        face(showDots: false)
       }
-      .padding(.leading, 12)
-      .padding(.trailing, count > 0 ? 13 : 12)
-      .frame(height: 44)
-      .fixedSize()
       .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: count)
     }
     .accessibilityLabel(Text("Overview, \(count) running", tableName: "Yuyu"))
+  }
+
+  private func face(showDots: Bool) -> some View {
+    HStack(spacing: 5) {
+      Image(icon: .overview).font(.system(size: 20)).frame(width: 20)
+      if count > 0 {
+        if showDots { DotMatrix(size: 13, tint: Palette.attDot).padding(.leading, 3) }
+        Text(verbatim: count > 99 ? "99+" : String(count))
+          .font(.system(size: 16, weight: .semibold)).monospacedDigit()
+          .contentTransition(reduceMotion ? .identity : .numericText())
+      }
+    }
+    .padding(.leading, 12)
+    .padding(.trailing, count > 0 ? 13 : 12)
+    .frame(height: 44)
+    .fixedSize()
   }
 }

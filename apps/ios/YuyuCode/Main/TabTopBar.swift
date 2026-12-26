@@ -44,12 +44,12 @@ struct TabTopBar<Actions: View>: View {
       .fixedSize()
       .accessibilityLabel("You")
       if home {
-        ComputerScope().layoutPriority(-1)
+        ComputerScope().frame(minWidth: 44).layoutPriority(-1)
       }
       Spacer(minLength: 0)
         .layoutPriority(-2)
+      actions.fixedSize(horizontal: !narrow, vertical: false)
       Group {
-        actions
         switch search {
         case .hidden: EmptyView()
         case .app where home: UsageAndSearch()
@@ -60,7 +60,8 @@ struct TabTopBar<Actions: View>: View {
       }
       .fixedSize(horizontal: true, vertical: false)
     }
-    .padding(.horizontal, narrow ? 6 : 16)
+    .padding(.leading, 16)
+    .padding(.trailing, narrow ? 12 : 16)
     .frame(maxWidth: .infinity)
     .frame(height: 52)
   }
