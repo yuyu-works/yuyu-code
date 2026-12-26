@@ -769,11 +769,11 @@ fun answerSwarmApproval(
         onOpenMemberFallback()
         return
     }
-    host.answers.send(
+    host.answers.answerPermissionOption(
         sessionId = approval.sessionId,
         requestId = requestId,
+        optionId = optionId,
         allows = approve,
-        call = { client -> client.respondToPermission(approval.sessionId, requestId, optionId) },
         onFailed = { message -> app.showToast(message) },
         onAnswered = {
             app.requests.invalidateSession(host.id, approval.sessionId)

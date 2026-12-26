@@ -1,6 +1,12 @@
 // What an agent's page changes on its computer, in the shapes the host takes.
 
-import type { HostSettings } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import type {
+  HostSettings,
+  HostSettingsAgentPatch,
+  HostSettingsPatch,
+  RichAgentStatus,
+} from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import type { LiveAgentStatus } from './LiveSessions';
 import type { AutoCompactRow, AutoCompactSettings } from './SessionInfoModel';
 
 /** The harnesses the host adds agents to (`MULTI_AGENT_HARNESSES`). */
@@ -65,4 +71,55 @@ export function parseCompactInput(settings: AutoCompactSettings, text: string): 
 export function compactRows(settings: AutoCompactSettings): AutoCompactRow[] {
   const all: AutoCompactRow = { model: '', value: settings.all, other: settings.allOther };
   return [all].concat(settings.models ?? []);
+}
+
+export function addAgentsPatch(harnessId: string): HostSettingsPatch {
+  const agents: Record<string, HostSettingsAgentPatch> = {};
+  agents[harnessId] = { enabled: true };
+  return { agents };
+}
+
+export function takeBackHarnessPatch(harnessId: string): HostSettingsPatch {
+  const agents: Record<string, HostSettingsAgentPatch> = {};
+  agents[harnessId] = { uninstalled: false };
+  return { agents };
+}
+
+export function harnessKeyForAgent(agentId: string, status?: LiveAgentStatus, rich?: RichAgentStatus): string {
+  const fromStatus = status?.harnessId;
+  if (fromStatus !== undefined && fromStatus.length > 0) return fromStatus;
+  const fromRich = rich?.harnessId;
+  if (fromRich !== undefined && fromRich.length > 0) return fromRich;
+  return agentId.split('~')[0];
+}
+
+export function findLiveAgentStatus(list: LiveAgentStatus[] | undefined, agentId: string): LiveAgentStatus | undefined {
+  if (list === undefined) return undefined;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].id === agentId) return list[i];
+  }
+  return undefined;
+}
+
+/** Whether a freshly checked agent status should be added as its harness's default agent. */
+export function shouldRegisterInstalledAgent(status: LiveAgentStatus): boolean {
+  if (status.registered !== false) return false;
+  if (status.uninstalled) return false;
+  if (status.disabled === true) return false;
+  if (status.taskState !== undefined) return false;
+  if (status.taskError !== undefined && status.taskError.length > 0) return false;
+  if (status.state !== 'available' && status.state !== 'ready') return false;
+  if (status.packageInstalled === false && status.packageIsSdk !== true) return false;
+  return true;
+}
+
+/** Whether a harness taken back from uninstalled still needs `agents.install` to run. */
+export function needsInstallAfterTakeBack(status: LiveAgentStatus): boolean {
+  if (status.state === 'not-installed' || status.state === 'node-missing' || status.state === 'node-outdated') {
+    return true;
+  }
+  if (status.packageInstalled === false && status.state === 'available') {
+    return !(status.packageIsSdk === true && status.cliInstalled);
+  }
+  return false;
 }

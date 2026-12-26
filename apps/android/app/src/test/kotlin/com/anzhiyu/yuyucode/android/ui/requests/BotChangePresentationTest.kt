@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.SshAccessEntry
+import com.anzhiyu.yuyucode.android.ui.session.accessLabel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,6 +19,8 @@ import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
+import com.anzhiyu.yuyucode.kit.model.SshVaultServer
+import com.anzhiyu.yuyucode.android.ui.hosts.displayLabel
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.BotToolItem
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
@@ -43,6 +48,28 @@ class BotChangePresentationTest {
     @AfterEach
     fun tearDown() {
         YuyuStrings.currentLocale = savedLocale
+    }
+
+    @Test
+    fun sshRequestsKeepNamedEndpoints() {
+        YuyuStrings.currentLocale = "zh-CN"
+        val request = YuyuJson.decodeFromString<SshAccessEntry>(
+            """{"id":"req","targets":[{"id":"one","alias":"db","name":"生产库","endpoint":"ops@10.0.1.10"},{"id":"two","alias":"app","name":"ops@example.org\n\u202E","endpoint":"ops@10.0.1.11"},{"id":"old","alias":"backup","endpoint":"ops@10.0.1.12"}]}""",
+        )
+        val titles = request.targets.map { target ->
+            requestHeadline(ThreadRequest.SshAccess(request.copy(targets = listOf(target))))
+        }
+        assertEquals("SSH 访问 · 生产库（ops@10.0.1.10）", titles[0])
+        assertTrue("ops@example.org ↵ [U+202E]（ops@10.0.1.11）" in titles[1])
+        assertEquals("SSH 访问 · backup", titles[2])
+        val labels = request.targets.map { it.accessLabel(includeAliasEndpoint = true) }
+        assertEquals(
+            listOf("生产库（ops@10.0.1.10）", "ops@example.org ↵ [U+202E]（ops@10.0.1.11）", "backup (ops@10.0.1.12)"),
+            labels,
+        )
+        val longName = "ops@" + "a".repeat(80) + ".example.org"
+        val target = request.targets.first().copy(name = longName)
+        assertEquals("$longName（ops@10.0.1.10）", target.accessLabel(includeAliasEndpoint = true))
     }
 
     @Test
@@ -487,6 +514,37 @@ class BotChangePresentationTest {
             bot = BotChangeEntry.CardFields(name = "Dev", handle = "dev", grants = emptyList()),
         )
         assertTrue(buildBotChangePresentation(noVisibleChange).incompleteOnPhone)
+    }
+
+    @Test
+    fun namedSshGrantShowsVerifiedEndpoint() {
+        val server = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"db","alias":"db-1","name":"生产库","username":"ops","host":"10.0.1.10"}""",
+        )
+        val old = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"old","alias":"backup","username":"ops","host":"10.0.1.11"}""",
+        )
+        val hidden = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"other","alias":"db-2","name":"test\n\u202Eprod","username":"ops","host":"example.org","port":2222}""",
+        )
+        val state = HostUiState(id = "host", name = "Host", sshServers = listOf(server, old, hidden))
+        val lookup = BotGrantLookup.from(state)
+        fun title(id: String) = resolveBotGrantDisplay(BotGrant.Ssh(id, "untrusted"), lookup).title
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("生产库（ops@10.0.1.10）", title("db"))
+        assertEquals("backup", title("old"))
+        assertEquals("test ↵ [U+202E]prod（ops@example.org:2222）", title("other"))
+        YuyuStrings.currentLocale = "en"
+        assertEquals("生产库 (ops@10.0.1.10)", title("db"))
+        val detailed = YuyuJson.decodeFromString<SshVaultServer>(
+            """{"id":"db","alias":"db-1","name":"生产库","username":"ops","host":"10.0.1.10"}""",
+        )
+        assertEquals(title("db"), detailed.displayLabel())
+        assertEquals("db-1", detailed.copy(name = null).displayLabel())
+        val twin = server.copy(id = "second")
+        val shared = BotGrantLookup.from(state.copy(sshServers = listOf(server, twin)))
+        assertEquals("生产库 (ops@10.0.1.10, db)", shared.resolveSshName("db"))
+        assertEquals("生产库 (ops@10.0.1.10, second)", shared.resolveSshName("second"))
     }
 
     @Test
