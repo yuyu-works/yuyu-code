@@ -399,4 +399,42 @@ describe('Host file saves', () => {
     await expect(service.write(file, 'edit', version)).rejects.toMatchObject({ code: 'conflict' })
     expect(await fs.readFile(alias, 'utf8')).toBe('external')
   })
+
+  it('keeps a replacement installed while creating a file that fails', async () => {
+    const { service, file, alias } = await setup()
+    await fs.writeFile(alias, 'external')
+    vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+      const handle = await fs.open(at, flags, mode)
+      vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+        await handle.write('part')
+        await fs.rename(alias, file)
+        throw errno('ENOSPC')
+      })
+      return handle
+    })
+    await expect(service.write(file, 'partial', null)).rejects.toMatchObject({
+      code: 'internal',
+      message: 'ENOSPC',
+    })
+    expect(await fs.readFile(file, 'utf8')).toBe('external')
+  })
+
+  it.skipIf(windows)(
+    'keeps a symlink to the failed creation installed at its old name',
+    async () => {
+      const { service, file, alias } = await setup()
+      vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+        const handle = await fs.open(at, flags, mode)
+        vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+          await handle.write('part')
+          await fs.rename(file, alias)
+          await fs.symlink(alias, file)
+          throw errno('ENOSPC')
+        })
+        return handle
+      })
+      await expect(service.write(file, 'partial', null)).rejects.toMatchObject({ code: 'internal' })
+      expect(await fs.readlink(file)).toBe(alias)
+    },
+  )
 })

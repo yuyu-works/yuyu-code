@@ -389,14 +389,29 @@ export async function writeHandleInPlace(
   }
 }
 
+// Keep the handle open so its inode cannot be reused. A symlink to that inode
+// is a different directory entry and must survive as well.
+async function unlinkIfSameFile(at: string, handle: FileHandle): Promise<void> {
+  const opened = await handle.stat({ bigint: true })
+  const entry = await lstat(at, { bigint: true })
+  if (opened.ino !== 0n && entry.isFile() && opened.dev === entry.dev && opened.ino === entry.ino) {
+    await unlink(at)
+  }
+}
+
 /** Writes `bytes` to a new file at `at`, which fails when anything is there, a link included. */
-export async function writeNew(at: string, bytes: Uint8Array): Promise<void> {
+export async function writeNew(
+  at: string,
+  bytes: Uint8Array,
+  options: { verifyBeforeUnlink?: boolean } = {},
+): Promise<void> {
   const handle = await open(at, 'wx', 0o666)
   try {
     await handle.writeFile(bytes)
   } catch (error) {
+    if (options.verifyBeforeUnlink) await unlinkIfSameFile(at, handle).catch(() => {})
     await handle.close().catch(() => {})
-    await unlink(at).catch(() => {})
+    if (!options.verifyBeforeUnlink) await unlink(at).catch(() => {})
     throw error
   }
   await handle.close()

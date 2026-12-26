@@ -455,7 +455,7 @@ export class HostFsService {
           }
           // Pipes and devices must be written directly, never replaced by a regular file.
           if (info) await writeFile(target, bytes)
-          else await writeNew(real, bytes)
+          else await writeNew(real, bytes, { verifyBeforeUnlink: true })
           return { version: versionOf(bytes), size: bytes.length }
         }
 
