@@ -13330,6 +13330,7 @@ export class AgentHost {
               this.sessions.answerMemory(sessionId, entryId, decision, fromDevice(device), review),
             ),
           decision === 'remember' ? { digest } : undefined,
+          fromDevice(device),
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source, platform, shown }) =>

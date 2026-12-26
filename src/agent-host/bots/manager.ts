@@ -200,7 +200,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
-import { BotMemoryProposals, type BotMemoryReview, type ProposalDraft } from './memory-proposals'
+import { BotMemoryProposals, type ProposalDraft } from './memory-proposals'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -4292,15 +4292,9 @@ export class BotManager {
     this.memoryProposals.removeWhere(({ sessionId }) => gone(sessionId))
   }
 
-  async answerMemoryProposal(
-    botId: string,
-    sessionId: string,
-    entryId: string,
-    answer: (review?: BotMemoryReview) => Promise<void>,
-    approval?: { digest?: string },
-  ): Promise<void> {
+  async answerMemoryProposal(...args: Parameters<BotMemoryProposals['answer']>): Promise<void> {
     await this.load()
-    await this.memoryProposals.answer(botId, sessionId, entryId, answer, approval)
+    await this.memoryProposals.answer(...args)
   }
 
   /** The Bot memories waiting for the user's answer, oldest first. */

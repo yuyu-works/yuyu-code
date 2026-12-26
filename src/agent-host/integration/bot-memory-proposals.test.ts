@@ -1,8 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { botDefaultChat } from '@shared/bots'
+import { MemoryError } from '../memory/errors'
 import { tempFolder } from '../testing/temp'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MemoryAction } from '@shared/memory'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -43,6 +45,74 @@ async function setup(userDataPath?: string) {
 }
 
 describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () => {
+  it.each([
+    ['remember', 'remember', 'saved'],
+    ['remember', 'remember', 'retry'],
+    ['remember', 'skip', 'saved'],
+    ['skip', 'remember', 'declined'],
+    ['remember', 'skip', 'session'],
+  ] as const)('takes the first answer for %s then %s (%s)', async (first, second, outcome) => {
+    const { host, phone, window, scope, botId, sessionId, propose, answer, list } = await setup()
+    const { entry } = await host.memory.save(scope, null, draft('Monday'), owner)
+    const { entryId, digest } = await propose('update', entry.id)
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const save = host.memory.save.bind(host.memory)
+    const writes = vi.spyOn(host.memory, 'save')
+    if (first === 'skip') {
+      const decide = host.sessions.answerMemory.bind(host.sessions)
+      vi.spyOn(host.sessions, 'answerMemory').mockImplementationOnce(async (...args) => {
+        started.resolve()
+        await resume.promise
+        return decide(...args)
+      })
+    } else {
+      writes.mockImplementationOnce(async (...args) => {
+        started.resolve()
+        await resume.promise
+        if (outcome === 'retry') throw new MemoryError('unavailable', 'Try again')
+        return save(...args)
+      })
+    }
+
+    const pending =
+      outcome === 'session'
+        ? phone.request('sessions.answerMemory', { sessionId, entryId, decision: first })
+        : answer(entryId, first === 'remember' ? digest : undefined, first)
+    await Promise.race([started.promise, pending])
+    try {
+      const duplicate = window.request('bots.answerMemoryProposal', {
+        botId,
+        sessionId,
+        entryId,
+        decision: second,
+        digest: second === 'remember' ? digest : undefined,
+      })
+      await expect(duplicate).rejects.toMatchObject({
+        code: 'not_found',
+        data: { reason: ALREADY_ANSWERED, device: { id: 'phone' } },
+      })
+      expect(await list()).toMatchObject([{ entryId, digest }])
+    } finally {
+      resume.resolve()
+      await Promise.allSettled([pending])
+    }
+    if (outcome === 'retry') {
+      await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+      expect((await host.memory.get(scope, entry.id))?.body).toBe('Monday')
+      expect(await list()).toMatchObject([{ entryId, digest }])
+      await answer(entryId, digest)
+    } else {
+      await pending
+    }
+    expect(writes).toHaveBeenCalledTimes(outcome === 'retry' ? 2 : first === 'skip' ? 0 : 1)
+    expect((await host.memory.get(scope, entry.id))?.body).toBe(
+      first === 'skip' ? 'Monday' : 'Friday',
+    )
+    expect(await list()).toEqual([])
+    expect(await window.request('bots.memoryProposals', { botId })).toEqual([])
+  })
+
   it('requires a reviewed draft to save but not to skip', async () => {
     const { host, phone, scope, list, propose, answer } = await setup()
     const { entryId } = await propose()

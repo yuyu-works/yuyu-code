@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { isRecordDamaged, type HostEvent } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
 import type { BotMemoryProposal } from '@shared/bots'
 import { botProposalBody } from '@shared/bot-memory-draft'
 import type { MemoryEntry } from '@shared/memory'
-import type { MemoryWriteEntry } from '@shared/thread'
+import type { FromDevice, MemoryWriteEntry } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { WatchedMap } from './manager-state'
@@ -57,6 +57,8 @@ function version(item: ProposalDraft, current: MemoryEntry | null): string | und
 }
 
 export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
+  private readonly answering = new Map<string, FromDevice | null>()
+
   constructor(
     changed: () => void,
     private readonly emit: (event: HostEvent) => void,
@@ -138,11 +140,20 @@ export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
     entryId: string,
     answer: (review?: BotMemoryReview) => Promise<void>,
     approval?: { digest?: string },
+    device?: FromDevice,
   ): Promise<void> {
     const listed = this.get(botId)?.find(
       (item) => item.sessionId === sessionId && item.entryId === entryId,
     )
     if (!listed) throw notFound(t('session.waiting.memoryProposal.gone'))
+    const key = `${sessionId}\n${entryId}`
+    const first = this.answering.get(key)
+    if (first !== undefined) {
+      throw new HostError('not_found', t('session.waiting.memoryProposal.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: first,
+      })
+    }
     const stale = () => invalidParams(t('session.waiting.memoryProposal.review'))
     const checkDraft = (entry: MemoryWriteEntry) => {
       const actual: ProposalDraft = {
@@ -168,6 +179,7 @@ export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
         }
       }
     }
+    this.answering.set(key, device ?? null)
     try {
       if (
         approval &&
@@ -181,14 +193,13 @@ export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
       await answer(approval ? { botId, checkDraft } : undefined)
     } catch (error) {
       if (error instanceof HostError && error.code === 'invalid_params') await this.publish(botId)
-      if (
-        error instanceof HostError &&
-        error.code === 'not_found' &&
-        !isRecordDamaged(error.data)
-      ) {
+      // Only a bare not_found confirms the source is gone. The session card may still be saving.
+      if (error instanceof HostError && error.code === 'not_found' && error.data === undefined) {
         this.drop(sessionId, entryId)
       }
       throw error
+    } finally {
+      this.answering.delete(key)
     }
     this.drop(sessionId, entryId)
   }
