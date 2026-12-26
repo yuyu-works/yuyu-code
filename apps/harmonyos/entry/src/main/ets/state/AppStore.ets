@@ -5662,7 +5662,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   sharedSendUnconfirmed(id: string): boolean {
-    return !!id && this.loadDraft(this.newDraftKey(id)).shareUnconfirmed === true;
+    if (!id) return false;
+    const draft = this.loadDraft(this.newDraftKey(id));
+    return draft.shareUnconfirmed === true && (!draft.shareSend ||
+      draft.shareSend.message === sentMessage(draft.text, draft.attachments));
   }
 
   sharedSessionState(id: string, hostId: string, count: number): SharedDraftState {
@@ -5681,6 +5684,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private importingShares: Set<string> = new Set();
+  private startingShares: Set<string> = new Set();
 
   async importSessionShare(id: string, hostId: string, path: string, text: string, uris: string[], names: string[],
     kinds: SharedItemKind[], open: () => boolean): Promise<void> {
@@ -12071,7 +12075,7 @@ export class AppStore implements BotGrantLabelStore {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
     // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
-    const sentDraft = share ? this.loadDraft(key) : undefined;
+    let sentDraft = share ? this.loadDraft(key) : undefined;
     const allowed = shareId ? this.hostWriteGuard(hostId) : undefined;
     const current = (): boolean => !allowed || (allowed() && share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share);
@@ -12084,11 +12088,28 @@ export class AppStore implements BotGrantLabelStore {
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
+    const previous = sentDraft?.shareSend;
+    const unconfirmed = sentDraft?.shareUnconfirmed;
+    let requestId: string | undefined;
     const sameVersion = (): boolean => share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
+    if (share && this.startingShares.has(shareId)) throw new Error('share_unconfirmed');
+    let dispatched = false;
     try {
+      if (share && sentDraft) {
+        // A reopened page can pick new defaults and a new preparation for the same shared content.
+        const send = nextSend(previous, hostId, sentMessage(sentDraft.text, attachments), path ?? '',
+          (): string => util.generateRandomUUID());
+        requestId = send.requestId;
+        this.startingShares.add(shareId);
+        this.changeDraft(key, { shareUnconfirmed: true, shareSend: send });
+        sentDraft = this.loadDraft(key);
+        if (!await this.persistDraft(key)) throw new Error('share_draft_write');
+        if (!current() || !sameVersion()) throw new Error('stale');
+      }
+      dispatched = true;
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider, role), undefined, share ? current : undefined,
+        attachments, undefined, worktree, resolvedProvider, role, requestId), undefined, share ? current : undefined,
         share ? 'noReplay' : undefined);
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
@@ -12107,10 +12128,12 @@ export class AppStore implements BotGrantLabelStore {
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (share) {
-        if (isUnsentHostRequest(error as Error) || error instanceof HostCallError) throw error as Error;
-        if (sameVersion()) {
-          this.changeDraft(key, { shareUnconfirmed: true });
-          this.flushDraft(key);
+        if (!dispatched || isUnsentHostRequest(error as Error) || error instanceof HostCallError) {
+          if (sameVersion() && previous?.requestId !== requestId) {
+            this.changeDraft(key, { shareUnconfirmed: unconfirmed, shareSend: previous });
+            this.flushDraft(key);
+          }
+          throw error as Error;
         }
         throw new Error('share_unconfirmed');
       }
@@ -12120,6 +12143,8 @@ export class AppStore implements BotGrantLabelStore {
         for (const record of attachments) this.discardAttachment(hostId, record.id);
       }
       throw error instanceof Error ? error : new Error('Host request failed');
+    } finally {
+      if (share) this.startingShares.delete(shareId);
     }
   }
 

@@ -57,6 +57,7 @@ export interface SessionDraft {
   sharedFileIds?: string[];
   /** A shared session may already exist on the computer. */
   shareUnconfirmed?: boolean;
+  shareSend?: PendingSend;
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
@@ -224,6 +225,7 @@ export function decodeDraft(encoded: string): SessionDraft {
     options: savedOptions(value.options),
     held: value.held.map(saved),
     pending: savedSend(value.pending),
+    shareSend: savedSend(value.shareSend),
     outgoing: value.outgoing?.map(saved),
   });
 }
