@@ -2078,6 +2078,7 @@ export class SessionManager {
       takeBackSubSessions: (record) => this.takeBackSubSessions(record),
       syncUpstreamArchive: (items, archive) => this.syncUpstreamArchive(items, archive),
       removeThreads: (sessionIds) => this.removeThreads(sessionIds),
+      keepSessionSent: (record) => this.keepSessionSent(record),
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
     })
@@ -38049,6 +38050,7 @@ export class SessionManager {
         attach,
         () => {
           if (!live || !this.isLiveCurrent(sessionId, live)) return
+          this.keepReplacedUpstreamSent(live)
           before = this.replays.remember(live)
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
@@ -48690,17 +48692,28 @@ export class SessionManager {
    * start's sweep, since that upstream session stays with its agent and can be imported again.
    */
   private keepReplacedUpstreamSent(live: Live): void {
+    this.keepSessionSent(live.record, live)
+  }
+
+  /**
+   * Keeps the sent copies a listed session refers to (in memory or stored in `threads.db`) until
+   * a later start's sweep, for cases where another branch or an unopened copy still links to them.
+   */
+  private keepSessionSent(
+    record: SessionRecord,
+    live: Live | undefined = this.live.get(record.id),
+  ): void {
     const sent = this.deps.attachments?.sent
     if (!sent) return
-    sent.keepSession(live.id, sessionOwnSentRefs(live.record, live))
+    sent.keepSession(record.id, sessionOwnSentRefs(record, live))
     if (liveHoldsWhole(live)) return
     const threads = this.deps.threads
-    if (live.partial || live.emptyReplay || typeof threads?.sentRefsOf !== 'function') {
+    if (live?.partial || live?.emptyReplay || typeof threads?.sentRefsOf !== 'function') {
       sent.keepAllUntilSweep()
       return
     }
     sent.trackKeep(
-      threads.sentRefsOf([live.id]).then((hashes) => {
+      threads.sentRefsOf([record.id]).then((hashes) => {
         sent.keepHashes(hashes)
       }),
     )

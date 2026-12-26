@@ -52,6 +52,10 @@ function addFrom(value: unknown, into: Set<string>): void {
  * from its agent's own history and never opened, or never got to an agent. A record of an older
  * version may lack `hasMessages`, which alone says nothing.
  */
+function isUnopenedImported(record: SessionRecord): boolean {
+  return record.imported === true && !record.hasMessages && !record.lastTurn
+}
+
 function sentNothing(record: SessionRecord): boolean {
   if (record.hasMessages || record.lastTurn) return false
   return record.imported === true || (record.acpSessionId === '' && !record.earlier?.length)
@@ -100,13 +104,17 @@ export function listStatus(sessions: LoadStatus, returned: LoadStatus): LoadStat
 export function sessionSentRefs(host: SentRefsHost): SessionSentRefs {
   const hashes = new Set<string>()
   const stored = new Set<string>()
+  let hasUnopenedImported = false
   for (const record of host.records.values()) {
     addFrom(record, hashes)
-    if (!liveHoldsWhole(host.live.get(record.id)) && !sentNothing(record)) stored.add(record.id)
+    if (!liveHoldsWhole(host.live.get(record.id))) {
+      if (isUnopenedImported(record)) hasUnopenedImported = true
+      else if (!sentNothing(record)) stored.add(record.id)
+    }
   }
   for (const live of host.live.values()) addLiveRefs(live, hashes)
   for (const message of host.kept) addFrom(message, hashes)
   const statuses = host.statuses ?? (host.status !== undefined ? [host.status] : [])
   const lost = statuses.find((status) => status === 'corrupt' || status === 'newer')
-  return { status: lost ?? statuses[0] ?? 'corrupt', hashes, stored }
+  return { status: lost ?? statuses[0] ?? 'corrupt', hashes, stored, hasUnopenedImported }
 }

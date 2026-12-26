@@ -48,6 +48,8 @@ export interface SessionSentRefs {
   hashes: ReadonlySet<string>
   /** The sessions whose messages only a stored thread can tell. */
   stored: ReadonlySet<string>
+  /** Whether any listed session was imported and has not been opened yet. */
+  hasUnopenedImported?: boolean
 }
 
 export interface SentRefSources {
@@ -101,6 +103,8 @@ export class SentCopies {
       empty: () => ({ version: 1, hashes: [] }),
       log: options.log,
       now: options.now,
+      // Written at once: a quit or crash right after keeping a copy must not lose the record.
+      debounceMs: 0,
     })
   }
 
@@ -119,6 +123,13 @@ export class SentCopies {
         'warn',
         `Sent files stay until a sweep, since ${KEPT_FILE} could not be read: ${(error as Error).message}`,
       )
+      // Fold every copy currently on disk into `kept` so a later write cannot drop earlier hashes;
+      // if the folder itself cannot be read, leave sent-kept.json untouched this run.
+      if (!(await this.keepExistingOnDisk(true))) {
+        this.keptFile.readOnly = true
+      } else {
+        await this.keptFile.flush()
+      }
     }
     this.keptLoaded = true
   }
@@ -226,9 +237,12 @@ export class SentCopies {
   keepAllUntilSweep(): void {
     this.keepAll = true
     const tracked: Promise<void> = this.keepExistingOnDisk(false)
-      .catch(() => {
-        this.keepAll = true
-      })
+      .then(
+        () => {},
+        () => {
+          this.keepAll = true
+        },
+      )
       .finally(() => {
         this.pendingKeeps.delete(tracked)
       })
@@ -257,11 +271,11 @@ export class SentCopies {
    * Records every sent copy currently in `attachments/sent/` into `kept` and saves the list. When
    * the folder cannot be read (other than not existing), falls back to `keepAll` without writing.
    */
-  private async keepExistingOnDisk(saveWhenEmpty: boolean): Promise<void> {
+  private async keepExistingOnDisk(saveWhenEmpty: boolean): Promise<boolean> {
     const names = await this.namesOrNull()
     if (names === null) {
       this.keepAll = true
-      return
+      return false
     }
     let changed = false
     for (const name of names) {
@@ -272,6 +286,7 @@ export class SentCopies {
       }
     }
     if (changed || saveWhenEmpty) this.saveKept()
+    return true
   }
 
   sweep(): Promise<void> {
@@ -283,10 +298,14 @@ export class SentCopies {
         )
       ).flat()
       if (old.length > 0 && !(await listMovedAside(this.options.stateDir))) {
+        await this.drainPendingKeeps()
         const refs = await this.references()
         // A list that is not there says nothing of the sessions these were sent in.
         if (refs && refs.status !== 'missing') {
-          await this.remove(old, refs.hashes, cutoff, false)
+          const respectKept = refs.hasUnopenedImported
+          if (!respectKept || (await this.canRemoveLeaving())) {
+            await this.remove(old, refs.hashes, cutoff, respectKept)
+          }
         }
       }
       await this.pruneKept()
@@ -376,7 +395,11 @@ export class SentCopies {
   }
 
   /** Every copy something refers to, or null when that cannot be told. */
-  private async references(): Promise<{ hashes: Set<string>; status: LoadStatus } | null> {
+  private async references(): Promise<{
+    hashes: Set<string>
+    status: LoadStatus
+    hasUnopenedImported: boolean
+  } | null> {
     const sources = this.sources
     if (!sources?.threads) return null
     try {
@@ -401,7 +424,11 @@ export class SentCopies {
       }
       for (const hash of now.hashes) hashes.add(hash)
       for (const hash of this.options.drafts()) hashes.add(hash)
-      return { hashes, status: before.status }
+      return {
+        hashes,
+        status: before.status,
+        hasUnopenedImported: Boolean(before.hasUnopenedImported || now.hasUnopenedImported),
+      }
     } catch (error) {
       this.options.log(
         'warn',

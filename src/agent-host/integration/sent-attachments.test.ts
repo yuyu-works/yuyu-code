@@ -737,3 +737,26 @@ it('opens the file of the replaced session after retrying a failed first turn wi
   })
   expect(await read(id)).toEqual(['retried'])
 })
+
+it('opens the file of an unopened forked import after deleting the original session', async () => {
+  const claude = await claudeAgent()
+  const { host, window, create, send, settled, read } = await start(claude.options)
+  await window.request('projects.add', { path: host.project })
+  const original = await send('forked', await create(host.project, 'claude-code'))
+  const originalAcpId = window.thread(original).session.acpSessionId!
+
+  const { id: copyId } = await window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: originalAcpId,
+    projectPath: host.project,
+    fork: true,
+  })
+  expect(copyId).not.toBe(original)
+
+  // Delete the original before the forked copy has ever been opened.
+  await window.request('sessions.delete', { sessionId: original })
+  await settled()
+  expect(claude.transcripts.has(originalAcpId)).toBe(false)
+
+  expect(await read(copyId)).toEqual(['forked'])
+})

@@ -679,9 +679,9 @@ export class ThreadStore {
     return this.readAll({ op: 'sentRefs', after })
   }
 
-  /** The sent copies of attachments these sessions refer to. */
+  /** The sent copies of attachments these sessions refer to, serialized with writes and removals. */
   sentRefsOf(sessionIds: readonly string[]): Promise<string[]> {
-    return this.readAll({ op: 'sentRefsOf', sessionIds: [...sessionIds] })
+    return this.request({ op: 'sentRefsOf', sessionIds: [...sessionIds] })
   }
 
   /** The bytes a session keeps under this hash; null when it keeps none. */
