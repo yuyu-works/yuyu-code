@@ -823,6 +823,25 @@ describe('what a session sends out', () => {
       await h.ended('own')
     })
 
+    it('accounts for a message that did not come through the app in the parent session', async () => {
+      const h = await start()
+      h.effect('own', {
+        kind: 'subagent', sessionId: 'acp-worker',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        swarmMember: {
+          coordinatorSessionId: 'own', name: 'worker', role: 'worker', model: null,
+          workspaceMode: 'inherit', killed: false, directPromptable: true,
+        },
+      })
+      const worker = h.sessions.list().find((item) => item.parentId === 'own')!.id
+      await h.say(worker, 'user')
+      await h.started('worker')
+      h.effect('worker', { kind: 'heardElsewhere' })
+      expect(h.whose()).toEqual(['unattended', false])
+      h.end('worker')
+      await h.ended('own')
+    })
+
     it('goes by what a worker that the user writes to does by itself too', async () => {
       const h = await start()
       const over = { stopReason: 'end_turn' as const, error: null, tokens: null }

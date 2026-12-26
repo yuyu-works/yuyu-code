@@ -80,6 +80,7 @@ export class SessionWorkOrigins {
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
     // What clears it lowers the origin as well, so that both are written at once. Before the first
     // turn there is no origin, and without one the time in the file counts for nothing.
+    if (!stillOwn && record.ownSince !== undefined) lowered = true
     if (stillOwn) record.ownSince ??= this.host.now()
     else delete record.ownSince
     let told: Promise<void> | undefined
@@ -129,6 +130,11 @@ export class SessionWorkOrigins {
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
     // Only the user's own word makes up for that. A report or a notice goes on from it.
     if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.ownSince = this.host.now()
+  }
+
+  /** A message that did not come through the app joins even an idle session. */
+  heardElsewhere(live: Live): void {
+    this.noteWorkOrigin(live, [{ own: false, source: 'elsewhere' }], { joins: true })
   }
 
   /** A prompt crossing the start of an agent turn and the agent's answer share one turn. */

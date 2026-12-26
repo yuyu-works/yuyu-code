@@ -14568,6 +14568,9 @@ export class SessionManager {
         this.update(live, { suggestion: text })
         break
       }
+      case 'heardElsewhere':
+        this.workOrigins.heardElsewhere(live)
+        break
       case 'agentTurnCause':
         this.workOrigins.agentTurnCause(live, effect.since)
         break
