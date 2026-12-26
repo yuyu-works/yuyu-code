@@ -60,6 +60,7 @@ interface PluginViewNavEntry {
 }
 
 interface PendingActionConfirm {
+  version: number;
   action: PluginViewAction;
   rowId?: string;
 }
@@ -73,7 +74,7 @@ function fmtTemplate(template: string, key: string, value: string): string {
 @Component
 export struct PluginPanelPage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('onTargetChanged') hostId: string = '';
   @Prop @Watch('onTargetChanged') pluginId: string = '';
   @Prop @Watch('onTargetChanged') viewId: string = '';
   @Prop initialTitle: string = '';
@@ -97,12 +98,30 @@ export struct PluginPanelPage {
   @State private pendingConfirm: PendingActionConfirm | null = null;
   @State private confirmOpen: boolean = false;
 
+  @State private version: number = 0;
+  private target: string = '';
+  private closed: boolean = false;
+
   aboutToAppear(): void {
+    this.closed = false;
     this.resetAndLoad();
   }
 
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
+
   onTargetChanged(): void {
-    this.resetAndLoad();
+    if (!this.closed) this.resetAndLoad();
+  }
+
+  private viewKey(): string {
+    const nav = this.activeNav();
+    return JSON.stringify([this.hostId, this.pluginId, this.viewId, nav.viewId, nav.params]);
+  }
+
+  private current(version: number): boolean {
+    return !this.closed && this.version === version && this.target === this.viewKey();
   }
 
   private copy(): WorkbenchSwarmCopy {
@@ -137,6 +156,8 @@ export struct PluginPanelPage {
   }
 
   private resetAndLoad(): void {
+    this.pluginMeta = null;
+    this.refreshing = false;
     this.navStack = [{ viewId: this.viewId, params: {}, title: this.initialTitle }];
     void this.loadAll();
   }
@@ -148,57 +169,57 @@ export struct PluginPanelPage {
     return `${h < 10 ? '0' : ''}${h}:${m < 10 ? '0' : ''}${m}`;
   }
 
-  async loadAll(): Promise<void> {
-    if (this.hostId.length === 0 || this.pluginId.length === 0) {
-      this.loading = false;
-      return;
-    }
-    this.loading = true;
-    this.loadError = null;
-    try {
-      const rawList = await this.store.requestHost(this.hostId, 'plugins.list', null).catch((): Object | null => null);
-      const metas = parseInstalledPluginsWithViews(rawList, this.language);
-      const found = metas.find((m: InstalledPluginPanelMeta): boolean => m.id === this.pluginId) ?? null;
-      this.pluginMeta = found;
-      if (found !== null && found.state === 'needs-setup') {
-        this.content = null;
-        this.loading = false;
-        return;
-      }
-      await this.fetchCurrentView();
-    } finally {
-      this.loading = false;
-    }
-  }
-
-  private async fetchCurrentView(): Promise<void> {
+  async loadAll(includePlugin: boolean = true): Promise<void> {
+    if (this.closed) return;
+    // A view can be revisited with identical parameters before its previous read completes.
+    const version = ++this.version;
+    this.target = this.viewKey();
     const nav = this.activeNav();
-    if (nav.viewId.length === 0) return;
+    this.loading = true;
+    this.acting = false;
+    this.confirmOpen = false;
+    this.pendingConfirm = null;
+    this.content = null;
     this.loadError = null;
+    this.updatedAtText = '';
+    this.formBools = {};
+    this.formStrings = {};
     try {
+      if (!this.hostId || !this.pluginId) return;
+      if (includePlugin) {
+        const list = await this.store.requestHost(this.hostId, 'plugins.list', null).catch((): Object | null => null);
+        if (!this.current(version)) return;
+        const metas = parseInstalledPluginsWithViews(list, this.language);
+        this.pluginMeta = metas.find((m: InstalledPluginPanelMeta): boolean => m.id === this.pluginId) ?? null;
+        if (this.pluginMeta?.state === 'needs-setup') return;
+      }
+      if (!nav.viewId) return;
       const raw = await this.store.requestHost(
         this.hostId,
         'plugins.viewData',
         buildPluginViewDataParams(this.pluginId, nav.viewId, nav.params),
       );
+      if (!this.current(version)) return;
       const parsed = parsePluginViewResult(raw);
       if (parsed.ok && parsed.view !== undefined) {
         this.content = parsed.view;
         this.updatedAtText = this.formatClockNow();
-        if (parsed.view.kind === 'form') {
-          this.seedFormState(parsed.view as PluginFormContent);
-        }
+        if (parsed.view.kind === 'form') this.seedFormState(parsed.view as PluginFormContent);
       } else {
-        this.content = null;
         this.loadError = parsed.error ?? { code: 'failed', rawCode: 'failed' };
       }
     } catch (err) {
-      this.content = null;
+      if (!this.current(version)) return;
       this.loadError = {
         code: 'request_failed',
         rawCode: 'request_failed',
         detail: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      if (this.current(version)) {
+        this.loading = false;
+        this.refreshing = false;
+      }
     }
   }
 
@@ -248,36 +269,35 @@ export struct PluginPanelPage {
 
   private pushSubView(viewId: string, params: Record<string, string>, title: string): void {
     this.navStack = this.navStack.concat([{ viewId, params, title }]);
-    this.loading = true;
-    void this.fetchCurrentView().finally((): void => { this.loading = false; });
+    void this.loadAll(false);
   }
 
   private popSubView(): void {
     if (this.navStack.length > 1) {
       this.navStack = this.navStack.slice(0, this.navStack.length - 1);
-      this.loading = true;
-      void this.fetchCurrentView().finally((): void => { this.loading = false; });
+      void this.loadAll(false);
     } else {
       this.onClose?.();
     }
   }
 
-  private triggerAction(action: PluginViewAction, rowId?: string): void {
-    if (action.disabled || this.acting) return;
+  private triggerAction(version: number, action: PluginViewAction, rowId?: string): void {
+    if (!this.current(version) || this.loading || action.disabled || this.acting) return;
     if (action.open !== undefined) {
       this.pushSubView(action.open.view, action.open.params, action.label);
       return;
     }
     if ((action.confirm ?? '').length > 0 || action.destructive) {
-      this.pendingConfirm = { action, rowId };
+      this.pendingConfirm = { version, action, rowId };
       this.confirmOpen = true;
       return;
     }
-    void this.executeAction(action, rowId);
+    void this.executeAction(version, action, rowId);
   }
 
-  private async executeAction(action: PluginViewAction, rowId?: string, formValues?: Record<string, PluginFormValue>): Promise<void> {
-    if (this.acting) return;
+  private async executeAction(version: number, action: PluginViewAction, rowId?: string,
+    formValues?: Record<string, PluginFormValue>): Promise<void> {
+    if (!this.current(version) || this.loading || action.disabled || this.acting) return;
     this.acting = true;
     const nav = this.activeNav();
     try {
@@ -285,7 +305,9 @@ export struct PluginPanelPage {
         this.hostId,
         'plugins.viewAction',
         buildPluginViewActionParams(this.pluginId, nav.viewId, action.id, nav.params, rowId, formValues),
+        undefined, (): boolean => this.current(version), 'noReplay',
       );
+      if (!this.current(version)) return;
       const res = parsePluginViewActionResult(raw);
       if (res.ok) {
         if ((res.notice ?? '').length > 0) {
@@ -294,15 +316,15 @@ export struct PluginPanelPage {
         if (res.open !== undefined) {
           this.pushSubView(res.open.view, res.open.params, action.label);
         } else {
-          await this.fetchCurrentView();
+          await this.loadAll(false);
         }
       } else {
         this.store.showToast(res.error?.detail ?? this.copy().pluginActionFailed);
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : this.copy().pluginActionFailed);
+      if (this.current(version)) this.store.showToast(err instanceof Error ? err.message : this.copy().pluginActionFailed);
     } finally {
-      this.acting = false;
+      if (this.current(version)) this.acting = false;
     }
   }
 
@@ -334,18 +356,18 @@ export struct PluginPanelPage {
   }
 
   @Builder
-  private RowActions(row: PluginViewRow) {
+  private RowActions(version: number, row: PluginViewRow) {
     Menu() {
       ForEach(row.actions, (action: PluginViewAction) => {
         MenuItem({ content: action.label })
           .enabled(!action.disabled && !this.acting)
-          .onClick((): void => this.triggerAction(action, row.id));
+          .onClick((): void => this.triggerAction(version, action, row.id));
       }, (action: PluginViewAction): string => action.id);
     }
   }
 
   @Builder
-  private ScopeHeader(scope: string[], actions: PluginViewAction[]) {
+  private ScopeHeader(version: number, scope: string[], actions: PluginViewAction[]) {
     if (scope.length > 0 || actions.length > 0) {
       Row({ space: 8 }) {
         if (scope.length > 0) {
@@ -367,7 +389,7 @@ export struct PluginPanelPage {
             .backgroundColor(act.primary ? this.palette.control : (act.destructive ? this.palette.dangerTint : this.palette.subtle))
             .borderRadius(999)
             .enabled(!act.disabled && !this.acting)
-            .onClick((): void => this.triggerAction(act));
+            .onClick((): void => this.triggerAction(version, act));
         }, (a: PluginViewAction): string => a.id);
       }
       .width('100%')
@@ -395,7 +417,7 @@ export struct PluginPanelPage {
   }
 
   @Builder
-  private ListRow(row: PluginViewRow) {
+  private ListRow(version: number, row: PluginViewRow) {
     Row({ space: 10 }) {
       if (pluginViewIconKey(row.icon) !== null) {
         YuyuIcon({ icon: pluginViewIconKey(row.icon)!, iconSize: 16, tint: this.palette.ink2 });
@@ -432,7 +454,7 @@ export struct PluginPanelPage {
       } else if (row.actions.length > 0) {
         Text('•••')
           .fontSize(13).fontColor(this.palette.ink3).padding(6)
-          .bindMenu(this.RowActions(row));
+          .bindMenu(this.RowActions(version, row));
       }
     }
     .width('100%')
@@ -444,17 +466,17 @@ export struct PluginPanelPage {
     .onClick((): void => {
       const openAct = row.actions.find((a: PluginViewAction): boolean => a.open !== undefined);
       if (openAct !== undefined) {
-        this.triggerAction(openAct, row.id);
+        this.triggerAction(version, openAct, row.id);
       } else if (row.actions.length === 1) {
-        this.triggerAction(row.actions[0], row.id);
+        this.triggerAction(version, row.actions[0], row.id);
       }
     });
   }
 
   @Builder
-  private ListViewBody(list: PluginListContent) {
+  private ListViewBody(version: number, list: PluginListContent) {
     Column({ space: 0 }) {
-      this.ScopeHeader(list.scope, list.actions);
+      this.ScopeHeader(version, list.scope, list.actions);
 
       if (list.rows.length === 0) {
         Column({ space: 8 }) {
@@ -477,12 +499,12 @@ export struct PluginPanelPage {
             ForEach(list.rows, (row: PluginViewRow) => {
               if (row.actions.length > 0) {
                 Stack() {
-                  this.ListRow(row);
+                  this.ListRow(version, row);
                 }
                 .width('100%')
-                .bindContextMenu(this.RowActions(row), ResponseType.LongPress);
+                .bindContextMenu(this.RowActions(version, row), ResponseType.LongPress);
               } else {
-                this.ListRow(row);
+                this.ListRow(version, row);
               }
             }, (row: PluginViewRow): string => JSON.stringify(row));
 
@@ -505,7 +527,7 @@ export struct PluginPanelPage {
   }
 
   @Builder
-  private DetailViewBody(detail: PluginDetailContent) {
+  private DetailViewBody(version: number, detail: PluginDetailContent) {
     Stack({ alignContent: Alignment.Bottom }) {
       Scroll() {
         Column({ space: 12 }) {
@@ -578,7 +600,7 @@ export struct PluginPanelPage {
               .backgroundColor(act.primary ? this.palette.control : (act.destructive ? this.palette.dangerTint : this.palette.subtle))
               .borderRadius(999)
               .enabled(!act.disabled && !this.acting)
-              .onClick((): void => this.triggerAction(act));
+              .onClick((): void => this.triggerAction(version, act));
           }, (a: PluginViewAction): string => a.id);
         }
         .width('92%')
@@ -599,7 +621,7 @@ export struct PluginPanelPage {
   }
 
   @Builder
-  private FormViewBody(form: PluginFormContent) {
+  private FormViewBody(version: number, form: PluginFormContent) {
     Scroll() {
       Column({ space: 14 }) {
         if (form.scope.length > 0) {
@@ -617,7 +639,7 @@ export struct PluginPanelPage {
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
                 Toggle({ type: ToggleType.Switch, isOn: this.formBools[field.key] === true })
                   .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => this.setFormBool(field.key, isOn));
+                  .onChange((isOn: boolean): void => { if (this.current(version)) this.setFormBool(field.key, isOn); });
               }
               .width('100%')
               .padding(12)
@@ -638,7 +660,7 @@ export struct PluginPanelPage {
                     .borderRadius(999)
                     .backgroundColor((this.formStrings[field.key] ?? '') === opt.value ? this.palette.control : this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
-                    .onClick((): void => this.setFormString(field.key, opt.value));
+                    .onClick((): void => { if (this.current(version)) this.setFormString(field.key, opt.value); });
                 }, (opt: PluginFormChoiceOption): string => opt.value);
               }.width('100%');
             } else {
@@ -654,7 +676,7 @@ export struct PluginPanelPage {
                 .border({ width: 0.5, color: this.palette.line })
                 .borderRadius(12)
                 .padding(12)
-                .onChange((v: string): void => this.setFormString(field.key, v));
+                .onChange((v: string): void => { if (this.current(version)) this.setFormString(field.key, v); });
               if ((field.description ?? '').length > 0) {
                 Text(field.description!).fontSize(11.5).fontColor(this.palette.ink3).width('100%');
               }
@@ -672,7 +694,7 @@ export struct PluginPanelPage {
           .borderRadius(12)
           .enabled(!form.submit.disabled && !this.acting)
           .onClick((): void => {
-            void this.executeAction(form.submit, undefined, this.collectFormValues(form));
+            void this.executeAction(version, form.submit, undefined, this.collectFormValues(form));
           });
 
         this.PanelFooter();
@@ -686,7 +708,7 @@ export struct PluginPanelPage {
   }
 
   @Builder
-  private ActionsViewBody(actionsView: PluginActionsContent) {
+  private ActionsViewBody(version: number, actionsView: PluginActionsContent) {
     Scroll() {
       Column({ space: 12 }) {
         if (actionsView.scope.length > 0) {
@@ -714,7 +736,7 @@ export struct PluginPanelPage {
           .border({ width: 0.5, color: act.destructive ? this.palette.dangerBorder : this.palette.lineSubtle })
           .alignItems(VerticalAlign.Center)
           .enabled(!act.disabled && !this.acting)
-          .onClick((): void => this.triggerAction(act));
+          .onClick((): void => this.triggerAction(version, act));
         }, (a: PluginViewAction): string => a.id);
 
         this.PanelFooter();
@@ -743,6 +765,13 @@ export struct PluginPanelPage {
 
   @Builder
   private ConfirmActionSheet() {
+    ForEach([this.version], (version: number) => {
+      this.ConfirmViewAction(version);
+    }, (version: number): string => String(version));
+  }
+
+  @Builder
+  private ConfirmViewAction(version: number) {
     Column({ space: 14 }) {
       Text(this.pendingConfirm?.action.label ?? this.copy().pluginConfirm)
         .fontSize(17).fontWeight(600).fontColor(this.palette.ink).width('100%');
@@ -753,18 +782,17 @@ export struct PluginPanelPage {
       Row({ space: 10 }) {
         Button(this.copy().cancel)
           .height(42).layoutWeight(1).fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
-          .onClick((): void => { this.confirmOpen = false; });
+          .onClick((): void => { if (this.current(version)) this.confirmOpen = false; });
         Button(this.copy().pluginConfirm)
           .height(42).layoutWeight(1).fontWeight(600).fontColor('#FFFFFF')
           .backgroundColor(this.pendingConfirm?.action.destructive ? this.palette.dangerStrong : this.palette.control)
           .borderRadius(12)
           .onClick((): void => {
             const target = this.pendingConfirm;
+            if (!this.confirmOpen || !this.current(version) || target?.version !== version) return;
             this.confirmOpen = false;
             this.pendingConfirm = null;
-            if (target !== null) {
-              void this.executeAction(target.action, target.rowId);
-            }
+            void this.executeAction(version, target.action, target.rowId);
           });
       }.width('100%');
     }
@@ -774,10 +802,16 @@ export struct PluginPanelPage {
   }
 
   private async reloadPanel(): Promise<void> {
-    try {
-      if (!this.loading && !this.acting && !this.confirmOpen) await this.loadAll();
-    } finally {
+    if (this.loading || this.acting || this.confirmOpen) {
       this.refreshing = false;
+      return;
+    }
+    const pending = this.loadAll();
+    const version = this.version;
+    try {
+      await pending;
+    } finally {
+      if (this.version === version && !this.closed) this.refreshing = false;
     }
   }
 
@@ -802,6 +836,35 @@ export struct PluginPanelPage {
     .backgroundColor(this.palette.subtle)
     .enabled(!this.loading && !this.acting && !this.confirmOpen)
     .bindMenu(this.PanelMenu);
+  }
+
+  @Builder
+  private ViewContent(version: number) {
+    if (this.content !== null) {
+      if (this.content.kind === 'list' || this.content.kind === 'detail') {
+        Refresh({ refreshing: $$this.refreshing }) {
+          if (this.content.kind === 'list') {
+            this.ListViewBody(version, this.content as PluginListContent);
+          } else {
+            this.DetailViewBody(version, this.content as PluginDetailContent);
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .onRefreshing((): void => { void this.reloadPanel(); });
+      } else if (this.content.kind === 'form') {
+        this.FormViewBody(version, this.content as PluginFormContent);
+      } else if (this.content.kind === 'actions') {
+        this.ActionsViewBody(version, this.content as PluginActionsContent);
+      } else {
+        Column({ space: 8 }) {
+          Text(this.copy().pluginUnsupportedTitle).fontSize(15).fontWeight(600).fontColor(this.palette.ink);
+          Text(this.copy().pluginUnsupportedDetail.replace('{kind}', (this.content as PluginUnsupportedContent).rawKind || ''))
+            .fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+        }
+        .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
+      }
+    }
   }
 
   build() {
@@ -895,28 +958,10 @@ export struct PluginPanelPage {
             .onClick((): void => { void this.reloadPanel(); });
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
-      } else if (this.content.kind === 'list' || this.content.kind === 'detail') {
-        Refresh({ refreshing: $$this.refreshing }) {
-          if (this.content.kind === 'list') {
-            this.ListViewBody(this.content as PluginListContent);
-          } else {
-            this.DetailViewBody(this.content as PluginDetailContent);
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .onRefreshing((): void => { void this.reloadPanel(); });
-      } else if (this.content.kind === 'form') {
-        this.FormViewBody(this.content as PluginFormContent);
-      } else if (this.content.kind === 'actions') {
-        this.ActionsViewBody(this.content as PluginActionsContent);
       } else {
-        Column({ space: 8 }) {
-          Text(this.copy().pluginUnsupportedTitle).fontSize(15).fontWeight(600).fontColor(this.palette.ink);
-          Text(this.copy().pluginUnsupportedDetail.replace('{kind}', (this.content as PluginUnsupportedContent).rawKind || ''))
-            .fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
-        }
-        .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
+        ForEach([this.version], (version: number) => {
+          this.ViewContent(version);
+        }, (version: number): string => String(version));
       }
     }
     .width('100%')
