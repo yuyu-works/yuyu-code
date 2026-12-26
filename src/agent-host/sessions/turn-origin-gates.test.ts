@@ -1,7 +1,5 @@
-// Kettu's own gates follow who set off the running turn, not the session as a whole: Full access
-// passes what it may in the owner's own turns alone (#9132), and only those apply an ordinary
-// change to Kettu's own setup directly (#8694). What Bots and Routines are takes more in every mode:
-// the user's own words alone, and nothing beside them that calls tools itself (#1087).
+// The app's gates follow the origin of the work. Full access may carry over to a delegated
+// turn, but changing Bots and Routines requires the user's own request.
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -25,12 +23,15 @@ import { AgentRequestError, type PromptBlock, type SessionTarget } from '../conn
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
+import { RoutinesManager } from '../routines/manager'
+import { CREATE_ROUTINE, DELETE_ROUTINE, RoutineTools, UPDATE_ROUTINE } from '../routines/tools'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionManagerDeps } from './deps'
+import type { Live } from './live'
 import { runningSessionsFile } from './running-file'
-import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import { returnedFile, routinesFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin, TurnSource } from '../turn-origin'
 
 const MODES = [
@@ -63,7 +64,7 @@ const ALWAYS_ASKED: GateAction[] = [
   'ssh.exec.risky',
   'device.erase',
 ]
-/** What Full access passes, in the owner's own turns alone. */
+/** What Full access passes without requiring a direct user request. */
 const FOR_THE_OWNER: GateAction[] = [
   'settings.change',
   'extension.install',
@@ -406,6 +407,628 @@ async function setup(
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
+
+describe('one-time Routine creation while the owner is receiving Bot work reports', () => {
+  const full = 'agent-full-access'
+  const once = { kind: 'once', at: '2030-01-01T09:00' }
+  const bot = {
+    id: 'bot-1',
+    name: 'Ops',
+    handle: 'ops',
+    agentId: 'codex',
+    model: null,
+    effort: null,
+  } as const
+  const other = { ...bot, id: 'bot-2', handle: 'second' }
+  const now = () => 1_700_000_000_000
+  let file: ReturnType<typeof routinesFile>
+
+  afterEach(async () => {
+    await file?.flush()
+  })
+
+  async function chat(
+    mode = full,
+    source: TurnSource = 'user',
+    workOver: Partial<SessionRecord> = {},
+  ) {
+    const main = record('chat', mode, {
+      origin: 'bot_main',
+      agentId: 'codex',
+      botModeChosen: true,
+      bot: { botId: bot.id, role: 'main' },
+    })
+    const work = record('job', full, {
+      origin: 'bot_work',
+      bot: { ...botRef('main'), requestId: 'req' },
+      received: 'owner',
+      ...workOver,
+    })
+    const second = record('job-2', full, {
+      origin: 'bot_work',
+      bot: { ...botRef('main'), requestId: 'req-2' },
+      received: 'owner',
+    })
+    const access = { paused: false }
+    const grant = vi.fn(
+      (id, session, request) =>
+        id === bot.id &&
+        ((session === 'job' && request === 'req') || (session === 'job-2' && request === 'req-2')),
+    )
+    const h = await setup(
+      [main, work, second],
+      { strictPermissions: true },
+      {
+        botChatName: () => ({ main: true }),
+        // The configured default can be lower than the mode the owner picked in this chat.
+        botChatLevel: () => 'commands',
+        botPaused: () => access.paused,
+        botWorkHasFullAccess: grant,
+      },
+    )
+    const { sessions } = h
+    const ask = vi.fn(() => null)
+    file = routinesFile(dir, () => {})
+    const save = vi.spyOn(file, 'save')
+    const schedule = vi.fn(() => 1)
+    const changed = vi.fn()
+    const otherEvent = vi.fn()
+    const resolveProject = vi.fn(async (folder: string) => folder)
+    const manager = new RoutinesManager({
+      userDataPath: dir,
+      file,
+      threads: null,
+      sessions: {
+        createRun: vi.fn(),
+        cancel: vi.fn(),
+        delete: vi.fn(),
+        has: () => false,
+        summary: () => null,
+      },
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: vi.fn(),
+        name: () => 'Codex',
+      },
+      events: {
+        changed,
+        run: otherEvent,
+        removed: otherEvent,
+        working: otherEvent,
+        attention: otherEvent,
+        paused: otherEvent,
+      },
+      log: () => {},
+      resolveProject,
+      clock: { now, setTimeout: schedule, clearTimeout: vi.fn() },
+    })
+    await manager.load()
+    manager.start()
+    schedule.mockClear()
+    const create = vi.fn(manager.create.bind(manager))
+    const update = vi.fn()
+    const remove = vi.fn()
+    const receipt = vi.fn(() => 'receipt')
+    const lookup = vi.fn(async () => [bot, other])
+    const sessionBot = vi.fn((): string => bot.id)
+    const tools = new RoutineTools({
+      agents: () => [{ id: 'codex', name: 'Codex' } as AgentStatus],
+      sessionAgent: () => 'codex',
+      sessionProject: () => null,
+      sessionBot,
+      agentOptions: () => null,
+      readOptions: vi.fn(),
+      project: async (p) => p,
+      listBots: lookup,
+      holdOf: (id) => sessions.routineHold(id),
+      list: () => manager.list(),
+      create,
+      update,
+      runNow: vi.fn(),
+      delete: remove,
+      ask,
+      settle: vi.fn(),
+      recordApplied: receipt,
+      gate: (id, action) => sessions.gate(id, action),
+      directApply: (id) => sessions.directConfigAccess(id),
+      routineCreateTurn: (id) => sessions.routineCreateTurn(id),
+      now,
+    })
+    const call = (over: object = {}) =>
+      tools.call({ sessionId: 'chat', project: '' }, CREATE_ROUTINE, {
+        prompt: 'Check progress',
+        schedule: once,
+        ...over,
+      })
+    const report = async (source: TurnSource, mark: Partial<FromSession> = {}) => {
+      const sender: FromSession = {
+        sessionId: 'job',
+        title: 'Job',
+        turnOrigin: 'owner',
+        ceiling: null,
+        ended: { agent: 'Codex', completedAt: 300, stopReason: 'end_turn' },
+        ...mark,
+      }
+      const count = async () =>
+        (await sessions.snapshot('chat')).entries.filter((e) => e.kind === 'user' && e.from?.ended)
+          .length
+      const before = await count()
+      await h.say('chat', { kettu: true, source, from: sender })
+      await vi.waitFor(async () => expect(await count()).toBe(before + 1), { timeout: 5000 })
+    }
+    await h.say('chat', { source, ...(source !== 'user' ? { kettu: true } : {}) })
+    await h.started('chat')
+    const checkWrites = async (count: number) => {
+      await file.flush()
+      expect(save).toHaveBeenCalledTimes(count)
+      expect(schedule).toHaveBeenCalledTimes(count)
+      expect(changed).toHaveBeenCalledTimes(count)
+      expect(otherEvent).not.toHaveBeenCalled()
+      expect((await manager.list()).routines).toHaveLength(count)
+      expect((await routinesFile(dir, () => {}).load()).routines).toHaveLength(count)
+    }
+    const duringResolution = async (folder: string, change: () => void | Promise<void>) => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      resolveProject.mockImplementation(async (path) => {
+        if (path === folder) await held
+        return path
+      })
+      const result = call({ project: repo, readRoots: [dir] })
+      try {
+        await vi.waitFor(() => expect(resolveProject).toHaveBeenCalledWith(folder))
+        expect(save).not.toHaveBeenCalled()
+        await change()
+      } finally {
+        release()
+      }
+      return result
+    }
+    return {
+      ...h,
+      grant,
+      report,
+      call,
+      create,
+      receipt,
+      ask,
+      lookup,
+      checkWrites,
+      duringResolution,
+      sessionBot,
+      access,
+      tools,
+      manager,
+      update,
+      remove,
+    }
+  }
+
+  it('saves and schedules exactly once after the last directory resolves', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    const result = await h.duringResolution(dir, () => {})
+    expect(result.isError).toBeUndefined()
+    await h.checkWrites(1)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(h.receipt).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it.each(['revoked', 'paused', 'mode', 'turn', 'bot', 'external', 'earlier grant'] as const)(
+    'does not store or schedule when authority changes during directory resolution (%s)',
+    async (reason) => {
+      const h = await chat()
+      await h.report('own_report')
+      const result = await h.duringResolution(reason === 'revoked' ? repo : dir, async () => {
+        if (reason === 'revoked') h.grant.mockReturnValue(false)
+        if (reason === 'earlier grant') {
+          await h.report('own_report', { sessionId: 'job-2' })
+          h.grant.mockImplementation((_id, _session, request) => request === 'req-2')
+        }
+        if (reason === 'paused') h.access.paused = true
+        if (reason === 'mode') await h.sessions.setConfigOption('chat', 'mode', 'plan')
+        if (reason === 'turn') {
+          await h.finish('chat')
+          await h.say('chat')
+          await h.started('chat')
+          await h.report('own_report')
+        }
+        if (reason === 'bot') h.sessionBot.mockReturnValue(other.id)
+        if (reason === 'external')
+          await h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' })
+      })
+      await h.checkWrites(0)
+      expect(result.isError).toBe(true)
+      expect(h.ask).not.toHaveBeenCalled()
+      expect(h.receipt).not.toHaveBeenCalled()
+      await h.finish('chat')
+    },
+  )
+
+  it('keeps the same owner turn when the first trusted report arrives during preparation', async () => {
+    const h = await chat()
+    h.lookup.mockImplementationOnce(async () => {
+      await h.report('own_report')
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).not.toHaveBeenCalled()
+    await h.checkWrites(1)
+    await h.finish('chat')
+  })
+
+  it('rejects a reporting session that received outside text before its grant caught up', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    await h.duringResolution(dir, async () => {
+      await h.say('job', {
+        kettu: true,
+        source: 'report',
+        from: {
+          ...from('other'),
+          turnOrigin: 'outside',
+          outside: true,
+          ceiling: 'read',
+          ended: { agent: 'Codex', stopReason: 'end_turn' },
+        },
+      })
+      await h.started('job')
+      expect(h.sessions.workReceived('job')).toBe('outside')
+      await h.finish('job')
+    })
+    await h.checkWrites(0)
+    expect(h.ask).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it.each(['trusted', 'external'] as const)(
+    'checks a first %s report arriving inside creation',
+    async (source) => {
+      const h = await chat()
+      await h.duringResolution(dir, () =>
+        source === 'trusted'
+          ? h.report('own_report')
+          : h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' }),
+      )
+      await h.checkWrites(source === 'trusted' ? 1 : 0)
+      expect(h.ask).not.toHaveBeenCalled()
+      await h.finish('chat')
+    },
+  )
+
+  it('asks if an external message follows a trusted report during preparation', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.lookup.mockImplementationOnce(async () => {
+      await h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' })
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.checkWrites(0)
+    await h.finish('chat')
+  })
+
+  it('does not extend the exception to another Bot, updates or deletion', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    await h.call()
+    const routine = (await h.manager.list()).routines[0]!.id
+    const caller = { sessionId: 'chat', project: '' }
+    await h.call({ bot: other.id })
+    await h.tools.call(caller, UPDATE_ROUTINE, { routine, name: 'Changed' })
+    await h.tools.call(caller, DELETE_ROUTINE, { routine })
+    expect(h.ask).toHaveBeenCalledTimes(3)
+    expect(h.update).not.toHaveBeenCalled()
+    expect(h.remove).not.toHaveBeenCalled()
+    await h.checkWrites(1)
+    await h.finish('chat')
+  })
+
+  it('keeps creation alone through verified reports in the same owner turn', async () => {
+    const h = await chat()
+    expect(h.sessions.gate('chat', 'routine.change')).toBe('allow')
+    await h.report('own_report')
+    expect(h.sessions.turnOrigin('chat')).toBe('owner')
+    expect(h.sessions.workOrigin('chat')).toBe('report')
+    expect(h.sessions.actsForUser('chat')).toBe(false)
+    expect(h.sessions.directConfigAccess('chat')).toBe(false)
+    expect(h.decisions('chat', FOR_THE_OWNER_ALONE)).toEqual(['default'])
+    for (let i = 0; i < 3; i++) await h.call({ name: 'Check ' + i })
+    expect(h.create).toHaveBeenCalledTimes(3)
+    expect(h.receipt).toHaveBeenCalledTimes(3)
+    expect(h.ask).not.toHaveBeenCalled()
+    await h.call({ bot: null })
+    await h.call({ schedule: { kind: 'every', minutes: 60 } })
+    expect(h.ask).toHaveBeenCalledTimes(2)
+    expect(h.create).toHaveBeenCalledTimes(3)
+    await h.finish('chat')
+    expect(h.sessions.routineCreateTurn('chat')).toBeUndefined()
+  })
+
+  it('requires the grant for a verified continuation through the last lookup', async () => {
+    const h = await chat(full, 'user', { received: 'continued' })
+    await h.report('report', { turnOrigin: 'continued' })
+    expect(h.sessions.workOrigin('chat')).toBe('continued')
+    await h.call()
+    expect(h.create).toHaveBeenCalledOnce()
+    h.lookup.mockImplementationOnce(async () => {
+      h.grant.mockReturnValue(false)
+      return [bot]
+    })
+    await h.call()
+    expect(h.create).toHaveBeenCalledOnce()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it('does not borrow a grant that was missing when the report arrived', async () => {
+    const h = await chat()
+    h.grant.mockReturnValue(false)
+    await h.report('own_report')
+    h.grant.mockReturnValue(true)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it('asks when another caller can use the tools alongside the owner', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.untold.may = true
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it.each([
+    ['unknown', 'report', { turnOrigin: undefined }],
+    ['unattended', 'report', { turnOrigin: 'unattended' }],
+    ['external', 'report', { turnOrigin: 'outside', outside: true, ceiling: 'read' }],
+    ['a channel', 'own_report', { turnOrigin: 'owner_channel' }],
+    ['no sender', 'own_report', { sessionId: '' }],
+    ['a remote sender', 'own_report', { hostId: 'elsewhere' }],
+    ['an ordinary session', 'session', {}],
+    ['a plugin', 'plugin', {}],
+    ['a notice', 'notice', {}],
+  ] as const)('does not regain permission after %s joins', async (_what, source, mark) => {
+    const h = await chat()
+    await h.report(source, mark)
+    await h.report('own_report')
+    await h.call()
+    expect(h.create).not.toHaveBeenCalled()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it.each([
+    ['a different Bot', { bot: { ...botRef('main'), botId: 'other', requestId: 'req' } }],
+    ['external text', { received: 'outside' }],
+    ['unknown history', { received: undefined }],
+  ] as const)('checks the reporting work itself for %s', async (_what, work) => {
+    const h = await chat(full, 'user', work)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it.each([
+    [full, 'own_report'],
+    [full, 'agent'],
+    [full, 'resume'],
+    ['agent', 'user'],
+    ['read-only', 'user'],
+  ] as const)('keeps the boundary for a %s turn started by %s', async (mode, source) => {
+    const h = await chat(mode, source)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it('does not carry permission into a new turn or across a pending mode change', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.lookup.mockImplementationOnce(async () => {
+      await h.finish('chat')
+      await h.say('chat')
+      await h.started('chat')
+      await h.report('own_report')
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.sessions.setConfigOption('chat', 'mode', 'plan')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledTimes(2)
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+})
+
+describe('the Full access tier of delegated work', () => {
+  it('keeps the owner path for an old session without a work origin', async () => {
+    const { sessions } = await setup([record('mine', FULL)])
+    expect(sessions.workOrigin('mine')).toBeUndefined()
+    expect(sessions.accessTier('mine')).toBe('full')
+    const lookup = vi.spyOn(sessions, 'workOrigin')
+    expect(sessions.accessTier('missing')).toBe('ask')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('checks the mode, channel, origin and session lifetime independently', async () => {
+    const child = { startedBy: 'mine', workOrigin: 'routine' } as const
+    const h = await setup([
+      record('mine', FULL, { workOrigin: 'owner' }),
+      record('part', FULL, child),
+      record('lower', AUTO, child),
+      record('unverified', FULL, { ...child, workOrigin: 'continued' }),
+      record('step', FULL, { origin: 'task', workOrigin: 'owner' }),
+      record('agent', FULL, { origin: 'subagent', parentId: 'mine' }),
+    ])
+    const tier = (id: string) => h.sessions.accessTier(id)
+    expect(tier('part')).toBe('full')
+    for (const id of ['lower', 'step', 'agent', 'unverified']) expect(tier(id), id).toBe('ask')
+    await h.say('part', { source: 'routine' })
+    await h.started('part')
+    const { live } = h.sessions as unknown as { live: Map<string, Live> }
+    const part = live.get('part')!
+    const { record: current } = part
+    expect(tier('part')).toBe('full')
+    for (const key of ['closing', 'removing', 'channelTurn'] as const) {
+      part[key] = true
+      expect(tier('part'), key).toBe('ask')
+      part[key] = false
+    }
+    part.routineScope = { level: 'read', web: false }
+    expect(tier('part')).toBe('ask')
+    part.routineScope = null
+    for (const origin of ['outside', 'owner_channel', 'unattended'] as const) {
+      current.workOrigin = origin
+      expect(tier('part'), origin).toBe('ask')
+    }
+    delete current.workOrigin
+    expect(tier('part')).toBe('ask')
+    await h.finish('part')
+  })
+
+  it('asks as soon as a switch away from Full access is pending', async () => {
+    const part = record('part', FULL, { startedBy: 'mine' })
+    const h = await setup([part], {}, { nextMode: AUTO })
+    await h.say('part', { source: 'routine' })
+    await h.started('part')
+    expect(h.sessions.surfaceAccessOf('part').fullAccess).toBe(true)
+    expect(h.sessions.workOrigin('part')).toBe('routine')
+    expect(h.sessions.accessTier('part')).toBe('ask')
+    await h.finish('part')
+  })
+
+  it('keeps the original check deadline across a disconnect until the next turn', async () => {
+    const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
+    const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+    let connected = true
+    const h = await setup([work], {}, { botHomeConnected: () => connected })
+    const { sessions } = h
+    const check = () => sessions.summary('work').botGrantCheck
+    const use = () => sessions.withHomeGrant('work', true, async () => sessions.accessTier('work'))
+    await h.say('work')
+    await h.started('work')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = use()
+      const id = check()
+      expect(id).toBeTruthy()
+      vi.advanceTimersByTime(2_000)
+      connected = false
+      sessions.portClosed('home')
+      const manager = sessions as unknown as { touch(id: string): void }
+      manager.touch('work')
+      vi.advanceTimersByTime(2_999)
+      expect(check()).toBe(id)
+      vi.advanceTimersByTime(1)
+      expect(check()).toBeUndefined()
+      expect(await first).toBe('ask')
+      connected = true
+      const retry = use()
+      expect(check()).toBeUndefined()
+      expect(await retry).toBe('ask')
+    } finally {
+      vi.useRealTimers()
+    }
+    await h.finish('work')
+    await h.say('work')
+    await h.started('work')
+    const next = use()
+    expect(check()).toBeTruthy()
+    sessions.botWorkFullAccess('work', check()!, true, 'home')
+    expect(await next).toBe('full')
+    connected = false
+    sessions.portClosed('home')
+    connected = true
+    const again = use()
+    expect(check()).toBeTruthy()
+    sessions.botWorkFullAccess('work', check()!, false, 'home')
+    expect(await again).toBe('ask')
+    await h.finish('work')
+  })
+
+  it.each(['outside message', 'pending mode', 'turn change'])(
+    'discards a remote reply on %s',
+    async (change) => {
+      const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
+      const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+      const h = await setup([work], {}, { botHomeConnected: () => true })
+      await h.say('work')
+      await h.started('work')
+      const { sessions } = h
+      const waiting = sessions.withHomeGrant('work', true, async () => sessions.accessTier('work'))
+      const id = sessions.summary('work').botGrantCheck
+      expect(id).toBeTruthy()
+      if (change === 'outside message') {
+        const sender: FromSession = { ...from('chat'), outside: true, ceiling: 'full' }
+        expect(await h.tell('work', sender)).toEqual({ delivered: 'steered' })
+        expect(sessions.workReceived('work')).toBe('outside')
+      } else if (change === 'pending mode') {
+        const { live } = sessions as unknown as { live: Map<string, Live> }
+        const mode = live.get('work')!.thread.session.config.find((o) => o.category === 'mode')!
+        mode.pending = { value: AUTO, wait: 'restarting' }
+      } else {
+        await h.finish('work')
+        await h.say('work')
+        await h.started('work')
+      }
+      sessions.botWorkFullAccess('work', id!, true, 'home')
+      expect(await waiting).toBe('ask')
+      expect(sessions.summary('work').botGrantCheck).toBeUndefined()
+      await h.finish('work')
+    },
+  )
+
+  it('requires a local Bot grant, a full turn and trusted history on every call', async () => {
+    const bot = botRef('main')
+    const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+    const h = await setup([work], {}, { botWorkHasFullAccess: () => true })
+    await h.say('work')
+    await h.started('work')
+    const { live } = h.sessions as unknown as { live: Map<string, Live> }
+    const run = live.get('work')!
+    const { record: current } = run
+    const tier = () => h.sessions.accessTier('work')
+    expect(tier()).toBe('full')
+    run.botTurn = true
+    expect(tier()).toBe('ask')
+    run.botTurn = false
+    current.botTurnRestore = { optionId: 'mode', value: FULL, applied: AUTO }
+    expect(tier()).toBe('ask')
+    delete current.botTurnRestore
+    current.bot = { ...bot, homeHostId: 'other' }
+    expect(tier()).toBe('ask')
+    delete current.bot
+    expect(tier()).toBe('ask')
+    current.bot = bot
+    delete current.botFullAccessTurn
+    expect(tier()).toBe('ask')
+    current.botFullAccessTurn = true
+    expect(tier()).toBe('full')
+    for (const origin of ['outside', 'owner_channel', 'unattended'] as const) {
+      current.received = origin
+      expect(tier(), origin).toBe('ask')
+    }
+    delete current.received
+    expect(tier()).toBe('ask')
+    await h.finish('work')
+  })
+})
 
 describe('who a Full access session works for (#9132)', () => {
   it('follows each turn of one group chat, whoever wrote the one before', async () => {
@@ -1556,6 +2179,7 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     expect(await queued(h, 'work')).toEqual([[go], true])
     // The retracted snapshot is already flushed on disk, so a restart will not resume the turn.
     await vi.waitFor(async () => expect((await runningSessions.load())?.sessions ?? []).toEqual([]))
+    await h.file.flush()
     const restarted = await setup([], {}, { runningSessions: runningSessionsFile(dir, () => {}) })
     expect(restarted.given).toEqual([])
     expect(await queued(restarted, 'work')).toEqual([[go], true])

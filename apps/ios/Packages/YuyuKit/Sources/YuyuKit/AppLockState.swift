@@ -60,6 +60,11 @@ public struct AppLockState: Equatable, Sendable {
     return phase == .background ? .blurred : .clear
   }
 
+  /// A pending background delay is settled only when the scene comes back to active.
+  public var canProcessShares: Bool {
+    !locked && (!isEnabled || (phase != .background && leftAt == nil))
+  }
+
   /// Whether an unlock attempt may start right now.
   public func canUnlock(automatic: Bool, unlocking: Bool) -> Bool {
     guard isEnabled, locked, !unlocking else { return false }

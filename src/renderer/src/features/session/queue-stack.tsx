@@ -646,6 +646,7 @@ export function QueueStack({
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
           const from = [
+            item.nextTurn && running && i === 0 && !queuePaused && t('queue.nextTurn'),
             item.device && t('queue.from', { device: item.device.name }),
             item.from &&
               !report &&

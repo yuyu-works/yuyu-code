@@ -4,25 +4,25 @@
 import { useRef, useState } from 'react'
 import { Alert02Icon, CommandLineIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { PluginServer } from '@shared/plugins'
 import { markHidden } from '@shared/hidden-text'
 import { allowanceRows, type AllowanceRow, type PluginAllowance } from '@shared/plugin-allowances'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
 import { currentLocale } from '@renderer/lib/i18n'
-import { Group, Line } from './plugin-install'
+import { Group, Line } from './plugin-consent'
 
 type Allows = readonly PluginAllowance[] | undefined
 
 /** Long commands collapse to a preview until expanded (and gate plugin install/update approval). */
 const COLLAPSE_CHARS = 160
 
-function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
-  const { t } = useTranslation(['marketplace', 'session'])
+export function ConsentText({ text }: { text: string }) {
+  const { t } = useTranslation('session')
   const [expanded, setExpanded] = useState(false)
   const codeRef = useRef<HTMLSpanElement>(null)
-  const items = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(row.items)
-  const full = row.kind === 'unknown' ? '' : markHidden(row.what)
-  const collapsible = row.kind !== 'unknown' && full.length > COLLAPSE_CHARS
+  const full = markHidden(text)
+  const collapsible = full.length > COLLAPSE_CHARS
   useRegisterRequestFold(collapsible && !expanded, () => setExpanded(true), {
     element: () => codeRef.current,
     contentKey: full,
@@ -30,39 +30,61 @@ function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
   const shown = collapsible && !expanded ? `${full.slice(0, COLLAPSE_CHARS)}…` : full
 
   return (
+    <span ref={codeRef} className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">
+      <code className="k-mkt-mono break-all whitespace-pre-wrap">{shown}</code>
+      {collapsible && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="cursor-pointer text-[calc(11.5px*var(--ui-scale))] font-medium text-secondary underline-offset-2 hover:text-foreground hover:underline"
+        >
+          {expanded ? t('routineChange.showLess') : t('tool.showAll')}
+        </button>
+      )}
+    </span>
+  )
+}
+
+/** The same disclosure on an install sheet, an update and a chat approval. */
+export function ServerInputNotes({ server }: { server: PluginServer }) {
+  const { t } = useTranslation('marketplace')
+  const variables = server.variables?.join(', ')
+  const host = server.type === 'stdio' ? undefined : URL.parse(server.runs)?.host
+  const notes: string[] = []
+  if (variables) {
+    notes.push(
+      host
+        ? t('plugin.holds.sendsVariables', { variables, host })
+        : t('plugin.holds.localVariables', { variables }),
+    )
+  }
+  if (server.usesSecrets) {
+    notes.push(host ? t('plugin.holds.sendsSecrets', { host }) : t('plugin.holds.localSecrets'))
+  }
+  return notes.map((text) => (
+    <span key={text} className="block text-danger">
+      <ConsentText text={text} />
+    </span>
+  ))
+}
+
+function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
+  const { t } = useTranslation('marketplace')
+  const items = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(row.items)
+  return (
     <Line
       icon={CommandLineIcon}
       risk={row.high ? 'high' : undefined}
-      title={
-        row.kind === 'unknown' ? (
-          t('marketplace:plugin.allows.unknown')
-        ) : (
-          <span ref={codeRef} className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">
-            <code className="k-mkt-mono break-all whitespace-pre-wrap">{shown}</code>
-            {collapsible && (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}
-                className="cursor-pointer text-[calc(11.5px*var(--ui-scale))] font-medium text-secondary underline-offset-2 hover:text-foreground hover:underline"
-              >
-                {expanded ? t('session:routineChange.showLess') : t('session:tool.showAll')}
-              </button>
-            )}
-          </span>
-        )
-      }
-      note={t(
-        added && row.kind !== 'unknown'
-          ? 'marketplace:plugin.allows.addedIn'
-          : 'marketplace:plugin.allows.in',
-        { items },
-      )}
+      title={row.kind === 'unknown' ? t('plugin.allows.unknown') : <ConsentText text={row.what} />}
+      note={t(added && row.kind !== 'unknown' ? 'plugin.allows.addedIn' : 'plugin.allows.in', {
+        items,
+      })}
       tag={
         row.high && (
           <span className="mx-risk">
             <Icon icon={Alert02Icon} size={12} />
-            <span>{t('marketplace:plugin.risk.high')}</span>
+            <span>{t('plugin.risk.high')}</span>
           </span>
         )
       }

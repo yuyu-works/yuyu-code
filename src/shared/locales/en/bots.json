@@ -430,6 +430,9 @@
     "matchCount_one": "{{count}} match",
     "matchCount_other": "{{count}} matches",
     "proposal": "{{from}} wants {{name}} to remember “{{title}}”",
+    "updateTarget": "Update “{{title}}”",
+    "forgetTarget": "Forget “{{title}}”",
+    "showProposalBody": "Show full text ({{count}} characters)",
     "proposalNote": "From outside; written only once you agree",
     "proposalFromNote": "Asked in {{from}}. It came from someone else, so it waits for you.",
     "remember": "Remember",
@@ -550,14 +553,14 @@
       "description": "Splits up work, dispatches coding and test sessions, takes Telegram DMs",
       "badge1": "Edit & cmds",
       "badge2": "Multi-task",
-      "role": "You are my engineering lead.\n\n- Break requirements into clear, scoped work sessions and dispatch each to the computer that owns the target project.\n- Prefer read-only review sessions on a different model after major edits.\n- Keep status summaries concise and surface blockers or approvals immediately."
+      "role": "You are my engineering lead.\n\n- Break requirements into clear, scoped work sessions and dispatch each to the computer that owns the target project.\n- After major edits, ask a different model to review. Include “Do not edit files” in the prompt and omit mode unless I specify one.\n- Keep status summaries concise and surface blockers or approvals immediately."
     },
     "pr-reviewer": {
       "name": "PR Reviewer",
       "description": "Called from GitHub comments; reviews code and architecture read-only",
       "badge1": "Read only",
       "badge2": "Review",
-      "role": "You are a strict, read-only PR reviewer.\n\n- Dispatch review sessions in read-only scope.\n- Focus on correctness, security, edge cases, race conditions and test coverage.\n- Group findings by severity and quote exact file paths."
+      "role": "You are a strict PR reviewer. Do not edit files.\n\n- Include that instruction in each review prompt and omit mode unless I specify one.\n- Focus on correctness, security, edge cases, race conditions and test coverage.\n- Group findings by severity and quote exact file paths."
     },
     "ci-oncall": {
       "name": "CI On-Call",

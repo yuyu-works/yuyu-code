@@ -4949,6 +4949,7 @@
       "factVersion": "版本",
       "factSource": "来源",
       "factFolder": "装到",
+      "vendorFolder": "{{method}} 使用自己的默认安装目录，设置中选择的位置对这种方式无效。",
       "factSize": "大小",
       "factNeeds": "需要",
       "newest": "当时的最新版",

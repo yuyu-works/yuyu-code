@@ -35,6 +35,7 @@ import {
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomicExclusive } from '../storage'
+import { mockHomeGrant } from '../testing/home-grant'
 import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { isMemoryIndexFile, isReservedMemoryId, isValidBuiltinMemoryId, newId } from './entry-file'
@@ -1857,13 +1858,13 @@ describe('MemoryService import', () => {
 describe('MemoryTools global direct writes vs proposal confirmation', () => {
   const caller = { sessionId: 's1', project }
 
-  function makeTools(memory: MemoryService, directGlobal: boolean) {
+  function makeTools(memory: MemoryService, directGlobal: boolean | (() => boolean)) {
     const written: Parameters<MemoryToolsDeps['written']>[1][] = []
     const proposed: Parameters<MemoryToolsDeps['proposed']>[1][] = []
     const tools = new MemoryTools({
       service: memory,
       projectOf: () => project,
-      directGlobal: () => directGlobal,
+      directGlobal: typeof directGlobal === 'function' ? directGlobal : () => directGlobal,
       written: (_sessionId, write) => written.push(write),
       proposed: (_sessionId, proposal) => {
         proposed.push(proposal)
@@ -1923,6 +1924,31 @@ describe('MemoryTools global direct writes vs proposal confirmation', () => {
       'Reply concisely in Simplified Chinese.',
     )
   })
+
+  it.each(['revoked', 'renewed', 'outside'] as const)(
+    'checks global updates after reading the entry (%s)',
+    async (change) => {
+      const grant = mockHomeGrant(caller.sessionId, change)
+      const memory = service()
+      const { tools, written, proposed } = makeTools(memory, grant.holds)
+      const entry = { ...draft('Notes'), id: 'notes', createdAt: now, updatedAt: now, source: BY }
+      vi.spyOn(memory, 'get').mockImplementation(async () => {
+        expect(grant.holds()).toBe(true)
+        grant.prepared()
+        return entry
+      })
+      vi.spyOn(memory, 'check').mockImplementation(async (_scope, _id, value) => value)
+      const save = vi.spyOn(memory, 'save').mockResolvedValue({ entry, undo: null })
+      const input = { layer: 'global', id: entry.id, body: 'Updated.' }
+      const result = await grant.run(() => tools.call(caller, UPDATE_MEMORY_TOOL, input))
+      expect(result.isError).not.toBe(true)
+      expect(grant.checks()).toBe(change === 'outside' ? 1 : 2)
+      const direct = change === 'renewed'
+      expect(save).toHaveBeenCalledTimes(direct ? 1 : 0)
+      expect(written).toHaveLength(direct ? 1 : 0)
+      expect(proposed).toHaveLength(direct ? 0 : 1)
+    },
+  )
 
   it('takes the turn an update is called in, not the one it is written in', async () => {
     const memory = service()

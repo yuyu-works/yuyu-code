@@ -48,13 +48,6 @@ struct HomeBotLine: Equatable {
 }
 
 extension BotView {
-  /// Its chats that are not put away, the main one first.
-  var openChats: [BotChat] {
-    let open = (chats ?? []).filter { !$0.archived }
-    let main = defaultChatId ?? open.first { $0.kind == .main }?.id
-    return open.filter { $0.id == main } + open.filter { $0.id != main }
-  }
-
   /// Where Home keeps whether its chats are open under it.
   func chatsFoldKey(on hostId: String) -> String { "bot:\(hostId)/\(id)" }
 }
@@ -74,7 +67,7 @@ struct HomeBotRow: View {
 
   var body: some View {
     let line = HomeBotLine(item)
-    let chats = bot.openChats.count
+    let chats = bot.allChats.count { !$0.archived }
     let key = bot.chatsFoldKey(on: host.id)
     let open = chats > 1 && app.folds.isOpen(key: key, defaultOpen: false)
     Button {
@@ -149,7 +142,6 @@ struct HomeBotRow: View {
       unread: bot.unread, isPrivate: bot.isPrivate, offline: host.isOffline, host: host, botId: bot.id,
       fallbackName: bot.name, showStatusDot: false
     )
-    .faceRow(FaceFlight.key(host, bot.id))
   }
 
   private func word(_ state: HomeBotLine.State) -> Text? {

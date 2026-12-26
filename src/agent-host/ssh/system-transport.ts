@@ -499,7 +499,9 @@ export class SystemSshTransport implements SshTransport {
       })
       return decision.status === 'trusted'
     } catch (error) {
-      if (error instanceof KnownHostsReadError) return false
+      if (error instanceof KnownHostsReadError) {
+        throw new SshUnverifiedHostError(server, sanitizeSshRawError(error.detail))
+      }
       throw error
     }
   }

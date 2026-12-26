@@ -530,41 +530,34 @@ function unwrapLazyWrapper<T extends acp.ToolCallUpdate>(update: T, scope?: Turn
 
 export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?: TurnScope): T {
   const currentName = toolName(update)
-  if (currentName === null) {
-    if (isLazyWrapperTitle(update.title)) {
-      const unwrapped = unwrapLazyWrapper(update, scope)
-      if (unwrapped) return unwrapped
-    }
-    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
-    if (remembered) return restoreRemembered(update, remembered)
-    const fallbackName = readAgyMetaToolName(update) ?? titleMcpName(update.title)
-    // Remembering an origin makes later updates trust it, which a claim to be Kettu's must not gain.
-    const claimed = readAgyMetaMcpOrigin(update)
-    const metaOrigin = claimed?.server === SERVICE_NAME ? null : claimed
-    if (scope && !unwrappedCalls.get(scope)?.has(update.toolCallId)) {
-      if (fallbackName && fallbackName.startsWith('mcp_')) {
-        rememberUnwrapped(scope, update.toolCallId, {
-          name: fallbackName,
-          title: update.title ?? `Run ${fallbackName}`,
-          origin: metaOrigin,
-        })
-      } else if (metaOrigin) {
-        const synthesized = `mcp_${metaOrigin.server}_${metaOrigin.tool}`
-        rememberUnwrapped(scope, update.toolCallId, {
-          name: synthesized,
-          title: update.title ?? `Run ${synthesized}`,
-          origin: metaOrigin,
-        })
-      }
-    }
-    return update
-  }
-  if (currentName === LAZY_MCP_TOOL) {
+  const calls = scope ? unwrappedCalls.get(scope) : undefined
+  const remembered = calls?.get(update.toolCallId)
+  if (currentName === LAZY_MCP_TOOL || (currentName === null && isLazyWrapperTitle(update.title))) {
     const unwrapped = unwrapLazyWrapper(update, scope)
     if (unwrapped) return unwrapped
-    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
-    if (remembered) return restoreRemembered(update, remembered)
-    return update
+  }
+  if (currentName === null || currentName === LAZY_MCP_TOOL) {
+    if (!scope || (currentName === LAZY_MCP_TOOL && !remembered)) return update
+    // Match the frame's own identity in the same order as resolveAgyMcpIdentity.
+    const metaName = readAgyMetaToolName(update)
+    const claimed = readAgyMetaMcpOrigin(update)
+    const flat = metaName?.startsWith('mcp_') ? metaName : null
+    const name =
+      flat ??
+      (claimed ? `mcp_${claimed.server}_${claimed.tool}` : (metaName ?? titleMcpName(update.title)))
+    if (!name || name === LAZY_MCP_TOOL) {
+      return remembered ? restoreRemembered(update, remembered) : update
+    }
+    // Only an unwrapped call can establish Kettu as a trusted origin.
+    if (!name.startsWith('mcp_') || (!flat && claimed?.server === SERVICE_NAME)) {
+      calls?.delete(update.toolCallId)
+      return update
+    }
+    const origin = flat ? null : claimed
+    if (remembered?.name === name && !origin) return restoreRemembered(update, remembered)
+    const current = { name, title: update.title ?? `Run ${name}`, origin }
+    rememberUnwrapped(scope, update.toolCallId, current)
+    return currentName === LAZY_MCP_TOOL ? restoreRemembered(update, current) : update
   }
 
   const resolved = throughGateway(update)
@@ -580,20 +573,19 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
     }
     return resolved
   }
-  if (currentName === GATEWAY_NAME && scope) {
-    const remembered = unwrappedCalls.get(scope)?.get(update.toolCallId)
-    if (remembered && !toolInput(update)) return restoreRemembered(update, remembered)
+  if (currentName === GATEWAY_NAME && remembered && !toolInput(update)) {
+    return restoreRemembered(update, remembered)
   }
-  if (
-    currentName.startsWith('mcp_') &&
-    scope &&
-    !unwrappedCalls.get(scope)?.has(update.toolCallId)
-  ) {
-    rememberUnwrapped(scope, update.toolCallId, {
-      name: currentName,
-      title: update.title ?? `Run ${currentName}`,
-      origin: agyMcpOrigin(update),
-    })
+  if (scope && currentName.startsWith('mcp_')) {
+    if (currentName !== remembered?.name || resolvedOrigin) {
+      rememberUnwrapped(scope, update.toolCallId, {
+        name: currentName,
+        title: update.title ?? `Run ${currentName}`,
+        origin: resolvedOrigin,
+      })
+    }
+  } else {
+    calls?.delete(update.toolCallId)
   }
   return resolved
 }

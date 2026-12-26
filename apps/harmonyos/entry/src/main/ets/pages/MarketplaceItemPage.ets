@@ -11,6 +11,7 @@ import {
   formatCompactInstalls,
   formatDiscoverPublisherName,
   formatItemKindFull,
+  marketplaceListingUrl,
   formatShortMarketDate,
   isVerifiedDiscoverItem,
   KETTU_THEME_BUILTIN_ID,
@@ -84,6 +85,7 @@ export struct MarketplaceItemPage {
   @StorageLink(THEME_SELECTED_ID_KEY) selectedThemeId: string = KETTU_THEME_BUILTIN_ID;
   @ObjectLink store: AppStore;
   @Prop item: MarketplaceDiscoverItem;
+  initialDetail: CommunityListingDetail | null = null;
   @Prop hostId: string = '';
   @Prop installed: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -114,6 +116,7 @@ export struct MarketplaceItemPage {
 
   aboutToAppear(): void {
     this.justInstalled = this.installed;
+    this.detail = this.initialDetail;
     void this.loadRemoteDetails();
   }
 
@@ -256,9 +259,8 @@ export struct MarketplaceItemPage {
     const gen = ++this.loadGen;
     this.loadingDetail = true;
     try {
-      const listingPromise = this.store.fetchCommunityListing(this.hostId, this.item.id).catch(
-        (): CommunityListingDetail | null => null,
-      );
+      const listingPromise = this.initialDetail !== null ? Promise.resolve(this.initialDetail) :
+        this.store.fetchCommunityListing(this.hostId, this.item.id).catch((): CommunityListingDetail | null => null);
       const workflowPromise = this.item.kind === 'workflow'
         ? this.store.fetchCommunityWorkflow(this.hostId, this.item.id).catch(
           (): CommunityWorkflowDetail | null => null,
@@ -408,14 +410,8 @@ export struct MarketplaceItemPage {
   }
 
   private shareLinkUrl(): string {
-    if (this.item.source === 'community') {
-      const handle = (this.detail?.handle ?? this.item.publisher).replace(/^@/, '');
-      const slug = this.detail?.slug ?? this.item.slug;
-      if (handle.length > 0 && slug.length > 0) {
-        return `https://code.anzhiyu.com/marketplace/@${handle}/${slug}`;
-      }
-    }
-    return this.effectiveWebsiteUrl() || this.effectiveRepoUrl() || `yuyu://marketplace/${this.item.id}`;
+    if (this.item.source !== 'community') return '';
+    return marketplaceListingUrl(this.detail?.handle || this.item.publisher, this.detail?.slug || this.item.slug);
   }
 
   private effectiveWebsiteUrl(): string {
@@ -517,11 +513,13 @@ export struct MarketplaceItemPage {
             void this.handleAddWorkflowWithoutApproving();
           });
       }
-      MenuItem({ content: this.ms().itemCopyLink })
-        .onClick((): void => {
-          copyLinkText(this.shareLinkUrl());
-          this.store.showToast(this.ms().actionCopied);
-        });
+      if (this.shareLinkUrl().length > 0) {
+        MenuItem({ content: this.ms().itemCopyLink })
+          .onClick((): void => {
+            copyLinkText(this.shareLinkUrl());
+            this.store.showToast(this.ms().actionCopied);
+          });
+      }
       if (this.effectiveRepoUrl().length > 0) {
         MenuItem({ content: this.ms().itemSourceCode })
           .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));

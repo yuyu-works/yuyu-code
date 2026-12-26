@@ -41,6 +41,8 @@ const CODEX_SCAN_MAX_DEPTH = 8
 export interface FolderServer extends DeclaredMcpServer {
   digest: string
   namesDigest: string
+  /** Kiro can give the same server a different name in its own file. */
+  kiroNames?: string[]
   spec: McpSpec
   /** The values its files give, which Kettu passes to its process or requests and shows nowhere. */
   secrets: Record<string, string>
@@ -143,6 +145,7 @@ export async function folderServers(cwd: string, platform: Platform): Promise<Fo
   )
   const clip = createTargetClipper()
   const byDigest = new Map<string, FolderServer>()
+  const kiroFile = p.join('.kiro', 'settings', 'mcp.json')
   const names = new Set<string>()
   const add = (configured: ConfiguredMcp, file: string): void => {
     const digest = serverDigest(configured.spec, configured.secrets)
@@ -150,10 +153,12 @@ export async function folderServers(cwd: string, platform: Platform): Promise<Fo
     const known = byDigest.get(digest)
     if (known) {
       if (!known.files.includes(relative)) known.files.push(relative)
+      if (relative === kiroFile) (known.kiroNames ??= []).push(configured.name)
       return
     }
     byDigest.set(digest, {
       name: configured.name,
+      ...(relative === kiroFile ? { kiroNames: [configured.name] } : {}),
       target: targetOf(configured.spec, clip),
       digest,
       namesDigest: namesDigest(configured.spec),
@@ -1220,6 +1225,8 @@ export function folderHandOff(
   const skippedServers = declared.servers.filter((server) => allowed(server) === false)
   const skippedSettings = declared.settings && settingsAllowed === false ? declared.settings : null
   const own = declared.servers.filter((server) => declared.harnessDigests.includes(server.digest))
+  const ownNames = (server: FolderServer) =>
+    declared.settings?.harness === 'kiro' && server.kiroNames ? server.kiroNames : [server.name]
   const started = declared.servers.filter((server) => allowed(server) === true)
   const trusted =
     declared.ownTrust === true ||
@@ -1232,12 +1239,12 @@ export function folderHandOff(
     skippedServers,
     skippedSettings,
     ...(declared.settings?.harness === 'kiro' && settingsAllowed === true && !trusted
-      ? { kiroSkippedServers: own.filter((s) => skippedServers.includes(s)).map((s) => s.name) }
+      ? { kiroSkippedServers: own.filter((s) => skippedServers.includes(s)).flatMap(ownNames) }
       : {}),
     // A harness that loads the folder and cannot turn its servers off runs them itself.
     servers:
       trusted && !declared.turnsOff ? started.filter((server) => !own.includes(server)) : started,
     trusted,
-    selfRun: declared.turnsOff ? [] : own.map((server) => server.name),
+    selfRun: declared.turnsOff ? [] : own.flatMap(ownNames),
   }
 }

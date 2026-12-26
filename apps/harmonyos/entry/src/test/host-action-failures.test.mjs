@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -24,7 +25,7 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  ...kit, ...serverCopy, ...marketText, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -69,20 +70,21 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 
 /** A phone paired with one computer, which refuses with an error, or with `refusal` as its answer. */
 async function paired(status = READY) {
-  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords });
-  const mac = { store, asked: [], refuse: undefined };
+  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText });
+  const mac = { store, asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
-    'plugins.list': () => [plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
+    'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
     'sharing.unpublish': () => ({ status: { ...sharing, published: [] } }),
     'sharing.openLink': () => ({ url: 'https://example.com/once' }),
     'updates.dismiss': () => null,
   };
   const client = new HostSessions('h1', 'Mac', async (raw) => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'plugins.applyUpdate') mac.applied.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
-    if (mac.refuse === undefined) {
+    if (mac.refuse === undefined || method === 'plugins.list') {
       const answer = answers[method] ?? (method.startsWith('updates.') ? () => status : () => plugin);
       return reply({ type: 'response', result: answer() });
     }
@@ -113,6 +115,27 @@ async function press(page, label, at = 0) {
 }
 const ERROR = { code: 'internal', message: REASON };
 
+test('an available plugin update cannot leave the queue after it needs review', async () => {
+  const mac = await paired();
+  mac.plugin = { ...plugin, held: null, availableUpdate: { revision: 'r2', version: '2.0.0' } };
+  const [shown] = await mac.store.refreshHostPlugins('h1');
+  await mac.store.applyHostPluginUpdate('h1', shown);
+  assert.deepEqual(mac.applied.splice(0), [{ pluginId: 'p1' }]);
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  client.send = async (raw, upload, timeout, canSend) => {
+    if (JSON.parse(raw).method === 'plugins.applyUpdate') {
+      assert.equal(canSend(), true);
+      mac.plugin = plugin;
+      await mac.store.refreshHostPlugins('h1');
+      if (!canSend()) throw new Error('Offer changed');
+    }
+    return send(raw, upload, timeout, canSend);
+  };
+  await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown), /Offer changed/);
+  assert.deepEqual(mac.applied, []);
+});
+
 /** The plugin page with its only plugin opened. */
 async function plugins(mac) {
   const page = await show(HostPluginsSettingsPage, mac);
@@ -120,6 +143,56 @@ async function plugins(mac) {
   page.secretDrafts = { 'p1:token': 'abc' };
   return page;
 }
+
+test('a first plugin script needs computer review on both pages with or without a token', async () => {
+  const mac = await paired();
+  const settings = await plugins(mac);
+  const strings = load('theme/MarketplaceStrings.ets', parts);
+  const { MarketplacePluginPage } = load('pages/MarketplacePluginPage.ets', { ...parts, ...strings });
+  const detail = await show(MarketplacePluginPage, mac);
+  detail.pluginId = plugin.id;
+  const approve = strings.marketplaceStrings('en').pluginApproveUpdate;
+  assert.ok(controls(detail).some((control) => control.label === approve));
+  for (const updateToken of [undefined, 'review']) {
+    mac.plugin = { ...plugin, held: { ...plugin.held, script: true, updateToken } };
+    const [shown] = await mac.store.refreshHostPlugins('h1');
+    for (const [page, label] of [[settings, copy.pluginsApplyUpdate], [detail, approve]]) {
+      assert.ok(textOn(page).includes(marketText.yuyuPluginUpdateOnComputer('en')));
+      assert.equal(controls(page).some((control) => control.label === label), false);
+    }
+    await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown), {
+      message: marketText.yuyuPluginUpdateOnComputer('en'),
+    });
+  }
+  assert.deepEqual(mac.applied, []);
+});
+
+test('plugin approval sends the displayed token once and rereads a changed update', async () => {
+  const mac = await paired();
+  const offer = (token) => ({ ...plugin, held: { ...plugin.held, updateToken: token } });
+  mac.plugin = offer('first');
+  const page = await plugins(mac);
+  const approve = () => controls(page).find((control) => control.label === copy.pluginsApplyUpdate);
+  const original = approve();
+  assert.ok(original);
+  mac.asked.length = 0;
+  mac.plugin = offer('second');
+  mac.refuse = { code: 'conflict', message: 'Review again' };
+  original.press();
+  await settled();
+  assert.deepEqual(mac.asked, ['plugins.applyUpdate', 'plugins.list']);
+  assert.deepEqual(mac.applied, [{ pluginId: 'p1', updateToken: 'first' }]);
+  assert.equal(mac.store.hostPlugins('h1')[0].held.updateToken, 'second');
+  original.press();
+  await settled();
+  assert.equal(mac.applied.length, 1);
+  await press(page, copy.pluginsApplyUpdate);
+  assert.deepEqual(mac.applied[1], { pluginId: 'p1', updateToken: 'second' });
+  mac.plugin = { ...plugin, held: { ...plugin.held, contents: plugin.contents } };
+  await mac.store.refreshHostPlugins('h1');
+  assert.equal(approve(), undefined);
+  assert.ok(textOn(page).includes(marketText.yuyuPluginUpdateOnComputer('en')));
+});
 
 for (const [name, method, act] of [
   ['updates', 'applyUpdate', (page) => press(page, copy.pluginsApplyUpdate)],

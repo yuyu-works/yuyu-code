@@ -478,6 +478,38 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
   assert.equal(f.states.includes('reconnecting'), true);
 });
 
+for (const method of ['roles.save', 'sessions.snapshot']) {
+  test('losing half a streamed ' + method + ' reply never becomes a refusal on resume', async t => {
+    const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+    const old = f.rounds[0];
+    const done = f.link.send(JSON.stringify({ type: 'request', id: 81, method, params: {} }))
+      .then(() => 'answered', error => error.message);
+    await until(() => old.requests.length === 1);
+    const bytes = Buffer.from('{"entries":[]}');
+    await old.send({ type: 'response.stream', id: 1, stream: 2, size: bytes.length });
+    await old.sendBytes(2, bytes.subarray(0, 7));
+    await until(() => f.link.connection.downloads.active.get(2)?.offset === 7);
+    old.drop();
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(f.received, []);
+    const next = f.rounds[1];
+    assert.equal(next.hello.resume.received, 2);
+    if (method === 'roles.save') {
+      assert.equal(await done, 'transport');
+      assert.deepEqual(next.requests, []);
+    } else {
+      await until(() => next.requests.length === 1);
+      assert.equal(next.requests[0].method, method);
+      assert.notEqual(next.requests[0].id, 1);
+      await next.send({ type: 'response', id: next.requests[0].id, result: { entries: [] } });
+      assert.equal(await done, 'answered');
+      assert.deepEqual(f.received, [{ type: 'response', id: 81, result: { entries: [] } }]);
+    }
+    assert.equal(f.link.requests.size, 0);
+    assert.equal(f.link.inFlight.size, 0);
+  });
+}
+
 test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
   // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
@@ -525,9 +557,48 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
+test('app lock blocks extension undo at enqueue and behind an upload until a new tap', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = message => {
+    if (message.kind === 'bytes') return blocked.promise;
+    if (message.value?.type === 'request') return peer.send({ type: 'response', id: message.value.id, result: null });
+  };
+  let locked = false;
+  let queued = 0;
+  const client = new HostSessions('mac', 'Mac', (...args) => {
+    queued++;
+    return link.send(...args);
+  }, () => {});
+  t.after(() => client.close());
+  client.isAppLocked = () => locked;
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  const undo = () => client.call(client.wire.undoExtensionChange('session', 'entry'), undefined, () => true);
+  const upload = link.send(attachment(500), Uint8Array.of(1));
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const pending = undo().catch(error => error.message);
+  assert.equal(queued, 1);
+  locked = true;
+  blocked.resolve();
+  await upload;
+  assert.equal(await pending, 'Request cancelled');
+  await assert.rejects(undo(), /Unlock the app|请先解锁应用/);
+  assert.equal(queued, 1);
+  locked = false;
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add']);
+  await undo();
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'market.undoExtensionChange']);
+});
+
 const connectionActions = [
+  'plugins.install', 'plugins.setChannelKinds',
+  'plugins.linkCard', 'market.undoExtensionChange',
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sshVault.upsertServer', 'sshVault.upsertCredential',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ];
 
@@ -591,7 +662,7 @@ test('connection actions behind an upload are cancelled when moving and refused 
   await target.prepare(f.host, f.key, from.routes(f.host, false));
   const moving = f.link.move(from, target, false);
   await until(() => f.rounds[1]?.hello);
-  await checkActions(queued, 'Request cancelled');
+  await checkActions(queued, 'offline');
   await checkActions(sendActions(f.link, 101), 'offline');
   welcome.resolve({ features: ['bytes'], resumed: { request: 0 } });
   assert.equal(await moving, true);
@@ -605,6 +676,30 @@ test('connection actions behind an upload are cancelled when moving and refused 
   assert.equal(await upload, undefined);
 });
 
+test('a failed move refuses only the SSH import still queued behind an attachment', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = f.rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = f.link.send(attachment(500), Uint8Array.of(1)).catch(error => error.message);
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const submit = id => f.link.send(JSON.stringify({ type: 'request', id, method: 'sshVault.importServers',
+    params: { candidates: [{ alias: 'web' }] } })).catch(error => error.message);
+  const queued = submit(41);
+  const target = f.link.makeConnection();
+  target.connectPrepared = async () => { throw new Error('Failed to switch paths'); };
+  assert.equal(await f.link.move(f.link.connection, target, false), false);
+  blocked.resolve();
+  const sent = submit(42);
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'sshVault.importServers']);
+  peer.drop();
+  assert.equal(await sent, 'Request cancelled');
+  assert.equal(await queued, 'offline');
+  await upload;
+});
+
 test('closing a link cancels connection actions even without a drop callback', async t => {
   const f = await fixture(t, () => ({ features: ['bytes'] }));
   const sent = sendActions(f.link, 1);
@@ -613,19 +708,24 @@ test('closing a link cancels connection actions even without a drop callback', a
   await checkActions(sent, 'Request cancelled');
 });
 
-test('resuming a link never replays an SSH import, even when the host reports it unread', async t => {
+test('resuming never replays SSH imports or saves even when the host reports them unread', async t => {
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
-  const write = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sshVault.importServers',
-    params: { candidates: [{ alias: 'web' }] } })).catch(error => error);
+  const writes = ['sshVault.importServers', 'sshVault.upsertServer', 'sshVault.upsertCredential'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: 39 + i, method,
+      params: i === 0 ? { candidates: [{ alias: 'web' }] } : { input: {} } })).catch(error => error));
   const read = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sshVault.get', params: null }));
-  await until(() => f.rounds[0].requests.length === 2);
+  await until(() => f.rounds[0].requests.length === 4);
   f.rounds[0].drop();
   await until(() => f.rounds[1]?.requests.some(r => r.method === 'sshVault.get'));
   const requests = f.rounds[1].requests;
   await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
   await read;
   assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
-  assert.ok(await write instanceof Error);
+  for (const write of writes) {
+    const error = await write;
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Request cancelled');
+  }
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
@@ -1790,6 +1890,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   t.after(() => client.close());
   const connected = f.link.callbacks.onConnected;
   f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onComputerLiveReady = link.callbacks.onComputerLiveReady;
   f.link.callbacks.onReceive = link.callbacks.onReceive;
   f.link.callbacks.onConnected = (next, resumed, device) => {
     connected(next, resumed, device);
@@ -2057,9 +2158,14 @@ test('cleanup during a failed move keeps the scan and requires a new confirmatio
   f.press('HTTP');
   f.press('Clean selected');
   await duringFailedMove(f, f.confirm);
+  const peer = f.rounds[0];
+  const refresh = peer.requests.filter(r => r.method === 'storage.scan')[1];
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: scan });
+  await until(() => f.page.model.ready());
   assert.match(textOn(f.page), /Cleanup request was not sent/);
   assert.doesNotMatch(textOn(f.page), /couldn’t be confirmed/);
-  assert.equal(f.page.model.scan, scan);
+  assert.deepEqual(f.page.model.scan, scan);
   assert.deepEqual([...f.page.model.selected], ['caches']);
   assert.deepEqual(f.page.model.confirmation, []);
   f.page.strings = { language: 'zh-CN' };
@@ -2078,16 +2184,339 @@ test('session import during a failed move keeps ordinary sessions and copies sel
   await duringFailedMove(f, () => f.press('Import 2'));
   const peer = f.rounds[0];
   const refresh = peer.requests.filter(r => r.method === 'sessions.discoverImportable')[1];
-  if (refresh) await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
   await until(() => !f.page.model.loading);
   assert.match(textOn(f.page), /This batch was not sent/);
   assert.doesNotMatch(textOn(f.page), /A copy may already exist|Some results are unknown/);
   assert.deepEqual([...f.page.model.selected], ['ordinary', 'copy']);
   assert.equal(f.page.model.uncertain.size, 0);
   assert.equal(f.page.model.ready(), true);
-  assert.equal(refresh, undefined);
   f.page.strings = { language: 'zh-CN' };
   assert.match(textOn(f.page), /这一批没有发出去/);
   assert.match(textOn(f.page), /导入 2 条/);
   assert.equal(f.page.model.inFlight.length, 0);
+});
+
+const relayTurn = () => new Promise(resolve => setImmediate(resolve));
+
+async function coldDial(t, options = {}, own, direct = false, welcome) {
+  const f = await fixture(t, welcome);
+  f.link.close();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { RELAY_URL } = await import('../main/ets/index.ts');
+  const held = Promise.withResolvers();
+  const attempts = [];
+  const states = [];
+  const reasons = [];
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL], own };
+  const dialer = {
+    dialDirect: f.dialer.dialDirect,
+    async dialRelay(origin, id, token) {
+      attempts.push({ origin, token });
+      return f.dialer.dialDirect();
+    },
+  };
+  const link = new HostLink(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    prepareRelayToken: () => held.promise, ...options,
+  }, { onState: (state, reason) => { states.push(state); reasons.push(reason); }, onReceive() {}, onConnected() {} });
+  t.after(() => link.close());
+  const start = () => link.start({ ...f.host, addresses: direct ? f.host.addresses : [], relay }, f.key);
+  return { link, dialer, states, reasons, attempts, held, start, rounds: f.rounds, serve: f.dialer.dialDirect };
+}
+
+test('a twelve second token exchange leaves a full relay attempt', async t => {
+  const f = await coldDial(t);
+  f.start();
+  t.mock.timers.tick(12000);
+  await relayTurn();
+  assert.deepEqual(f.states, ['connecting'], 'token wait spent the connection round');
+  f.held.resolve('fresh');
+  await relayTurn();
+  assert.equal(f.attempts.length, 1);
+  await until(() => f.link.signal === 'connected');
+  assert.deepEqual(f.states, ['connecting', 'connected']);
+});
+
+async function reconnectingRelay(t, options = {}) {
+  let first = true;
+  const waits = [];
+  const f = await coldDial(t, {
+    ...options,
+    prepareRelayToken: async () => {
+      if (first) return 'initial';
+      const wait = Promise.withResolvers();
+      waits.push(wait);
+      return wait.promise;
+    },
+  });
+  f.start();
+  await until(() => f.link.signal === 'connected');
+  first = false;
+  f.rounds.at(-1).drop();
+  await until(() => waits.length === 1);
+  assert.equal(f.link.signal, 'reconnecting');
+  return { ...f, waits };
+}
+
+test('reconnecting spends its five seconds only outside token waits', async t => {
+  const f = await reconnectingRelay(t);
+  f.dialer.dialRelay = () => new Promise(() => {});
+  await relayTurn();
+  t.mock.timers.tick(6000);
+  assert.equal(f.link.signal, 'reconnecting', 'token wait spent the reconnect grace period');
+  f.waits[0].resolve('renewed');
+  await relayTurn();
+  t.mock.timers.tick(4999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('disabling the last relay during a token wait resumes the reconnect timer', async t => {
+  let enabled = true;
+  const f = await reconnectingRelay(t, { isOfficialRelayAllowed: () => enabled });
+  t.mock.timers.tick(3000);
+  enabled = false;
+  f.link.relayChanged();
+  await relayTurn();
+  t.mock.timers.tick(4999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('a network change preserves dial time and excludes both token waits', async t => {
+  const { HostClosedError } = await import('../main/ets/index.ts');
+  const f = await reconnectingRelay(t);
+  const dial = Promise.withResolvers();
+  f.dialer.dialRelay = () => dial.promise;
+  f.waits[0].resolve('cached');
+  await relayTurn();
+  t.mock.timers.tick(1000);
+  dial.reject(new HostClosedError('unauthorized'));
+  await relayTurn();
+  assert.equal(f.waits.length, 2);
+  t.mock.timers.tick(3000);
+  f.link.networkChanged(true);
+  await relayTurn();
+  assert.equal(f.waits.length, 3);
+  t.mock.timers.tick(6000);
+  assert.equal(f.link.signal, 'reconnecting');
+  f.dialer.dialRelay = () => new Promise(() => {});
+  f.waits[2].resolve('renewed');
+  await relayTurn();
+  t.mock.timers.tick(3999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('manual retry clears the reconnect timer throughout a twelve second token wait', async t => {
+  const f = await reconnectingRelay(t);
+  const dial = f.dialer.dialRelay;
+  f.dialer.dialRelay = () => new Promise(() => {});
+  f.waits[0].resolve('cached');
+  await relayTurn();
+  f.dialer.dialRelay = dial;
+  f.link.retry();
+  await relayTurn();
+  assert.equal(f.waits.length, 2);
+  t.mock.timers.tick(12000);
+  assert.deepEqual(f.states, ['connecting', 'connected', 'reconnecting', 'connecting']);
+  f.waits[1].resolve('renewed');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.states.includes('unreachable'), false);
+});
+
+test('a 4403 refresh gets its own wait and one retry', async t => {
+  const { HostClosedError } = await import('../main/ets/index.ts');
+  const f = await coldDial(t, {
+    prepareRelayToken: async refused => refused ? f.held.promise : 'initial',
+  });
+  const dial = f.dialer.dialRelay;
+  let refused = 0;
+  f.dialer.dialRelay = async (...args) => {
+    if (args[2] === 'initial') { refused++; throw new HostClosedError('forbidden'); }
+    return dial(...args);
+  };
+  f.start();
+  await relayTurn();
+  assert.equal(refused, 1);
+  t.mock.timers.tick(12000);
+  assert.equal(f.link.signal, 'connecting', '4403 refresh spent the connection round');
+  f.held.resolve('replacement');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.attempts.length, 1);
+  assert.ok(f.attempts[0].token === 'replacement');
+});
+
+test('an owner relay can win without a token while the account is silent', async t => {
+  const own = { url: 'https://own.example' };
+  const f = await coldDial(t, {}, own);
+  f.start();
+  await relayTurn();
+  assert.equal(f.attempts.length, 1, 'the owner waited for the account');
+  assert.equal(f.attempts[0].origin, own.url);
+  assert.ok(f.attempts[0].token === null);
+  await until(() => f.link.signal === 'connected');
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 1);
+});
+
+test('an official route disabled during a token wait is never opened', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { isOfficialRelayAllowed: () => enabled });
+  f.start();
+  enabled = false;
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 0, 'disabled relay was dialed');
+});
+
+test('a direct winner cancels the pending relay lookup', async t => {
+  const f = await coldDial(t, {}, undefined, true);
+  f.start();
+  await until(() => f.link.signal === 'connected');
+  f.held.resolve('late');
+  await relayTurn();
+  assert.equal(f.attempts.length, 0);
+});
+
+test('a direct handshake keeps the original round while the relay waits', async t => {
+  const f = await coldDial(t, {}, undefined, true);
+  let closed = false;
+  f.dialer.dialDirect = async () => ({
+    onFrame() {}, onClose() {}, send: () => new Promise(() => {}), close() { closed = true; },
+  });
+  f.start();
+  await relayTurn();
+  t.mock.timers.tick(10000);
+  assert.ok(closed, 'direct handshake outlived its round');
+  assert.equal(f.link.signal, 'connecting', 'direct timeout stopped relay preparation');
+  f.held.resolve('ready');
+  await until(() => f.link.signal === 'connected');
+});
+
+test('an unanswered token wait has a deadline and retries', async t => {
+  const f = await coldDial(t);
+  f.start();
+  t.mock.timers.tick(60000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  t.mock.timers.tick(1000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'connecting', 'retry did not start another bounded token wait');
+  f.held.resolve('ready');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.attempts.length, 1);
+});
+
+test('a direct winner still needs its welcome inside the original round', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await coldDial(t, {}, undefined, true, round => round === 1 ? {} : welcome.promise);
+  const socket = Promise.withResolvers();
+  f.dialer.dialDirect = () => socket.promise;
+  f.start();
+  t.mock.timers.tick(8000);
+  socket.resolve(await f.serve());
+  await until(() => f.rounds.at(-1).hello);
+  t.mock.timers.tick(2000);
+  assert.equal(f.link.signal, 'unreachable', 'direct welcome borrowed relay time');
+  welcome.resolve({});
+});
+
+test('an owner known only to the live relay list can join before the token arrives', async t => {
+  const own = 'https://own.example';
+  const f = await coldDial(t, {
+    resolveRelayTargets: () => [{ origin: own, own: true, sendsToken: false, pin: null }],
+  });
+  f.start();
+  await relayTurn();
+  assert.ok(f.attempts[0]?.origin === own, 'live owner waited for the account');
+  assert.ok(f.attempts[0].token === null);
+  await until(() => f.link.signal === 'connected');
+});
+
+test('a silent account service explains a failed dial and is retried normally', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' });
+  f.start();
+  t.mock.timers.tick(60000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
+  assert.equal(f.attempts.length, 0);
+  t.mock.timers.tick(1000);
+  f.held.resolve('fresh');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('disabling the official relay clears the account reason while still unreachable', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { getAccount: () => 'signed-in', isOfficialRelayAllowed: () => enabled });
+  f.start();
+  f.held.resolve(null);
+  await relayTurn();
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
+  enabled = false;
+  t.mock.timers.tick(1000);
+  await relayTurn();
+  assert.deepEqual(f.states.slice(-2), ['unreachable', 'unreachable']);
+  assert.deepEqual(f.reasons.slice(-2), ['account_unreachable', undefined]);
+  const count = f.states.length;
+  t.mock.timers.tick(2000);
+  await relayTurn();
+  assert.equal(f.states.length, count);
+});
+
+test('a relay failure with credentials is not an account failure', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' });
+  f.dialer.dialRelay = async () => { throw new Error('no route'); };
+  f.start();
+  f.held.resolve('fresh');
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('an owner relay failure keeps its own verdict while account lookup fails', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' }, { url: 'https://own.example' });
+  let tried = false;
+  f.dialer.dialRelay = async origin => {
+    tried = origin === 'https://own.example';
+    throw new Error('no route');
+  };
+  f.start();
+  await relayTurn();
+  f.held.resolve(null);
+  await relayTurn();
+  assert.ok(tried);
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('a signed-out or disabled official route cannot blame the account service', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { getAccount: () => 'signed-in', isOfficialRelayAllowed: () => enabled });
+  f.start();
+  enabled = false;
+  f.held.resolve(null);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('a failed account lookup during reconnection keeps its cause through the grace period', async t => {
+  const f = await reconnectingRelay(t, { getAccount: () => 'signed-in' });
+  for (const ms of [1000, 2000, 2000]) {
+    f.waits.at(-1).resolve(null);
+    await relayTurn();
+    t.mock.timers.tick(ms);
+    await relayTurn();
+  }
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
 });

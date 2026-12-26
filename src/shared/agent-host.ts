@@ -290,6 +290,8 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { DamagedRecordsNotice } from './damaged-records'
+export { DAMAGED_LISTS, type DamagedRecordsNotice } from './damaged-records'
 import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
@@ -1837,15 +1839,6 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
-/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
-export interface DamagedRecordsNotice {
-  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
-  /** How many records did not read, or null when the file gave nothing at all. */
-  count: number | null
-  /** The copy's path on the host's computer. */
-  backup: string
-}
-
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
 export interface SessionPullRequest {
   url: string
@@ -1961,6 +1954,8 @@ export interface SessionSummary {
   // The least trusted of all that a Bot's work session for another computer ever received, by which
   // that computer tells whether the work is the user's own; absent when unknown and otherwise
   botReceived?: TurnOrigin
+  // Pending check of the Bot's grant on its home computer. Never persisted.
+  botGrantCheck?: string
   // Set once the user looked at a Bot's work session after its last change
   botSeen?: true
   // Set when a restart, update or crash cut off a running turn; absent from older hosts
@@ -2707,6 +2702,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // this computer reads the other inputs of a command. Both answers change with
   // `market.keysChanged`.
   'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
+  'market.confirmPluginKeys': { params: { serverId: string; now: string[] }; result: void }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -3074,7 +3070,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
   // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
   // then starts the host again with everything moved, or with everything as it was.
-  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  'projects.changeFolder': {
+    params: { path: string; to: string; mappedPath?: string }
+    result: ProjectFolderChange
+  }
   // The change under way on this host and how the last one ended.
   'projects.folderChange': { params: void; result: ProjectFolderChange }
   // Stops the wait; `cancelled` is false once the change is being made.
@@ -3643,7 +3642,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
   /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
   'bots.answerMemoryProposal': {
-    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    params: {
+      botId: string
+      sessionId: string
+      entryId: string
+      decision: MemoryDecision
+      digest?: string
+    }
     result: void
   }
   // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
@@ -4099,7 +4104,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
-  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  'host.takeDamagedRecords': {
+    params: void | { kinds: readonly string[] }
+    result: DamagedRecordsNotice[]
+  }
   // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
   'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
@@ -4363,6 +4371,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
   'sessions.deleteBotWork': {
     params: { sessionId: string }
+    result: void
+  }
+  'sessions.botWorkFullAccess': {
+    params: { sessionId: string; id: string; holds: boolean }
     result: void
   }
   /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
@@ -5273,6 +5285,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       registerProject?: boolean
       /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
       unregisterProject?: boolean
+      grantRevision?: number
       shown?: ShownPart[]
     }
     result: void
@@ -5734,6 +5747,7 @@ export const HOST_METHODS = [
   'market.search',
   'market.keys',
   'market.heldKeys',
+  'market.confirmPluginKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',
@@ -5965,6 +5979,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkFullAccess',
   'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',

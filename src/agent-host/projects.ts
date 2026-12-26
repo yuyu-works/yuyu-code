@@ -42,9 +42,16 @@ import {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { LinkFolderAdd } from '@shared/files'
+import type { DamagedRecords } from './damaged-records'
 import { HostError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
+import {
+  deriveMappedDriveRoot,
+  sortMappedDriveRoots,
+  toMappedDrivePath,
+  type MappedDriveRoot,
+} from './mapped-paths'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
 import {
   DEEP_DISCOVERY_MAX_DEPTH,
@@ -70,8 +77,11 @@ import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
 export const PROJECT_NAME_MAX = 200
 export const MAX_PROJECT_FOLDERS = 50
 
+type BeforeProjectAdd = (project: Pick<Project, 'path' | 'name'>) => Promise<void>
+
 export interface ProjectsDeps {
   file: JsonFile<ProjectsFile>
+  damaged?: Pick<DamagedRecords, 'mayUse'>
   /** Directory for cached project icon images; defaults to `<state>/project-icons`. */
   iconsDir?: string
   platform: Platform
@@ -317,7 +327,7 @@ export class Projects {
 
   private async cleanupUnusedIcon(fileName: string): Promise<void> {
     const referenced = this.referencedIconFiles()
-    if (referenced.has(fileName)) return
+    if (referenced.has(fileName) || this.deps.damaged?.mayUse('projects', fileName)) return
     this.iconDataUrls.delete(fileName)
     await this.iconCache?.deleteIfUnused(fileName, referenced)
   }
@@ -1046,7 +1056,10 @@ export class Projects {
    * `asNew`, a folder that only projects without their own folder have becomes a project too; they
    * stay as they are.
    */
-  async add(value: string, options?: { name?: string; asNew?: boolean }): Promise<Project> {
+  async add(
+    value: string,
+    options?: { name?: string; asNew?: boolean; beforeAdd?: BeforeProjectAdd },
+  ): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1055,9 +1068,17 @@ export class Projects {
       }
     }
     const canonical = await this.resolveDirectory(value)
+    const mappedRoot =
+      this.deps.platform === 'win32' ? deriveMappedDriveRoot(value, canonical) : null
     // One at a time for a folder, so the next finds the project this one makes.
     const record = await this.adding.run(this.key(canonical), () =>
-      this.openOrCreate(canonical, trimmedName, options?.asNew === true),
+      this.openOrCreate(
+        canonical,
+        trimmedName,
+        options?.asNew === true,
+        mappedRoot,
+        options?.beforeAdd,
+      ),
     )
     this.missing.set(this.key(canonical), false)
     await this.scan([record])
@@ -1069,14 +1090,25 @@ export class Projects {
     canonical: string,
     trimmedName: string | undefined,
     wantsNew: boolean,
+    mappedRoot: MappedDriveRoot | null,
+    beforeAdd?: BeforeProjectAdd,
   ): Promise<ProjectRecord> {
     const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
     const existing = asNew ? undefined : await this.projectToOpen(canonical)
     if (existing) {
+      if (beforeAdd) await beforeAdd(existing)
       const wasArchived = existing.archivedAt !== undefined
       existing.lastOpenedAt = this.now()
       // Re-opening an archived project restores it to the sidebar while keeping its settings.
       delete existing.archivedAt
+      if (mappedRoot) {
+        if (samePath(existing.path, canonical, 'win32')) {
+          existing.mappedPath = mappedRoot.anchorDrivePath
+        } else if (existing.mappedPath === undefined) {
+          const derived = toMappedDrivePath(existing.path, mappedRoot)
+          if (derived) existing.mappedPath = derived
+        }
+      }
       if (wasArchived && trimmedName !== undefined && trimmedName !== '') {
         const fallback = folderName(existing.path, this.deps.platform)
         if (trimmedName === fallback) {
@@ -1096,6 +1128,7 @@ export class Projects {
     const useCustom = trimmedName !== undefined && trimmedName !== '' && trimmedName !== fallback
     const created: ProjectRecord = {
       path: canonical,
+      ...(mappedRoot ? { mappedPath: mappedRoot.anchorDrivePath } : {}),
       name: useCustom ? trimmedName! : fallback,
       ...(useCustom ? { customName: true } : {}),
       addedAt: now,
@@ -1103,8 +1136,33 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
+    // Keep the new record private until its grant is saved, in the same turn for this path.
+    if (beforeAdd) await beforeAdd(created)
     this.records.push(created)
     return created
+  }
+
+  /**
+   * Windows mapped network drive roots derived from projects opened through a drive letter.
+   * When `preferredProjectPath` is given, returns that owning project's mapping (if any) alone so a
+   * disconnected or retargeted drive falls back to UNC instead of borrowing another project's drive.
+   */
+  mappedDriveRoots(preferredProjectPath?: string): MappedDriveRoot[] {
+    if (this.deps.platform !== 'win32') return []
+    if (preferredProjectPath !== undefined) {
+      const owner = this.find(preferredProjectPath)
+      if (!owner?.mappedPath) return []
+      const derived = deriveMappedDriveRoot(owner.mappedPath, owner.path)
+      return derived ? [derived] : []
+    }
+    const ordered = [...this.records].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+    const roots: MappedDriveRoot[] = []
+    for (const record of ordered) {
+      if (!record.mappedPath) continue
+      const derived = deriveMappedDriveRoot(record.mappedPath, record.path)
+      if (derived) roots.push(derived)
+    }
+    return sortMappedDriveRoots(roots)
   }
 
   /** The projects as they are stored, archived ones too. */
@@ -1172,6 +1230,7 @@ export class Projects {
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const primaryKey = this.key(record.path)
     let nextFolders: string[] | undefined
+    let selectedDrive: string | undefined
     const nextMissing = new Map<string, boolean>()
 
     if (changes.folders !== undefined) {
@@ -1218,6 +1277,9 @@ export class Projects {
         if (existing === undefined) {
           this.deps.checkFolder?.(canonical)
           await changes.checkNewFolder?.(canonical)
+        }
+        if (!isMissing && key === primaryKey) {
+          selectedDrive = deriveMappedDriveRoot(raw, canonical, this.deps.platform)?.anchorDrivePath
         }
         seen.add(key)
         nextMissing.set(key, isMissing)
@@ -1347,6 +1409,7 @@ export class Projects {
     }
 
     if (nextFolders !== undefined) {
+      if (selectedDrive) record.mappedPath = selectedDrive
       for (const oldFolder of record.folders ?? []) {
         const oldKey = this.key(oldFolder)
         if (!nextMissing.has(oldKey)) this.missing.delete(oldKey)

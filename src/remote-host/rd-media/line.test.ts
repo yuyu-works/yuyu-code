@@ -1,7 +1,10 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
 import { MediaSender } from './sender'
 import { MediaReceiver } from './receiver'
+
+// The lines use a simulated clock, so slower computation says nothing about line quality.
+vi.setConfig({ testTimeout: 60_000 })
 
 // Five seconds of warm-up, twenty of measurement, a five-second outage,
 // then twelve seconds to observe the first fresh picture. All times are ms.
