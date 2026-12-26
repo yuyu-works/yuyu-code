@@ -281,7 +281,7 @@ export class ProjectGate {
     const platform = this.host.deps.platform
     let canonical: string
     try {
-      canonical = await canonicalizePath(folder, platform, realpath)
+      canonical = await canonicalizePath(folder, platform, this.host.deps.realpath ?? realpath)
     } catch {
       canonical = folder
     }
