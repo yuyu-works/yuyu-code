@@ -147,6 +147,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%lld requests" to "%lld {request|requests}",
     "%lld roles" to "%lld {role|roles}",
     "%lld routine" to "%lld {routine|routines}",
+    "%lld rows" to "%lld {row|rows}",
     "%lld screenshots couldn't be attached." to "%lld {screenshot|screenshots} couldn't be attached.",
     "%lld screenshots were already attached." to "%lld {screenshot was|screenshots were} already attached.",
     "%lld self-hosted relays" to "%lld self-hosted {relay|relays}",

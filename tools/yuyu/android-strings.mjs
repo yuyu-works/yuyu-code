@@ -166,6 +166,14 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Sessions on Home', '首页的会话'],
+    ['Show at most', '展开时最多显示'],
+    ['Show when shortened', '收短后显示'],
+    ['%lld rows', '%lld 个'],
+    [
+      'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
+      '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+    ],
     ['Account limits', '账号额度'],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
