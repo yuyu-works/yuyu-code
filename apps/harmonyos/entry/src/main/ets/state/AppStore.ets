@@ -3242,16 +3242,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Only a successful write supersedes earlier reads. A newer request may still fail.
   private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
+    const generation = this.hostConnectionGeneration(hostId);
     const request = ++this.listReadSequence;
     const res = await client.call(client.wire.listProjects());
-    if (res.projects !== undefined && this.clients.get(hostId) === client &&
-      request >= (this.lastProjectList.get(client) ?? 0)) {
-      this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
-      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
-      this.lastProjectList.set(client, request);
-      this.saveListsToCache(hostId);
-      if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-    }
+    if (this.clients.get(hostId) !== client || this.hostConnectionGeneration(hostId) !== generation ||
+      res.projects === undefined) return undefined;
+    // Edits replace whole folder lists, so callers must also see the winning reply or event.
+    if (request < (this.lastProjectList.get(client) ?? 0)) return this.hostProjectsByHost[hostId];
+    this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+    this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+    this.lastProjectList.set(client, request);
+    this.saveListsToCache(hostId);
+    if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
     return res.projects;
   }
 
