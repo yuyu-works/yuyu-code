@@ -337,7 +337,6 @@ private struct CrashNotice: View {
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
         Button("Report a problem") {
-          CrashReports.shared.store.closeNotice()
           app.open(.phoneReport(crash: true))
         }
         .font(.system(size: 14.5, weight: .medium))
@@ -440,7 +439,10 @@ struct RouteView: View {
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
-    case .phoneReport(let crash): PhoneReportPage(crash: crash)
+    case .phoneReport(let crash):
+      PhoneReportPage(crash: crash, account: app.account)
+        .id(ObjectIdentifier(app.account.pairingAccount))
+        .id(app.account.account?.profile.id)
     case .newSubSession(let parent):
       if let host = app.host(parent.hostId) { NewSubSessionPage(host: host, parentId: parent.sessionId) }
     case .hosts: ComputersTab()

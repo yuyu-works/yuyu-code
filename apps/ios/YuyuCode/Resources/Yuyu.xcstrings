@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Include the local summary": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附上本机生成的经过"
+          }
+        }
+      }
+    },
+    "Add details (optional)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补充说明（选填）"
+          }
+        }
+      }
+    },
+    "This summary stays on this device for up to seven days. Turn it off to write a separate report.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份经过在本机最多保留七天。关闭上面的开关可以另写一份反馈。"
+          }
+        }
+      }
+    },
+    "Computer logs for a phone report": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机反馈附带的电脑日志"
+          }
+        }
+      }
+    },
     "Your last activity may have been interrupted": {
       "extractionState": "manual",
       "localizations": {

@@ -22,7 +22,14 @@ nonisolated final class SignedInAccountId: Sendable {
 /// sign-in in the system's web sign-in, read the account again, and sign out.
 @Observable
 final class AccountModel {
-  private(set) var status: AccountStatus
+  private(set) var status: AccountStatus {
+    didSet {
+      if reportNote?.owner !== pairingAccount { reportNote = nil }
+    }
+  }
+
+  /// Optional additions live only for this sign-in. The device journal never sees user text.
+  @ObservationIgnored var reportNote: (owner: PairingAccount, id: String, text: String)?
   private(set) var accessExpiresAt: Date?
   /// What there is to say of a company sign-in that is renewed without the browser.
   private(set) var renewal = SignInRenewal()
@@ -69,10 +76,10 @@ final class AccountModel {
   /// The website's downloads of Kettu for computers.
   var downloadURL: URL { core.page("/download/") }
   /// Sends a problem report of this iPhone with the account; its id.
-  func submitReport(bundle: Data, description: String) async throws -> String {
+  func submitReport(bundle: Data, description: String, owner: PairingAccount) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: UIDevice.current.canonicalPlatform)
+      platform: UIDevice.current.canonicalPlatform, owner: owner)
   }
 
   /// The Kettu website home page.

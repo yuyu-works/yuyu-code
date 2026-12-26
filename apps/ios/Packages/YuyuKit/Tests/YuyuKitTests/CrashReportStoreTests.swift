@@ -36,13 +36,14 @@ struct CrashReportStoreTests {
 extension CrashReportStoreTests {
   @MainActor
   private final class Device {
-    let name = UUID().uuidString
+    let name: String
     let folder: URL
     let defaults: UserDefaults
     var now = Date(timeIntervalSince1970: 1_800_000_000)
 
     init() throws {
-      let suite = name
+      let suite = UUID().uuidString
+      name = suite
       defaults = try #require(UserDefaults(suiteName: suite))
       folder = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -176,5 +177,77 @@ extension CrashReportStoreTests {
     #expect(next.files.count == 1)
     #expect(next.sentStamps.isEmpty)
     #expect(next.draft == nil)
+  }
+}
+
+extension CrashReportStoreTests {
+  @Test func defaultReviewDoesNotCopyDiagnosticContentOrUserNotesIntoTheJournal() throws {
+    let device = try Device()
+    defer { device.clear() }
+    let store = device.interrupted()
+    let privateText = "PRIVATE_TITLE /private/example session-secret"
+    let diagnostic = Data(privateText.utf8)
+    try store.keep(ended: device.now.addingTimeInterval(-1), json: diagnostic)
+    let draft = try #require(store.draft)
+    let review = store.review(includingFiles: false, draft: draft)
+    #expect(review.files.isEmpty)
+    #expect(!review.description.contains("PRIVATE_TITLE"))
+    #expect(!review.description.contains("/private/"))
+    #expect(!review.description.contains("session-secret"))
+    let withNote = store.review(includingFiles: true, draft: draft, note: privateText)
+    #expect(withNote.description.hasSuffix(privateText))
+    #expect(withNote.files.count == 1)
+    store.closeNotice()
+    let next = device.launch()
+    let restored = try #require(next.draft)
+    #expect(!restored.description(includingFiles: false).contains(privateText))
+    let journal = try Data(contentsOf: device.folder.appending(path: "activity.plist"))
+    #expect(journal.range(of: diagnostic) == nil)
+  }
+
+  @Test func failedSubmissionKeepsTheDraftForRetryWithTheSameAccount() async throws {
+    let device = try Device()
+    defer { device.clear() }
+    let store = device.interrupted()
+    try store.keep(ended: device.now.addingTimeInterval(-1), json: Data("{}".utf8))
+    let draft = try #require(store.draft)
+    let review = store.review(includingFiles: true, draft: draft, note: "More details")
+    do {
+      _ = try await review.submit { throw URLError(.timedOut) }
+      Issue.record("The upload should have timed out")
+    } catch let error as URLError {
+      #expect(error.code == .timedOut)
+    }
+    #expect(store.draft == draft)
+    #expect(store.files == review.files)
+    #expect(store.sentStamps.isEmpty)
+
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    let receipt = try await review.submit {
+      try await account.submitReport(
+        bundle: Data([0x50, 0x4B]), description: review.description, version: "1", platform: "ios", owner: owner)
+    }
+    #expect(receipt == "KR-7ZQ4MX")
+    let sent = setup.service.state.withLock { $0.reports.first?["description"] }
+    #expect(sent == Data(review.description.utf8))
+    #expect(store.files.isEmpty)
+    #expect(device.launch().draft == nil)
+  }
+
+  @Test func switchingAccountsInvalidatesAReviewedUpload() async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    await account.signOut()
+    setup.service.state.withLock { $0.id = "account-b" }
+    _ = await account.signIn { [service = setup.service] url in service.approve(url) }
+    #expect(account.pairingAccount !== owner)
+    await #expect(throws: AccountNotSignedIn.self) {
+      try await account.submitReport(
+        bundle: Data(), description: "Old account", version: "1", platform: "ios", owner: owner)
+    }
+    #expect(setup.service.state.withLock { $0.reportAttempts == 0 })
   }
 }

@@ -73,7 +73,14 @@ public final class CrashReportStore {
   public struct Review: Sendable {
     public let files: [URL]
     public let description: String
-    public let sent: @MainActor @Sendable () -> Void
+    let sent: @MainActor @Sendable () -> Void
+
+    @MainActor
+    public func submit(_ upload: @MainActor () async throws -> String) async rethrows -> String {
+      let receipt = try await upload()
+      sent()
+      return receipt
+    }
 
     public func writeDescription(to folder: URL) throws {
       try Data(description.utf8).write(to: folder.appending(path: "description.txt"))
@@ -131,6 +138,7 @@ public final class CrashReportStore {
   public func record(_ activity: Activity?) {
     guard started, journal.active?.activity != activity else { return }
     if activity == .webStopped && journal.active?.activity != .artifact { return }
+    if journal.active == nil { load() }
     journal.active = activity.map { Mark(activity: $0, date: now(), version: version, system: system) }
     save()
   }
@@ -193,20 +201,21 @@ public final class CrashReportStore {
       draft?.description(includingFiles: includingFiles, note: note)
       ?? note.trimmingCharacters(in: .whitespacesAndNewlines)
     let id = draft?.id
+    let reviewed = draft?.diagnostics.map(\.lastPathComponent) ?? []
     return Review(files: selected, description: description) { [self] in
-      sent(id: id, files: selected)
+      sent(id: id, reviewed: reviewed, files: selected)
     }
   }
 
-  public var sentStamps: Set<String> { Set(defaults.stringArray(forKey: "crashReportsSent") ?? []) }
+  var sentStamps: Set<String> { Set(defaults.stringArray(forKey: "crashReportsSent") ?? []) }
 
-  private func sent(id: String?, files selected: [URL]) {
+  private func sent(id: String?, reviewed: [String], files selected: [URL]) {
+    guard id != nil || !selected.isEmpty else { return }
     if let id, let index = journal.interruptions.firstIndex(where: { $0.id == id }) {
       journal.interruptions[index].sent = true
     }
-    if let id, selected.isEmpty, files.contains(where: { $0.lastPathComponent == id }) {
-      journal.reported.insert(id)
-    }
+    // Keep unchecked files available for manual selection without drafting the same summary again.
+    if selected.isEmpty { journal.reported.formUnion(reviewed) }
     let names = selected.map(\.lastPathComponent)
     let sent = (defaults.stringArray(forKey: "crashReportsSent") ?? []).filter { !names.contains($0) }
     defaults.set(Array((sent + names).suffix(50)), forKey: "crashReportsSent")
@@ -239,7 +248,7 @@ public final class CrashReportStore {
     return Date(timeIntervalSince1970: TimeInterval(name.dropFirst("crash-".count)) ?? 0)
   }
 
-  public func load() {
+  func load() {
     let manager = FileManager.default
     let date = now()
     let before = journal.interruptions.count
