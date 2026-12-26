@@ -20,6 +20,8 @@ import type {
   MobileDeviceInfo,
   SurfaceTabState,
 } from '@yuyu/kit';
+import { closeTerminalHint } from '../yuyu/YuyuSessionText';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
@@ -34,6 +36,56 @@ const APPLE_DEVELOPER_MODE_URL: string =
 
 export function formatLiveCopy(template: string, key: string, value: string): string {
   return template.split(`{${key}}`).join(value);
+}
+
+// MARK: - Shared Terminal Close Confirmation Sheet
+
+@Component
+export struct TerminalKillConfirmSheet {
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  onCancel: () => void = () => {};
+  onConfirm: () => void = () => {};
+
+  private copy(): TerminalDevicesCopy {
+    return terminalDevicesCopy(this.language);
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      Text(this.copy().killConfirmTitle)
+        .fontSize(17)
+        .fontWeight(600)
+        .fontColor(resolveProtectedPalette(this.isDark).ink)
+        .width('100%');
+      Text(closeTerminalHint(this.language))
+        .fontSize(13.5)
+        .fontColor(resolveProtectedPalette(this.isDark).ink2)
+        .width('100%');
+      Row({ space: 10 }) {
+        Button(this.copy().cancel)
+          .constraintSize({ minHeight: 40 })
+          .padding({ top: 8, bottom: 8, left: 12, right: 12 })
+          .layoutWeight(1)
+          .fontColor(resolveProtectedPalette(this.isDark).ink)
+          .backgroundColor(resolveProtectedPalette(this.isDark).subtle)
+          .borderRadius(12)
+          .onClick((): void => this.onCancel());
+        Button(this.copy().killTerminal)
+          .constraintSize({ minHeight: 40 })
+          .padding({ top: 8, bottom: 8, left: 12, right: 12 })
+          .layoutWeight(1)
+          .fontWeight(600)
+          .fontColor('#FFFFFF')
+          .backgroundColor(resolveProtectedPalette(this.isDark).dangerStrong)
+          .borderRadius(12)
+          .onClick((): void => this.onConfirm());
+      }.width('100%');
+    }
+    .padding(20)
+    .width('100%')
+    .backgroundColor(resolveProtectedPalette(this.isDark).card);
+  }
 }
 
 // MARK: - Diagonal Hatch Tray
