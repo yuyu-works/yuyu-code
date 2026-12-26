@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "session_card_name",
+      "value": "会话"
+    },
+    {
+      "name": "session_card_description",
+      "value": "查看等待处理和运行中的会话"
+    }
+  ]
+}
