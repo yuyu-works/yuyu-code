@@ -645,7 +645,7 @@ export function hostScopeOpened(hostId: string): void {
     marketPublishedChanged(hostId, true)
     void load(other)
     const ssh = hostSshOf(useSshVaultStore.getState(), hostId)
-    if (ssh.error !== null && !ssh.loading) {
+    if (ssh.loaded && !ssh.loading) {
       void refreshSshVault(other.scope)
     }
   }

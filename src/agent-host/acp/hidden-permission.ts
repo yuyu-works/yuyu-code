@@ -6,6 +6,7 @@
 //   `cancelled` 取消整个 Turn，使模型得以继续自然作答。
 
 import os from 'node:os'
+import { fileURLToPath } from 'node:url'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import {
@@ -158,8 +159,9 @@ function extractPaths(
       const value = input[key]
       if (typeof value === 'string' && value.trim() !== '') paths.add(value)
     }
-    if (Array.isArray(input.paths)) {
-      for (const item of input.paths) {
+    for (const list of [input.paths, input.files]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
         if (typeof item === 'string' && item.trim() !== '') paths.add(item)
       }
     }
@@ -279,6 +281,14 @@ export function isSafeHiddenReadOnlyTool(
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   const paths = extractPaths(toolCall, input)
+  for (const value of [...paths]) {
+    if (!/^file:/i.test(value.trim())) continue
+    try {
+      paths.push(fileURLToPath(value.trim(), { windows: platform === 'win32' }))
+    } catch {
+      return false
+    }
+  }
   for (const p of paths) {
     const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
     if (canonical === null) return false

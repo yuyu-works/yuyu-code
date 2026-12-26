@@ -293,6 +293,15 @@ describe('reload_plugin', () => {
       'recalled plugin "Demo": malicious update',
     ],
     [
+      'unavailable requirements',
+      {
+        requires: [
+          { plugin: 'demo/helper', state: 'unavailable', title: null, pluginId: null, plan: null },
+        ],
+      },
+      'needs demo/helper',
+    ],
+    [
       'missing requirements',
       {
         requires: [

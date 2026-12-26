@@ -25,6 +25,7 @@ import {
   type PluginSource,
 } from '@shared/plugins'
 import type { Caller } from '../artifacts/tools'
+import { t } from '../i18n'
 import type { GateAction, GateDecision } from '../permission-gates'
 import { addedAccess } from '../plugins/access'
 import type { ChangedItem } from '../plugins/changes'
@@ -34,6 +35,21 @@ import { PLATFORM_CLIENT_CHANGE_ISSUE, PLATFORM_CLIENT_REVIEW_ISSUE } from '../p
 export const CREATE_PLUGIN = 'create_plugin'
 export const RELOAD_PLUGIN = 'reload_plugin'
 export const CHECK_PLUGIN = 'check_plugin'
+
+/** The agent cannot accept permissions for other plugins as part of this request. */
+export function unmetPluginRequirements(plan: PluginPlan) {
+  const plugins = plan.requires
+    ?.filter((item) => item.state === 'missing' || item.state === 'unavailable')
+    .map((item) => item.plugin)
+    .join(', ')
+  if (!plugins) return null
+  return {
+    message: t('plugins.requiredPlugins', { plugins }),
+    reason:
+      `Nothing was done: plugin "${plan.contents.title}" needs ${plugins}. ` +
+      'Install the required plugins first. Each has permissions of its own.',
+  }
+}
 
 const PATH_CHARS = 4_096
 const ID_CHARS = 200
@@ -324,15 +340,8 @@ export class PluginAuthoring {
             'Only the user can install it, from the Marketplace. Do not try another source for it.',
         )
       }
-      const needed = plan.requires?.filter((item) => item.state === 'missing') ?? []
-      if (needed.length > 0) {
-        throw new AuthoringRefusal(
-          `Nothing was done: plugin "${plan.contents.title}" needs ` +
-            `${needed.map((item) => item.plugin).join(', ')}, which would be installed with it, each ` +
-            'with permissions of its own. Install those first, or ask the user to install it from the ' +
-            'Marketplace, which shows them together.',
-        )
-      }
+      const needed = unmetPluginRequirements(plan)
+      if (needed) throw new AuthoringRefusal(needed.reason)
       if (!this.passes(caller)) {
         const changed = await this.deps.pluginChanges(plan.token)
         const why = needsConsent(plugin.contents, plan.contents, changed)

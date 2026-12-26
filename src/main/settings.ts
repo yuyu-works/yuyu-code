@@ -92,7 +92,7 @@ export interface SettingsLoadOptions {
    * Whether the plugin that Remote Desktop came as before was in use. Left out by an app without
    * Remote Desktop, which leaves its switch to be settled by one that has it.
    */
-  remoteDesktopWasOn?: () => Promise<boolean>
+  remoteDesktopWasOn?: () => Promise<boolean | null>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -350,11 +350,14 @@ export class SettingsStore {
     const { remoteDesktopWasOn } = options
     const settlesRemoteDesktop =
       needsRemoteDesktop && read.kind !== 'failed' && remoteDesktopWasOn !== undefined
+    let remoteDesktopNotice = false
     if (settlesRemoteDesktop) {
       const { remoteDesktop } = loaded.settings
-      if (remoteDesktop.enabled && !(await remoteDesktopWasOn())) {
+      const wasOn = remoteDesktop.enabled && (await remoteDesktopWasOn())
+      if (remoteDesktop.enabled && !wasOn) {
+        remoteDesktopNotice = wasOn === null
         remoteDesktop.enabled = false
-        log.info('Turned Remote Desktop off, as the plugin it came as before was not in use')
+        log.info('Turned Remote Desktop off because previous use could not be confirmed')
       }
       loaded.settings.remoteDesktopVersion = 1
     }
@@ -480,6 +483,7 @@ export class SettingsStore {
       savedListen,
       await savedChoices(userDataPath),
     )
+    store.remoteDesktopNotice = remoteDesktopNotice
     if (
       loaded.problems.length > 0 ||
       settings !== loaded.settings ||
@@ -513,6 +517,15 @@ export class SettingsStore {
 
   get(): SettingsFile {
     return this.current
+  }
+
+  private remoteDesktopNotice = false
+
+  /** Only the first local window needs to explain why the upgrade turned the switch off. */
+  takeRemoteDesktopNotice(): boolean {
+    const show = this.remoteDesktopNotice && !this.current.remoteDesktop.enabled
+    this.remoteDesktopNotice = false
+    return show
   }
 
   /** The last saved choices, including edits made after the loss and before rejoining. */
@@ -639,6 +652,7 @@ export class SettingsStore {
         if (read.unread) return false
         const before = this.current
         this.current = read.current
+        this.remoteDesktopNotice = read.remoteDesktopNotice
         this.writer = read.writer
         this.unset = read.unset
         this.listenWriter = read.listenWriter

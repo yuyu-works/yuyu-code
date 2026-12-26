@@ -153,7 +153,7 @@ public enum NewBotFormPolicy {
       .folder(let hostId, _, _, _, _),
       .computer(let hostId, _, _):
       return hostId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
-    case .ssh, .mcpTool:
+    case .ssh, .mcpTool, .unsupported:
       return false
     }
   }

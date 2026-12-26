@@ -2448,6 +2448,7 @@
         "nameTakenFile": "A Kettu plugin’s own files have this name."
       }
     },
+    "requiredPlugins": "Install the required plugins first: {{plugins}}.",
     "consentNeedsUpdate": "This version can’t display all the permissions this plugin asks for. Update Kettu, or handle it on that computer."
   },
   "commands": {
