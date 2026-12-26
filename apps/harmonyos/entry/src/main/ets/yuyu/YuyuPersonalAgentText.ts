@@ -152,6 +152,7 @@ export interface YuyuPersonalAgentCopy {
   sharePickHost: string;
   shareChooseOther: string;
   shareNoProjects: string;
+  shareProjectsUnsupported: string;
   shareProjectsFailed: string;
   shareHostOffline: string;
   shareMissingProject: string;
@@ -377,6 +378,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   sharePickHost: '选择电脑和项目',
   shareChooseOther: '返回选择其他去向',
   shareNoProjects: '这台电脑上没有可用项目。',
+  shareProjectsUnsupported: '请先更新这台电脑上的鱼鱼 Code，再选择项目。',
   shareProjectsFailed: '无法读取项目，请重试或换一台电脑。',
   shareHostOffline: '这台电脑已离线。连接后重试，或选择其他电脑。',
   shareMissingProject: '项目已不可用，请重新选择。',
@@ -602,6 +604,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   sharePickHost: 'Choose a computer and project',
   shareChooseOther: 'Choose another destination',
   shareNoProjects: 'No available projects on this computer.',
+  shareProjectsUnsupported: 'Update Yuyu Code on this computer before choosing a project.',
   shareProjectsFailed: 'Couldn’t load projects. Try again or choose another computer.',
   shareHostOffline: 'This computer is offline. Reconnect and retry or choose another computer.',
   shareMissingProject: 'This project is unavailable. Choose another.',
