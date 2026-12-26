@@ -1123,6 +1123,31 @@ describe('a stricter mode the agent stays out of', () => {
     expect(await noticesOf(h)).not.toContain('notice.levelAfterTurn.title')
   })
 
+  it('is told of once, however often the agent wakes up in the wider one', async () => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)
+    await h.hear('Watch the build', 'act')
+    await h.reached('Watch the build')
+    h.agent.refuses = [ASK]
+    member = 'read'
+    await h.sessions.capBotChat(CHAT)
+    const agentTurn = async (effect: MapperOutput['effects'][number]) => {
+      h.agent.target!.apply({ patches: [], effects: [effect] })
+      await settled()
+    }
+    await agentTurn({ kind: 'backgroundRunning', running: true, listed: false })
+    h.finish()
+    await h.idle()
+    const result = { stopReason: 'end_turn' as const, tokens: null, models: [] }
+    for (let wakes = 0; wakes < 3; wakes++) {
+      await agentTurn({ kind: 'agentTurn', phase: 'started' })
+      expect(h.sessions.summary(CHAT).status).toBe('running')
+      await agentTurn({ kind: 'agentTurn', phase: 'ended', result: result as never })
+    }
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    expect(await noticesOf(h)).toEqual(['notice.levelAfterTurn.title'])
+  })
+
   it('takes no message of the turn again', async () => {
     let member: BotGrantLevel = 'full'
     const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)

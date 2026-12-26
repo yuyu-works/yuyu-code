@@ -415,8 +415,13 @@ export class OutsideTurns {
       this.begin(live, this.levelFor(live, entry), entry)
     } else if (turn.byAgent) {
       const level = lastLevel(live.record)
+      const unheld = live.outsideTurn?.unheld
       this.begin(live, level && this.capped(live, level, senderOf(live.record, {})), {})
-      if (live.outsideTurn) void this.applyLate(live, live.outsideTurn)
+      if (live.outsideTurn) {
+        // It goes on in the mode the owner was told of.
+        if (unheld) live.outsideTurn.unheld = true
+        void this.applyLate(live, live.outsideTurn)
+      }
     } else if (live.outsideTurn) {
       live.outsideTurn.running = true
     }
