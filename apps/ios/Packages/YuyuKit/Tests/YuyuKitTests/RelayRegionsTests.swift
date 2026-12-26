@@ -1425,6 +1425,60 @@ private final class TokenAsk: Sendable {
     #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
   }
 
+  @Test func restsSurviveRelaunchApartFromListsAndReports() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let url = FileManager.default.temporaryDirectory.appending(path: "regions-\(UUID()).json")
+    let history = url.appendingPathExtension("rests")
+    defer {
+      try? FileManager.default.removeItem(at: history)
+      try? FileManager.default.removeItem(at: url)
+    }
+    let sh = relays.origin("sh-1")
+    let main = relays.origin("main")
+    let service = try await running(relays, file: url)
+    #expect(await service.history.nodes.isEmpty)
+    await service.dialed(sh, .answered)
+    await service.failed(origin: sh, unexpected: false)
+    await service.drained(sh)
+    await service.failed(origin: sh)
+    #expect(await service.history.nodes.isEmpty)
+    relays.clock.withLock { $0 += 16 * 60 }
+    await service.dialed(sh, .joined)
+    await service.failed(origin: sh)
+    await service.dialed(sh, .unreachable)
+    await service.dialed(sh, .unreachable)
+    #expect(await service.history.nodes[sh]?.joins.count == 1)
+    #expect(await service.history.nodes[sh]?.rests == 1)
+    await service.setActive(false)
+
+    let reopened = try await running(relays, file: url)
+    let host = HostRelay(id: "rested", urls: [main, sh])
+    await reopened.hostRegions(host.id, message: file.channel.regions.valid[0])
+    #expect(await !reopened.isCoolingDown(sh))
+    #expect(await reopened.snapshot.roundTrips[sh] == 10)
+    #expect(await reopened.preferMessage()?["regions"] == ["main", "hk-1"])
+    #expect(await reopened.ranked(host.id)?.map(\.id) == ["hk-1", "main"])
+    let plan = await reopened.rankedPlan(for: host.id, hostRelay: host, includeOfficial: true)
+    #expect(plan.endpoints.map(\.origin) == [relays.origin("hk-1"), main])
+    #expect(await !reopened.discoveryEndpoints().map(\.origin).contains(sh))
+    await reopened.setPreference(.official(id: "sh-1"))
+    #expect(await reopened.preferMessage()?["regions"] == ["sh-1", "main"])
+    let picked = await reopened.rankedEndpoints(for: host.id, hostRelay: host, includeOfficial: true)
+    #expect(picked.first?.origin == sh)
+    await reopened.setActive(false)
+
+    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: history))
+    var newer = try #require(saved as? [String: Any])
+    newer["version"] = 2
+    for data in [try JSONSerialization.data(withJSONObject: newer), Data("broken".utf8)] {
+      try data.write(to: history)
+      let restored = relays.service(file: url)
+      #expect(await restored.history.nodes.isEmpty)
+      #expect(await restored.snapshot.serial == 42)
+    }
+  }
+
   @Test func forgetsFailuresAndTheCooldownsTheyStarted() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)

@@ -211,6 +211,9 @@ public actor RelayRegionService {
   private var regionFailures: [String: [Date]] = [:]
   /// Per-origin 15-minute repeated-failure cooldown deadlines (>= 2 failures within 10 minutes).
   private var regionRepeatedCooldownUntil: [String: Date] = [:]
+  /// Kept apart from the signed lists and the anonymous report.
+  private(set) var history: RelayHistory
+  private let historyFile: URL?
   /// Every verified region by its origin alongside the newest serial it came from.
   private var known: [String: KnownRegion] = [:]
   /// Bounded list of verified host-forwarded signed lists ordered newest serial first.
@@ -244,6 +247,10 @@ public actor RelayRegionService {
     self.main = main
     self.keys = keys
     self.file = file
+    let historyFile = file?.appendingPathExtension("rests")
+    self.historyFile = historyFile
+    history = RelayHistory.restored(
+      historyFile.flatMap { try? Data(contentsOf: $0) }, at: RelayHistory.milliseconds(now()))
     self.accessToken = accessToken
     self.exchange = exchange
     self.customFetch = fetch != nil
@@ -1270,7 +1277,18 @@ public actor RelayRegionService {
   /// relay token.
   public func ranked(_ hostId: String) -> [ListedRegion]? {
     guard hasRelayToken else { return nil }
-    return rankedRegions(hostId)
+    return rankedRegions(hostId).map { available($0, origin: \.origin) }
+  }
+
+  private func available<T>(_ candidates: [T], origin: KeyPath<T, String>) -> [T] {
+    let manual: String?
+    if case .official(let id) = preference {
+      manual = officialOrigin(forId: id)
+    } else {
+      manual = nil
+    }
+    return RelayRegions.available(
+      candidates, origin: origin, history: history, main: main, manual: manual, at: RelayHistory.milliseconds(now()))
   }
 
   private func rankedRegions(_ hostId: String) -> [ListedRegion]? {
@@ -1481,7 +1499,7 @@ public actor RelayRegionService {
     if !endpoints.contains(where: { $0.origin == main }) {
       endpoints.append(RelayEndpoint(origin: main))
     }
-    return authorized(endpoints)
+    return available(authorized(endpoints), origin: \.origin)
   }
 
   /// Seeds a host's known active regions from account discovery so an offline host can dial
@@ -1547,7 +1565,8 @@ public actor RelayRegionService {
       || (activeGroups != nil && !(activeGroups?.isEmpty ?? true))
 
     if includeOfficial && cloudAllowedByGroups && hostHasCloud {
-      let ranked = pending ? rankedRegions(hostId) : self.ranked(hostId)
+      // Apply rests once the named and authorized alternatives are known as well.
+      let ranked = pending || hasRelayToken ? rankedRegions(hostId) : nil
       let rankedOfficial = (ranked ?? []).filter { $0.origin != excluding }
       for region in rankedOfficial where cloudGroupPermitted(region.origin) {
         cloudCandidates.append(region.endpoint)
@@ -1556,9 +1575,9 @@ public actor RelayRegionService {
         let allowRegions =
           pending || hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
         if allowRegions {
-          let pairingRegions = activeRegionsOrdered(excluding: excluding)
+          let active = activeRegionsOrdered(excluding: excluding)
             .filter { ($0.pin == nil || pending || hasRelayToken) && cloudGroupPermitted($0.origin) }
-            .prefix(3)
+          let pairingRegions = available(active, origin: \.origin).prefix(3)
           for region in pairingRegions where !cloudCandidates.contains(where: { $0.origin == region.origin }) {
             cloudCandidates.append(region.endpoint)
           }
@@ -1606,6 +1625,7 @@ public actor RelayRegionService {
     } else {
       cloudCandidates = authorized(cloudCandidates)
     }
+    cloudCandidates = available(cloudCandidates, origin: \.origin)
 
     let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
@@ -1941,7 +1961,8 @@ public actor RelayRegionService {
   /// cooldown unless all active regions are cooling down; only with a relay token.
   public func preferMessage() -> JSONValue? {
     guard hasRelayToken, let serial = list?.serial, let signed = saved.signed else { return nil }
-    let list = RegionList(serial: serial, regions: ownRegions)
+    let list = RegionList(
+      serial: serial, regions: available(ownRegions.filter { $0.state == .active }, origin: \.origin))
     let at = now()
     let cooling: (ListedRegion) -> Bool = { region in
       self.isRepeatedFailureCoolingDown(region.origin, at: at)
@@ -1970,7 +1991,8 @@ public actor RelayRegionService {
   /// What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes
   /// and its leg to each. While the user chose one of them the legs stay out, as `regions` then decides.
   public func preferSponsorMessage() -> JSONValue? {
-    guard hasRelayToken, sponsorsOn, let list = sponsorList, let signed = saved.sponsors else { return nil }
+    guard hasRelayToken, sponsorsOn, let serial = sponsorList?.serial, let signed = saved.sponsors else { return nil }
+    let list = RegionList(serial: serial, regions: available(usableSponsors, origin: \.origin))
     let at = now()
     let cooling: (ListedRegion) -> Bool = { self.isRepeatedFailureCoolingDown($0.origin, at: at) }
     var selected = RelayRegions.fastest(list, deviceRtt: { times[$0.origin]?.rtt }, isCoolingDown: cooling)
@@ -1988,12 +2010,17 @@ public actor RelayRegionService {
   /// 90-second single-drop cooldown and (after >= 2 failures within 10 minutes) the 15-minute
   /// repeated-failure cooldown. Notifies watchers when an official region enters repeated-failure
   /// cooldown or changes `preferMessage()`.
-  public func failed(origin: String) {
+  public func failed(origin: String, unexpected: Bool = true) {
     let normalized = Relay.origin(of: origin) ?? origin
     let at = now()
     let official = isOfficialOrigin(normalized)
     let wasRepeated = official ? isRepeatedFailureCoolingDown(normalized, at: at) : false
     let preferBefore = official ? preferMessage() : nil
+    if official, unexpected, !isDrained(normalized, at: at) {
+      history.failed(normalized, main: main, at: RelayHistory.milliseconds(at))
+      saveHistory()
+      changed()
+    }
     if let until = regionRepeatedCooldownUntil[normalized], at >= until {
       regionRepeatedCooldownUntil[normalized] = nil
     }
@@ -2130,7 +2157,12 @@ public actor RelayRegionService {
     case .refusedNodeToken:
       if let id = verifiedRegion(origin: origin)?.id { relay?.nodeTokens[id] = nil }
       askNodeTokens()
-    case .joined: count(origin) { $0.connected($1, ok: true, at: $2) }
+    case .joined:
+      count(origin) { $0.connected($1, ok: true, at: $2) }
+      if origin != main, isOfficialOrigin(origin) {
+        history.joined(origin, at: RelayHistory.milliseconds(now()))
+        saveHistory()
+      }
     case .unreachable:
       count(origin) { $0.connected($1, ok: false, at: $2) }
       failed(origin: origin)
@@ -2143,6 +2175,14 @@ public actor RelayRegionService {
     let normalized = Relay.origin(of: origin) ?? origin
     drainedUntil[normalized] = now().addingTimeInterval(timing.drained)
     failed()
+  }
+
+  /// The channel received a pong on the same connection after ten minutes.
+  func stable(_ origin: String, after elapsed: Duration) {
+    guard history.nodes[origin] != nil else { return }
+    history.stable(origin, after: elapsed)
+    saveHistory()
+    changed()
   }
 
   /// Verified region entry for `origin` (including `main`), preferring the highest serial.
@@ -2383,6 +2423,18 @@ public actor RelayRegionService {
     guard let id = origin == main ? (known[origin]?.region.id ?? "main") : known[origin]?.region.id else { return }
     change(&saved.stats, id, now())
     save()
+  }
+
+  private func saveHistory() {
+    guard let historyFile else { return }
+    do {
+      try FileManager.default.createDirectory(
+        at: historyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try JSONEncoder().encode(history).write(
+        to: historyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    } catch {
+      Logger.remote.error("Could not keep relay history")
+    }
   }
 
   private func save() {

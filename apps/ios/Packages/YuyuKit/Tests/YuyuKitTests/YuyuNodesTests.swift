@@ -487,6 +487,35 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(await service.preferSponsorMessage()?["rtts"] == legs(.null, 90))
   }
 
+  @Test func restingSponsorIsStillTimedButOmittedFromPreferencesAndLegs() async throws {
+    let cloud = FakeCloud()
+    let near = "https://192.0.2.1:24443"
+    let far = "https://192.0.2.2:24443"
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = try cloud.sponsors(pro: false, otherPool: "sponsor")
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [near: 10, far: 90]
+    }
+    let service = try await cloud.running()
+    try await waitFor { await service.snapshot.roundTrips.keys.filter([near, far].contains).count == 2 }
+    for _ in 0..<3 { await service.dialed(near, .unreachable) }
+    cloud.clock.withLock { $0 += 16 * 60 }
+    cloud.state.withLock { $0.pings[near] = 5 }
+    await service.measureAll()
+    #expect(await service.snapshot.roundTrips[near] == 5)
+    let message = try #require(await service.preferSponsorMessage())
+    #expect(message["regions"] == ["s-5e6f7a8b"])
+    #expect(message["rtts"] == [["id": "s-5e6f7a8b", "rtt": 90]])
+    await service.setPreference(.official(id: "s-1a2b3c4d"))
+    #expect(await service.preferSponsorMessage()?["regions"] == ["s-1a2b3c4d", "s-5e6f7a8b"])
+    await service.setPreference(.automatic)
+    for _ in 0..<3 { await service.dialed(far, .unreachable) }
+    cloud.clock.withLock { $0 += 16 * 60 }
+    #expect(await service.preferSponsorMessage()?["regions"] == ["s-1a2b3c4d", "s-5e6f7a8b"])
+    await service.setActive(false)
+  }
+
   @Test func leavesOutTheLegToANodeNeverTimed() {
     let regions = ["s-0", "s-1", "s-2"].map { node($0, .sponsor, pro: false) }
     let legs = RelayRegions.legs(

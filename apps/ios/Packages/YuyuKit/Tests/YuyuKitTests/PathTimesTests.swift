@@ -33,7 +33,7 @@ private struct RestVectors: Decodable {
         let at = step.at
         switch step.kind {
         case "network": history.networkChanged(at: at)
-        case "stable": history.stable(url, since: try #require(step.since), at: at)
+        case "stable": history.stable(url, after: .milliseconds(at - (try #require(step.since))))
         case "unreachable", "dropped": history.failed(url, main: vectors.main, at: at)
         case "joined": history.joined(url, at: at)
         case "answered", "closed", "check": break

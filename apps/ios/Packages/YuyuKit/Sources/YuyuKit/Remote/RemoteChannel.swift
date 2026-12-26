@@ -209,6 +209,8 @@ public actor RemoteChannel: HostChannel {
     var handshake: Duration?
     /// When the host last answered on it: its welcome, then each pong.
     var answeredAt = ContinuousClock.now
+    var intentionalClose = false
+    var watchingRelaySince: ContinuousClock.Instant?
 
     /// The address this connection reached the host at, when it is a direct one.
     var address: DirectAddress? {
@@ -873,6 +875,7 @@ public actor RemoteChannel: HostChannel {
     // What a session on it opened peer to peer ends too, though a drop alone leaves that open.
     if session == nil || onKettuRelay(session?.reach) { closeP2pConnections() }
     if onKettuRelay(session?.reach) {
+      session?.intentionalClose = true
       session?.transport.close()
     } else if standby == nil, session?.reach.isRelay == false {
       // Allow re-joining an owner-hosted standby while on a direct path when Kettu relay goes off.
@@ -1051,6 +1054,7 @@ public actor RemoteChannel: HostChannel {
       // relay under a signed-out or switched account; direct and own-relay sessions stay up.
       if host.belongsElsewhere(signedIn: signedIn) || (mustDropOfficial && onKettuRelay(session?.reach)) {
         closeP2pConnections()
+        session?.intentionalClose = true
         session?.transport.close()
       } else if closedOfficialStandby, standby == nil, session?.reach.isRelay == false {
         Task { await joinStandby() }
@@ -1221,6 +1225,7 @@ public actor RemoteChannel: HostChannel {
         if let rtt = session.handshake { times.sample(session.reach.pathKey, rtt) }
         // A standby belongs to the session it was kept for.
         if !resumed { closeAsides() }
+        if onKettuRelay(session.reach) { session.watchingRelaySince = timing.now() }
         self.session = session
         connection += 1
         // A relay picked during the move need not wait for the anti-flap failback.
@@ -1295,7 +1300,7 @@ public actor RemoteChannel: HostChannel {
           return end()
         }
         if !stopped, case .dropped = ending, let session = self.session {
-          await failed(session.reach, since: session.answeredAt)
+          await failed(session.reach, since: session.answeredAt, unexpectedDrop: !session.intentionalClose)
         }
         // A path that went while another connection is kept beside it: that one takes the
         // session over at once, with nothing to show.
@@ -2199,10 +2204,12 @@ public actor RemoteChannel: HostChannel {
 
   /// Counts a failure of the path, which is tried after the others for a while, unless this device
   /// left since `alive`, when its connection last answered or its dial began.
-  private func failed(_ reach: HostReach, since alive: ContinuousClock.Instant) async {
+  private func failed(_ reach: HostReach, since alive: ContinuousClock.Instant, unexpectedDrop: Bool = false) async {
     guard !left(since: alive) else { return }
     times.failed(reach.pathKey)
-    if case .relay(let origin, _, _, _) = reach { await relay?.regions?.failed(origin: origin) }
+    if case .relay(let origin, _, _, _) = reach {
+      await relay?.regions?.failed(origin: origin, unexpected: unexpectedDrop)
+    }
   }
 
   /// A relay's try ended. One that did not reach it is a failure of its path, unless this device left
@@ -3005,6 +3012,15 @@ public actor RemoteChannel: HostChannel {
       case "pong":
         session?.answeredAt = .now
         if let step = pings?.answered(&times, at: timing.now()) { timePath(step) }
+        // Only the same live session can confirm recovery. A dial that joined during a
+        // comparison, or ten minutes on a different path, cannot.
+        let now = timing.now()
+        if let since = session?.watchingRelaySince, now - since >= RelayHistory.stableAfter,
+          case .relay(let origin, _, _, false)? = session?.reach
+        {
+          session?.watchingRelaySince = nil
+          await relay?.regions?.stable(origin, after: now - since)
+        }
       case "closing":
         // A reason this side does not know yet reconnects as after a drop.
         return .closing(value["reason"]?.stringValue.flatMap(ClosingReason.init(rawValue:)))
@@ -3083,7 +3099,10 @@ public actor RemoteChannel: HostChannel {
     }
     if let kept = aside, await barred(kept.reach) { kept.close() }
     let current = connection
-    if await barred(session?.reach), connection == current { session?.transport.close() }
+    if await barred(session?.reach), connection == current {
+      session?.intentionalClose = true
+      session?.transport.close()
+    }
   }
 
   /// Re-evaluates active paths and standby connections when the relay preference changes.
@@ -3119,6 +3138,7 @@ public actor RemoteChannel: HostChannel {
   /// A relay the channel goes through says its region drains: official drains report to
   /// `RelayRegionService` while owner-hosted relay drains only trigger local path failover.
   private func regionDrained(_ origin: String, isOwn: Bool) async {
+    if case .relay(origin, _, _, isOwn)? = session?.reach { session?.intentionalClose = true }
     if !isOwn {
       await relay?.regions?.drained(origin)
     } else {

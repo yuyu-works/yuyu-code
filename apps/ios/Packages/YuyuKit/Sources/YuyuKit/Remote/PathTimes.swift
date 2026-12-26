@@ -3,7 +3,7 @@ import Foundation
 /// Device-local history across hosts and launches. Unlike short path cooldowns, deadlines
 /// must survive a restart, so all times here are Unix milliseconds.
 struct RelayHistory: Codable, Sendable {
-  static let stableMs: Int64 = 600_000
+  static let stableAfter: Duration = .seconds(600)
   private static let day: Int64 = 86_400_000
   private static let outage: Int64 = 30_000
 
@@ -89,8 +89,8 @@ struct RelayHistory: Codable, Sendable {
     nodes[origin] = node
   }
 
-  mutating func stable(_ origin: String, since: Int64, at now: Int64) {
-    if now - since >= Self.stableMs { nodes[origin] = nil }
+  mutating func stable(_ origin: String, after elapsed: Duration) {
+    if elapsed >= Self.stableAfter { nodes[origin] = nil }
   }
 
   mutating func networkChanged(at now: Int64) {
