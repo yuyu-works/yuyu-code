@@ -467,6 +467,7 @@ function RemoteScreenWatch({
         'down',
         {
           code: event.code,
+          repeat: event.repeat,
           metaKey: event.metaKey,
           ctrlKey: event.ctrlKey,
           altKey: event.altKey,

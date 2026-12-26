@@ -1599,6 +1599,7 @@ export interface RemoteDesktopModifierFlagsLike {
 
 export interface RemoteDesktopKeyboardInputLike extends RemoteDesktopModifierFlagsLike {
   code: string
+  repeat?: boolean
   isComposing?: boolean
   keyCode?: number
 }
@@ -1643,6 +1644,12 @@ function modifierKindOfCode(code: string): RemoteDesktopModifier | null {
     default:
       return null
   }
+}
+
+export function repeatedRemoteDesktopModifier(
+  key: Pick<RemoteDesktopKeyboardInputLike, 'code' | 'repeat'>,
+): boolean {
+  return key.repeat === true && modifierKindOfCode(key.code) !== null
 }
 
 function isModifierFlagActive(

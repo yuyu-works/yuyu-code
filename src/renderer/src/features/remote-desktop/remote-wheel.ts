@@ -1,6 +1,7 @@
 import type { Platform } from '@shared/platform'
 import {
   normalizeRemoteDesktopCoords,
+  repeatedRemoteDesktopModifier,
   type RemoteDesktopInputEvent,
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
@@ -102,7 +103,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       return remote === 'win32' ? 'steps' : null
     }
     if (event.ctrlKey) {
-      if (local === 'win32' && remote === 'darwin' && session.canZoom()) return 'ctrlZoom'
+      if (local !== 'darwin' && remote === 'darwin' && session.canZoom()) return 'ctrlZoom'
       return 'ctrl'
     }
     if (local === 'darwin' && event.metaKey) return 'cmd'
@@ -131,7 +132,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     const first = turn === null
     turn = next
     if (first && zooming()) send({ kind: 'zoom', phase: 'begin', amount: 0, ...point })
-    const notches = local === 'win32' && (remote === 'win32' || turn === 'ctrlZoom')
+    const notches = local !== 'darwin' && (remote === 'win32' || turn === 'ctrlZoom')
       ? wheelNotches(wheelDeltaY ?? 0, session.zoom())
       : 0
     if (turn === 'ctrlZoom') {
@@ -149,6 +150,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
 
   function modifier(event: KeyboardEvent | PointerEvent): void {
     physicalCtrl = event.ctrlKey
+    if ('repeat' in event && repeatedRemoteDesktopModifier(event)) return
     if (event.type === 'keydown' || (turn === 'cmd' && !event.metaKey) || ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)) finish()
   }
   function blur(): void {

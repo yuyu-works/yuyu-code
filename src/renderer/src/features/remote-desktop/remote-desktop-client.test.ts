@@ -2167,6 +2167,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
+  it.each(['win32', 'linux'] as const)('keeps one gesture through repeated Ctrl downs from %s', (local) => {
+    for (const remote of ['darwin', 'win32'] as const) {
+      const t = cursorSession()
+      if (remote === 'darwin') t.ready(['input.zoom'])
+      const wheel = wheelCanvas(local, remote)
+      for (let n = 0; n <= 10; n++) {
+        const key = { ...ctrl, code: 'ControlLeft', repeat: n !== 0 }
+        window.dispatchEvent(Object.assign(new Event('keydown'), key))
+        sendRemoteDesktopKeyEvent('pointer', 'down', key)
+        wheel(-100, { ...ctrl, wheelDeltaY: 120 })
+        vi.advanceTimersByTime(33)
+      }
+      vi.advanceTimersByTime(200)
+      const inputs = t.inputs()
+      if (remote === 'darwin') {
+        expect(inputs.map((e) => e.kind === 'zoom' ? e.phase : e.kind)).toEqual([
+          'begin', ...Array(11).fill('change'), 'end',
+        ])
+      } else {
+        expect(inputs).toMatchObject([
+          { kind: 'key', action: 'down', code: 'ControlLeft' },
+          ...Array(11).fill({ kind: 'wheel', deltaY: -40 }),
+          { kind: 'key', action: 'up', code: 'ControlLeft' },
+        ])
+      }
+    }
+  })
+
   it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', () => {
     const t = cursorSession()
     t.ready(['input.zoom'])
@@ -2235,7 +2263,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (end === 'local key') window.dispatchEvent(Object.assign(new Event('keydown'), command, { code: 'KeyC' }))
       if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
       if (end === 'click') sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
-      if (end === 'key') sendRemoteDesktopKeyEvent('pointer', 'down', { ...command, code: 'KeyC' })
+      if (end === 'key') sendRemoteDesktopKeyEvent('pointer', 'down', { ...command, code: 'KeyC', repeat: true })
       if (end === 'flags') wheel(10)
       if (end === 'keyup') window.dispatchEvent(new Event('keyup'))
       expect(t.inputs()[2]).toMatchObject({ kind: 'key', action: 'up', code: 'ControlLeft' })
@@ -2289,9 +2317,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it.each([
     ['win32', 'win32', -40],
+    ['linux', 'win32', -40],
     ['win32', 'darwin', -80],
     ['darwin', 'win32', -80],
-  ] as const)('scales only a Windows-to-Windows notch from %s to %s', (local, remote, expected) => {
+  ] as const)('scales a non-Mac notch only for Windows from %s to %s', (local, remote, expected) => {
     const t = cursorSession()
     const wheel = wheelCanvas(local, remote, 1.25)
     wheel(-80, { wheelDeltaY: 96 })

@@ -15,6 +15,7 @@ import {
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
   remoteDesktopNoticeAfter,
+  repeatedRemoteDesktopModifier,
   supportsRemoteDesktopInput,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopBinaryViewerHandle,
@@ -1783,7 +1784,7 @@ export function sendRemoteDesktopKeyEvent(
 ): boolean {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return false
-  entry.wheel?.finish()
+  if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
   const plan = entry.keyTracker.plan(action, key, {
     mode: entry.snapshot.mode,
     captureShortcuts: options?.captureShortcuts,
