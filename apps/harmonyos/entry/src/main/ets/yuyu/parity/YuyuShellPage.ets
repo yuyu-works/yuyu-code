@@ -7,7 +7,7 @@ import type { NeedItem } from '../../state/RequestStore';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { YuyuBotAboutRoute } from './YuyuBotAboutRoute';
-import type { ComputersLink } from './YuyuComputersModel';
+import type { ComputersDestination } from './YuyuComputersModel';
 import { YuyuComputersRoute } from './YuyuComputersRoute';
 import { YuyuLibraryRoute } from './YuyuLibraryRoute';
 import { YuyuNeedRoute } from './YuyuNeedRoute';
@@ -51,12 +51,12 @@ export struct YuyuShellPage {
     else this.nav.openSession(host, fullId);
   }
 
-  private computers(link: ComputersLink): void {
+  private computers(link: ComputersDestination): void {
     if (link === 'back') this.leave();
     else if (link === 'add') this.nav.openPage({ kind: 'addComputer' });
     else if (link === 'usage') this.nav.openPage({ kind: 'usage', hostId: '' });
     else if (link === 'servers') this.nav.openPage(searchPage('server'));
-    else if (link !== 'refresh') this.nav.openComputersLink(link);
+    else this.nav.openComputersLink(link);
   }
 
   @Builder
@@ -103,12 +103,10 @@ export struct YuyuShellPage {
       onOpen: link => this.computers(link),
       onHost: (id, action) => {
         if (action === 'newSession') this.nav.newSession(id);
-        else if (action === 'remove') this.nav.confirmRemoveComputer(id);
         else this.nav.openComputer(id, action);
       },
       onAgent: (id, agent) => this.nav.openComputer(id, 'agents', agent),
-      onRequestRemove: this.nav.confirmRemoveComputer, onReviewPairing: this.nav.reviewPairing,
-      onConnect: this.nav.connectComputer, onConnectAll: this.nav.connectComputers, onTeam: this.nav.openTeam,
+      onTeam: this.nav.openTeam,
     });
   }
 
@@ -126,8 +124,7 @@ export struct YuyuShellPage {
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId ?? '', topInset: this.topInset, bottomInset: this.bottomInset,
-        onLeave: this.nav.back, onDisplayModeChange: this.nav.setUsageDisplay, onOpenCard: this.nav.openUsageCard,
-        onSpendReset: this.nav.confirmUsageReset, onOpenRecords: this.nav.openUsageRecords, onExport: this.nav.exportUsage,
+        onLeave: this.nav.back, onOpenCard: this.nav.openUsageCard,
       });
     }
   }
@@ -170,7 +167,6 @@ export struct YuyuShellPage {
         store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark,
         topInset: this.topInset, bottomInset: this.bottomInset, selected: this.route.setting ?? '',
         onBack: this.nav.back, onOpen: target => this.nav.openPage(searchPage(target)),
-        onAccount: this.nav.accountAction, onStar: this.nav.star, onDismissStar: this.nav.dismissStar,
       });
     } else if (this.route.kind === 'youDetail' && this.route.setting && this.settings) {
       this.settings(this.route.setting);
@@ -188,9 +184,9 @@ export struct YuyuShellPage {
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId, botId: this.route.botId, topInset: this.topInset, bottomInset: this.bottomInset,
-        onLeave: this.nav.back, onNewChat: this.nav.newBotChat, onDispatch: this.nav.dispatchBot,
+        onLeave: this.nav.back, onOpenChat: this.nav.openBotChat, onDispatch: this.nav.dispatchBot,
         onOpenPanel: this.nav.openBotPanel, onOpenSettings: this.nav.openBotSettings, onOpenHub: this.nav.openBot,
-        onOpenPausedCalls: this.nav.openPausedCalls, onSetPaused: this.nav.setBotPaused,
+        onOpenPausedCalls: this.nav.openPausedCalls,
       });
     }
   }

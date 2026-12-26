@@ -108,6 +108,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
   const data = store();
   const { nav, calls } = recorder();
   const scope = { ...parts, ...kit, accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 's',
+    emptyOwnRelayComputers: () => ({}), ComputerActions: class {},
     emptyAccountComputers: () => ({ status: 'loading' }), emptyInstanceSnapshot: () => ({}),
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
     YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutinesPage() {}, YuyuComputersPage() {} };
@@ -220,8 +221,6 @@ test('every navigation callback has a caller and carries the exact computer, row
   const item = { id: 'plug', kind: 'plugin' };
   const example = { id: 'sample' };
   const card = { hostId: 'h', agentId: 'g' };
-  const file = { name: 'usage.csv' };
-  const device = { id: 'd' };
   const search = page('search');
   search.onOpenSession('h/s', 'e', 0);
   search.onOpenBotChat('h', 'b', 'chat', hit);
@@ -270,42 +269,27 @@ test('every navigation callback has a caller and carries the exact computer, row
   ]);
   const at = calls.length;
   const bot = page('botAbout');
-  bot.onNewChat('h', 'b');
+  bot.onOpenChat('h', 'b', 'parallel');
   bot.onDispatch('h', 'b');
   bot.onOpenPanel('h', 'b', 'memory');
   bot.onOpenSettings('h', 'b', 'system', 'lifecycle');
   bot.onOpenPausedCalls('h', 'b');
-  bot.onSetPaused('h', 'b', true);
   const you = page('you');
-  you.onOpen('name');
-  you.onAccount('signOut');
-  you.onStar('h');
-  you.onDismissStar();
+  you.onOpen('account');
   const usage = page('usage');
-  usage.onDisplayModeChange('left');
   usage.onOpenCard(card);
-  usage.onSpendReset(card);
-  usage.onOpenRecords('h', 'clear');
-  usage.onExport(file);
   const computers = page('computers');
   computers.onOpen('add');
   computers.onOpen('usage');
-  computers.onOpen('code');
+  computers.onOpen('updates');
   computers.onHost('h', 'newSession');
-  computers.onRequestRemove('h');
-  computers.onReviewPairing('pair');
-  computers.onConnect(device);
-  computers.onConnectAll([device], 'owner');
   computers.onTeam('server', 'team');
   assert.deepEqual(calls.slice(at), [
-    ['newBotChat', 'h', 'b'], ['dispatchBot', 'h', 'b'], ['openBotPanel', 'h', 'b', 'memory'],
-    ['openBotSettings', 'h', 'b', 'system', 'lifecycle'], ['openPausedCalls', 'h', 'b'], ['setBotPaused', 'h', 'b', true],
-    ['openPage', { kind: 'youDetail', setting: 'name' }], ['accountAction', 'signOut'], ['star', 'h'], ['dismissStar'],
-    ['setUsageDisplay', 'left'], ['openUsageCard', card], ['confirmUsageReset', card],
-    ['openUsageRecords', 'h', 'clear'], ['exportUsage', file], ['openPage', { kind: 'addComputer' }],
-    ['openPage', { kind: 'usage', hostId: '' }], ['openComputersLink', 'code'], ['newSession', 'h'],
-    ['confirmRemoveComputer', 'h'], ['reviewPairing', 'pair'], ['connectComputer', device],
-    ['connectComputers', [device], 'owner'], ['openTeam', 'server', 'team'],
+    ['openBotChat', 'h', 'b', 'parallel'], ['dispatchBot', 'h', 'b'], ['openBotPanel', 'h', 'b', 'memory'],
+    ['openBotSettings', 'h', 'b', 'system', 'lifecycle'], ['openPausedCalls', 'h', 'b'],
+    ['openPage', { kind: 'youDetail', setting: 'account' }], ['openUsageCard', card],
+    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '' }],
+    ['openComputersLink', 'updates'], ['newSession', 'h'], ['openTeam', 'server', 'team'],
   ]);
   render({ kind: 'routines' }, events, { root: true }).args.onLeave();
   assert.deepEqual(calls.at(-1), ['selectTab', 0]);
