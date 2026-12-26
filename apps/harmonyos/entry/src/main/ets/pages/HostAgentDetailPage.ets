@@ -18,6 +18,12 @@ import type {
   HostSignal,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { agentLoginNote, agentSubscriptionCard } from '../state/AgentSubscription';
+import { SUBSCRIPTION_DATES, subscriptionRisk } from '../state/UsageSubscriptions';
+import type { SubscriptionChange } from '../state/UsageSubscriptions';
+import type { UsageLimitsCard, UsageLimitsPlace } from '../state/UsageLimitsModel';
+import { usageLimitsText } from '../state/UsageLimitsFormat';
+import { UsageSubscriptionPanel } from '../components/UsageSubscriptionPanel';
 import type { AppStore } from '../state/AppStore';
 import { PROMPT_CACHE_TTLS } from '../state/AgentSettingsModel';
 import type { AutoCompactSettings } from '../state/SessionInfoModel';
@@ -49,6 +55,12 @@ export struct HostAgentDetailPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+
+  onOpenAgent: (agentId: string) => void = () => {};
+  @State private choosingAccount: boolean = false;
+  @State private checkingPlan: boolean = false;
+  @State private checkFailed: boolean = false;
+  private preparedPlans: boolean = false;
 
   @State nameDraft: string = '';
   @State nameTouched: boolean = false;
@@ -94,6 +106,10 @@ export struct HostAgentDetailPage {
   private syncFromAgent(forceName: boolean): void {
     const a = this.agent();
     if (a === undefined) return;
+    if (SUBSCRIPTION_DATES && a.subscription && !this.preparedPlans && this.online()) {
+      this.preparedPlans = true;
+      this.store.ensureOverviewUsageLimits();
+    }
     if (forceName || !this.nameTouched) {
       this.nameDraft = a.name;
     }
@@ -165,7 +181,7 @@ export struct HostAgentDetailPage {
   private isSignInExpired(agent: RichAgentStatus): boolean {
     return agent.signIn === 'expired' ||
       agent.credentialExpired === true ||
-      (agent.account !== undefined && agent.signIn === 'required');
+      (agent.signIn === 'required' && (agent.account !== undefined || (SUBSCRIPTION_DATES && !!agent.subscription)));
   }
 
   private providerTakesKey(prov: AgentProviderInfo): boolean {
@@ -173,7 +189,8 @@ export struct HostAgentDetailPage {
   }
 
   private shouldShowAccountSection(agent: RichAgentStatus): boolean {
-    return agent.account !== undefined ||
+    return (SUBSCRIPTION_DATES && (agent.subscription !== undefined || agent.credentialExpired === true)) ||
+      agent.account !== undefined ||
       agent.supportsLogout ||
       this.offersCodexDeviceSignIn() ||
       agent.signIn === 'required' ||
@@ -353,6 +370,193 @@ export struct HostAgentDetailPage {
     }
   }
 
+  private t(en: string, zh: string): string {
+    return usageLimitsText(this.strings.language, en, zh);
+  }
+
+  private plan(): UsageLimitsCard {
+    return agentSubscriptionCard(this.agent()!, this.hostId, this.hostName(), this.online(), this.store.usageLimitHosts);
+  }
+
+  private async checkPlan(): Promise<void> {
+    if (!this.online() || this.checkingPlan) return;
+    this.checkingPlan = true;
+    this.checkFailed = false;
+    try {
+      await this.store.refreshUsageLimit(this.hostId, this.agentId);
+      if (!this.closed) await this.store.refreshHostAgents(this.hostId);
+    } catch {
+      if (!this.closed) this.checkFailed = true;
+    } finally {
+      if (!this.closed) this.checkingPlan = false;
+    }
+  }
+
+  private alternatives(): RichAgentStatus[] {
+    const current = this.agent();
+    return (this.store.hostRichAgentsByHost[this.hostId] ?? []).filter((other: RichAgentStatus): boolean =>
+      other.id !== this.agentId && other.harnessId === current?.harnessId && other.enabled && other.available &&
+      !other.hidden && !other.officialDisabled && other.subscription !== undefined &&
+      other.subscription.stoppedAt === undefined && other.signIn === 'signed-in' && !this.isSignInExpired(other) &&
+      (other.account?.id && current?.account?.id ? other.account.id !== current.account.id :
+        other.account?.email !== current?.account?.email));
+  }
+
+  @Builder
+  private Subscription() {
+    UsageSubscriptionPanel({
+      card: this.plan(), language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+      loginNote: agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()),
+      now: Date.now(), refreshing: this.checkingPlan, onRefresh: (): void => { void this.checkPlan(); },
+      onSave: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
+        this.store.saveUsageSubscription(key, change, retry),
+    });
+    if (this.checkFailed) {
+      Text(this.t('Couldn’t check the plan. Try again.', '检查失败，请重试。'))
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+    }
+    if (this.agent()?.subscription?.stoppedAt !== undefined || subscriptionRisk(this.plan(), Date.now()) === 'soon') {
+      Button(this.t('Choose another account', '换个账号'))
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+        .backgroundColor(this.palette.controlTint).constraintSize({ minHeight: 44 })
+        .enabled(this.online()).onClick((): void => { this.choosingAccount = !this.choosingAccount; });
+      if (this.choosingAccount) {
+        if (this.offersCodexDeviceSignIn()) {
+          Button(this.t('Sign in with another account', '用另一个账号登录'))
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+            .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 }).enabled(this.online())
+            .onClick((): void => { this.showCodexSignInSheet = true; });
+        } else {
+          Text(this.t(`Sign in with another account on ${this.hostName()}.`, `到 ${this.hostName()} 上换个账号登录。`))
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+        }
+        ForEach(this.alternatives(), (other: RichAgentStatus) => {
+          Button(this.t(`View ${other.name}`, `查看${other.name}`))
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+            .backgroundColor(this.palette.card).constraintSize({ minHeight: 44 })
+            .onClick((): void => { this.onOpenAgent(other.id); });
+        }, (other: RichAgentStatus): string => other.id + '/' + this.store.hostAdminRevision);
+      }
+    }
+  }
+
+  @Builder
+  private Enabled() {
+    Row() {
+      Text(hostAdminStrings(this.strings.language).agentEnabledLabel)
+        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+      AgentSwitch({
+        store: this.store, hostId: this.hostId, agentId: this.agentId, agentName: this.agent()!.name,
+        on: this.agent()!.enabled, usable: this.online() && !this.busy,
+        palette: this.palette, language: this.strings.language,
+      });
+    }.width('100%');
+  }
+
+  @Builder
+  private Account() {
+    if (this.shouldShowAccountSection(this.agent()!)) {
+      Column({ space: 10 }) {
+        Text(hostAdminStrings(this.strings.language).agentAccountSection)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+          .fontColor(this.palette.ink3).padding({ left: 4 });
+        if (SUBSCRIPTION_DATES && this.agent()?.subscription) {
+          this.Subscription();
+        }
+        Column({ space: 10 }) {
+          if (SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()!) &&
+            (!this.agent()?.subscription || this.agent()?.subscription?.stoppedAt !== undefined)) {
+            Text(agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+              .width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.warningTint);
+          }
+          Row() {
+            Column({ space: 2 }) {
+              Text(this.agent()!.account?.signedIn && this.agent()!.signIn !== 'required' &&
+                this.agent()!.signIn !== 'expired' && (!SUBSCRIPTION_DATES || !this.agent()!.credentialExpired)
+                ? (this.agent()!.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
+                : hostAdminStrings(this.strings.language).agentNotSignedIn)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              if (this.agent()!.account?.plan !== undefined) {
+                Text(this.agent()!.account!.plan!).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+              }
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+
+            Button(hostAdminStrings(this.strings.language).refresh)
+              .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+              .enabled(this.online() && !this.busy)
+              .onClick((): void => toastFailure(
+                this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
+          }.width('100%');
+
+          if (this.accountEmail().length > 0) {
+            Divider().color(this.palette.lineSubtle);
+            Row({ space: 10 }) {
+              Text(hostAdminStrings(this.strings.language).agentEmail)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Row({ space: 6 }) {
+                Text(this.accountEmail())
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textAlign(TextAlign.End)
+                  .layoutWeight(1);
+                YuyuIcon({
+                  icon: this.emailCopied ? 'check' : 'copy',
+                  iconSize: 14,
+                  tint: this.emailCopied ? this.palette.success : this.palette.ink3,
+                });
+              }
+              .alignItems(VerticalAlign.Center)
+              .layoutWeight(1);
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6, left: 4, right: 4 })
+            .borderRadius(8)
+            .stateStyles({
+              pressed: { .backgroundColor(this.palette.hover) },
+              normal: { .backgroundColor(Color.Transparent) },
+            })
+            .onClick((): void => {
+              this.copyAccountEmail(this.accountEmail());
+            });
+          }
+
+          if (this.offersCodexDeviceSignIn()) {
+            Divider().color(this.palette.lineSubtle);
+            Button(codexSignInText(this.strings.language).buttonLabel)
+              .width('100%').height(40).borderRadius(10)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+              .fontColor(this.online() && !this.busy ? '#FFFFFF' : this.palette.ink3)
+              .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
+              .enabled(this.online() && !this.busy)
+              .onClick((): void => { this.showCodexSignInSheet = true; });
+            Text(codexSignInText(this.strings.language).securityNote)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+          }
+
+          if (this.agent()!.account?.signedIn && this.agent()!.supportsLogout) {
+            Button(hostAdminStrings(this.strings.language).agentSignOut)
+              .width('100%').height(38).borderRadius(10)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+              .onClick((): void => toastFailure(
+                this.store.logoutHostAgent(this.hostId, this.agentId), this.strings.language));
+          }
+        }
+        .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line }).width('100%');
+      }
+      .alignItems(HorizontalAlign.Start).width('100%');
+    }
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -382,7 +586,7 @@ export struct HostAgentDetailPage {
             .alignItems(HorizontalAlign.Start);
           } else {
             // Expired sign-in warning banner
-            if (this.isSignInExpired(this.agent()!)) {
+            if (!SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()!)) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.warning });
                 Text(providersThemesStrings(this.strings.language).agentExpiredBanner)
@@ -396,19 +600,19 @@ export struct HostAgentDetailPage {
               .width('100%');
             }
 
-            // Enable + Color + Name + Binary + Defaults
-            Column({ space: 12 }) {
-              Row() {
-                Text(hostAdminStrings(this.strings.language).agentEnabledLabel)
-                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                AgentSwitch({
-                  store: this.store, hostId: this.hostId, agentId: this.agentId, agentName: this.agent()!.name,
-                  on: this.agent()!.enabled, usable: this.online() && !this.busy,
-                  palette: this.palette, language: this.strings.language,
-                });
-              }.width('100%');
+            if (SUBSCRIPTION_DATES) {
+              Column() {
+                this.Enabled();
+              }.padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              this.Account();
+            }
 
-              Divider().color(this.palette.lineSubtle);
+            Column({ space: 12 }) {
+              if (!SUBSCRIPTION_DATES) {
+                this.Enabled();
+                Divider().color(this.palette.lineSubtle);
+              }
 
               Column({ space: 6 }) {
                 Row() {
@@ -497,96 +701,8 @@ export struct HostAgentDetailPage {
             .padding(14).borderRadius(14).backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line }).width('100%');
 
-            // Account section
-            if (this.shouldShowAccountSection(this.agent()!)) {
-              Column({ space: 10 }) {
-                Text(hostAdminStrings(this.strings.language).agentAccountSection)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor(this.palette.ink3).padding({ left: 4 });
-                Column({ space: 10 }) {
-                  Row() {
-                    Column({ space: 2 }) {
-                      Text(this.agent()!.account?.signedIn && this.agent()!.signIn !== 'required' && this.agent()!.signIn !== 'expired'
-                        ? (this.agent()!.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
-                        : hostAdminStrings(this.strings.language).agentNotSignedIn)
-                        .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
-                      if (this.agent()!.account?.plan !== undefined) {
-                        Text(this.agent()!.account!.plan!).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                      }
-                    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-
-                    Button(hostAdminStrings(this.strings.language).refresh)
-                      .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                      .enabled(this.online() && !this.busy)
-                      .onClick((): void => toastFailure(
-                        this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
-                  }.width('100%');
-
-                  if (this.accountEmail().length > 0) {
-                    Divider().color(this.palette.lineSubtle);
-                    Row({ space: 10 }) {
-                      Text(hostAdminStrings(this.strings.language).agentEmail)
-                        .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink);
-                      Row({ space: 6 }) {
-                        Text(this.accountEmail())
-                          .fontSize(scaledFont(14, this.store.textSizeIndex))
-                          .fontColor(this.palette.ink2)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .textAlign(TextAlign.End)
-                          .layoutWeight(1);
-                        YuyuIcon({
-                          icon: this.emailCopied ? 'check' : 'copy',
-                          iconSize: 14,
-                          tint: this.emailCopied ? this.palette.success : this.palette.ink3,
-                        });
-                      }
-                      .alignItems(VerticalAlign.Center)
-                      .layoutWeight(1);
-                    }
-                    .width('100%')
-                    .padding({ top: 6, bottom: 6, left: 4, right: 4 })
-                    .borderRadius(8)
-                    .stateStyles({
-                      pressed: { .backgroundColor(this.palette.hover) },
-                      normal: { .backgroundColor(Color.Transparent) },
-                    })
-                    .onClick((): void => {
-                      this.copyAccountEmail(this.accountEmail());
-                    });
-                  }
-
-                  if (this.offersCodexDeviceSignIn()) {
-                    Divider().color(this.palette.lineSubtle);
-                    Button(codexSignInText(this.strings.language).buttonLabel)
-                      .width('100%').height(40).borderRadius(10)
-                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor(this.online() && !this.busy ? '#FFFFFF' : this.palette.ink3)
-                      .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
-                      .enabled(this.online() && !this.busy)
-                      .onClick((): void => { this.showCodexSignInSheet = true; });
-                    Text(codexSignInText(this.strings.language).securityNote)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink3)
-                      .width('100%');
-                  }
-
-                  if (this.agent()!.account?.signedIn && this.agent()!.supportsLogout) {
-                    Button(hostAdminStrings(this.strings.language).agentSignOut)
-                      .width('100%').height(38).borderRadius(10)
-                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-                      .onClick((): void => toastFailure(
-                        this.store.logoutHostAgent(this.hostId, this.agentId), this.strings.language));
-                  }
-                }
-                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line }).width('100%');
-              }
-              .alignItems(HorizontalAlign.Start).width('100%');
+            if (!SUBSCRIPTION_DATES) {
+              this.Account();
             }
 
             // API key section

@@ -778,6 +778,7 @@ export interface AgentApiKeyInfo {
 }
 
 export interface AgentAccountInfo {
+  id?: string;
   signedIn: boolean;
   email?: string;
   plan?: string;
