@@ -459,6 +459,25 @@ describe('what carries on the current work', () => {
     expect(h.sessions.workOrigin('own')).toBe(mode === 'spec' ? 'continued' : 'unattended')
   })
 
+  it('asks about a card from history even if its clock time looks current', async () => {
+    const h = await setup([record('own', { ownSince: 400 })], { now: () => 520 })
+    await h.turn('own', () => h.say('own', 'user'))
+    const { entryId } = h.sessions.genuiCreated(
+      'own',
+      { mode: 'spec', interaction: 'passive', title: 'One', state: {}, fallbackMarkdown: 'One' },
+      0,
+    )!
+    const { live } = h.sessions as unknown as {
+      live: Map<string, { historyTo: number; nextPos: number }>
+    }
+    const previous = live.get('own')!
+    previous.historyTo = previous.nextPos
+    await h.turn('own', () =>
+      h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }),
+    )
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
   it.each([301, 299, undefined])('checks file access on reopen for a card dated %s', async (at) => {
     const h = await setup([record('own', { ownSince: 300 })])
     await h.turn('own', () => h.say('own', 'user'))

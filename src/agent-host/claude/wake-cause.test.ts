@@ -79,6 +79,42 @@ describe('what wakes Claude Code', () => {
     expect(query().start(listed(task), done, schedule, init, request)).toStrictEqual([started])
   })
 
+  it.each([
+    { status: 'stopped' },
+    { reason: 'worker_restart' },
+    { reason: 'unfinished_at_resume' },
+  ])('forgets a task that did not wake the agent (%j)', (fields) => {
+    const q = query()
+    q.read(listed(task), { ...done, ...fields }, done)
+    expect(q.start(init)).toStrictEqual([started])
+  })
+
+  it.each([undefined, 0, Number.NaN, Number.POSITIVE_INFINITY, Date.now() + 60_000])(
+    'requires every listed completion to have a local start (%s)',
+    (start_time) => {
+      const q = query()
+      q.read(listed(task, { task_id: 'second', start_time }), done, notice('second'))
+      expect(q.start(init)).toStrictEqual([started])
+    },
+  )
+
+  it.each([time + 1, time - 1, undefined])('rejects conflicting starts (%s)', (start_time) => {
+    const q = query()
+    q.read(listed(task), listed({ ...task, start_time }), listed(task), done)
+    expect(q.start(request)).toStrictEqual([started])
+  })
+
+  it.each([time - 1, undefined])('corrects the opening before the first request (%s)', (start_time) => {
+    const q = query()
+    q.start(listed(task, { task_id: 'second', start_time }), done, init)
+    q.read(notice('second'), request)
+    expect(q.effects).toStrictEqual([
+      { ...started, since: time },
+      { kind: 'agentTurnCause', ...(start_time === undefined ? {} : { since: start_time }) },
+    ])
+    expect(q.start(request).at(-1)).toStrictEqual(started)
+  })
+
   it('ignores a stopped task from a previous query', () => {
     const q = query(false)
     q.read(system('task_notification', { task_id: 'old', status: 'stopped' }), init, {

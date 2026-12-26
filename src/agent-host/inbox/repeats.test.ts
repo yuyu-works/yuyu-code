@@ -86,6 +86,21 @@ describe('an item posted again', () => {
     expect(store.list().map((item) => item.id)).toEqual([first.id, other.id])
   })
 
+  it('does not date an answer by the clock after a restart, even on a repeat', async () => {
+    now = 400
+    const first = store.add(post)
+    expect(first.createdAt).toBe(500)
+    expect(store.answerMadeAt(first.id)).toBe(500)
+    await store.flush()
+    now = 300
+    store = await open()
+    expect(store.answerMadeAt(first.id)).toBeUndefined()
+    now = 420
+    const repeated = store.add({ ...post, turnId: 'new' })
+    expect(repeated.id).toBe(first.id)
+    expect(store.answerMadeAt(first.id)).toBeUndefined()
+  })
+
   it('stays apart when anything the user can tell apart differs', () => {
     const variants: Partial<CreateAgentInboxItemInput>[] = [
       {},
