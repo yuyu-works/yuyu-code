@@ -37,7 +37,7 @@ struct ProjectPage: View {
     _activePath = State(initialValue: path)
   }
 
-  private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived }
+  private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived, work(String) }
 
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
@@ -97,7 +97,7 @@ struct ProjectPage: View {
         SessionListSearch(query: $query, prompt: Text("Search ^[\(nodes.count) session](inflect: true)"))
       }
       listed(sections, searching: !trimmed.isEmpty)
-      if archived > 0 && trimmed.isEmpty { archivedRow(archived).plainRow() }
+      if archived > 0 && trimmed.isEmpty { SessionListArchive(count: archived) { pushed = .archived }.plainRow() }
       if shown.isEmpty { empty(trimmed).plainRow() }
     }
     .sessionCardList()
@@ -233,14 +233,7 @@ struct ProjectPage: View {
         session(node)
       }
     } else {
-      let open = app.folds.isOpen(key: item.id, defaultOpen: false)
-      ProjectBotWorkRow(host: host, row: item, open: open) {
-        app.folds.set(key: item.id, open: !open)
-      }
-      .plainRow()
-      if open {
-        ForEach(item.nodes) { node in session(node) }
-      }
+      HomeBotWorkRow(row: item) { pushed = .work(item.id) }.plainRow()
     }
   }
 
@@ -258,27 +251,6 @@ struct ProjectPage: View {
       if let activePath { return !summary.scratch && summary.projectPath == activePath }
       return summary.scratch
     }
-  }
-
-  private func archivedRow(_ count: Int) -> some View {
-    Button {
-      pushed = .archived
-    } label: {
-      HStack(spacing: 12) {
-        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
-        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
-        Spacer(minLength: 8)
-        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
-        Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 13)
-      .homeCardSurface()
-      .homeCardInsets()
-      .padding(.top, 10)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(RowPressStyle())
   }
 
   // MARK: Bars
@@ -397,6 +369,12 @@ struct ProjectPage: View {
       if let project { WorktreeSettingsPage(host: host, project: project) }
     case .worktrees:
       ProjectWorktreesPage(host: host, worktrees: worktrees)
+    case .work(let id):
+      if let row = groups(projectNodes, foldingIn: project?.path).lazy.flatMap(\.rows).first(where: { $0.id == id }) {
+        BotWorkSessionsPage(row: row)
+      } else {
+        ContentUnavailableView("No sessions yet", image: .chat)
+      }
     case .archived:
       ArchivedSessionsView(host: host, project: activePath, repo: repo, noProject: activePath == nil)
     }

@@ -2,7 +2,7 @@ import SwiftUI
 import YuyuKit
 
 enum BotChatsPage: String, Identifiable {
-  case chats, archived
+  case chats, dispatched, archived
   var id: String { rawValue }
 }
 
@@ -12,7 +12,6 @@ struct BotChatsDrawer: View {
   let start: (() -> Void)?
   let open: (String) -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.putAway) private var putAway
   @State private var actions = BotChatActions()
   @State private var page: BotChatsPage
   @State private var query = ""
@@ -41,93 +40,84 @@ struct BotChatsDrawer: View {
   }
 
   private var online: Bool { host.state.isConnected }
+  private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
-    VStack(spacing: 0) {
+    Group {
       if let bot = host.bot(botId) {
         list(HostBot(host: host, bot: bot))
       } else {
-        DrawerBar(title: Text("Chats"))
         ContentUnavailableView("Bot not found", image: .bot)
       }
     }
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(selecting)
     .modifier(BotChatAlerts(actions: actions))
-    .overlay(alignment: .bottom) {
-      // The drawer covers the window's toast. Use its existing timer and action here as well.
-      if let toast = app.toast {
-        ToastPill(
-          text: Text(verbatim: toast.message), actionTitle: toast.action.map { Text(verbatim: $0) } ?? Text("Undo")
-        ) {
-          toast.undo()
-          app.toast = nil
-        }
-        .padding(.bottom, selecting ? 74 : 12)
-      }
+    .onChange(of: page) { _, _ in
+      query = ""
+      finish([])
     }
-    .drawerHeight(.full)
   }
 
   private func list(_ item: HostBot) -> some View {
     let list = BotChatList(item.bot, on: host)
     let archived = item.bot.allChats.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
     let all = page == .chats ? list.chats : archived
-    let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let shown =
-      words.isEmpty
-      ? all
-      : all.filter { chat in
-        chat.shownTitle(in: item.bot, on: host).localizedCaseInsensitiveContains(words)
-          || (chat.id == list.mainId && String(localized: "Main chat").localizedCaseInsensitiveContains(words))
-      }
+    let words = words
+    let shown = all.filter { chat in
+      words.isEmpty || chat.shownTitle(in: item.bot, on: host).localizedCaseInsensitiveContains(words)
+        || (chat.id == list.mainId && String(localized: "Main chat").localizedCaseInsensitiveContains(words))
+    }
+    let work = page == .dispatched ? BotDispatchSession.sessions(for: item, in: app) : []
+    let dispatched = page == .dispatched ? work.count : HomeDispatch.collect(in: app, listed: [])[item.id]?.count ?? 0
+    let matches = work.filter { $0.matches(words) }
+    let ids = page == .dispatched ? matches.filter(\.selectable).map(\.id) : shown.map(\.id)
     let picked = shown.filter { chosen.contains($0.id) }
-    return VStack(spacing: 0) {
-      bar(item.bot.name, chats: shown, count: picked.count)
+    return List {
+      if !online { SessionListOffline(host: host) }
       if !selecting {
-        VStack(spacing: 10) {
-          if !archived.isEmpty {
-            Segmented(selection: $page, options: [.chats, .archived], track: Palette.selected, height: 36) { tab in
-              if tab == .chats {
-                Text("Chats \(list.chats.count)", tableName: "Yuyu")
-              } else {
-                Text("Archived \(archived.count)", tableName: "Yuyu")
-              }
-            }
-          }
-          SearchField(prompt: Text("Search chats"), text: $query, raised: true)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+        tabs(list.chats.count, dispatched, archived.count)
+        SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
       }
-      Form {
-        Section {
-          if page == .chats && !selecting { newChat(item).formRowInsets(insets) }
-          ForEach(shown) { chat in
-            row(BotChatTarget(item: item, chat: chat), main: chat.id == list.mainId)
-              .formRowInsets(insets)
-              .alignmentGuide(.listRowSeparatorLeading) { _ in 31 }
-          }
-          if shown.isEmpty && !words.isEmpty {
-            ContentUnavailableView.search(text: words).formBareRow()
-          }
-        } footer: {
-          if page == .archived {
-            FormFootnoteMark { Text("What was learned in them stays in the shared memory.") }
-          }
+      if page == .dispatched {
+        ForEach(offlineTargets(work), id: \.id) { SessionListOffline(host: $0) }
+        if matches.isEmpty {
+          empty
+        } else {
+          BotWorkSessionList(
+            item: item, rows: matches, byProject: true, searching: !words.isEmpty, selecting: selecting, chosen: $chosen
+          )
+        }
+      } else if shown.isEmpty {
+        empty
+      } else if page == .archived {
+        ForEach(shown) { chat in
+          row(BotChatTarget(item: item, chat: chat), main: false)
+        }
+        FormFootnoteMark { Text("What was learned in them stays in the shared memory.") }
+          .padding(.horizontal, 20).plainRow()
+      } else {
+        BotListSections(
+          shown, expanded: !words.isEmpty || selecting, main: list.mainId, status: chatStatus
+        ) { chat in
+          row(BotChatTarget(item: item, chat: chat), main: chat.id == list.mainId)
         }
       }
-      .deskForm()
-      .scrollDismissesKeyboard(.interactively)
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        if selecting { controls(picked, of: item) }
+    }
+    .sessionCardList()
+    .toolbar { bar(item, ids: ids) }
+    .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) {
+      if selecting {
+        if page == .dispatched {
+          workControls(matches.filter { $0.selectable && chosen.contains($0.id) })
+        } else {
+          controls(picked, of: item)
+        }
+      } else {
+        BotListNewChat(item: item, enabled: !actions.busy, start: start)
       }
     }
-    .onChange(of: archived.isEmpty && !actions.busy, initial: true) { _, empty in
-      if empty && page == .archived {
-        page = .chats
-        finish([])
-      }
-    }
-    .onChange(of: shown.map(\.id)) { _, ids in
+    .onChange(of: ids) { _, ids in
       if !actions.busy { chosen.formIntersection(ids) }
     }
     .alert(
@@ -144,15 +134,82 @@ struct BotChatsDrawer: View {
     }
   }
 
-  private var insets: EdgeInsets { EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14) }
+  private func offlineTargets(_ work: [BotDispatchSession]) -> [HostModel] {
+    let targets = Set(work.map(\.host.id))
+    return app.hosts.filter { $0 !== host && targets.contains($0.id) && !$0.state.isConnected }
+  }
 
-  private func bar(_ name: String, chats: [BotChat], count: Int) -> some View {
-    let whole = count == chats.count && count > 0
-    let title = selecting ? Text("\(count) chats selected", tableName: "Yuyu") : Text("\(name)’s chats")
-    return DrawerBar(title: title) {
-      GlassButton {
+  private func chatStatus(_ chat: BotChat) -> (waiting: Bool, running: Bool, time: Double) {
+    let summary = chat.sessionId.flatMap { host.summary($0) }
+    return (
+      summary.map(OverviewRunningNowLogic.sessionWaits) == true,
+      summary.map(OverviewRunningNowLogic.sessionWorks) == true, summary?.updatedAt ?? chat.updatedAt
+    )
+  }
+
+  private func tabs(_ chats: Int, _ work: Int, _ archived: Int) -> some View {
+    Segmented(selection: $page, options: [.chats, .dispatched, .archived], track: Palette.selected, height: 36) { tab in
+      Group {
+        switch tab {
+        case .chats: Text("Chats \(chats)", tableName: "Yuyu")
+        case .dispatched: Text("Dispatched \(work)", tableName: "Yuyu")
+        case .archived: Text("Archived \(archived)", tableName: "Yuyu")
+        }
+      }.lineLimit(1).minimumScaleFactor(0.7)
+    }
+    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 10).plainRow()
+  }
+
+  private func prompt(chats: Int, sessions: Int) -> Text {
+    switch page {
+    case .chats: Text("Search \(chats) chats", tableName: "Yuyu")
+    case .dispatched: Text("Search ^[\(sessions) session](inflect: true)")
+    case .archived: Text("Search \(chats) archived chats", tableName: "Yuyu")
+    }
+  }
+
+  private var empty: some View {
+    Group {
+      if !words.isEmpty {
+        ContentUnavailableView.search(text: words)
+      } else if page == .dispatched {
+        ContentUnavailableView {
+          Label {
+            Text("No dispatched sessions", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .bot)
+          }
+        }
+      } else if page == .archived {
+        ContentUnavailableView("No archived chats", image: .archive)
+      } else {
+        ContentUnavailableView("Empty", image: .chat)
+      }
+    }.plainRow()
+  }
+
+  @ToolbarContentBuilder private func bar(_ item: HostBot, ids: [String]) -> some ToolbarContent {
+    if selecting {
+      ToolbarItem(placement: .topBarLeading) {
+        Button("Cancel") { finish([]) }.disabled(actions.busy)
+      }
+    }
+    ToolbarItem(placement: .principal) {
+      if selecting {
+        if page == .dispatched {
+          Text("\(chosen.count) selected")
+        } else {
+          Text("\(chosen.count) chats selected", tableName: "Yuyu")
+        }
+      } else {
+        BotListTitle(item: item)
+      }
+    }
+    ToolbarItem(placement: .topBarTrailing) {
+      let whole = !ids.isEmpty && chosen.isSuperset(of: ids)
+      Button {
         if selecting {
-          chosen = whole ? [] : Set(chats.map(\.id))
+          chosen = whole ? [] : Set(ids)
         } else {
           selecting = true
         }
@@ -160,79 +217,46 @@ struct BotChatsDrawer: View {
         Group {
           if !selecting { Text("Select") } else if whole { Text("Select none") } else { Text("Select all") }
         }
-        .font(Typography.scaled(16, .medium, relativeTo: .callout))
         .lineLimit(1).minimumScaleFactor(0.75)
-        .padding(.horizontal, 16).frame(minHeight: 44)
       }
-      .disabled(!online || chats.isEmpty || actions.busy)
+      .disabled(!online || ids.isEmpty || actions.busy)
     }
-    .environment(
-      \.putAway,
-      {
-        if selecting { finish([]) } else { putAway() }
-      }
-    )
-    .disabled(actions.busy)
   }
 
-  private func newChat(_ item: HostBot) -> some View {
-    Button {
-      putAway()
-      if let start { start() } else { Task { await item.startNewChat(in: app) } }
-    } label: {
-      HStack(spacing: 11) {
-        Image(icon: .newSession).font(Typography.icon(17)).frame(width: 20)
-        Text("New chat").font(Typography.scaled(16, .medium, relativeTo: .callout))
+  private func row(_ target: BotChatTarget, main: Bool) -> some View {
+    Group {
+      if selecting {
+        BotListPick(id: target.chat.id, chosen: $chosen) { label(target, main: main) }
+          .disabled(!online || actions.busy)
+      } else if target.chat.archived {
+        archivedRow(target)
+      } else {
+        openButton(target, main: main)
+          .homeCardSurface(dim: host.isOffline)
+          .modifier(BotChatRowActions(target: target, actions: actions))
       }
-      .foregroundStyle(Palette.primaryInk)
-      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .disabled(!online || actions.busy)
+    .homeCardInsets()
+    .plainRow()
   }
 
-  @ViewBuilder private func row(_ target: BotChatTarget, main: Bool) -> some View {
-    if selecting {
-      let id = target.chat.id
-      let on = chosen.contains(id)
-      Button {
-        if on { chosen.remove(id) } else { chosen.insert(id) }
-      } label: {
-        HStack(spacing: 11) {
-          ZStack {
-            if on {
-              Circle().fill(Palette.control)
-              Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(.white)
-            } else {
-              Circle().strokeBorder(Palette.faint, lineWidth: 1.4)
-            }
-          }
-          .frame(width: 22, height: 22).accessibilityHidden(true)
-          BotChatRowLabel(target: target, main: main, showsIcon: false)
-        }
-        .frame(minHeight: 48).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(on ? .isSelected : [])
-      .disabled(actions.busy)
-    } else if target.chat.archived {
-      archivedRow(target)
-    } else {
-      openButton(target, main: main)
-        .modifier(BotChatRowActions(target: target, actions: actions))
-    }
+  private func label(_ target: BotChatTarget, main: Bool) -> some View {
+    let chat = target.chat
+    let summary = chat.sessionId.flatMap { host.summary($0) }
+    let status = HomeCardStatus(chat: chat, summary: summary, live: online)
+    return HomeCardLabel(
+      mark: chat.homeMark(in: target.bot, summary: summary),
+      title: main ? Text("Main chat") : Text(verbatim: chat.shownTitle(in: target.bot, on: host)),
+      detail: status.detail, end: status.end, unread: status.unread)
   }
 
   private func openButton(_ target: BotChatTarget, main: Bool) -> some View {
     Button {
-      putAway()
       open(target.chat.id)
     } label: {
-      BotChatRowLabel(target: target, main: main, spacing: 11)
-        .frame(minHeight: 48).contentShape(Rectangle())
+      label(target, main: main)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
   }
 
@@ -243,9 +267,11 @@ struct BotChatsDrawer: View {
         .buttonStyle(.secondary(.small))
         .disabled(!online || actions.busy)
     }
+    .padding(.trailing, 13)
+    .homeCardSurface(dim: host.isOffline)
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if online && !actions.busy {
-        SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) { actions.deleting = target }
+        HomeSwipeButton(.delete) { actions.deleting = target }
       }
     }
     .contextMenu {
@@ -266,6 +292,40 @@ struct BotChatsDrawer: View {
     .accessibilityAction(named: Text("Delete…")) {
       if online && !actions.busy { actions.deleting = target }
     }
+  }
+
+  private func workControls(_ picked: [BotDispatchSession]) -> some View {
+    let nodes = picked.compactMap(\.node)
+    let groups = Dictionary(grouping: nodes, by: \.host.id)
+    let finished: [HomeSession] = groups.flatMap { id, members -> [HomeSession] in
+      guard let host = members.first?.host else { return [] }
+      let row = HomeRow(id: id, botId: botId, nodes: members)
+      return row.finished(in: app).map { (host, $0) }
+    }
+    return HStack(spacing: 0) {
+      control("Mark as read", icon: .checkDouble) {
+        for node in nodes where node.unseen && node.host.state.isConnected {
+          node.host.markUnread(node.parentId, false)
+        }
+        finish([])
+      }.disabled(!nodes.contains(where: \.unseen))
+      control("Archive", icon: .archiveBox) {
+        for (host, session) in finished {
+          host.archive(session.id)
+          if app.selection == SessionRef(hostId: host.id, sessionId: session.id) { app.selection = nil }
+        }
+        app.toast = Toast(message: String(localized: "Archived \(finished.count) sessions")) {
+          for (host, session) in finished { host.unarchive(session.id) }
+        }
+        finish([])
+      }
+      .disabled(finished.isEmpty || finished.count != nodes.count)
+    }
+    .disabled(!online)
+    .frame(minHeight: 58)
+    .yuyuGlass(in: Capsule(), fallback: .tray)
+    .padding(.horizontal, 21)
+    .padding(.bottom, 8)
   }
 
   private func controls(_ picked: [BotChat], of item: HostBot) -> some View {

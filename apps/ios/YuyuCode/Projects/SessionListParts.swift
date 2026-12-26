@@ -185,12 +185,17 @@ struct SessionListOffline: View {
 struct SessionListNode: View {
   let node: HomeNode
   let run: RunLine?
+  var project: String?
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
+  private var selected: Bool {
+    splitCanDockColumns && app.selection == SessionRef(hostId: node.host.id, sessionId: node.parentId)
+  }
+
   var body: some View {
     if node.host.state.isConnected {
-      HomeNodeRow(node: node, run: run)
+      HomeNodeRow(node: node, run: run, computer: project, selected: selected)
     } else {
       Button {
         switch node.kind {
@@ -202,11 +207,36 @@ struct SessionListNode: View {
       } label: {
         let status = HomeCardStatus(node: node, run: run)
         HomeCard(
-          mark: node.cardMark(in: app), title: Text(verbatim: node.title), detail: status.detail,
-          end: status.end, unread: status.unread, dim: true)
+          mark: node.cardMark(in: app), title: Text(verbatim: node.title),
+          detail: HomeCardStatus.joined([status.detail, project.map { Text(verbatim: $0) }]),
+          end: status.end, unread: status.unread, selected: selected, dim: true)
       }
       .buttonStyle(RowPressStyle())
       .homeCardInsets().plainRow()
     }
+  }
+}
+
+struct SessionListArchive: View {
+  let count: Int
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
+        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
+        Spacer(minLength: 8)
+        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
+        Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 13)
+      .homeCardSurface()
+      .homeCardInsets()
+      .padding(.top, 10)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RowPressStyle())
   }
 }

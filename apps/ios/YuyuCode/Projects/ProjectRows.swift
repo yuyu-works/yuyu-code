@@ -22,29 +22,6 @@ struct ProjectListSections {
   }
 }
 
-struct ProjectBotWorkRow: View {
-  let host: HostModel
-  let row: HomeRow
-  let open: Bool
-  let toggle: () -> Void
-  @Environment(AppModel.self) private var app
-
-  var body: some View {
-    let bot = row.botRef.flatMap { app.resolveBot(for: $0, fallbackHost: host)?.bot }
-    let waiting = row.nodes.count { $0.needsYou }
-    let running = row.homeItem.running
-    let detail = HomeCardStatus.counts(
-      running: running, waiting: waiting, total: Text("^[\(row.nodes.count) session](inflect: true)"))
-    HomeCardStack(
-      mark: bot.map { .avatar($0.avatar) } ?? .agent(nil), title: row.botName(in: app), detail: detail,
-      end: waiting > 0 ? .waiting(waiting) : running > 0 ? .running(live: host.state.isConnected) : .none,
-      dim: host.isOffline, open: toggle
-    )
-    .botWorkActions(row, on: host, open: open)
-    .homeCardInsets()
-  }
-}
-
 /// A shortcut at the top of a project's page.
 struct ProjectToolTile: View {
   let icon: ImageResource

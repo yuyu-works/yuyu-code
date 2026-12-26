@@ -307,8 +307,15 @@ struct BotChatView: View {
     .drawer(isPresented: $showPausedCalls) {
       if let bot { BotPausedCallsDrawer(bot: bot) }
     }
-    .drawer(item: $chatsPage) { page in
-      BotChatsDrawer(host: host, botId: botId, page: page, start: { if let bot { startNewChat(bot) } }) {
+    .navigationDestination(item: $chatsPage) { page in
+      BotChatsDrawer(
+        host: host, botId: botId, page: page,
+        start: {
+          chatsPage = nil
+          if let bot { startNewChat(bot) }
+        }
+      ) {
+        chatsPage = nil
         switchToChat($0)
       }
     }
