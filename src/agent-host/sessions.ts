@@ -943,6 +943,7 @@ import {
   PER_SESSION_IDLE_HARNESSES,
   MINUTE,
   BRIDGE_ORIGIN_CHANGED_REASON,
+  PROVIDER_ACCESS_CHANGED_REASON,
   PROVIDER_LEVELS_CHANGED_REASON,
   PROMPT_PREFIX_SWEEP_DELAY_MS,
   MAX_BOT_REPORT_SILENT_STALL_RETRIES,
@@ -1166,6 +1167,7 @@ import { SessionTitles } from './sessions/session-titles'
 import { FolderQuestions, folderQuestionsFile } from './sessions/folder-questions'
 import { ProjectGate } from './sessions/project-gate'
 import { ProviderEfforts } from './sessions/provider-efforts'
+import { ProviderReconnects } from './sessions/provider-reconnects'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
 import { RequestCards, type BotToolLine } from './sessions/request-cards'
@@ -1710,6 +1712,7 @@ export class SessionManager {
   private readonly titles: SessionTitles
   private readonly projectGate: ProjectGate
   private readonly providerEfforts: ProviderEfforts
+  private readonly providerReconnects: ProviderReconnects
   private readonly botTargets: BotTargetCards
   readonly worktrees: SessionWorktrees
   /** The chats kept here for Bots that live on another computer now. */
@@ -1833,6 +1836,16 @@ export class SessionManager {
       canReopen: (live) => this.canReopen(live),
       holdReason: (live) => this.holdReason(live),
       release: (live, why) => this.release(live, why),
+      dropPrepared: (live) => this.dropPrepared(live),
+    })
+    this.providerReconnects = new ProviderReconnects({
+      deps: this.deps,
+      live: this.live,
+      canReopen: (live) => this.canReopen(live),
+      holdsAgent: (live) => this.holdsAgent(live),
+      subagents: (live) => this.descendants(live.id, 'subagent'),
+      workingSubagents: (live) => this.workingSubagents(live),
+      detachStale: (live) => this.detachStale(live),
       dropPrepared: (live) => this.dropPrepared(live),
     })
     this.hostId = deps.hostId ?? 'local'
@@ -2407,8 +2420,10 @@ export class SessionManager {
         deps.agentProviders.onChange((agentId, config, meta) => {
           this.reconcileAgentProvidersChanged(agentId, config, meta)
         }),
-        deps.agentProviders.library.onProvidersChanged?.(() => this.providerEfforts.changed()) ??
-          (() => {}),
+        deps.agentProviders.library.onProvidersChanged?.(() => {
+          this.providerReconnects.changed()
+          this.providerEfforts.changed()
+        }) ?? (() => {}),
       )
     }
     deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
@@ -24182,6 +24197,7 @@ export class SessionManager {
       harnessOf(live.record.agentId) === 'claude-code' &&
       why !== ACCOUNT_CHANGED_REASON &&
       why !== BRIDGE_ORIGIN_CHANGED_REASON &&
+      why !== PROVIDER_ACCESS_CHANGED_REASON &&
       why !== PROVIDER_LEVELS_CHANGED_REASON
     ) {
       this.idleReleased.add(live.id)
@@ -28730,8 +28746,12 @@ export class SessionManager {
     return carriedProvider(this.deps.agentProviders, record, to, modelIds)
   }
 
-  /** Binds a per-process bridge token lease to a live session, releasing any prior lease first. */
+  /**
+   * The live session runs on `launch`: binds its per-process bridge token lease, releasing any
+   * prior lease first, and notes what it reaches its model provider with.
+   */
   private adoptBridgeLease(live: Live, launch?: SessionProviderLaunchSpec): void {
+    this.providerReconnects.connected(live, launch)
     const nextLease = launch?.bridgeLease ?? null
     if (live.bridgeLease && live.bridgeLease.token !== nextLease?.token) {
       live.bridgeOriginUnsub?.()
@@ -28786,6 +28806,7 @@ export class SessionManager {
 
   /** Releases the live session's active bridge token lease while keeping lastBridgeToken for error lookup. */
   private releaseLiveBridgeLease(live: Live): void {
+    this.providerReconnects.disconnected(live)
     live.bridgeOriginUnsub?.()
     live.bridgeOriginUnsub = null
     if (!live.bridgeLease) return
@@ -28923,6 +28944,7 @@ export class SessionManager {
     connection.unregister(acpSessionId, live.target)
     live.connection = null
     live.connectionAgentId = null
+    this.providerReconnects.disconnected(live)
     this.syncIdleRelease()
     this.deps.mcp?.detached(live.id, live.saved)
     const runtime = this.deps.agents.runtime(agentId)
@@ -32858,6 +32880,10 @@ export class SessionManager {
             })
             this.save(live)
           }
+        }
+        if (this.providerReconnects.isOutdated(live)) {
+          await this.providerReconnects.beforeTurn(live)
+          if (cancelledBeforePrompt()) return
         }
         if (
           live.releaseAfterIdle !== null &&
