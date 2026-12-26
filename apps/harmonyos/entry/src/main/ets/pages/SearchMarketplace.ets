@@ -287,7 +287,8 @@ export struct SearchMarketplace {
     themeStore.initialize();
     this.pendingAddress = this.initialAddress;
     this.activeHostId = this.pendingAddress.length > 0 ? this.hostId : resolveMarketplaceHostId(this.store.hosts, this.hostId);
-    if (this.initialSpace === 'installed') {
+    if (this.initialSpace === 'installed' ||
+      (this.pendingAddress.length === 0 && !this.instanceState.policy.allowPublicMarketplace)) {
       this.primarySpace = 'installed';
       this.installedCategory = this.initialCategory;
     } else if (this.initialSpace === 'published') {
@@ -326,7 +327,8 @@ export struct SearchMarketplace {
       }
     });
     void this.reloadAllSpaces();
-    if (this.primarySpace === 'discover' && this.query.trim().length > 0) {
+    if (this.primarySpace === 'discover' && this.instanceState.policy.allowPublicMarketplace &&
+      this.query.trim().length > 0) {
       this.scheduleRemoteSearch(this.query);
     }
   }
@@ -591,7 +593,8 @@ export struct SearchMarketplace {
     this.remoteSearchItems = [];
     this.clearSearchTimer();
     void this.reloadAllSpaces();
-    if (this.primarySpace === 'discover' && this.query.trim().length > 0) {
+    if (this.primarySpace === 'discover' && this.instanceState.policy.allowPublicMarketplace &&
+      this.query.trim().length > 0) {
       this.scheduleRemoteSearch(this.query);
     }
   }
@@ -895,6 +898,12 @@ export struct SearchMarketplace {
   }
 
   private linkContextChanged(): void {
+    if (!this.instanceState.policy.allowPublicMarketplace && this.pendingAddress.length === 0) {
+      this.clearSearchTimer();
+      this.searchGeneration++;
+      this.remoteSearching = false;
+      this.selectPrimarySpace('installed');
+    }
     if (this.pendingAddress.length > 0) {
       if (this.locked) this.hostSheetOpen = false;
       void this.reloadAllSpaces();
@@ -3283,6 +3292,9 @@ export struct SearchMarketplace {
           this.TopBar();
 
           if (!this.instanceState.policy.allowPublicMarketplace && this.primarySpace === 'discover') {
+            if (this.pendingAddress.length === 0 && this.store.hosts.length > 0) {
+              this.SpaceSegmentBar();
+            }
             Column({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
                 YuyuIcon({ icon: 'shield', iconSize: 26, tint: this.palette.ink2 });

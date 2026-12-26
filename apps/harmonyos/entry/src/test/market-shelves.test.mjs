@@ -8,7 +8,7 @@ import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
   ...kit, ...market, ...copy, ...load('theme/MarketplaceStrings.ets'), yuyuUiCopy,
-  themeStore: { installed: [], activeTheme: () => null, selectedId: 'other', selectedName: 'Cloud' },
+  themeStore: { initialize() {}, installed: [], activeTheme: () => null, selectedId: 'other', selectedName: 'Cloud' },
   emptyInstanceSnapshot: () => ({ policy: { allowPublicMarketplace: true } }),
   providersThemesStrings: () => ({ themeBuiltinName: 'Default' }),
   kettuThemePreview: () => ({}), scaledFont: n => n, DARK_PALETTE: { app: 'dark' },
@@ -119,4 +119,25 @@ test('custom import uses the selected MCP source and edited server name', async 
   assert.deepEqual(calls, []);
   controls(page).find(c => c.label.startsWith('Import selected')).press();
   assert.deepEqual(calls, [['A', [{ id: 'one', name: 'renamed', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+test('a restricted marketplace opens Installed without running a public search or redirecting links', () => {
+  const page = shelf();
+  const searches = [];
+  page.initialQuery = 'sample';
+  page.store.onHostEvent = () => () => {};
+  page.reloadAllSpaces = async () => {};
+  page.scheduleRemoteSearch = query => searches.push(query);
+  page.instanceState.policy.allowPublicMarketplace = false;
+  page.aboutToAppear();
+  assert.equal(page.primarySpace, 'installed');
+  assert.deepEqual(searches, []);
+  page.primarySpace = 'discover';
+  page.linkContextChanged();
+  assert.equal(page.primarySpace, 'installed');
+  page.initialAddress = '@owner/listing';
+  page.aboutToAppear();
+  assert.equal(page.primarySpace, 'discover');
+  assert.equal(page.pendingAddress, page.initialAddress);
+  assert.deepEqual(searches, []);
 });
