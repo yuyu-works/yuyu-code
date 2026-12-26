@@ -172,20 +172,22 @@ export class SessionWorkOrigins {
     live.pendingAgentSince = live.agentTurn ? since : undefined
     const { turn } = live
     if (turn && !turn.byAgent && !turn.ended) {
+      if (phase === 'joined') turn.joinedWake = true
       this.joinAgentTurn(live, since, phase === 'joined' || !turn.promptDispatched)
     }
   }
 
   /** A new cause joins the same turn, even when it is still waiting to open. */
   agentTurnCause(live: Live, since?: number): void {
-    if (!live.agentTurn) return
-    if (!live.turn?.byAgent) {
+    const { turn } = live
+    if (!live.agentTurn && !turn?.joinedWake) return
+    if (live.agentTurn && !turn?.byAgent) {
       const first = live.pendingAgentSince
       live.pendingAgentSince =
         first === undefined || since === undefined ? undefined : Math.min(first, since)
     }
-    if (live.turn && !live.turn.ended) {
-      this.joinAgentTurn(live, since, !live.turn.promptDispatched)
+    if (turn && !turn.ended) {
+      this.joinAgentTurn(live, since, turn.joinedWake === true || !turn.promptDispatched)
     }
   }
 

@@ -1318,11 +1318,16 @@ it.each([
   ['timer', 'after'],
 ] as const)('keeps a %s correction %s a prompt joins the wake', async (cause, order) => {
   const h = await setUp()
-  const chat = await h.say('/cancel')
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  await h.say('/cancel')
   const { sessions } = h.home.host
   const entries = async () => (await sessions.snapshot(chat)).entries
   await vi.waitFor(async () => {
-    expect((await entries()).some((entry) => entry.kind === 'agent')).toBe(true)
+    const thread = await entries()
+    expect(thread.findLastIndex((entry) => entry.kind === 'agent')).toBeGreaterThan(
+      thread.findLastIndex((entry) => entry.kind === 'turn_end'),
+    )
   }, PATIENT)
   const wake = new WakeCause((effect) => event(h.home, chat, effect))
   const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
@@ -1350,10 +1355,10 @@ it.each([
   expect(sessions.workOrigin(chat)).toBe('unattended')
   event(h.home, chat, { kind: 'agentTurnCause', since: Date.now() })
   expect(sessions.workOrigin(chat)).toBe('unattended')
-  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(0)
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
   await h.window.request('sessions.cancel', { sessionId: chat })
   await h.window.untilStatus(chat, 'ready')
-  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(2)
   expect(await askedFor(h, await startWork(h, chat, 'joined'))).toEqual(BOTH)
   await reported(h, chat, 'joined')
   await h.say('Go on')
