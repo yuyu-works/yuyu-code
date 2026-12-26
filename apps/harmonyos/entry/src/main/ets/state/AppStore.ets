@@ -468,6 +468,7 @@ import {
   parseCommunityListingDetail,
   parseCommunityWorkflowDetail,
   parseInspectedPluginPlan,
+  orderedContents,
   parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
   parseMarketplaceCommunityDirectory,
@@ -1655,6 +1656,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
+  // Raw MCP settings belong to this account in memory only, never to the device cache.
+  private readonly mcpInstalls = new Map<string, Map<string, McpInstallChange>>();
   readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
@@ -10331,6 +10334,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    this.mcpInstalls.clear();
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
     this.preferSent.clear();
@@ -10376,6 +10380,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
     this.marketInstalledByHost.clear();
+    this.mcpInstalls.clear();
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
@@ -13804,6 +13809,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if ((this.hostLoadWatchCounts.get(host.id) ?? 0) > 0 && this.connections.get(host.id)?.loadSupported === true) {
       void this.renewHostLoadLease(host.id);
     }
+    void this.retryMcpRestores(host.id);
     this.onHostConnected?.(host.id);
     this.scheduleNotificationSync();
   }
@@ -13983,6 +13989,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         const choicesKey = this.notificationChoicesKey(id);
         await LiveHost.forgetHost(id);
+        this.mcpInstalls.delete(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
         return (error as Error).message;
@@ -14257,6 +14264,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.hostStorageError = true;
       return;
     }
+    this.mcpInstalls.delete(hostId);
     deleteAppearancePref(choicesKey);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.fileDrafts?.forgetHost(hostId);
@@ -16732,12 +16740,69 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  hasMcpInstall(change: McpInstallChange): boolean {
+    return this.mcpInstalls.get(change.hostId)?.get(change.id) === change;
+  }
+
+  finishMcpInstall(change: McpInstallChange): void {
+    if (!this.hasMcpInstall(change)) return;
+    this.mcpInstalls.get(change.hostId)?.delete(change.id);
+    change.onRestored?.();
+  }
+
+  private async retryMcpRestores(hostId: string): Promise<void> {
+    const installs = this.mcpInstalls.get(hostId);
+    if (!installs) return;
+    for (const change of installs.values()) {
+      if (!change.restorePending) continue;
+      try {
+        await this.rollbackDiscoverMcpServer(change);
+      } catch {
+        if (this.hasMcpInstall(change)) {
+          this.showToast(marketControls(this.effectiveAppLanguage()).restoreFailed, '', undefined, 'alert');
+        }
+      }
+    }
+  }
+
   async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
+    if (!this.hasMcpInstall(change)) return;
+    change.restorePending = true;
+    if (change.restoring) return change.restoring;
+    change.restoring = this.restoreMcpInstall(change);
+    try {
+      await change.restoring;
+    } finally {
+      change.restoring = undefined;
+    }
+  }
+
+  private async restoreMcpInstall(change: McpInstallChange): Promise<void> {
+    const current = (): boolean => this.hasMcpInstall(change) && change.restorePending;
+    const copy = marketControls(this.effectiveAppLanguage());
     const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
-    if (!servers) throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
-    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
-    if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) return;
-    await this.editDiscoverServer(change.hostId, change.id, change.written, change.previous, (): boolean => true);
+    if (!current()) return;
+    if (!servers) throw new Error(copy.restoreFailed);
+    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    // A lost reply can mean either write (installation or restoration) already took effect.
+    if (orderedContents(found) === orderedContents(change.previous)) {
+      this.finishMcpInstall(change);
+      return;
+    }
+    const ours = change.verified ? orderedContents(found) === orderedContents(change.written)
+      : found !== null && matchesMcpInstall(found, change.written);
+    if (!ours) {
+      this.finishMcpInstall(change);
+      this.showToast(copy.restoreChanged, '', undefined, 'alert');
+      return;
+    }
+    const reply = await this.editDiscoverServer(change.hostId, change.id, found, change.previous, current);
+    if (!current()) return;
+    const restored = mcpInstallServers(reply ?? await this.requestHost(change.hostId, 'settings.get'));
+    if (!current()) return;
+    const server = restored?.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    if (!restored || orderedContents(server) !== orderedContents(change.previous)) throw new Error(copy.restoreFailed);
+    this.finishMcpInstall(change);
   }
 
   async installDiscoverMcpServer(
@@ -16749,9 +16814,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     specRaw: Object,
     agents: 'all' | string[],
     confirm: (server: McpLibraryServer) => Promise<boolean>,
-    current: () => boolean,
+    inSheet: () => boolean,
+    onWriting: (change: McpInstallChange) => void,
   ): Promise<McpInstallChange | null> {
     const error = marketControls(this.effectiveAppLanguage()).serverChanged;
+    const installs = this.mcpInstalls.get(hostId) ?? new Map<string, McpInstallChange>();
+    this.mcpInstalls.set(hostId, installs);
+    const pending = installs.get(id);
+    if (pending) {
+      if (!pending.restorePending) throw new Error(error);
+      await this.rollbackDiscoverMcpServer(pending);
+    }
+    const current = (): boolean => inSheet() && this.mcpInstalls.get(hostId) === installs && !installs.has(id);
+    if (!current()) return null;
     const existing = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
     if (!existing) throw new Error(error);
     if (!current()) return null;
@@ -16766,12 +16841,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const previous = same?.raw ?? null;
     const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
     const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
-    const updated = await this.editDiscoverServer(hostId, id, previous, entry, current);
+    // Retain the original before sending, including when the computer applies a write but never replies.
+    const change: McpInstallChange = { hostId, id, previous, written: entry, verified: false, restorePending: false };
+    installs.set(id, change);
+    onWriting(change);
+    const canWrite = (): boolean => inSheet() && this.hasMcpInstall(change) && !change.restorePending;
+    const updated = await this.editDiscoverServer(hostId, id, previous, entry, canWrite);
+    if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');
     const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
-    if (!written || !matchesMcpInstall(written, entry)) throw new Error(error);
-    return { hostId, id, previous, written };
+    if (!this.hasMcpInstall(change) || !written || !matchesMcpInstall(written, entry)) throw new Error(error);
+    change.written = written;
+    change.verified = true;
+    return change;
   }
 
   async saveDiscoverMcpInputs(change: McpInstallChange, secretValues: Record<string, string>): Promise<void> {
@@ -16789,7 +16872,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (hasNonEmpty) {
       const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
       const found = servers?.find((s: McpLibraryServer): boolean => s.id === change.id);
-      if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
+      if (!this.hasMcpInstall(change) || JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
         throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
       }
       await this.setMcpKeys(change.hostId, change.id, nonEmpty);

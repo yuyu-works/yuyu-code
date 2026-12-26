@@ -16,12 +16,19 @@ const old = {
 
 function install(previous = [old]) {
   const deps = { ...kit, ...mcp, ...market, ...copy };
-  const { store } = openApp(new Map(), deps);
+  const { store, disk } = openApp(new Map(), {
+    ...deps, writeAppearancePref() {}, writeStoredStringListPref() {}, LiveHost: { async forgetHost() {} },
+    relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, accountChanged() {} },
+  });
   const state = { A: [], B: structuredClone(previous), writes: [], cancelled: [], done: [] };
+  state.disk = disk;
+  state.messages = [];
+  store.showToast = text => state.messages.push(text);
   store.hosts = ['A', 'B'].map(id => ({ id, name: 'Computer ' + id, connection: 'direct' }));
   store.onHostEvent = fn => { state.event = fn; return () => {}; };
   store.cancelConnectMcp = async (...args) => state.cancelled.push(args);
   store.requestHost = async (host, method, params) => {
+    if (state.offline) throw new Error('offline');
     if (method === 'market.connect') return { loginId: 'login', kind: 'device' };
     if (method === 'settings.update') {
       const patch = structuredClone(params.patch.marketplace);
@@ -44,6 +51,8 @@ function install(previous = [old]) {
       description: '', specRaw: { type: 'http', url: 'https://example.org/new' }, oauthFlow: 'device' },
     getUIContext: () => ({ showAlertDialog: options => { state.dialog = options; } }),
     onInstalled: id => state.done.push(id),
+    onClose: () => { state.closed = true; page.aboutToDisappear(); },
+    bindDismiss: handler => { state.dismiss = handler; },
   });
   page.aboutToAppear();
   page.switchTargetHost('B');
@@ -196,4 +205,136 @@ test('a settings event before the update reply requires a matching readback befo
       assert.deepEqual(s.B, [old]);
     }
   }
+});
+
+async function replace(s) {
+  const pending = s.page.submitInstall();
+  await settle();
+  s.dialog.secondaryButton.action();
+  s.dialog = undefined;
+  await pending;
+}
+
+async function reconnect(s, id = 'B') {
+  s.offline = false;
+  const { store } = s.page;
+  for (const method of ['refreshHostAgents', 'refreshHostModelProviders', 'refreshHostProjects', 'syncRelayPrefer',
+    'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshSshServers',
+    'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings', 'refreshStarState',
+    'reconcileHostUpdateOnConnect', 'refreshHostRemoteStatus', 'refreshBots', 'refreshCommands', 'refreshAgentOptions']) {
+    store[method] = async () => {};
+  }
+  store.clients.set(id, { wire: { identify() {} }, setConnected() {}, cancelCalls() {} });
+  store.connected({ id, name: id, route: 'direct', platform: 'darwin', addresses: [] }, false, 'phone');
+  await settle();
+}
+
+test('offline cancellation keeps a replacement in memory after confirmed dismissal until its computer reconnects', async () => {
+  const s = install();
+  await replace(s);
+  s.offline = true;
+  await s.page.cancelAndRollback();
+  assert.equal(s.page.restorePending, true);
+  assert.equal(s.disk.size, 0);
+  assert.equal(typeof s.dismiss, 'function');
+  s.dismiss();
+  assert.match(s.dialog.message, /reconnect/i);
+  s.dialog.primaryButton.action();
+  assert.ok(!s.closed);
+  s.dismiss();
+  s.dialog.secondaryButton.action();
+  assert.equal(s.closed, true);
+  await reconnect(s, 'A');
+  assert.deepEqual(s.writes, ['B']);
+  await reconnect(s);
+  assert.deepEqual(s.B, [old]);
+  assert.deepEqual(s.writes, ['B', 'B']);
+  await reconnect(s);
+  assert.deepEqual(s.writes, ['B', 'B']);
+});
+
+test('a later edit survives reconnection and the user hears why it was kept', async () => {
+  const s = install();
+  await replace(s);
+  s.offline = true;
+  await s.page.cancelAndRollback();
+  s.page.aboutToDisappear();
+  await settle();
+  s.B[0].title = 'Edited elsewhere';
+  s.messages.length = 0;
+  await reconnect(s);
+  assert.equal(s.B[0].title, 'Edited elsewhere');
+  assert.deepEqual(s.writes, ['B']);
+  assert.match(s.messages.join(' '), /changed/i);
+  await reconnect(s);
+  assert.equal(s.messages.length, 1);
+});
+
+test('a replacement applied before a lost reply is restored even without the sheet', async () => {
+  const s = install();
+  const request = s.page.store.requestHost;
+  s.page.store.requestHost = async (...args) => {
+    const result = await request(...args);
+    if (args[1] === 'settings.update' && s.writes.length === 1) {
+      s.offline = true;
+      throw new Error('reply lost');
+    }
+    return result;
+  };
+  await replace(s);
+  s.page.aboutToDisappear();
+  await settle();
+  assert.deepEqual(s.writes, ['B']);
+  await reconnect(s);
+  assert.deepEqual(s.B, [old]);
+  assert.deepEqual(s.done, []);
+});
+
+test('reconnection does not undo an active login or a completed replacement', async () => {
+  const s = install();
+  await replace(s);
+  await reconnect(s);
+  assert.deepEqual(s.writes, ['B']);
+  s.event('B', { type: 'market.connectionChanged', raw: {
+    serverId: old.id, loginId: 'login', connection: { state: 'connected' },
+  } });
+  await settle();
+  await reconnect(s);
+  assert.deepEqual(s.done, ['B']);
+  assert.deepEqual(s.writes, ['B']);
+});
+
+test('a pending restore cannot cross accounts or a forgotten computer', async () => {
+  for (const action of ['account', 'forget']) {
+    const s = install();
+    const { store } = s.page;
+    await replace(s);
+    s.offline = true;
+    await s.page.cancelAndRollback();
+    s.page.aboutToDisappear();
+    store.connections.clear();
+    store.refreshDevices = async () => {};
+    if (action === 'account') {
+      store.signedInAccount = 'previous';
+      store.botShareQueue = () => ({ accountChanged() {} });
+      store.accountChanged();
+    } else {
+      store.isAppLocked = () => false;
+      await store.removeHost('B');
+    }
+    await reconnect(s);
+    assert.deepEqual(s.writes, ['B'], action);
+  }
+});
+
+test('a reconnect resolves the retry state even when the sheet stays open', async () => {
+  const s = install();
+  await replace(s);
+  s.offline = true;
+  await s.page.cancelAndRollback();
+  await reconnect(s);
+  assert.deepEqual(s.B, [old]);
+  assert.equal(s.page.restorePending, false);
+  assert.equal(s.page.change, null);
+  assert.equal(s.page.errorText, '');
 });

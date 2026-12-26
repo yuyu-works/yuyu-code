@@ -92,6 +92,7 @@ export struct MarketplaceInstallSheet {
   onInstalled: (hostId: string) => void = () => {};
   onTryInSession: (hostId: string, prompt: string) => void = () => {};
   onClose: () => void = () => {};
+  bindDismiss: (handler: (() => void) | null) => void = () => {};
 
   @State private stage: InstallSheetStage = 'form';
   @State private selectedHostId: string = '';
@@ -130,6 +131,7 @@ export struct MarketplaceInstallSheet {
   private deviceTimerId: number = -1;
 
   aboutToAppear(): void {
+    if (this.mode === 'mcp_sheet') this.bindDismiss((): void => this.requestClose());
     this.selectedHostId = this.initialHostId;
     this.initAgentSelection();
     this.initMcpInputDefaults();
@@ -155,6 +157,8 @@ export struct MarketplaceInstallSheet {
   }
 
   aboutToDisappear(): void {
+    if (this.mode === 'mcp_sheet') this.bindDismiss(null);
+    if (this.change) this.change.onRestored = undefined;
     this.prepareGen++;
     this.clearDeviceTimer();
     if (this.unsubHostEvents !== null) {
@@ -162,7 +166,7 @@ export struct MarketplaceInstallSheet {
       this.unsubHostEvents = null;
     }
     if (!this.finishedCleanly) {
-      if (this.change && !this.submitting) void this.rollbackInstall();
+      if (this.change && !this.submitting && !this.restorePending) void this.rollbackInstall();
       else this.cleanupPendingWork();
     }
   }
@@ -362,6 +366,7 @@ export struct MarketplaceInstallSheet {
     const change = this.change;
     if (!change) return true;
     this.submitting = true;
+    const gen = this.prepareGen;
     this.clearDeviceTimer();
     const login = this.connectInfo;
     this.connectInfo = null;
@@ -375,6 +380,13 @@ export struct MarketplaceInstallSheet {
       return true;
     } catch {
       this.restorePending = true;
+      if (gen === this.prepareGen && this.unsubHostEvents !== null && this.store.hasMcpInstall(change)) {
+        change.onRestored = (): void => {
+          this.change = null;
+          this.restorePending = false;
+          this.errorText = '';
+        };
+      }
       this.errorText = marketControls(this.lang).restoreFailed;
       this.store.showToast(this.errorText, '', undefined, 'alert');
       return false;
@@ -383,8 +395,41 @@ export struct MarketplaceInstallSheet {
     }
   }
 
-  private async cancelAndRollback(): Promise<void> {
-    if (this.submitting || !await this.rollbackInstall()) return;
+  private requestClose(): void {
+    if (this.mode === 'mcp_sheet' && this.submitting) return;
+    const change = this.change;
+    if (change && this.store.hasMcpInstall(change)) {
+      if (!this.restorePending) {
+        void this.cancelAndRollback(true);
+        return;
+      }
+      const copy = marketControls(this.lang);
+      const gen = this.prepareGen;
+      showAppAlert(this.getUIContext(), {
+        title: this.displayTitle(),
+        message: copy.restoreLater,
+        primaryButton: { value: this.ms().actionCancel, action: (): void => {} },
+        secondaryButton: { value: copy.closeSheet, action: (): void => {
+          // The store owns the pending restore after this sheet disappears.
+          change.onRestored = undefined;
+          this.change = null;
+          this.onClose();
+        } },
+      }, (): boolean => gen === this.prepareGen && this.change === change && !this.submitting,
+        (): void => this.requestClose());
+      return;
+    }
+    this.prepareGen++;
+    this.batch?.cancel();
+    this.onClose();
+  }
+
+  private async cancelAndRollback(closing: boolean = false): Promise<void> {
+    if (this.submitting) return;
+    if (!await this.rollbackInstall()) {
+      if (closing) this.requestClose();
+      return;
+    }
     this.cleanupPendingWork();
     this.finishedCleanly = true;
     this.onClose();
@@ -401,6 +446,8 @@ export struct MarketplaceInstallSheet {
         await this.store.saveDiscoverMcpInputs(change, this.pendingInputs);
       }
       this.pendingInputs = {};
+      if (!this.store.hasMcpInstall(change)) return;
+      this.store.finishMcpInstall(change);
       this.change = null;
       this.finishedCleanly = true;
       this.stage = 'ready';
@@ -616,16 +663,16 @@ export struct MarketplaceInstallSheet {
         host, serverId, this.displayTitle(), source,
         this.detail?.serverVersion ?? this.detail?.version ?? this.item.version,
         specRaw, agents, (server: McpLibraryServer): Promise<boolean> => this.confirmReplacement(server, current), current,
+        (writing: McpInstallChange): void => { this.change = writing; },
       );
       if (!change) return;
-      this.change = change;
       this.installedServerId = serverId;
       // The computer uses these inputs to probe the server before sign-in.
-      if (change.previous === null && current()) {
+      if (change.previous === null && current() && this.store.hasMcpInstall(change)) {
         await this.store.saveDiscoverMcpInputs(change, this.pendingInputs);
         this.pendingInputs = {};
       }
-      if (!current()) {
+      if (!current() || !this.store.hasMcpInstall(change)) {
         await this.rollbackInstall();
         return;
       }
@@ -768,15 +815,7 @@ export struct MarketplaceInstallSheet {
       .width(36)
       .height(36)
       .backgroundColor(this.palette.subtle)
-      .onClick((): void => {
-        if (this.stage === 'waiting' || this.stage === 'device') {
-          void this.cancelAndRollback();
-        } else {
-          this.prepareGen++;
-          this.batch?.cancel();
-          this.onClose();
-        }
-      });
+      .onClick((): void => this.requestClose());
     }
     .width('100%')
     .padding({ left: 20, right: 16, top: 16, bottom: 10 })
@@ -1831,11 +1870,7 @@ export struct MarketplaceInstallSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.subtle)
-            .onClick((): void => {
-              this.prepareGen++;
-              this.batch?.cancel();
-              this.onClose();
-            });
+            .onClick((): void => this.requestClose());
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 8, bottom: 24 });

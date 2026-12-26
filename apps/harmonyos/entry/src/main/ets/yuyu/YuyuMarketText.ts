@@ -63,6 +63,9 @@ export interface MarketControls {
   replace: string;
   serverChanged: string;
   restoreFailed: string;
+  restoreLater: string;
+  restoreChanged: string;
+  closeSheet: string;
   serverRuns: string;
   serverConnects: string;
   incompleteServers: string;
@@ -89,6 +92,9 @@ const CONTROLS_EN: MarketControls = {
   replace: "Replace",
   replacePlugin: "Replaces the installed plugin",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
+  restoreLater: "The previous settings haven’t been restored yet. We’ll try again when the computer reconnects. Keep the app running until then.",
+  restoreChanged: "The MCP settings changed on the computer. The current settings were kept.",
+  closeSheet: "Close",
   restoreFailed: "Couldn’t restore the MCP configuration. Check the connection and retry.",
   serverRuns: "Runs",
   serverConnects: "Connects to",
@@ -116,6 +122,9 @@ const CONTROLS_ZH: MarketControls = {
   replace: "替换",
   replacePlugin: "将替换已安装的插件",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
+  restoreLater: "原来的设置还没恢复，连上电脑以后会接着恢复。在此之前请别退出应用。",
+  restoreChanged: "电脑上的 MCP 设置已被修改，已保留当前设置。",
+  closeSheet: "关闭",
   restoreFailed: "未能恢复 MCP 配置，请检查连接后重试。",
   serverRuns: "运行命令",
   serverConnects: "连接主机",

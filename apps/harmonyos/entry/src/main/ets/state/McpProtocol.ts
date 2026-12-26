@@ -219,6 +219,10 @@ export interface McpInstallChange {
   id: string;
   previous: Object | null;
   written: Object;
+  verified: boolean;
+  restorePending: boolean;
+  restoring?: Promise<void>;
+  onRestored?: () => void;
 }
 
 /** The host carries key targets forward independently of the submitted server. */
