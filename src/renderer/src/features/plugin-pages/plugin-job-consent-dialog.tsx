@@ -10,6 +10,7 @@ import {
   type PluginJobConsentAsk,
   type PluginJobConsentParam,
 } from '@shared/plugin-jobs'
+import { markHidden } from '@shared/hidden-text'
 import { Dialog, DialogTitle } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { SetButton } from '@renderer/features/settings/controls'
@@ -166,7 +167,7 @@ export function PluginJobConsentCard({
             </DialogTitle>
             {plugin && (
               <p className="mx-sheet-head__sub" data-selectable="">
-                <bdi>{plugin.source}</bdi> · <bdi>{ask.hostLabel}</bdi>
+                <bdi>{plugin.source}</bdi> · <bdi>{markHidden(ask.hostLabel)}</bdi>
               </p>
             )}
           </div>

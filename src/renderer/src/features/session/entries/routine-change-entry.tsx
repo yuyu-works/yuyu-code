@@ -400,7 +400,7 @@ function RoutineCard({
   const where = name !== null ? 'Other' : isMac ? 'Mac' : 'Computer'
   const who = t(`routineChange.who${where}_${action}`, {
     agent: asker,
-    ...(name !== null ? { computer: name } : {}),
+    ...(name !== null ? { computer: markHidden(name) } : {}),
   })
   const title = t(`routineChange.title_${action}`)
   const button = BUTTONS[action]
@@ -485,8 +485,8 @@ function RoutineLine({
   const done = outcome.kind === 'done'
   const key = `routineChange.${done ? 'done' : 'notDone'}_${entry.action}` as const
   const notes = [
-    name,
-    entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,
+    name && markHidden(name),
+    entry.device ? t('settingsChange.answeredOn', { device: markHidden(entry.device.name) }) : null,
     outcome.kind === 'expired' ? t('settingsChange.noAnswer') : null,
     outcome.kind === 'failed' ? outcome.message : null,
   ].filter((note): note is string => !!note)

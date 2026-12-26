@@ -117,6 +117,8 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
+import { validSubscriptionDay } from './UsageSubscriptions';
+import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
@@ -4339,6 +4341,20 @@ export class LiveSessions {
 
   refreshAgentAccount(agentId: string): LiveSessionRequest {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
+  }
+
+  setAgentSubscription(agentId: string, change: SubscriptionChange): LiveSessionRequest {
+    const params: Record<string, Object | null> = { agentId: identifier(agentId) };
+    if (change.day === undefined && change.renews === undefined) throw new Error('Missing subscription change');
+    if (change.day !== undefined) {
+      if (change.day !== null && !validSubscriptionDay(change.day)) throw new Error('Invalid subscription day');
+      params['day'] = change.day;
+    }
+    if (change.renews !== undefined) {
+      if (change.renews !== null && typeof change.renews !== 'boolean') throw new Error('Invalid renewal choice');
+      params['renews'] = change.renews;
+    }
+    return this.request('agents.setSubscription', params);
   }
 
   /** Saves a key for the agent, or for one of the providers it signs in to by itself. */
