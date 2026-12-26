@@ -1193,6 +1193,19 @@ describe('choosing a separate media connection', () => {
     t.session.close()
   })
 
+  it('checks the current encoder again after a codec change during the probes', async () => {
+    const t = watch()
+    await until(() => !!t.line('direct')?.probes.length)
+    const [v] = t.viewers()
+    t.host.ready(v!, 'jpeg')
+    await passed(2000)
+    expect(t.starts).toEqual([])
+    t.host.ready(v!)
+    await passed(1500)
+    expect(t.starts).toHaveLength(1)
+    t.session.close()
+  })
+
   it('backs off after failed attempts, retries stable media quickly and resets after a minute', async () => {
     const t = watch()
     await until(() => t.starts.length === 1)

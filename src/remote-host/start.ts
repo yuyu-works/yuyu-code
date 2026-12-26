@@ -3133,29 +3133,18 @@ export function startRemoteHost(
       windowEvents.connectWindow(windowId, port)
     },
     openRemoteDesktopViewer: (hostId, params, port) => {
-      if (running) {
-        void running.then(() =>
-          attachRemoteDesktopViewerPort(
-            client,
-            hostId,
-            params,
-            port,
-            log,
-            init?.userDataPath,
-            mediaConnection(),
-          ),
+      const attach = (): void =>
+        attachRemoteDesktopViewerPort(
+          client,
+          hostId,
+          params,
+          port,
+          log,
+          init?.userDataPath,
+          mediaConnection(),
         )
-        return
-      }
-      attachRemoteDesktopViewerPort(
-        client,
-        hostId,
-        params,
-        port,
-        log,
-        init?.userDataPath,
-        mediaConnection(),
-      )
+      if (running) void running.then(attach)
+      else attach()
     },
     dataLaneRouter,
     userForwards,

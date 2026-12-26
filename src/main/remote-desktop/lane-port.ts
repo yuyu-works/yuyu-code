@@ -81,9 +81,9 @@ export function connectLanePort(
   }
 
   let active: MediaControls | undefined
-  let spoke = false
+  let pacing: 'untouched' | 'media' | 'auto' = 'untouched'
   function release(): void {
-    if (spoke) active?.rate({ type: 'video.rate' })
+    if (pacing !== 'untouched') active?.rate({ type: 'video.rate' })
     active = undefined
   }
   const sink: DataLaneOutputSink = {
@@ -102,7 +102,8 @@ export function connectLanePort(
       port.send({ type: 'lane.close', ...(error ? { error } : {}) })
       port.close()
     },
-    bufferedBytes: () => reportedBufferedBytes,
+    // A delta may follow the switching key in the same read, before a zero can arrive.
+    bufferedBytes: () => (pacing === 'media' ? 0 : reportedBufferedBytes),
   }
 
   port.onMessage((raw) => {
@@ -114,6 +115,7 @@ export function connectLanePort(
       const { bitrateBps, fps } = msg
       const max = limits(active.quality(), direct)
       if (!('bitrateBps' in msg) && !('fps' in msg)) {
+        pacing = 'auto'
         active.rate({ type: 'video.rate' })
       } else if (
         typeof bitrateBps === 'number' &&
@@ -125,7 +127,7 @@ export function connectLanePort(
         fps >= 0 &&
         fps <= max.fps
       ) {
-        spoke = true
+        pacing = 'media'
         active.rate({ type: 'video.rate', bitrateBps, fps })
       }
     } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {

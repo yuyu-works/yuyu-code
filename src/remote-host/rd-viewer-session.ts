@@ -456,11 +456,12 @@ export class ViewerSession {
     carrier: Carrier,
     message: Extract<RemoteDesktopHostToViewerControl, { type: 'session.ready' }>,
   ): void {
+    const couldSetRate = carrier.canSetRate
     carrier.canSetRate =
       message.codec === 'h264' &&
       Array.isArray(message.capabilities) &&
       message.capabilities.includes('video.rate')
-    this.tryMedia(carrier)
+    if (!couldSetRate) this.tryMedia(carrier)
     const { replaces } = this.options.params
     const holder = message.activeController?.viewerId
     // One that only brings the picture so far says nothing about the window's control.
@@ -496,7 +497,9 @@ export class ViewerSession {
     )
       return
     carrier.testingMedia = true
-    void this.runMedia(carrier)
+    void this.runMedia(carrier).finally(() => {
+      carrier.testingMedia = false
+    })
   }
 
   private async runMedia(carrier: Carrier): Promise<void> {
@@ -582,8 +585,13 @@ export class ViewerSession {
     const { signal } = this.ending
     while (this.paused && !this.over) {
       await new Promise<void>((resolve) => {
-        this.resumed = resolve
-        signal.addEventListener('abort', () => resolve(), { once: true })
+        const done = (): void => {
+          signal.removeEventListener('abort', done)
+          this.resumed = null
+          resolve()
+        }
+        this.resumed = done
+        signal.addEventListener('abort', done, { once: true })
       })
     }
   }

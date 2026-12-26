@@ -7045,8 +7045,8 @@ describe('media controls on the video port', () => {
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()
     try {
-      const config = picture('config', 1),
-        key = picture('key', 2)
+      const config = picture('config', 1)
+      const key = picture('key', 2)
       handle.emitVideo(config)
       handle.emitVideo(key)
       expect(video.sent).toEqual([
@@ -7111,18 +7111,22 @@ describe('media controls on the video port', () => {
       }
       video.receive(high)
       video.receive(rate)
-      handle.emitVideo(picture('key', 1))
+      // The first delta can already be in the same read as the switching key,
+      // before the background process can report that the reliable backlog no longer matters.
+      handle.emitVideo(Buffer.concat([picture('key', 1), picture('delta', 2)]))
       video.receive({ ...high, bufferedBytes: 0 })
-      for (let seq = 2; seq <= 20; seq++) handle.emitVideo(picture('delta', seq))
+      for (let seq = 3; seq <= 20; seq++) handle.emitVideo(picture('delta', seq))
       video.receive({ type: 'lane.rate' })
       video.receive(high)
       handle.emitVideo(picture('key', 21))
       handle.emitVideo(picture('delta', 22))
-      expect(video.sent.slice(2)).toEqual(
-        Array.from({ length: 21 }, (_, i) => ({
-          type: 'lane.data',
-          data: picture(i === 0 || i === 20 ? 'key' : 'delta', i + 1),
-        })),
+      const data = video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      expect(Buffer.concat(data)).toEqual(
+        Buffer.concat(
+          Array.from({ length: 21 }, (_, i) =>
+            picture(i === 0 || i === 20 ? 'key' : 'delta', i + 1),
+          ),
+        ),
       )
       expect(handle.sentControls.slice(-2)).toEqual([reset, { type: 'video.requestKeyframe' }])
     } finally {
