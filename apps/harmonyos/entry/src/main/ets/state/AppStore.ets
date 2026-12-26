@@ -810,6 +810,7 @@ import { securityLock } from './SecurityLockStore';
 import { notificationController } from './NotificationController';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
+import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
 import { usageWords } from '../yuyu/parity/YuyuUsageText';
 import type { AnswerCheck } from '@yuyu/kit';
 import { EmptyReplyRetries, hasOpenTurn, resolveRunningSendMode, turnNotice } from '@yuyu/kit';
@@ -1963,7 +1964,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const hook = this.onNotificationStateChanged;
     if (hook === null) return;
     const pairing = this.pairingNotificationSummary();
-    const waiting = this.globalNeedItems().filter((item: NeedItem): boolean => {
+    const hostIds = tabComputers(this.hosts).map((host: HostSummary): string => host.id);
+    const waiting = this.globalNeedItems(hostIds).filter((item: NeedItem): boolean => {
       const kind: NotificationKindKey = item.request !== undefined ? 'permission' :
         item.kind === 'task' ? 'tasks' : item.kind === 'routine_run' ? 'routines' : 'permission';
       return this.allowsLocalNotification(item.hostId, kind);
@@ -2395,10 +2397,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.globalNeedItems().length;
   }
 
-  // =========================================================================
-  // Overview v2: Multi-Host Agent Inbox (`agentInbox.*`) & Workbench Actions
-  // =========================================================================
-
+  // ==================================================================  // Overview v2: Multi-Host Agent Inbox (`agentInbox.*`) & Workbench Actions
+  // ==================================================================
   private isAgentInboxMethodUnsupported(err: Object | null | undefined): boolean {
     if (err instanceof HostCallError) {
       return isUnsupportedAgentInboxRpcError(err.code, err.message);
@@ -10965,6 +10965,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    this.mutedSessionsByHost = {};
+    this.hostNotificationsByHost = {};
+    this.hostAdminRevision++;
     const hadPending = Object.keys(this.pendingAsksBySession).length > 0;
     this.forgetRequestScope();
     this.clearMcpInstalls();
@@ -10975,6 +10978,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
+    this.syncNotificationsNow();
     if (hadPending) this.refreshPendingAsks();
     this.resumeShares();
     void this.refreshDevices();
@@ -11431,7 +11435,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.gitStatus !== undefined) {
       this.gitStatusByKey = recordSet(this.gitStatusByKey, hostId + '\n' + update.gitStatus.projectPath, update.gitStatus);
     }
-    if (update.mutedSessions !== undefined) {
+    const visibleNotificationHost = (update.mutedSessions !== undefined || update.notificationsState !== undefined) &&
+      tabComputers(this.hosts).some((host: HostSummary): boolean => host.id === hostId);
+    if (visibleNotificationHost && update.mutedSessions !== undefined) {
       this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, update.mutedSessions);
     }
     if (update.agents !== undefined) {
@@ -11661,7 +11667,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } else if (update.pluginsChanged === true) {
       void this.refreshHostPlugins(hostId);
     }
-    if (update.notificationsState !== undefined) {
+    if (visibleNotificationHost && update.notificationsState !== undefined) {
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       this.scheduleNotificationSync();
       this.hostAdminRevision++;
@@ -12264,11 +12270,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async refreshHostNotifications(hostId: string): Promise<void> {
+    const epoch = this.accountConnectionEpoch;
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     try {
       const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications());
-      if (this.clients.get(hostId) === client && res.mutedSessions !== undefined) {
+      if (epoch === this.accountConnectionEpoch && this.clients.get(hostId) === client && res.mutedSessions !== undefined) {
         this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions);
       }
     } catch { /* Push notifications are optional on older hosts. */ }
@@ -12376,6 +12383,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
+    const epoch = this.accountConnectionEpoch;
     const target = this.target(fullSessionId);
     const slash = fullSessionId.indexOf('/');
     if (target === undefined || slash <= 0) return false;
@@ -12383,6 +12391,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const rawId = fullSessionId.substring(slash + 1);
     // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
     if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
+    if (epoch !== this.accountConnectionEpoch) return false;
     const current = this.mutedSessionsByHost[hostId];
     if (current === undefined) {
       this.issue(fullSessionId, 'action');
@@ -12393,6 +12402,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       : current.filter((id: string): boolean => id !== rawId);
     try {
       const res = await target.client.call(target.client.wire.setMutedSessions(next));
+      if (epoch !== this.accountConnectionEpoch) return false;
       this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions ?? next);
       return true;
     } catch {
@@ -15137,10 +15147,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     void this.refreshDevices();
   }
 
-  // =========================================================================
-  // HM-6 Wire Protocol (image-refs / tool-digests) & Host Admin Suite Methods
-  // =========================================================================
-
+  // ==================================================================  // HM-6 Wire Protocol (image-refs / tool-digests) & Host Admin Suite Methods
+  // ==================================================================
   sessionBlobUrl(fullSessionId: string, hash: string): string | undefined {
     return this.sessionBlobsByKey[`${fullSessionId}:${hash}`];
   }
@@ -16549,10 +16557,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.fetchHostAutoCompact(hostId, agentId);
   }
 
-  // ============================================================================
-  // HM-7 Pillar 1: Media Read & Availability Probing (`media.read`)
-  // ============================================================================
-
+  // =====================================================================  // HM-7 Pillar 1: Media Read & Availability Probing (`media.read`)
+  // =====================================================================
   async readMediaFile(
     hostId: string,
     projectPath: string,
@@ -16612,10 +16618,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  // ============================================================================
-  // HM-7 Pillar 2: Git & Files Write Actions (`git.*` & `files.*`)
-  // ============================================================================
-
+  // =====================================================================  // HM-7 Pillar 2: Git & Files Write Actions (`git.*` & `files.*`)
+  // =====================================================================
   async gitFullStatus(hostId: string, projectPath: string): Promise<GitRepoStatus> {
     const raw = await this.requestHost(hostId, 'git.status', buildGitProjectPathParams(projectPath));
     const parsed = parseGitRepoStatus(raw);
@@ -16762,10 +16766,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  // ============================================================================
-  // HM-7 Pillar 3: Artifacts Collaboration, Versions, Export, Runtime & Sharing
-  // ============================================================================
-
+  // =====================================================================  // HM-7 Pillar 3: Artifacts Collaboration, Versions, Export, Runtime & Sharing
+  // =====================================================================
   async watchArtifact(hostId: string, artifactId: string): Promise<void> {
     await this.requestHost(hostId, 'artifacts.watch', buildArtifactIdParams(artifactId));
   }
@@ -16918,10 +16920,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.unpublishHostArtifact(hostId, artifactId);
   }
 
-  // ============================================================================
-  // HM-7 Pillar 4: Interactive VT100 Terminal (`terminals.*`) & Mobile Devices (`devices.*`)
-  // ============================================================================
-
+  // =====================================================================  // HM-7 Pillar 4: Interactive VT100 Terminal (`terminals.*`) & Mobile Devices (`devices.*`)
+  // =====================================================================
   async terminalHomeFolder(hostId: string): Promise<string | undefined> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return undefined;
@@ -17095,10 +17095,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     );
   }
 
-  // ============================================================================
-  // HM-7 Pillar 5: Full MCP Library, Inspector, Tool-Diff Review, Terminal Sync & OAuth
-  // ============================================================================
-
+  // =====================================================================  // HM-7 Pillar 5: Full MCP Library, Inspector, Tool-Diff Review, Terminal Sync & OAuth
+  // =====================================================================
   async fetchMcpStatus(hostId: string): Promise<McpStatusResult> {
     const raw = await this.requestHost(hostId, 'mcp.status', null);
     return parseMcpStatus(raw);
