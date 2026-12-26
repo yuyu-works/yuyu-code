@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -70,7 +71,6 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.PluginMentionGroup
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
-import com.anzhiyu.yuyucode.kit.client.installAgent
 import com.anzhiyu.yuyucode.kit.client.updateAgent
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BranchList
@@ -784,13 +784,16 @@ internal fun NewSessionAgentSheet(
                                         } else {
                                             busyAgents[status.id] = true
                                             scope.launch {
-                                                runCatching { host.client.installAgent(status.id) }
-                                                    .onSuccess { host.refreshAll() }
-                                                    .onFailure {
-                                                        onDismiss()
-                                                        onOpenAgentDetail(status)
-                                                    }
-                                                busyAgents.remove(status.id)
+                                                try {
+                                                    host.installAndRegisterAgent(status)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    onDismiss()
+                                                    onOpenAgentDetail(status)
+                                                } finally {
+                                                    busyAgents.remove(status.id)
+                                                }
                                             }
                                         }
                                     },

@@ -80,6 +80,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.RegisterRequestFold
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
+import com.anzhiyu.yuyucode.android.ui.requests.namedSshServerLabel
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
@@ -116,11 +118,22 @@ internal fun sshLeaseDurationLabel(minutes: Int): String =
         YuyuStrings.tf("%lld min", minutes)
     }
 
+internal fun SshEntryTarget.accessLabel(includeAliasEndpoint: Boolean): String {
+    val displayName = name?.takeIf { it.isNotBlank() && endpoint.isNotBlank() }
+    if (displayName != null) return namedSshServerLabel(displayName, endpoint)
+    val title = alias.ifBlank { endpoint }
+    return if (includeAliasEndpoint && endpoint.isNotBlank() && endpoint != title) {
+        visibleRequestSingleLine("$title ($endpoint)")
+    } else {
+        visibleRequestSingleLine(title)
+    }
+}
+
 /** 供 RequestDock 头部及待办列表使用的 `ssh_access` 标题。 */
 internal fun sshAccessHeadline(entry: SshAccessEntry, hostName: String? = null): String {
     val count = entry.targets.size
     return if (count == 1) {
-        val alias = entry.targets.first().alias.ifBlank { entry.targets.first().endpoint }
+        val alias = entry.targets.first().accessLabel(includeAliasEndpoint = false)
         if (alias.isNotBlank()) {
             YuyuStrings.tf("SSH access · %@", alias)
         } else {
@@ -645,13 +658,9 @@ fun SshAccessLine(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 entry.targets.forEach { target ->
-                    val label = if (target.endpoint.isNotBlank()) {
-                        "${target.alias} (${target.endpoint})"
-                    } else {
-                        target.alias
-                    }
                     SshMiniBadge(
-                        text = label,
+                        text = target.accessLabel(includeAliasEndpoint = true),
+                        wrap = true,
                         fg = colors.ink2,
                         bg = colors.subtle,
                         mono = true,
@@ -1833,6 +1842,7 @@ private fun SshMiniBadge(
     bg: Color,
     border: Color? = null,
     mono: Boolean = false,
+    wrap: Boolean = false,
 ) {
     val shape = RoundedCornerShape(6.dp)
     Box(
@@ -1850,7 +1860,7 @@ private fun SshMiniBadge(
                 fontFamily = if (mono) YuyuMonoFont else YuyuType.tag.fontFamily,
             ),
             color = fg,
-            maxLines = 1,
+            maxLines = if (wrap) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -2100,7 +2110,7 @@ private fun SshTargetChipList(
             shown.forEach { target ->
                 val isProd = target.tier == SshServerTier.PRODUCTION
                 val chipShape = RoundedCornerShape(8.dp)
-                Row(
+                Column(
                     modifier = Modifier
                         .clip(chipShape)
                         .background(if (isProd) colors.dangerTint else colors.subtle)
@@ -2110,35 +2120,27 @@ private fun SshTargetChipList(
                             shape = chipShape,
                         )
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = visibleRequestText(target.alias.ifBlank { target.endpoint }),
+                        text = if (showEndpoint) {
+                            target.accessLabel(includeAliasEndpoint = true)
+                        } else {
+                            visibleRequestSingleLine(target.alias.ifBlank { target.endpoint })
+                        },
                         style = YuyuType.tag.copy(
                             fontFamily = YuyuMonoFont,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = colors.ink,
-                        maxLines = if (expanded) Int.MAX_VALUE else 1,
-                        overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        maxLines = if (showEndpoint || expanded) Int.MAX_VALUE else 1,
+                        overflow = if (showEndpoint || expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                         onTextLayout = { if (!expanded && it.hasVisualOverflow) textCut = true },
                         softWrap = true,
                     )
-                    if (showEndpoint && target.endpoint.isNotBlank() && target.endpoint != target.alias) {
-                        Text(
-                            text = visibleRequestText(target.endpoint),
-                            style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
-                            color = colors.ink3,
-                            maxLines = if (expanded) Int.MAX_VALUE else 1,
-                            overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                            onTextLayout = { if (!expanded && it.hasVisualOverflow) textCut = true },
-                            softWrap = true,
-                        )
-                    }
                     if (showEndpoint && !target.jumpAlias.isNullOrBlank()) {
                         Text(
-                            text = YuyuStrings.tf("via %@", visibleRequestText(target.jumpAlias!!)),
+                            text = YuyuStrings.tf("via %@", visibleRequestSingleLine(target.jumpAlias!!)),
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
                             maxLines = if (expanded) Int.MAX_VALUE else 1,

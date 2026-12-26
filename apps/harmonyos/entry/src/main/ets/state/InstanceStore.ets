@@ -154,6 +154,8 @@ export interface InstanceViewSnapshot {
   listFull: boolean;
   serverReachability: CompanyServerReachability;
   certAlert: RuntimeCertificateAlert | null;
+  /** The company server that is being removed, or ''. */
+  leavingId: string;
   rev: number;
 }
 
@@ -224,6 +226,7 @@ export function emptyInstanceSnapshot(): InstanceViewSnapshot {
     listFull: false,
     serverReachability: 'unknown',
     certAlert: null,
+    leavingId: '',
     rev: 0,
   };
 }
@@ -266,6 +269,8 @@ export class InstanceStore {
   onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
   /** Told when the servers, or which of them may be used, can be different. */
   onServersChanged: (() => void) | null = null;
+  /** Does what still takes the server in use before that is removed. */
+  onServerLeaving: ((scopeKey: string) => Promise<void>) | null = null;
   /** Clears what else there is of a server that was removed. */
   onServerRemoved: ((scopeKey: string) => Promise<void>) | null = null;
 
@@ -279,6 +284,7 @@ export class InstanceStore {
   private openScopeKey: string = OFFICIAL_INSTANCE_ID;
   private serverReachability: CompanyServerReachability = 'unknown';
   private certAlert: RuntimeCertificateAlert | null = null;
+  private leavingId: string = '';
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -914,15 +920,28 @@ export class InstanceStore {
     return transition;
   }
 
+  private mayRemove(id: string): boolean {
+    return !this.managedCorrupted && this.registry.canRemove(id);
+  }
+
   /** Removes a saved company server and purges its isolated vault, hosts, discovery links, and cache. */
   async removeCompanyServer(id: string): Promise<boolean> {
-    if (this.managedCorrupted) {
+    if (!this.mayRemove(id)) {
       return false;
+    }
+    const leaving = this.registry.activeInstance();
+    if (this.onServerLeaving !== null && leaving.id === id) {
+      // Only the server in use can be asked for anything, and only as long as the sign-in there is good.
+      this.leavingId = id;
+      this.publish();
+      await this.onServerLeaving(storageScopeKeyForInstance(leaving));
+      this.leavingId = '';
+      this.publish();
+      if (!this.mayRemove(id)) {
+        return false;
+      }
     }
     const previousActive = this.registry.activeInstance();
-    if (!this.registry.canRemove(id)) {
-      return false;
-    }
     if (previousActive.id === id && previousActive.mode === 'self-hosted') {
       leaveActiveSelfHostedAccount();
     }
@@ -1126,6 +1145,7 @@ export class InstanceStore {
       listFull: this.registry.isFull(),
       serverReachability: this.serverReachability,
       certAlert: this.certAlert,
+      leavingId: this.leavingId,
       rev: this.rev,
     };
     try {

@@ -75,6 +75,7 @@ struct RemoteDesktopKeyboard: View {
         .fill(.white.opacity(0.14))
         .frame(width: 0.75, height: 28)
       Button {
+        stream.stopScrollGlide()
         isUp = false
       } label: {
         Image(icon: .chevronDown)
@@ -150,7 +151,7 @@ struct RemoteDesktopKeyboard: View {
   private func modifier(_ modifier: RemoteDesktopModifier) -> some View {
     let state = stream.stickyModifiers.state(for: modifier)
     return Button {
-      stream.stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+      stream.tapModifier(modifier)
     } label: {
       face(
         cap(of: modifier),

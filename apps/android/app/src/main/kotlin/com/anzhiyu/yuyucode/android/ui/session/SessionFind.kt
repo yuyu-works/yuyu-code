@@ -196,6 +196,7 @@ internal fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             (entry.entry.requestedProjectName?.contains(query, ignoreCase = true) == true) ||
             entry.entry.reason.contains(query, ignoreCase = true)
         is ThreadEntry.BotSshAccess -> entry.entry.alias.contains(query, ignoreCase = true) ||
+            entry.entry.name?.contains(query, ignoreCase = true) == true ||
             entry.entry.endpoint.contains(query, ignoreCase = true) ||
             entry.entry.reason.contains(query, ignoreCase = true)
         is ThreadEntry.BotWorkRequest -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||

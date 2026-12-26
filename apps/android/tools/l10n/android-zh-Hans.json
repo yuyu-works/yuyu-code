@@ -2631,7 +2631,7 @@
   "Start a session to work with your coding agents from anywhere.": "发起一个会话，随时随地与你的编程智能体协作。",
   "Start a swarm with /swarm in the session to coordinate agents on a shared board.": "在会话中输入 /swarm 启动智能体集群，在共享留言板上协作。",
   "Start your first session": "开始你的第一个会话",
-  "Started \"%@\"": "已立即运行「%@」",
+  "Started \"%@\"": "「%@」开始跑了",
   "Started session": "已开始会话",
   "Starting device screen…": "正在连接设备屏幕…",
   "Starts a fresh default conversation. ROLE.md, memory, space, and previous work sessions stay untouched.": "将开启一段全新的默认对话。ROLE.md、记忆、空间以及历史工作会话均不受影响。",

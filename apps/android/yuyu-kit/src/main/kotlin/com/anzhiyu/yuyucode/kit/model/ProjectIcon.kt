@@ -525,6 +525,9 @@ private fun JsonElement?.stringOrNull(): String? {
     return if (prim.isString) prim.content else null
 }
 
+/** Unicode Extended_Pictographic, also on platforms without the corresponding ICU property. */
+fun isExtendedPictographic(code: Int): Boolean = ProjectEmojiValidator.isExtendedPictographic(code)
+
 /**
  * Platform-independent single emoji grapheme validator matching desktop `extractSingleProjectEmoji`
  * across JVM 17+ and Android API 26+. Uses Unicode Extended_Pictographic ranges and UAX #29 rules
@@ -776,7 +779,7 @@ private object ProjectEmojiValidator {
             type == Character.ENCLOSING_MARK.toInt()
     }
 
-    private fun isExtendedPictographic(cp: Int): Boolean {
+    fun isExtendedPictographic(cp: Int): Boolean {
         var low = 0
         var high = (EXTENDED_PICTOGRAPHIC_RANGES.size / 2) - 1
         while (low <= high) {
