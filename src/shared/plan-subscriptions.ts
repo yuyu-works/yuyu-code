@@ -63,6 +63,31 @@ export function showsSubscription(agent: PlanAgent, enabled: boolean): boolean {
   return enabled && eligible(agent) && (!!agent.subscription || loginExpired(agent))
 }
 
+/** Keep the pre-existing empty state and footer notices when account rows are off. */
+export function planAccountPlacement(
+  agent: PlanAgent,
+  subscriptions: boolean,
+  {
+    hasReading,
+    used,
+    reports,
+    pending,
+    limitsOff,
+  }: {
+    hasReading: boolean
+    used: boolean
+    reports: boolean
+    pending?: boolean
+    limitsOff?: boolean
+  },
+): 'card' | 'hidden' | 'unreported' | 'limitsOff' {
+  if (hasReading || showsSubscription(agent, subscriptions)) return 'card'
+  if (!pending && !used) return 'hidden'
+  if (paysPerRequest(agent)) return 'unreported'
+  if (reports) return 'card'
+  return limitsOff ? 'limitsOff' : 'unreported'
+}
+
 /** Places belong to one account, after the computer filter has been applied. */
 export function accountPlan(places: readonly PlanTarget[], today: string): AccountPlan {
   const known = places.flatMap(({ agent }) =>

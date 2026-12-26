@@ -4,6 +4,7 @@ import { isQuotaSortMode, summarizeQuotaCards } from './plan-quota'
 import {
   accountPlan,
   livePlanWindows,
+  planAccountPlacement,
   saveSubscription,
   showsSubscription,
   subscriptionTargets,
@@ -73,6 +74,24 @@ describe('subscription accounts', () => {
         },
       ),
     ).toEqual([])
+  })
+
+  it('keeps the legacy empty state and distinguishes hidden, waiting and unreported profiles', () => {
+    const empty = { hasReading: false, used: false, reports: true }
+    const used = { ...empty, used: true }
+    const unsupported = { ...used, reports: false }
+    const off = SUBSCRIPTION_ACCOUNTS
+    expect(planAccountPlacement(local, off, empty)).toBe('hidden')
+    expect(planAccountPlacement(expired, off, empty)).toBe('hidden')
+    expect(planAccountPlacement(expired, true, empty)).toBe('card')
+    expect(planAccountPlacement(local, off, used)).toBe('card')
+    expect(planAccountPlacement(local, off, { ...empty, pending: true })).toBe('card')
+    expect(planAccountPlacement(local, off, unsupported)).toBe('unreported')
+    expect(planAccountPlacement(local, off, { ...unsupported, limitsOff: true })).toBe('limitsOff')
+    expect(planAccountPlacement(local, off, { ...unsupported, hasReading: true })).toBe('card')
+    const plugin = { ...local, plugin: { id: 'example', name: 'Example', icon: null } }
+    expect(planAccountPlacement(plugin, true, empty)).toBe('hidden')
+    expect(summarizeQuotaCards([], 0)).toEqual({ kind: 'none' })
   })
 
   it('includes expired logins without readings but excludes first sign-ins and keys', () => {
