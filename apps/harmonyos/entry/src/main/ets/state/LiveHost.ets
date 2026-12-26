@@ -442,6 +442,7 @@ export class LiveHost {
         isOfficialRelayAllowed: this.options.isOfficialRelayAllowed,
         onRelayAttempted: this.options.onRelayAttempted,
         onRelayFailed: this.options.onRelayFailed,
+        onRelayStable: this.options.onRelayStable,
         getRelayPenalty: this.options.getRelayPenalty,
         keepaliveTimings: this.options.keepaliveTimings,
         resolveRelayEndpoints: this.options.resolveRelayEndpoints,

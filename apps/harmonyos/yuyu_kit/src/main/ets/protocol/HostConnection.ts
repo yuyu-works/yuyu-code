@@ -204,7 +204,9 @@ export interface LiveHostOptions {
   /** Reports each official relay dial attempt outcome (iOS RelayRegionService.dialed). */
   onRelayAttempted?: (origin: string, attempt: RelayAttempt, sent?: SponsorNode) => void;
   /** Reports a relay drop, keepalive timeout, welcome/handshake timeout, or failed move/probe. */
-  onRelayFailed?: (origin: string) => void;
+  onRelayFailed?: (origin: string, unexpected: boolean) => void;
+  /** A live relay session has been stable since this Unix millisecond timestamp. */
+  onRelayStable?: (origin: string, since: number) => void;
   /** Server-reported load penalty in milliseconds for an official relay origin (0 for own/unknown). */
   getRelayPenalty?: (origin: string) => number;
   /** Resolves the cloud relay tier (`'official' | 'community' | 'main'`) for a cloud relay origin. */
@@ -233,6 +235,7 @@ export interface LiveHostCallbacks {
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  onPong?: () => void;
   trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
@@ -2053,6 +2056,7 @@ export class HostConnection {
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
+      this.callbacks.onPong?.();
       const behind = typeof value.behind === 'number' && Number.isFinite(value.behind) && value.behind >= 0
         ? value.behind : undefined;
       if (this.pings !== null) this.pings.pong(this.lastRead, behind);
