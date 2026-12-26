@@ -2,11 +2,19 @@ import { usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
 import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
 import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
+import { parseSubscription } from './HostAgentsProtocol';
+import { canSaveSubscription, limitsReason, SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
+import type { SubscriptionChange, SubscriptionWrite } from './UsageSubscriptions';
+import type { UsageLimitsPlace } from './UsageLimitsModel';
 import type { UsageHost } from './UsageTypes';
 
 export type UsageLimitsSpendCode = 'reset' | 'nothing_to_reset' | 'no_credit' | 'already_redeemed' | 'other';
 
+export type UsageLimitsPhase = 'reading' | 'empty' | 'unreported' | 'failed' | 'offline' | 'ready';
+
 export interface UsageLimitsFeedState {
+  phase: UsageLimitsPhase;
+  failedHosts: string[];
   limits: UsageLimitsCards;
   hosts: UsageLimitsHost[];
   busy: boolean;
@@ -20,6 +28,8 @@ interface LimitsSnapshot {
   agents: LimitsAgent[];
   events: Map<string, LimitsAgent>;
   listing: Promise<void> | null;
+  listFailed?: boolean;
+  cancelList?: () => void;
   requests: Map<string, Promise<void>>;
   askedAt: number | null;
 }
@@ -73,17 +83,43 @@ function balances(value: Object | null | undefined): UsageLimitsBalance[] {
     };
   });
 }
-function agentStatus(value: Object | null | undefined): LimitsAgent {
+function readSubscriptionFields(row: WireObject, agent: LimitsAgent): void {
+  agent.signIn = optionalText(row.signIn) ?? undefined;
+  agent.credentialExpired = optionalBoolean(row.credentialExpired);
+  agent.officialDisabled = optionalBoolean(row.officialDisabled);
+  const error = optionalText(row.limitsError);
+  if (error) agent.limitsError = limitsReason(error);
+  if (row.subscription === undefined) return;
+  const raw = object(row.subscription);
+  const plan = parseSubscription(raw);
+  if (!plan || typeof raw.renews !== 'boolean') throw new Error('Invalid subscription');
+  optionalBoolean(raw.renewsSet);
+  if (raw.date !== undefined) {
+    const date = object(raw.date);
+    if (!plan.date || !validSubscriptionDay(plan.date.day) || !['exact', 'user', 'estimated'].includes(plan.date.source) ||
+      (date.asOf !== undefined && !validSubscriptionDay(text(date.asOf)))) throw new Error('Invalid subscription date');
+    optionalNumber(date.checkedAt);
+  }
+  if (raw.stopped !== undefined) numeric(object(raw.stopped).at);
+  for (const count of [raw.routines, raw.bots]) {
+    if (count !== undefined && (!Number.isInteger(numeric(count)) || numeric(count) < 0)) throw new Error('Invalid count');
+  }
+  agent.subscription = plan;
+}
+
+function agentStatus(value: Object | null | undefined, subscriptions: boolean): LimitsAgent {
   const row = object(value);
   const agent: LimitsAgent = { id: text(row.id), name: text(row.name), state: text(row.state),
     limits: windows(row.limits ?? []), balances: balances(row.balances ?? []),
     harnessId: optionalText(row.harnessId), harnessName: optionalText(row.harnessName),
     registered: optionalBoolean(row.registered), disabled: optionalBoolean(row.disabled),
     resetsError: optionalText(row.resetsError) };
+  if (subscriptions) readSubscriptionFields(row, agent);
   if (row.account != null) {
     const account = object(row.account);
     agent.account = { kind: text(account.kind), label: text(account.label),
       email: optionalText(account.email), tier: optionalText(account.tier) };
+    if (subscriptions) agent.account.id = optionalText(account.id) ?? undefined;
   }
   if (row.capabilities != null) agent.capabilities = { reports: optionalBoolean(object(row.capabilities).reports) };
   if (row.providers != null) {
@@ -199,9 +235,13 @@ export class UsageLimitsFeed {
   private readonly call: (hostId: string, method: string, params: Object | null) => Promise<Object | null>;
   private readonly publish: (state: UsageLimitsFeedState) => void;
   private readonly now: () => number;
+  private readonly subscriptions: boolean;
+  private saving: Set<string> = new Set();
 
   constructor(call: (hostId: string, method: string, params: Object | null) => Promise<Object | null>,
-    publish: (state: UsageLimitsFeedState) => void, now: () => number = Date.now) {
+    publish: (state: UsageLimitsFeedState) => void, now: () => number = Date.now,
+    subscriptions: boolean = SUBSCRIPTION_DATES) {
+    this.subscriptions = subscriptions;
     this.call = call;
     this.publish = publish;
     this.now = now;
@@ -214,18 +254,27 @@ export class UsageLimitsFeed {
 
   close(): void {
     this.active = false;
-    this.generation++;
+    if (this.subscriptions) this.invalidateReads();
+    else this.generation++;
     for (const saved of this.snapshots.values()) this.dropExternal(saved);
     this.show();
   }
 
   updateHosts(hosts: UsageHost[], selected: string[] = hosts.map(host => host.id)): void {
+    if (this.subscriptions && (selected.length !== this.selected.length ||
+      selected.some(id => !this.selected.includes(id)) || hosts.some(host => {
+        const saved = this.snapshots.get(host.id);
+        return saved !== undefined && saved.host.online !== host.online;
+      }))) this.invalidateReads();
     this.selected = selected.slice();
     for (const host of hosts) {
       const saved = this.snapshots.get(host.id);
       if (saved) {
         if (!host.online || !selected.includes(host.id)) this.dropExternal(saved);
-        if (!host.online) saved.unsupported = false;
+        if (!host.online) {
+          saved.unsupported = false;
+          if (this.subscriptions) saved.askedAt = null;
+        }
         saved.host = host;
       } else this.snapshots.set(host.id, { host, agents: [], events: new Map(), listing: null, requests: new Map(), askedAt: null });
     }
@@ -233,10 +282,27 @@ export class UsageLimitsFeed {
     if (this.active) {
       for (const saved of this.snapshots.values()) {
         if (!saved.external) this.readExternal(saved, false, false);
+        // Include other computers when checking the same account, without refreshing their quotas.
+        if (this.subscriptions && saved.host.online && !selected.includes(saved.host.id) &&
+          saved.listFailed === undefined && !saved.listing) this.ensureHostAgents(saved.host.id);
       }
     }
+    if (this.active && this.subscriptions) void this.refresh(true);
     this.show();
-    if (this.active) void this.refresh(true);
+    if (this.active && !this.subscriptions) void this.refresh(true);
+  }
+
+  private invalidateReads(): void {
+    this.generation++;
+    this.refreshing = null;
+    for (const saved of this.snapshots.values()) {
+      saved.cancelList?.();
+      saved.cancelList = undefined;
+      saved.listing = null;
+      saved.events.clear();
+      saved.requests.clear();
+    }
+    for (const key of this.reads.keys()) if (this.reads.get(key) === 'reading') this.reads.delete(key);
   }
 
   setUsed(used: Record<string, string[]>): void { this.used = used; this.show(); }
@@ -254,7 +320,8 @@ export class UsageLimitsFeed {
     const saved = this.snapshots.get(hostId);
     if (!saved) return true;
     try {
-      const agent = agentStatus(event['status']);
+      if (this.subscriptions && !saved.host.online) return true;
+      const agent = agentStatus(event['status'], this.subscriptions);
       saved.agents = saved.agents.filter(item => item.id !== agent.id).concat([agent]);
       if (saved.listing) saved.events.set(agent.id, agent);
       this.reads.delete(this.key(hostId, agent));
@@ -265,7 +332,10 @@ export class UsageLimitsFeed {
 
   forget(hostId: string): void {
     const saved = this.snapshots.get(hostId);
-    if (saved) this.dropExternal(saved);
+    if (saved) {
+      saved.cancelList?.();
+      this.dropExternal(saved);
+    }
     this.snapshots.delete(hostId);
     this.selected = this.selected.filter(id => id !== hostId);
     if (saved) for (const agent of saved.agents) this.reads.delete(this.key(hostId, agent));
@@ -392,11 +462,13 @@ export class UsageLimitsFeed {
   private async readLimits(hosts: LimitsSnapshot[], generation: number, opening: boolean): Promise<void> {
     await Promise.resolve();
     try {
+      if (this.subscriptions && generation !== this.generation) return;
       await Promise.all(hosts.map(saved => this.listAgents(saved)));
       if (generation !== this.generation || (opening && !this.active)) return;
       const groups: Map<string, LimitsWay[]> = new Map();
       for (const saved of hosts) {
         if (!this.current(saved) || !saved.host.online || !this.selected.includes(saved.host.id)) continue;
+        if (saved.listFailed) continue;
         for (const agent of saved.agents) {
           if (agent.registered === false || agent.disabled === true) continue;
           const account = usageLimitsAccountKey(agent);
@@ -421,33 +493,60 @@ export class UsageLimitsFeed {
       if (generation === this.generation) for (const saved of hosts) {
         if (this.current(saved) && saved.host.online && this.selected.includes(saved.host.id)) saved.askedAt = this.now();
       }
-      this.refreshing = null;
-      this.show();
-      if (this.active) void this.refresh(true);
+      if (!this.subscriptions || generation === this.generation) {
+        this.refreshing = null;
+        this.show();
+        if (this.active) void this.refresh(true);
+      }
     }
   }
 
   private async listAgents(saved: LimitsSnapshot): Promise<void> {
     if (saved.listing) return saved.listing;
-    const pending = this.listOnce(saved);
+    saved.events.clear();
+    const pending = this.listOnce(saved, this.generation);
     saved.listing = pending;
     return pending;
   }
 
-  private async listOnce(saved: LimitsSnapshot): Promise<void> {
+  private validRead(saved: LimitsSnapshot, generation: number): boolean {
+    return this.current(saved) && (!this.subscriptions || (generation === this.generation && saved.host.online));
+  }
+
+  private async listOnce(saved: LimitsSnapshot, generation: number): Promise<void> {
     await Promise.resolve();
-    saved.events.clear();
+    if (!this.validRead(saved, generation)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const agents = list(await this.call(saved.host.id, 'agents.list', null)).map(agentStatus);
-      if (this.current(saved)) {
-        saved.agents = agents.filter(agent => !saved.events.has(agent.id)).concat(Array.from(saved.events.values()));
+      const request = this.call(saved.host.id, 'agents.list', null);
+      const reply = !this.subscriptions ? await request : await Promise.race([request,
+        new Promise<Object | null>((_resolve, reject) => {
+          saved.cancelList = (): void => reject(new Error('List unavailable'));
+          timer = setTimeout(saved.cancelList, 30000);
+        })]);
+      if (!this.validRead(saved, generation)) return;
+      const agents = list(reply).map(value => agentStatus(value, this.subscriptions));
+      if (this.subscriptions) {
+        saved.listFailed = false;
+        for (const agent of agents) {
+          const key = this.key(saved.host.id, agent);
+          if (this.reads.get(key) === 'failed') this.reads.delete(key);
+        }
       }
+      saved.agents = agents.filter(agent => !saved.events.has(agent.id)).concat(Array.from(saved.events.values()));
     } catch {
-      if (this.current(saved)) for (const agent of saved.agents) this.reads.set(this.key(saved.host.id, agent), 'failed');
+      if (this.validRead(saved, generation)) {
+        if (this.subscriptions) saved.listFailed = true;
+        for (const agent of saved.agents) this.reads.set(this.key(saved.host.id, agent), 'failed');
+      }
     } finally {
-      saved.listing = null;
-      saved.events.clear();
-      this.show();
+      clearTimeout(timer);
+      if (this.validRead(saved, generation)) {
+        saved.listing = null;
+        saved.cancelList = undefined;
+        saved.events.clear();
+        this.show();
+      }
     }
   }
 
@@ -455,30 +554,41 @@ export class UsageLimitsFeed {
     const saved = this.snapshots.get(hostId);
     if (!saved?.host.online) return Promise.reject(new Error('offline'));
     const agent = saved.agents.find(agent => agent.id === agentId);
+    if (!agent && this.subscriptions) {
+      const generation = this.generation;
+      return this.listAgents(saved).then((): Promise<void> => {
+        if (!this.validRead(saved, generation) || !saved.agents.some(item => item.id === agentId)) {
+          throw new Error('Unknown agent');
+        }
+        return this.refreshAgent(hostId, agentId);
+      });
+    }
     if (!agent) return Promise.reject(new Error('Unknown agent'));
     const key = this.key(hostId, agent);
     const pending = saved.requests.get(agentId);
     if (pending) return pending;
-    const request = this.refreshOne(saved, agent, key);
+    const request = this.refreshOne(saved, agent, key, this.generation);
     saved.requests.set(agentId, request);
     this.reads.set(key, 'reading');
     this.show();
     return request;
   }
 
-  private async refreshOne(saved: LimitsSnapshot, agent: LimitsAgent, key: string): Promise<void> {
+  private async refreshOne(saved: LimitsSnapshot, agent: LimitsAgent, key: string, generation: number): Promise<void> {
     await Promise.resolve();
     try {
-      if (!this.current(saved) || !saved.host.online) throw new Error('offline');
+      if (!this.validRead(saved, generation) || !saved.host.online) throw new Error('offline');
       const params: Record<string, Object> = { agentId: agent.id };
       await this.call(saved.host.id, 'agents.refreshLimits', params);
-      if (this.current(saved)) this.reads.delete(key);
+      if (this.validRead(saved, generation)) this.reads.delete(key);
     } catch (error) {
-      if (this.current(saved)) this.reads.set(key, 'failed');
+      if (this.validRead(saved, generation)) this.reads.set(key, 'failed');
       throw error;
     } finally {
-      saved.requests.delete(agent.id);
-      this.show();
+      if (this.validRead(saved, generation)) {
+        saved.requests.delete(agent.id);
+        this.show();
+      }
     }
   }
 
@@ -489,6 +599,50 @@ export class UsageLimitsFeed {
     const code = text(result.code);
     if (code === 'reset' || code === 'nothing_to_reset' || code === 'no_credit' || code === 'already_redeemed') return code;
     return 'other';
+  }
+
+  /** Recheck the current sign-in on each destination just before sending its local agent id. */
+  async saveSubscription(key: string, change: SubscriptionChange, write: SubscriptionWrite,
+    retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    if (!this.subscriptions || this.saving.has(key)) throw new Error('Subscription unavailable');
+    const generation = this.generation;
+    const targets: UsageLimitsPlace[] = [];
+    for (const saved of this.snapshots.values()) {
+      const host = saved.host;
+      if (!host.online) continue;
+      for (const agent of saved.agents) {
+        if (!canSaveSubscription(agent) || this.key(host.id, agent) !== key) continue;
+        if (retry && !retry.some(place => place.hostId === host.id && place.agentId === agent.id)) continue;
+        targets.push({ hostId: host.id, hostName: host.name, connected: true, agentId: agent.id,
+          agentName: agent.name, harnessName: agent.harnessName ?? agent.name });
+      }
+    }
+    if (!targets.length) throw new Error('Subscription unavailable');
+    this.saving.add(key);
+    try {
+      const failed: UsageLimitsPlace[] = [];
+      await Promise.all(targets.map(async (place: UsageLimitsPlace): Promise<void> => {
+        const saved = this.snapshots.get(place.hostId);
+        if (!saved) return;
+        await this.listAgents(saved);
+        const agent = saved.agents.find(item => item.id === place.agentId);
+        if (!this.validRead(saved, generation) || saved.listFailed || !agent || !canSaveSubscription(agent) ||
+          this.key(place.hostId, agent) !== key) {
+          failed.push(place);
+          return;
+        }
+        try {
+          await write(place.hostId, place.agentId, change);
+          // A void acknowledgement is not the new plan. Read again if the event hasn't arrived yet.
+          if (this.validRead(saved, generation)) await this.listAgents(saved);
+        } catch {
+          failed.push(place);
+        }
+      }));
+      return failed;
+    } finally {
+      this.saving.delete(key);
+    }
   }
 
   private current(saved: LimitsSnapshot): boolean { return this.snapshots.get(saved.host.id) === saved; }
@@ -503,9 +657,15 @@ export class UsageLimitsFeed {
       id: saved.host.id, name: saved.host.name, connected: saved.host.online,
       agents: saved.agents.slice(), usedAgentIds: this.used[saved.host.id] ?? [],
     }));
-    const limits = usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads);
+    const limits = usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads, this.subscriptions);
     limits.external = this.externalReadings().map((reading: ExternalReading): UsageExternalCard => reading.card);
-    this.publish({ hosts, limits,
-      busy: this.active && (this.refreshing !== null || Array.from(this.snapshots.values()).some(saved => saved.requests.size > 0)) });
+    const online = Array.from(this.snapshots.values()).filter(saved =>
+      saved.host.online && this.selected.includes(saved.host.id));
+    const busy = this.active && (!this.subscriptions || online.length > 0) &&
+      (this.refreshing !== null || online.some(saved => saved.requests.size > 0));
+    const failedHosts = online.filter(saved => saved.listFailed).map(saved => saved.host.name);
+    const phase: UsageLimitsPhase = online.length === 0 ? 'offline' : busy && !limits.cards.length ? 'reading' :
+      failedHosts.length ? 'failed' : limits.cards.length ? 'ready' : limits.unreported.length ? 'unreported' : 'empty';
+    this.publish({ hosts, limits, phase, failedHosts, busy });
   }
 }

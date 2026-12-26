@@ -785,8 +785,10 @@ import {
 import type { AutoCompactSettings } from './SessionInfoModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
-import type { UsageLimitsFeedState, UsageLimitsSpendCode } from './UsageLimitsFeed';
-import type { UsageLimitsCards, UsageLimitsHost } from './UsageLimitsModel';
+import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
+import type { SubscriptionChange } from './UsageSubscriptions';
+import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } from './UsageLimitsFeed';
+import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
 import { UsageCalendar } from './UsageCalendar';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
 import { createDemoPairedHosts, DemoHostResponder } from './DemoHostResponder';
@@ -1114,6 +1116,8 @@ export class AppStore implements BotGrantLabelStore {
   usageLimits: UsageLimitsCards = { cards: [], unreported: [] };
   usageLimitHosts: UsageLimitsHost[] = [];
   usageLimitsBusy: boolean = false;
+  usageLimitsPhase: UsageLimitsPhase = 'reading';
+  usageLimitsFailedHosts: string[] = [];
   bots: BotView[] = [];
   botRequests: BotRequest[] = [];
   botChannels: BotChannelView[] = [];
@@ -1795,6 +1799,10 @@ export class AppStore implements BotGrantLabelStore {
           this.usageLimits = state.limits;
           this.usageLimitHosts = state.hosts;
           this.usageLimitsBusy = state.busy;
+          if (SUBSCRIPTION_DATES) {
+            this.usageLimitsPhase = state.phase;
+            this.usageLimitsFailedHosts = state.failedHosts;
+          }
         });
     }
     return this.usageLimitsFeed;
@@ -1849,6 +1857,11 @@ export class AppStore implements BotGrantLabelStore {
 
   async refreshUsageLimits(): Promise<void> { await this.usageLimitsFeed?.refresh(); }
   async refreshUsageLimit(hostId: string, agentId: string): Promise<void> {
+    if (SUBSCRIPTION_DATES) {
+      const feed = this.ensureUsageLimitsFeed();
+      feed.updateHosts(this.allUsageHosts(), this.usageHosts().map(host => host.id));
+      return feed.refreshAgent(hostId, agentId);
+    }
     if (this.usageLimitsFeed === null) throw new Error('Usage is closed');
     await this.usageLimitsFeed.refreshAgent(hostId, agentId);
   }
@@ -14275,6 +14288,17 @@ export class AppStore implements BotGrantLabelStore {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.logoutAgent(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
+  }
+
+  async saveUsageSubscription(key: string, change: SubscriptionChange,
+    retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    if (!SUBSCRIPTION_DATES) throw new Error('Subscription unavailable');
+    return this.ensureUsageLimitsFeed().saveSubscription(key, change,
+      async (hostId: string, agentId: string, patch: SubscriptionChange): Promise<void> => {
+        const client = this.requireHostClient(hostId);
+        await client.call(client.wire.setAgentSubscription(agentId, patch));
+        if (this.clients.get(hostId) === client) await this.refreshHostAgents(hostId);
+      }, retry);
   }
 
   async refreshHostAgentAccount(hostId: string, agentId: string): Promise<void> {
