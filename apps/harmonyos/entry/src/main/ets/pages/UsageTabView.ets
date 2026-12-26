@@ -1,3 +1,7 @@
+import { common } from '@kit.AbilityKit';
+import { usageExport } from '../components/UsageExport';
+import type { UsageFileFormat } from '../components/UsageExport';
+import { shareUsage } from '../components/UsageShare';
 import type { HostSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
@@ -46,6 +50,7 @@ export struct UsageTabView {
   @State private resetBusy: boolean = false;
   @State private accountRefreshFailed: boolean = false;
   @State private accountBusy: boolean = false;
+  @State private exporting: boolean = false;
   @State private recordsOpen: boolean = false;
   @State private recordsBusy: boolean = false;
   @State private confirmClearHostId: string = '';
@@ -276,6 +281,54 @@ export struct UsageTabView {
     }).margin({ top: 22, bottom: 12 });
   }
 
+  private async exportUsage(format: UsageFileFormat): Promise<void> {
+    const page = this.store.usage?.page;
+    if (!page || this.exporting) return;
+    this.exporting = true;
+    try {
+      const names = new Map<string, string>();
+      for (const host of this.store.usageLimitHosts) {
+        if (!page.hostIds?.includes(host.id)) continue;
+        for (const agent of host.agents) if (!names.has(agent.id)) names.set(agent.id, agent.name);
+      }
+      const file = usageExport(page, this.selection.metric, this.selection.agentId || null, names, format);
+      if (!file) {
+        showAppToast(this.t('No usage to export for these filters.', '当前筛选范围内没有可导出的用量。'));
+        return;
+      }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (!await shareUsage(context, file) && this.mounted) {
+        showAppToast(this.t('File not shared. Try again.', '文件未分享，可重试。'));
+      }
+    } catch {
+      if (this.mounted) showAppToast(this.t('Could not export usage. Try again.', '无法导出用量，请重试。'));
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  @Builder
+  private Exports() {
+    Column({ space: 8 }) {
+      if (this.store.usage?.page?.cached) {
+        Text(this.t('Cached usage · ', '缓存用量 · ') +
+          UsageFormat.range(this.store.usage.page.range, this.strings.language) +
+          (this.store.usage.page.dailyOnly ? this.t(' · daily and agent totals only', ' · 仅含逐日和智能体汇总') : ''))
+          .fontSize(this.font(12.5)).fontColor(this.palette.ink3).width('100%')
+      }
+      Row({ space: 8 }) {
+        Text(this.t('Export details CSV', '导出明细 CSV'))
+          .fontSize(this.font(13)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+          .layoutWeight(1).padding(12).backgroundColor(this.palette.subtle).borderRadius(12)
+          .onClick(() => { void this.exportUsage('csv'); })
+        Text(this.t('Export full JSON', '导出完整 JSON'))
+          .fontSize(this.font(13)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+          .layoutWeight(1).padding(12).backgroundColor(this.palette.subtle).borderRadius(12)
+          .onClick(() => { void this.exportUsage('json'); })
+      }.width('100%').enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)
+    }.width('100%').margin({ top: 14 })
+  }
+
   @Builder
   private Dashboard() {
     UsageDashboard({ page: this.store.usage!.page!, metric: this.selection.metric, agentId: this.selection.agentId || null,
@@ -285,7 +338,8 @@ export struct UsageTabView {
 
   @Builder
   private Limits() {
-    UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+    UsageLimitsSection({ external: this.store.usageLimits.external ?? [],
+      cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
       isDark: this.palette.app === '#141416', now: Date.now(),
       displayMode: this.store.planLimitDisplayMode,
@@ -639,6 +693,7 @@ export struct UsageTabView {
                 '要纳入终端会话的用量，请在电脑的鱼鱼 Code 设置中打开本机用量。'));
           } else {
             this.Dashboard();
+            this.Exports();
           }
           if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
             Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + (this.store.usage!.page?.summary.pricesAsOf ?? '') +
