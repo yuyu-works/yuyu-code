@@ -327,7 +327,6 @@ import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import {
   isOwnOrigin,
-  isTurnOrigin,
   leastTrusted,
   mayReadOwnWork,
   outsideMark,
@@ -537,6 +536,7 @@ import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
+import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -23544,45 +23544,6 @@ interface PendingPushDelivery {
 function remotePermissionId(hostId: string, sessionId: string, requestId: string): string {
   const source = JSON.stringify([hostId, sessionId, requestId])
   return `remote-${createHash('sha256').update(source).digest('hex')}`
-}
-
-/** The least trusted a turn in the chat is: a group's holds someone else's text. */
-function originOfChat(chat: BotChat): TurnOrigin {
-  if (chat.kind !== 'channel') return 'owner'
-  return isBotOutsideChat(chat) ? 'outside' : 'owner_channel'
-}
-
-/** The least trusted work of `source` is, as far as the source and the chat it names still tell. */
-function originOfSource(bot: Bot | undefined, source: BotRequestSource): TurnOrigin {
-  if (!isOwnerBotSource(source.kind) && source.kind !== 'handoff') return 'outside'
-  const chat = bot ? botChatOfSession(bot, source.sessionId) : null
-  return chat ? originOfChat(chat) : 'owner'
-}
-
-/**
- * A remote session's waiting entries, those it says run in Full access and what it has received by
- * then, undefined when it does not say; null when malformed.
- */
-function remoteWorkRequests(data: unknown): {
-  entries: ThreadEntry[]
-  fullAccess: ReadonlySet<unknown>
-  received: TurnOrigin | undefined
-} | null {
-  if (Array.isArray(data)) {
-    return { entries: data as ThreadEntry[], fullAccess: new Set(), received: undefined }
-  }
-  if (typeof data !== 'object' || data === null) return null
-  const { entries, fullAccess, received } = data as {
-    entries?: unknown
-    fullAccess?: unknown
-    received?: unknown
-  }
-  if (!Array.isArray(entries)) return null
-  return {
-    entries: entries as ThreadEntry[],
-    fullAccess: new Set(Array.isArray(fullAccess) ? fullAccess : []),
-    received: isTurnOrigin(received) ? received : undefined,
-  }
 }
 
 /** Whether the folder is still where it was made, not a link the work put there to lead outside. */
