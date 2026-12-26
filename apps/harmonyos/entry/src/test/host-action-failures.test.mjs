@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, ...marketText, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -614,9 +614,9 @@ test('accepted updates show progress on the single page until the next phase', a
     if (again) await press(page, copy.updateRestartToInstall);
     assert.deepEqual(mac.asked, [status === prompt ? 'updates.confirm' : 'updates.restart']);
     assert.equal(again, undefined);
-    assert.ok(textOn(page).includes(copy.updateProcessing));
+    assert.ok(textOn(page).includes(batchUpdates.updateProcessingText('en')));
     if (type === FleetUpdateSheet) {
-      assert.ok(textOn(first).includes(copy.updateProcessing));
+      assert.ok(textOn(first).includes(batchUpdates.updateProcessingText('en')));
       assert.ok(!controls(first).some(c => c.label === copy.fleetUpdateAll || c.label === copy.updateCancel));
     }
     statusEvent(mac, READY);

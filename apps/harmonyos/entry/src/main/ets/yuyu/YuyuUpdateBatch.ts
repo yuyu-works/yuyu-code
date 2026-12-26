@@ -61,3 +61,13 @@ export function batchAnswer(item: UpdateBatchItem, status: HostUpdateStatus): Up
     effectiveUpdatePhase(status) !== 'awaiting_confirmation') return undefined;
   return fleetAutoConfirmAction(question, item.strategy, true);
 }
+
+/** Shown between the computer accepting an update and the first phase it reports. */
+export function updateProcessingText(language: string): string {
+  return language === 'zh-CN' ? '处理中…' : 'Processing…';
+}
+
+/** Shown when a computer has not come back after the time an update usually takes. */
+export function updateCheckComputerText(language: string): string {
+  return language === 'zh-CN' ? '更新可能还没装好，去电脑上看看。' : 'The update may still be installing. Check the computer.';
+}

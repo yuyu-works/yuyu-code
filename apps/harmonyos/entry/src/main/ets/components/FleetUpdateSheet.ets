@@ -11,6 +11,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -135,7 +136,7 @@ export struct FleetUpdateSheet {
 
   private phaseLabel(host: FleetHostSnapshot): string {
     const s = hostAdminStrings(this.language);
-    if (host.phase === 'downloading' && this.store.hostUpdateAccepted(host.id)) return s.updateProcessing;
+    if (host.phase === 'downloading' && this.store.hostUpdateAccepted(host.id)) return updateProcessingText(this.language);
     switch (host.phase) {
       case 'checking': return s.updateChecking;
       case 'available': return host.targetVersion ? `v${host.targetVersion}` : s.updateAvailableLabel;

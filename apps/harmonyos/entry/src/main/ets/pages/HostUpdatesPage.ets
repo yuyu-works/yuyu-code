@@ -30,6 +30,7 @@ import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { updateCheckComputerText, updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 
 @Component
 export struct HostUpdatesPage {
@@ -202,7 +203,7 @@ export struct HostUpdatesPage {
 
               if (this.status() !== undefined) {
                 if (this.restartTimedOut) {
-                  Text(hostAdminStrings(this.strings.language).updateCheckComputer)
+                  Text(updateCheckComputerText(this.strings.language))
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
                   if (!this.store.hostOnline(this.hostId)) {
                     Button(this.strings.hostsReconnect)
@@ -211,7 +212,7 @@ export struct HostUpdatesPage {
                       .onClick(this.retryRestartConnection());
                   }
                 } else if (this.store.hostUpdateAccepted(this.hostId)) {
-                  Text(hostAdminStrings(this.strings.language).updateProcessing)
+                  Text(updateProcessingText(this.strings.language))
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
                 } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
