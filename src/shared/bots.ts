@@ -2452,6 +2452,8 @@ export interface BotGrantAsk {
   requestedFolder?: boolean
   /** The host checked both path and computer grants, including when neither exists. */
   grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when this card asks to unregister one or more registered local sidebar projects. */

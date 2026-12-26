@@ -1086,7 +1086,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       await vi.waitFor(() => expect(sessions.pendingBotTargetAsks(bot.id)).toHaveLength(1))
       const card = sessions.pendingBotTargetAsks(bot.id)[0]!
       expect(card.grantsChecked).toBe(true)
-      const answer = async () =>
+      const answer = async (revision?: number) =>
         sessions.answerBotTargetAccess(
           sessionId,
           card.entryId,
@@ -1096,6 +1096,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           undefined,
           card.level,
           !migration,
+          undefined,
+          undefined,
+          revision,
         )
       const entry = async () =>
         (await sessions.snapshot(sessionId)).entries.find((e) => e.id === card.entryId)
@@ -1121,16 +1124,22 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         expect(addProject).not.toHaveBeenCalled()
         expect((await manager.get(bot.id)).grants).toEqual(current)
         expect(await entry()).toMatchObject({ outcome: null })
+        await expect(answer()).rejects.toThrow(/access.*changed/i)
+        await expect(answer(2)).rejects.toThrow(/access.*changed/i)
+        expect(addProject).not.toHaveBeenCalled()
+        expect((await manager.get(bot.id)).grants).toEqual(current)
         const refreshed = sessions.pendingBotTargetAsks(bot.id)
         expect(refreshed).toHaveLength(1)
         expect(refreshed[0]?.entryId).toBe(card.entryId)
+        expect(refreshed[0]?.grantRevision).toBe(1)
+        expect(await entry()).toMatchObject({ grantRevision: 1, outcome: null })
         expect(
           kind === 'computer' || ordinary
             ? refreshed[0]?.existingComputerGrantLevel
             : refreshed[0]?.existingFolderGrantLevel,
         ).toBe(after)
       }
-      await answer()
+      await answer(sessions.pendingBotTargetAsks(bot.id)[0]?.grantRevision)
       const level = card.level === 'full' || after === 'full' ? 'full' : 'read'
       expect((await result).structuredContent).toMatchObject({ level, outcome: 'allow_permanent' })
       expect(addProject).toHaveBeenCalledTimes(migration ? 0 : 1)

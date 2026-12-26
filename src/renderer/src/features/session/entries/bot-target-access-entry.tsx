@@ -208,6 +208,7 @@ function BotTargetAccessCard({
       host('sessions.answerBotTargetAccess', {
         sessionId,
         entryId: entry.id,
+        ...(entry.grantRevision !== undefined ? { grantRevision: entry.grantRevision } : {}),
         decision,
         ...(decision === 'decline'
           ? {}

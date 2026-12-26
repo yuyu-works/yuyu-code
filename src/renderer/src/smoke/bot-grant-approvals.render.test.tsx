@@ -362,7 +362,7 @@ describe('Hidden characters are marked in Bot grant ask display while RPC sends 
       }),
     })
     try {
-      seedTargetAsk('write', rawPath)
+      seedTargetAsk('write', rawPath, { grantRevision: 2 })
       render(
         <TooltipProvider>
           <BotSettings botId={BOT_ID} page="projects" />
@@ -377,7 +377,7 @@ describe('Hidden characters are marked in Bot grant ask display while RPC sends 
       await settle()
 
       const answerCall = calls.find((c) => c.method === 'sessions.answerBotTargetAccess')
-      expect(answerCall?.params).toMatchObject({ projectPaths: [rawPath] })
+      expect(answerCall?.params).toMatchObject({ projectPaths: [rawPath], grantRevision: 2 })
     } finally {
       Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
     }

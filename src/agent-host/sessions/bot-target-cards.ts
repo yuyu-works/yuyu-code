@@ -303,6 +303,7 @@ export class BotTargetCards {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
+    grantRevision?: number,
   ): void | Promise<void> {
     const record = this.host.recordOf(sessionId)
     const live = this.host.live.get(sessionId)
@@ -341,6 +342,9 @@ export class BotTargetCards {
     if (decision === 'decline') {
       this.settleBotTargetAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
+    }
+    if (grantRevision !== entry.grantRevision) {
+      throw new HostError('conflict', t('permission.botGrantsChanged'))
     }
     if (!hasAllShownParts(shown, partsOf(entry))) {
       throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
@@ -462,7 +466,7 @@ export class BotTargetCards {
           plan.inheritedByComputer !== expected.inheritedByComputer
         ) {
           // Replace the same entry so a revoked grant disappears on JSON transports too.
-          const refreshed = { ...entry }
+          const refreshed = { ...entry, grantRevision: (entry.grantRevision ?? 0) + 1 }
           delete refreshed.existingFolderGrantLevel
           delete refreshed.existingComputerGrantLevel
           wait.reviewingProject = true
@@ -538,6 +542,7 @@ export class BotTargetCards {
           expiresAt: entry.expiresAt,
           ...(entry.handoff ? { handoff: entry.handoff } : {}),
           ...(entry.grantsChecked ? { grantsChecked: true as const } : {}),
+          ...(entry.grantRevision !== undefined ? { grantRevision: entry.grantRevision } : {}),
           ...(entry.requestedFolder ? { requestedFolder: true } : {}),
           ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
           ...(entry.unregisterProjectOnly

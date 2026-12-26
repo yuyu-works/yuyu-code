@@ -2623,6 +2623,8 @@ export interface BotTargetAccessEntry {
   requestedFolder?: boolean
   /** The host checked both path and computer grants, including when neither exists. */
   grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when the card specifically proposes unregistering one or more local sidebar projects. */
@@ -5008,6 +5010,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         (value.grantsChecked === undefined || value.grantsChecked === true) &&
+        (value.grantRevision === undefined || isPositiveSafeInt(value.grantRevision)) &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
         (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
         !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&

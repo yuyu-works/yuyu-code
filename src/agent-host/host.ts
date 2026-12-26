@@ -14366,6 +14366,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         },
         { device },
       ) =>
@@ -14380,6 +14381,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

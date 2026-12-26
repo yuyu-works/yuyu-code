@@ -5893,6 +5893,20 @@ describe('worktree requests', () => {
     )
 
     // sessions.answerBotTargetAccess validation
+    const refreshed = {
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/api'],
+      grantRevision: 2,
+    }
+    expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
+    for (const grantRevision of [0, -1, 1.5, '1', null]) {
+      expect(() =>
+        posix['sessions.answerBotTargetAccess']({ ...refreshed, grantRevision }),
+      ).toThrow()
+    }
     expect(
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',

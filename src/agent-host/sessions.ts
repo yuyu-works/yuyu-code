@@ -6176,6 +6176,7 @@ export class SessionManager {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
+    grantRevision?: number,
   ): void | Promise<void> {
     return this.botTargets.answerBotTargetAccess(
       sessionId,
@@ -6188,6 +6189,7 @@ export class SessionManager {
       registerProject,
       unregisterProject,
       shown,
+      grantRevision,
     )
   }
 
