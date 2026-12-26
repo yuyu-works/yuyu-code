@@ -1403,6 +1403,7 @@ data class PlanLimitSource(
     val readAt: Double?,
     val primaryHostId: String,
     val hostAgentRefs: List<Pair<String, String>>,
+    val status: PlanStatus = PlanStatus(),
 )
 
 /** 从全部可用套餐限额来源中挑出的最紧张（最满）限额窗口。 */
@@ -1421,6 +1422,7 @@ data class FullestPlanLimit(
 fun summarizePlanLimitSources(
     hosts: List<HostPlanSnapshot>,
     hostFilter: String? = null,
+    subscriptions: Boolean = subscriptionPlansEnabled,
 ): List<PlanLimitSource> {
     val scopedHosts = if (hostFilter == null) {
         hosts
@@ -1429,6 +1431,12 @@ fun summarizePlanLimitSources(
     }
     val listedHosts = scopedHosts.map { it.hostId to it.agents.listedAgents() }
     val readings = PlanReadings(listedHosts)
+    val agentsByRef = if (subscriptions) listedHosts.flatMap { (host, agents) ->
+        agents.map { (host to it.id) to it }
+    }.toMap() else emptyMap()
+    val planKeys = agentsByRef.values.mapNotNull {
+        if (it.subscription != null || it.needsPlanLogin || it.limitsError != null) it.accountKey else null
+    }.toSet()
     val byKey = LinkedHashMap<String, PlanLimitSource>()
 
     for ((hostId, listed) in listedHosts) {
@@ -1439,7 +1447,9 @@ fun summarizePlanLimitSources(
             val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
 
             // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
+            val hasStatus = subscriptions && (agent.subscription != null || agent.needsPlanLogin ||
+                agent.limitsError != null || (accKey != null && accKey in planKeys))
+            if (hasStatus || resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
                 val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"
                 val hostAgentRef = hostId to agent.id
                 val existing = byKey[cardKey]
@@ -1503,7 +1513,7 @@ fun summarizePlanLimitSources(
         }
     }
 
-    return byKey.values.toList()
+    return if (subscriptions) byKey.values.map { it.withPlanStatus(agentsByRef) } else byKey.values.toList()
 }
 
 /**
