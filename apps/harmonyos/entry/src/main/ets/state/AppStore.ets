@@ -258,6 +258,7 @@ import {
   HostRelay,
   HostRelayRoutePreference,
   hostOwnRelays,
+  HostSendCheck,
   HostSignal,
   HostUpdateStatus,
   HostUpdateTrackerState,
@@ -14248,7 +14249,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: (resending?: boolean) => boolean, mode?: 'noReplay'): Promise<void> =>
+        canSend?: HostSendCheck, mode?: 'noReplay'): Promise<void> =>
         link.send(raw, upload, onRawResponse, canSend, mode),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
