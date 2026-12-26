@@ -1262,7 +1262,7 @@ export struct BotMemoryView {
                   .borderRadius(14)
                   .border({ width: 0.5, color: this.palette.line })
                   .onClick((): void => this.openEntryReader(entry))
-                  .bindContextMenu((): void => { this.EntryContextMenu(entry); }, ResponseType.LongPress);
+                  .bindContextMenu(this.EntryContextMenu(entry), ResponseType.LongPress);
                 }
                 .swipeAction({
                   end: { builder: (): void => { this.EntrySwipeActions(entry); } },

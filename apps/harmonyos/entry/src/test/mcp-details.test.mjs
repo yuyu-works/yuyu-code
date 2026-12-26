@@ -17,7 +17,7 @@ function detail(overrides = {}) {
   const server = protocol.parseMcpLibraryServer({ id: 'test', name: 'Example', on: true,
     spec: { type: 'stdio', command: 'example' }, ...overrides });
   const store = {
-    hostById: () => ({ name: 'Computer' }), hostOnline: () => true,
+    hostById: () => ({ name: 'Computer' }), hostOnline: () => true, hostConnectionGeneration: () => 1,
     hostAgentsByHost: { A: [{ id: 'one', name: 'First agent' }] },
     async putMcpLibraryServers(host, [updated]) { writes.push(updated); },
     showToast: text => messages.push(text),
@@ -400,4 +400,122 @@ test('editing a different field during Save still compares with the value the us
   assert.equal(writes.length, 1);
   assert.match(page.errorText, /changed/i);
   assert.equal(page.editCommand, 'typed-during-save');
+});
+
+test('MCP calls can read the last thirty days while keeping the tool and failure filters', async () => {
+  const { page, store } = detail();
+  page.tab = 'calls';
+  page.callsQuery = 'search';
+  page.callsFailedOnly = true;
+  const reads = [];
+  store.fetchMcpCalls = async (...args) => { reads.push(args); return []; };
+  const before = Date.now();
+  controls(page).find(c => c.label === '30d').press();
+  await settle();
+  const span = 30 * 86400000;
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].slice(0, 3), ['A', 'test', true]);
+  assert.equal(reads[0][4], 'search');
+  assert.ok(reads[0][3] >= before - span && reads[0][3] <= Date.now() - span);
+});
+
+test('MCP call history groups days and counts failures even without error text', async () => {
+  const { page, store } = detail();
+  const now = new Date(2026, 5, 2, 12).getTime();
+  store.fetchMcpCalls = async () => [
+    { at: now - 86400000, tool: 'older', result: 'ok', ms: 1 },
+    { at: now, tool: 'recent', result: 'refused', agentId: 'one', ms: 2 },
+    { at: now - 5000, tool: 'second', result: 'tool-error', app: 'Editor', error: 'Stopped', ms: 3 },
+  ];
+  page.tab = 'calls';
+  await page.loadCalls();
+  const words = textOn(page);
+  assert.match(words, /Failed.*2.*recent.*First agent.*second.*Editor.*Stopped.*older/);
+  assert.equal(words.split(new Date(now).toLocaleDateString()).length, 2);
+  assert.ok(words.includes(new Date(now - 86400000).toLocaleDateString()));
+});
+
+test('only command servers offer a process log', () => {
+  const { page } = detail();
+  const hasLogs = () => controls(page).some(c => c.label === 'Server logs');
+  assert.ok(hasLogs());
+  page.tab = 'logs';
+  page.displayServer(detail({ spec: { type: 'http', url: 'https://example.test' } }).server);
+  assert.ok(!hasLogs());
+  assert.equal(page.tab, 'overview');
+});
+
+test('the sixth tool opens the searchable MCP tools list', () => {
+  const { page } = detail();
+  page.insight = { tools: Array.from({ length: 6 }, (_, n) => ({ name: 'Tool' + n, summary: '' })) };
+  assert.match(textOn(page), /Tool4/);
+  assert.doesNotMatch(textOn(page), /Tool5/);
+  const more = page.mks().installedShowMoreTools.replace('{n}', '1');
+  controls(page).find(c => c.label === more).press();
+  assert.equal(page.tab, 'tools');
+  assert.match(textOn(page), /Tool5/);
+  all(page, 'TextInput')[0].onChange[0]('Tool5');
+  assert.doesNotMatch(textOn(page), /Tool4/);
+});
+
+test('MCP agent costs distinguish full tools, names and the gateway', () => {
+  const { page } = detail();
+  page.insight = { tools: [], agents: [
+    { agentId: 'one', tokens: 320, carry: 'full' },
+    { agentId: 'two', tokens: 26, carry: 'names' },
+    { agentId: 'three', tokens: 999, carry: 'gateway' },
+  ] };
+  const words = textOn(page);
+  assert.match(words, /First agent.*320 tok.*two.*Names only.*26 tok.*three.*Gateway/);
+  assert.doesNotMatch(words, /999/);
+});
+
+test('MCP instances stop only the displayed running process on the original connection', async () => {
+  const { page, store } = detail();
+  const running = { id: 'p1', folder: 'Working', running: true, startedAt: 1000, lastCallAt: 2000, stopsAt: 5000 };
+  const stopped = { id: 'p2', folder: 'Finished', running: false };
+  let generation = 1;
+  store.hostConnectionGeneration = () => generation;
+  store.fetchMcpInstances = async () => [running, stopped];
+  await page.loadAll();
+  assert.match(textOn(page), /Working.*Started.*Last call.*Stops/);
+  assert.doesNotMatch(textOn(page), /Finished/);
+  const stale = controls(page).find(c => c.label === 'Stop').press;
+  generation++;
+  stale();
+  await settle();
+  await page.loadAll();
+  const writes = [];
+  const pending = Promise.withResolvers();
+  store.requestHost = (...args) => { writes.push(args); return pending.promise; };
+  store.fetchMcpInstances = async () => [stopped];
+  const stop = controls(page).find(c => c.label === 'Stop').press;
+  stop();
+  stop();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1' }]);
+  assert.equal(writes[0][5], 'noReplay');
+  pending.resolve({});
+  await settle();
+  assert.ok(!controls(page).some(c => c.label === 'Stop'));
+  assert.match(textOn(page), /No running instances/);
+});
+
+test('MCP shortcuts reuse the overview switches, access controls and uninstall confirmation', async () => {
+  const { page, writes } = detail();
+  const menu = () => controls(page).map(c => c.label);
+  const ms = page.mks();
+  const press = label => controls(page).find(c => c.label === label).press();
+  assert.ok(menu().indexOf(ms.mcpCheckConnection) < menu().indexOf(ms.installedCheckUpdates));
+  press('Turn off');
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].on, false);
+  assert.ok(menu().includes('Turn on'));
+  press(ms.installSheetWhoCanUse);
+  assert.equal(page.tab, 'agents');
+  assert.match(textOn(page), /All agents/);
+  press(ms.installedUninstall);
+  assert.equal(page.uninstallConfirmOpen, true);
+  assert.equal(writes.length, 1);
 });

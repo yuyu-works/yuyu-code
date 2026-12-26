@@ -40,6 +40,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import {
   DeviceKeysSheetView,
   DeviceSetupChecklistView,
+  deviceDisconnectLabel,
   formatLiveCopy,
   SurfaceOperatorCard,
   SurfaceTapGuardBubble,
@@ -795,9 +796,7 @@ export struct DeviceViewerPage {
         },
       });
     }
-    const disconnectLabel = this.device.bootedByHost
-      ? `${this.copy().disconnect} (${this.copy().kettuStartedShutsDown})`
-      : this.copy().disconnect;
+    const disconnectLabel = deviceDisconnectLabel(this.device, this.copy());
     items.push({ value: disconnectLabel, action: (): void => { void this.closeDevice(false); } });
     if (this.device.kind !== 'physical' && this.device.state !== 'shutdown') {
       items.push({ value: this.copy().shutDown, action: (): void => { void this.closeDevice(true); } });

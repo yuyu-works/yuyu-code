@@ -160,7 +160,7 @@ test('a page offers a control only to a host that takes its request', async () =
   const states = [
     ...[
       [], [tab], [driven], [{ ...driven, control: 'agent' }], [{ ...driven, control: 'asks', asks }],
-      [{ ...driven, control: 'you' }], [{ ...tab, released: true }],
+      [{ ...driven, control: 'you' }], [{ ...tab, released: true }], [{ ...tab, by: 'user' }],
     ].map((tabs) => [BrowserLivePage, { 'browser.tabs': { tabs } }]),
     ...[synced, { ...synced, status: 'locked', keyInitialized: false }]
       .map((status) => [CloudSyncPage, { 'sync.status': status, 'sync.now': status }]),

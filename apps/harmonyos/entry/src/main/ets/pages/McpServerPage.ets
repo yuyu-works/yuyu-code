@@ -21,6 +21,7 @@ import {
 import type {
   CommunityListingDetail,
   MarketplaceDiscoverItem,
+  McpAgentCost,
   McpCallRecord,
   McpCheck,
   McpConfigSource,
@@ -59,9 +60,9 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
 
-type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
+type InspectorTab = 'overview' | 'agents' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
-type CallsRange = '1h' | '24h' | '7d';
+type CallsRange = '1h' | '24h' | '7d' | '30d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
 
 interface McpSettingsDraft {
@@ -181,13 +182,14 @@ export struct McpServerPage {
   @State private connection: McpMarketConnection | undefined = undefined;
   @State private insight: McpServerInsight | null = null;
   @State private instances: McpInstanceInfo[] = [];
+  @State private instanceConnection: number = -1;
+  @State private stopping: boolean = false;
   @State private toolChanges: McpToolChangesFull | null = null;
   @State private configuredKeys: string[] = [];
   /** Saved keys the computer asks about before it uses them; not in configuredKeys. */
   @State private heldKeys: string[] = [];
   @State private terminalRows: McpTerminalRow[] = [];
   @State private lastCallAt: number = 0;
-  @State private showAllTools: boolean = false;
   @State private checking: boolean = false;
   @State private saving: boolean = false;
   @State private toggleRevision: number = 0;
@@ -292,6 +294,17 @@ export struct McpServerPage {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
   }
 
+  private agentName(id: string): string {
+    return this.hostAgents().find((agent: LiveAgent): boolean => agent.id === id)?.name || id;
+  }
+
+  private agentCost(cost: McpAgentCost): string {
+    const words = marketControls(this.strings.language);
+    if (cost.carry === 'gateway') return words.mcpGateway;
+    const tokens = this.ms().tokensPerTurn.replace('{n}', String(cost.tokens));
+    return cost.carry === 'names' ? `${words.mcpNamesOnly} · ${tokens}` : tokens;
+  }
+
   private hostAgentIds(): string[] {
     const list = this.hostAgents();
     const out: string[] = [];
@@ -327,6 +340,7 @@ export struct McpServerPage {
       this.resetSignIn();
       this.saving = false;
     }
+    if (this.tab === 'logs' && server?.spec.type !== 'stdio') this.tab = 'overview';
     this.server = server;
     this.loadFailed = false;
     if (server) this.syncSettingsDraft(server, submitted);
@@ -334,6 +348,9 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.instanceConnection = -1;
+    this.instances = [];
+    this.stopping = false;
     this.draftBase = null;
     this.callsGeneration++;
     this.calls = [];
@@ -372,13 +389,14 @@ export struct McpServerPage {
     }
     this.loading = true;
     const previous = this.server;
+    const connection = this.store.hostConnectionGeneration(this.hostId);
     try {
       const results = await Promise.all([
         this.readLibrary(this.hostId),
         this.store.fetchMcpChecks(this.hostId).catch((): Record<string, McpCheck> => ({})),
         this.store.fetchMcpConnections(this.hostId).catch((): Record<string, McpMarketConnection> => ({})),
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
-        this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] => []),
+        this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] | null => null),
         this.store.fetchMcpToolChanges(this.hostId).catch((): McpToolChangesFull[] => []),
         this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> => ({})),
         this.store.fetchMcpTerminalRows(this.hostId).catch((): McpTerminalRow[] => []),
@@ -399,7 +417,8 @@ export struct McpServerPage {
       this.check = results[1][this.serverId];
       this.connection = results[2][this.serverId];
       this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
-      this.instances = results[4];
+      this.instanceConnection = results[4] === null ? -1 : connection;
+      this.instances = results[4] ?? [];
       this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
       this.configuredKeys = results[6][this.serverId] ?? [];
       this.terminalRows = results[7];
@@ -479,9 +498,10 @@ export struct McpServerPage {
     this.expandedCallKey = '';
     this.calls = [];
     try {
-      const spanMs = range === '1h' ? 3600 * 1000 : (range === '7d' ? 7 : 1) * 24 * 3600 * 1000;
+      const days = range === '30d' ? 30 : (range === '7d' ? 7 : 1);
+      const spanMs = (range === '1h' ? 1 : days * 24) * 3600 * 1000;
       const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
-      if (current()) this.calls = list;
+      if (current()) this.calls = list.slice().sort((a: McpCallRecord, b: McpCallRecord): number => b.at - a.at);
     } catch {
       if (current()) this.callsReadFailed = true;
     } finally {
@@ -714,13 +734,31 @@ export struct McpServerPage {
     }, { submitted: draft });
   }
 
-  private async stopInstance(instanceId: string): Promise<void> {
+  private instancesCurrent(): boolean {
+    return this.instanceConnection >= 0 && this.store.hostOnline(this.hostId) &&
+      this.store.hostConnectionGeneration(this.hostId) === this.instanceConnection;
+  }
+
+  private async stopInstance(instance: McpInstanceInfo): Promise<void> {
+    const generation = this.loadGeneration;
+    const current = (): boolean => this.alive && generation === this.loadGeneration &&
+      this.instancesCurrent() && this.server?.spec.type === 'stdio' && this.server.id === this.serverId &&
+      this.instances.some(item => item.id === instance.id && item.running && item.startedAt === instance.startedAt);
+    if (this.stopping || this.loading || this.saving || this.loadFailed || !current()) return;
+    this.stopping = true;
     try {
-      await this.store.requestHost(this.hostId, 'market.mcpStop', buildMcpStopInstanceParams(instanceId, this.serverId));
+      await this.store.requestHost(this.hostId, 'market.mcpStop',
+        buildMcpStopInstanceParams(instance.id, this.serverId), undefined, current, 'noReplay');
+      if (!current()) return;
       const list = await this.store.fetchMcpInstances(this.hostId, this.serverId);
-      if (this.alive) this.instances = list;
+      if (current()) this.instances = list;
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) {
+        this.instanceConnection = -1;
+        this.errorText = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      this.stopping = false;
     }
   }
 
@@ -864,6 +902,7 @@ export struct McpServerPage {
 
   private tabLabel(t: InspectorTab): string {
     if (t === 'overview') return this.ms().tabOverview;
+    if (t === 'agents') return this.mks().installSheetWhoCanUse;
     if (t === 'tools') return this.ms().tabTools;
     if (t === 'calls') return this.ms().tabCalls;
     if (t === 'logs') return this.ms().tabLogs;
@@ -1076,34 +1115,57 @@ export struct McpServerPage {
   @Builder
   private OverflowMenu() {
     Menu() {
-      MenuItem({ content: this.checkingUpdates ? this.mks().installedCheckingUpdates : this.mks().installedCheckUpdates })
+      MenuItem({ content: this.server?.on ? marketControls(this.strings.language).turnServerOff
+        : marketControls(this.strings.language).turnServerOn })
+        .enabled(!this.saving && !this.loading && !this.loadFailed && this.store.hostOnline(this.hostId))
         .onClick((): void => {
-          void this.handleCheckUpdates();
+          if (this.server) this.toggleServerOn(!this.server.on);
         });
       MenuItem({ content: this.mks().mcpCheckConnection })
         .onClick((): void => {
           void this.runCheck();
         });
+      MenuItem({ content: this.checkingUpdates ? this.mks().installedCheckingUpdates : this.mks().installedCheckUpdates })
+        .onClick((): void => {
+          void this.handleCheckUpdates();
+        });
       MenuItem({ content: this.mks().mcpEditKeys })
         .onClick((): void => {
           this.keysSheetOpen = true;
         });
+      MenuItem({ content: this.mks().installSheetWhoCanUse })
+        .onClick((): void => this.selectTab('agents'));
       MenuItem({ content: this.mks().installedManageTerminals })
         .onClick((): void => {
           this.openTerminalManager();
         });
+      if (this.signInFlow()) {
+        MenuItem({ content: this.connection?.state === 'connected' ? this.mks().installedReconnect : this.ms().signIn })
+          .enabled(this.store.hostOnline(this.hostId))
+          .onClick((): void => { void this.signInAction(); });
+      }
+      if (this.connection?.state === 'connected') {
+        MenuItem({ content: this.mks().installedSignOut })
+          .enabled(this.store.hostOnline(this.hostId))
+          .onClick((): void => { void this.disconnectOAuth(); });
+      }
       MenuItem({ content: this.mks().mcpOpenAdvancedCalls })
         .onClick((): void => {
           this.selectTab('calls');
         });
-      MenuItem({ content: this.mks().mcpOpenAdvancedLogs })
-        .onClick((): void => {
-          this.selectTab('logs');
-        });
+      if (this.server?.spec.type === 'stdio') {
+        MenuItem({ content: this.mks().mcpOpenAdvancedLogs })
+          .onClick((): void => {
+            this.selectTab('logs');
+          });
+      }
       MenuItem({ content: this.mks().mcpOpenAdvancedSettings })
         .onClick((): void => {
           this.selectTab('settings');
         });
+      MenuItem({ content: this.mks().installedUninstall })
+        .enabled(!this.saving && !this.loadFailed && this.store.hostOnline(this.hostId))
+        .onClick((): void => { this.uninstallConfirmOpen = true; });
     }
   }
 
@@ -1119,7 +1181,7 @@ export struct McpServerPage {
     if (c?.state === 'error' || this.connection?.state === 'error') {
       return mks.installedStatusError;
     }
-    if (this.instances.length > 0) return mks.installedStatusRunning;
+    if (this.instancesCurrent() && this.instances.some(item => item.running)) return mks.installedStatusRunning;
     return mks.installedStatusReady;
   }
 
@@ -1151,9 +1213,7 @@ export struct McpServerPage {
   }
 
   private summaryTools(): McpToolInfo[] {
-    const all = this.allInsightTools();
-    if (this.showAllTools || all.length <= 6) return all;
-    return all.slice(0, 6);
+    return this.allInsightTools().slice(0, 5);
   }
 
   @Builder
@@ -1175,116 +1235,63 @@ export struct McpServerPage {
     }, (revision: number): string => String(revision));
   }
 
+  private instanceTimes(instance: McpInstanceInfo): string {
+    const words = marketControls(this.strings.language);
+    const times: string[] = [];
+    if (instance.startedAt) times.push(words.mcpStarted + ' ' + new Date(instance.startedAt).toLocaleTimeString());
+    if (instance.lastCallAt) times.push(words.mcpLastCall + ' ' + new Date(instance.lastCallAt).toLocaleTimeString());
+    if (instance.stopsAt) times.push(words.mcpStops + ' ' + new Date(instance.stopsAt).toLocaleTimeString());
+    return times.join(' · ');
+  }
+
   @Builder
-  private OverviewTab() {
-    Column({ space: 16 }) {
-      // 1. Hero card
-      Column({ space: 12 }) {
-        Row({ space: 14 }) {
-          MarketItemTile({
-            kind: 'mcp',
-            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
-            title: this.server!.title,
-            tileSize: 64,
-            palette: this.palette,
-          });
-          Column({ space: 5 }) {
-            Text(this.server!.title)
-              .fontSize(scaledFont(20, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.ink)
-              .maxLines(2);
-            Row({ space: 8 }) {
-              MarketStatusPill({
-                label: this.summaryStatusLabel(this.server!),
-                fgColor: this.summaryStatusFg(this.server!),
-                bgColor: this.summaryStatusBg(this.server!),
-                textSizeIndex: this.store.textSizeIndex,
-              });
-              if (this.lastCallAt > 0) {
-                Text(this.mks().installedLastUsed.replace(
-                  '{time}',
-                  formatRelativeMcpCallTime(this.lastCallAt, Date.now(), this.strings.language),
-                ))
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .maxLines(1);
-              }
+  private RunningInstances() {
+    Column({ space: 10 }) {
+      Text(this.ms().runningInstances)
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink);
+      if (!this.instancesCurrent()) {
+        if (!this.loading && !this.loadFailed) {
+          Text(marketControls(this.strings.language).instancesUnread).fontColor(this.palette.ink2);
+          Button(this.ms().retry)
+            .backgroundColor(this.palette.controlTint).fontColor(this.palette.control)
+            .enabled(this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.loadAll(); });
+        }
+      } else if (!this.instances.some(item => item.running)) {
+        Text(this.ms().noRunningInstances)
+          .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+      } else {
+        ForEach(this.instances.filter(item => item.running), (instance: McpInstanceInfo) => {
+          Row({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text([instance.folder, instance.sessionId || instance.id].filter(part => part.length > 0).join(' · '))
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              Text(this.instanceTimes(instance))
+                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
             }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
+            Button(this.ms().stopInstance)
+              .fontColor(this.palette.danger).backgroundColor(this.palette.dangerTint)
+              .enabled(!this.stopping && !this.loading && !this.saving && !this.loadFailed)
+              .onClick((): void => { void this.stopInstance(instance); });
           }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-        }
-        .width('100%');
-
-        if (this.server!.on && this.waitsForKeys()) {
-          Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .width('100%');
-        } else if (mcpToolChangesHeld(this.toolChanges)) {
-          MarketWarnTag({
-            text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-          });
-          Button(this.ms().reviewTools)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .onClick((): void => {
-              this.reviewSheetOpen = true;
-            });
-        } else if (this.signInFlow() && (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect')) {
-          if ((this.connection?.reason ?? this.connection?.message ?? '').length > 0) {
-            MarketWarnTag({
-              text: this.connection?.reason ?? this.connection?.message ?? '',
-              palette: this.palette,
-              textSizeIndex: this.store.textSizeIndex,
-            });
-          }
-          Button(this.ms().signIn)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .onClick((): void => {
-              void this.signInAction();
-            });
-        } else if (this.effectiveCheck()?.state === 'error' || this.connection?.state === 'error') {
-          MarketWarnTag({
-            text: this.checkStatusText(),
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-          });
-          Button(this.checking ? this.ms().checking : this.mks().mcpCheckConnection)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .enabled(!this.checking)
-            .onClick((): void => {
-              void this.runCheck();
-            });
-        }
+          .width('100%');
+        }, (instance: McpInstanceInfo): string => JSON.stringify([this.instanceConnection, instance]));
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding(16)
-      .borderRadius(20)
-      .backgroundColor(this.palette.card);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .borderRadius(16)
+    .backgroundColor(this.palette.card);
+  }
 
-      // 2. Who can use it + D5 Also in the terminal
+  @Builder
+  private AgentAccess() {
+    Column({ space: 16 }) {
       Column({ space: 6 }) {
         Text(this.mks().installSheetWhoCanUse)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -1454,6 +1461,145 @@ export struct McpServerPage {
       .width('100%')
       .alignItems(HorizontalAlign.Start);
 
+      if (this.insight?.agents?.length) {
+        Column({ space: 8 }) {
+          ForEach(this.insight.agents, (cost: McpAgentCost) => {
+            Row({ space: 8 }) {
+              Text(this.agentName(cost.agentId))
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
+              Text(this.agentCost(cost))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .width('100%');
+          }, (cost: McpAgentCost): string => JSON.stringify([cost, this.agentName(cost.agentId), this.strings.language]));
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor(this.palette.card);
+      }
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private OverviewTab() {
+    Column({ space: 16 }) {
+      // 1. Hero card
+      Column({ space: 12 }) {
+        Row({ space: 14 }) {
+          MarketItemTile({
+            kind: 'mcp',
+            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
+            title: this.server!.title,
+            tileSize: 64,
+            palette: this.palette,
+          });
+          Column({ space: 5 }) {
+            Text(this.server!.title)
+              .fontSize(scaledFont(20, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.ink)
+              .maxLines(2);
+            Row({ space: 8 }) {
+              MarketStatusPill({
+                label: this.summaryStatusLabel(this.server!),
+                fgColor: this.summaryStatusFg(this.server!),
+                bgColor: this.summaryStatusBg(this.server!),
+                textSizeIndex: this.store.textSizeIndex,
+              });
+              if (this.lastCallAt > 0) {
+                Text(this.mks().installedLastUsed.replace(
+                  '{time}',
+                  formatRelativeMcpCallTime(this.lastCallAt, Date.now(), this.strings.language),
+                ))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1);
+              }
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .width('100%');
+
+        if (this.server!.on && this.waitsForKeys()) {
+          Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .width('100%');
+        } else if (mcpToolChangesHeld(this.toolChanges)) {
+          MarketWarnTag({
+            text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+          });
+          Button(this.ms().reviewTools)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              this.reviewSheetOpen = true;
+            });
+        } else if (this.signInFlow() && (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect')) {
+          if ((this.connection?.reason ?? this.connection?.message ?? '').length > 0) {
+            MarketWarnTag({
+              text: this.connection?.reason ?? this.connection?.message ?? '',
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+          Button(this.ms().signIn)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              void this.signInAction();
+            });
+        } else if (this.effectiveCheck()?.state === 'error' || this.connection?.state === 'error') {
+          MarketWarnTag({
+            text: this.checkStatusText(),
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+          });
+          Button(this.checking ? this.ms().checking : this.mks().mcpCheckConnection)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .enabled(!this.checking)
+            .onClick((): void => {
+              void this.runCheck();
+            });
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+
+      if (this.server!.spec.type === 'stdio') {
+        this.RunningInstances();
+      }
+
+      this.AgentAccess();
+
       // 3. Tools card
       Column({ space: 6 }) {
         Text(`${this.mks().mcpToolsSection}${this.totalToolCount() > 0 ? ` (${this.totalToolCount()})` : ''}`)
@@ -1503,12 +1649,10 @@ export struct McpServerPage {
               .alignItems(VerticalAlign.Center);
             }, (tool: McpToolInfo): string => this.toolKey(tool));
 
-            if (this.totalToolCount() > 6) {
+            if (this.totalToolCount() > 5) {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
               Row() {
-                Text(this.showAllTools
-                  ? this.mks().installedShowLessTools
-                  : this.mks().installedShowMoreTools.replace('{n}', String(this.totalToolCount() - 6)))
+                Text(this.mks().installedShowMoreTools.replace('{n}', String(this.totalToolCount() - 5)))
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control);
@@ -1516,7 +1660,7 @@ export struct McpServerPage {
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
               .onClick((): void => {
-                this.showAllTools = !this.showAllTools;
+                this.selectTab('tools');
               });
             }
           }
@@ -1836,6 +1980,17 @@ export struct McpServerPage {
     .width('100%');
   }
 
+  private failedCallsLabel(): string {
+    const failures = this.calls.filter((call: McpCallRecord): boolean => call.result !== 'ok').length;
+    return failures > 0 ? `${this.ms().callsFailed} (${failures})` : this.ms().callsFailed;
+  }
+
+  private callSource(call: McpCallRecord): string {
+    const source = call.app || (call.agentId ? this.agentName(call.agentId) : call.folder);
+    const time = new Date(call.at).toLocaleTimeString();
+    return source ? `${time} · ${source}` : time;
+  }
+
   @Builder
   private CallsTab() {
     Column({ space: 10 }) {
@@ -1861,18 +2016,20 @@ export struct McpServerPage {
           .backgroundColor(!this.callsFailedOnly ? this.palette.primaryBg : this.palette.subtle)
           .onClick((): void => { this.callsFailedOnly = false; void this.loadCalls(); });
 
-        Text(this.ms().callsFailed)
+        Text(this.failedCallsLabel())
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.callsFailedOnly ? this.palette.dangerStrong : this.palette.ink2)
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(999)
           .backgroundColor(this.callsFailedOnly ? this.palette.dangerTint : this.palette.subtle)
           .onClick((): void => { this.callsFailedOnly = true; void this.loadCalls(); });
+      }
+      .width('100%');
 
-        Blank();
-
-        ForEach(['1h', '24h', '7d'] as CallsRange[], (r: CallsRange) => {
-          Text(r === '1h' ? this.ms().range1h : (r === '7d' ? this.ms().range7d : this.ms().range24h))
+      Row({ space: 6 }) {
+        ForEach(['1h', '24h', '7d', '30d'] as CallsRange[], (r: CallsRange) => {
+          Text(r === '1h' ? this.ms().range1h : (r === '24h' ? this.ms().range24h :
+            (r === '7d' ? this.ms().range7d : marketControls(this.strings.language).range30d)))
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.callsRange === r ? this.palette.control : this.palette.ink3)
             .padding({ left: 8, right: 8, top: 5, bottom: 5 })
@@ -1903,6 +2060,12 @@ export struct McpServerPage {
           .textAlign(TextAlign.Center);
       } else {
         ForEach(this.calls, (call: McpCallRecord, idx: number) => {
+          if (idx === 0 || new Date(call.at).toDateString() !== new Date(this.calls[idx - 1].at).toDateString()) {
+            Text(new Date(call.at).toLocaleDateString())
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink2);
+          }
           Column({ space: 5 }) {
             Row({ space: 8 }) {
               Text(call.tool)
@@ -1920,13 +2083,18 @@ export struct McpServerPage {
               Text(call.result)
                 .fontSize(scaledFont(11, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(call.error !== undefined ? this.palette.danger : this.palette.success)
+                .fontColor(call.result !== 'ok' ? this.palette.danger : this.palette.success)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(call.error !== undefined ? this.palette.dangerTint : this.palette.successTint);
+                .backgroundColor(call.result !== 'ok' ? this.palette.dangerTint : this.palette.successTint);
             }
             .width('100%');
 
+            Text(this.callSource(call))
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (call.error !== undefined && call.error.length > 0) {
               Text(call.error)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -2315,6 +2483,8 @@ export struct McpServerPage {
           Column() {
             if (this.tab === 'overview') {
               this.OverviewTab();
+            } else if (this.tab === 'agents') {
+              this.AgentAccess();
             } else if (this.tab === 'tools') {
               this.ToolsTab();
             } else if (this.tab === 'calls') {

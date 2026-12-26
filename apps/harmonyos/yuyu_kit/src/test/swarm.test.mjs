@@ -1,4 +1,5 @@
 import { extractSwarmPendingApprovals } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -434,6 +435,80 @@ test('computeSwarmTimelineSpan returns 12m in panel mode and clamps 10m..2h when
   assert.equal(computeSwarmTimelineSpan({ startedAt: at(9, 0), now: at(12, 30) }, true), SWARM_MAX_MAX_SPAN_MS);
 });
 
+
+test('Swarm uses a localized approval title without changing the request or its full input', () => {
+  const ask = (title, language, extra = {}) => {
+    const permission = {
+      title, requestId: 'r1', toolKind: 'other', rawInput: 'kettu: terminal_read',
+      options: [{ optionId: 'once', kind: 'allow_once' }], ...extra,
+    };
+    const [approval] = extractSwarmPendingApprovals([{
+      memberName: 'worker', sessionId: 'h/s', summary: { pendingRequestCount: 1, updatedAt: 50 },
+      requests: [{ kind: 'permission', entryId: 'step', entry: { permission } }],
+    }], 'Approval', language);
+    assert.equal(approval.requestId, 'r1');
+    assert.equal(approval.approveOptionId, 'once');
+    return approval;
+  };
+  const title = 'mcp__kettu__terminal_run';
+  for (const [lang, label] of [['en', 'Run in terminal'], ['zh-CN', '终端执行']]) {
+    const approval = ask(title, lang);
+    assert.equal(approval.title, label);
+    assert.equal(approval.ask, 'kettu: terminal_run\nkettu: terminal_read');
+    assert.equal(approval.shownAsk, `${label}\nkettu: terminal_read`);
+    assert.equal(ask('mcp__github__terminal_run', lang).title, 'github: terminal_run');
+    assert.equal(ask('mcp_kettu_terminal_run', lang).title, 'mcp_kettu_terminal_run');
+    assert.equal(ask(title, lang, { toolKind: 'think' }).title, title);
+    assert.equal(ask(title, lang, { mcpTool: { server: 'other', tool: 'terminal_run' } }).title, 'other: terminal_run');
+    const same = ask('terminal_run', lang, {
+      titleMessage: { key: 'codex.approval.mcpToolTitle', params: { server: 'kettu', tool: 'terminal_run' } },
+      rawInput: 'terminal_run',
+    });
+    assert.equal(same.shownAsk, `${label}\nterminal_run`);
+    // A command equal to the original title still needs its own line after translation.
+    const command = ask('terminal_run', lang, {
+      toolKind: 'execute', command: 'terminal_run', rawInput: 'terminal_run',
+      titleMessage: { key: 'codex.approval.mcpToolTitle', params: { server: 'kettu', tool: 'terminal_run' } },
+    });
+    assert.equal(command.ask, 'terminal_run');
+  }
+});
+
+test('a relayed tool in Swarm keeps its original open-only action', () => {
+  const permission = { title: 'kettu: terminal_run', toolKind: 'other', requestId: 'r1', options: [] };
+  const [approval] = extractSwarmPendingApprovals([{
+    memberName: 'worker', sessionId: 'h/s', summary: { pendingRequestCount: 1, updatedAt: 100 },
+    requests: [{ entryId: 'e', kind: 'bot_work_request', entry: {
+      botWorkRequest: { toolTitle: permission.title, toolKind: 'other', permission },
+    } }],
+  }], 'Approval', 'en');
+  assert.equal(approval.title, 'Run in terminal');
+  assert.equal(approval.requestId, null);
+  assert.equal(approval.approveOptionId, null);
+});
+
+test('Swarm waiting for a request uses the activity detail or its identified tool and offers no answer', () => {
+  const wire = new LiveSessions('h', 'Desk');
+  const heading = (activity, lang = 'en') => {
+    const summary = wire.mapSummary({ id: 's', agentId: 'codex', title: 'Task', permissionCount: 1, updatedAt: 100, activity });
+    const [approval] = extractSwarmPendingApprovals([{
+      memberName: 'worker', sessionId: 'h/s', summary, requests: [],
+    }], 'Approval', lang);
+    assert.equal(approval.requestId, null);
+    assert.equal(approval.approveOptionId, null);
+    assert.equal(approval.rejectOptionId, null);
+    return approval.title;
+  };
+  const call = { title: 'kettu: terminal_run', toolKind: 'other', detail: null };
+  assert.equal(heading(call, 'zh-CN'), '终端执行');
+  assert.equal(heading({ ...call, detail: '  kettu: terminal_read  ' }), 'kettu: terminal_read');
+  assert.equal(heading({ ...call, title: 'mcp__github__terminal_run' }), 'github: terminal_run');
+  assert.equal(heading({ ...call, title: 'mcp__kettu__terminal_run, mcp__ops__run' }), 'Run in terminal, ops: run');
+  assert.equal(heading({ ...call, title: 'kettu.terminal_read, ops.run' }), 'Read terminal, ops: run');
+  assert.equal(heading({ ...call, title: 'mcp_kettu_terminal_read' }), 'mcp_kettu_terminal_read');
+  assert.equal(heading({ ...call, toolKind: 'think' }), call.title);
+  assert.equal(heading(undefined), 'Approval');
+});
 
 test('extractSwarmPendingApprovals blocks one-tap approval on destructive commands and keeps open-session fallback', () => {
   const mkSource = (requestId, command, risk) => ({

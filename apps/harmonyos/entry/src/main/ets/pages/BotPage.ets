@@ -691,7 +691,7 @@ export struct BotPage {
     })
     .alignItems(VerticalAlign.Center)
     .onClick((): void => this.onOpenChat(this.hostId, bot.id, chat.id))
-    .bindContextMenu((): void => { this.ChatContextMenu(bot, chat); }, ResponseType.LongPress);
+    .bindContextMenu(this.ChatContextMenu(bot, chat), ResponseType.LongPress);
   }
 
   @Builder

@@ -7,6 +7,7 @@
 import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  IOS_PARITY_UI,
   computeGitJourney,
   computeGitNextStep,
   gitDirtyCount,
@@ -114,7 +115,16 @@ export struct ChangesPage {
     }
   }
 
+  private loadFailed(): void {
+    const words = yuyuUiCopy(this.language);
+    this.status = null;
+    this.files = [];
+    this.pr = null;
+    this.errorText = this.store.hostOnline(this.hostId) ? words.gitLoadFailed : words.githubOffline;
+  }
+
   async reloadAll(): Promise<void> {
+    if (this.busy) return;
     if (this.hostId.length === 0 || this.projectPath.length === 0) {
       this.loading = false;
       return;
@@ -123,20 +133,25 @@ export struct ChangesPage {
     this.errorText = '';
     try {
       const results = await Promise.all([
-        this.store.gitFullStatus(this.hostId, this.projectPath),
+        this.store.gitFullStatus(this.hostId, this.projectPath).catch((): GitRepoStatus | null => null),
         this.store.gitTools(this.hostId).catch((): GitToolsInfo | null => null),
-        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []),
+        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] | null => null),
         this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => null),
       ]);
-      this.status = results[0];
       this.tools = results[1];
-      this.files = results[2];
+      const status = results[0];
+      if (!status || (status.repo !== null && results[2] === null)) {
+        this.loadFailed();
+        return;
+      }
+      this.status = status;
+      this.files = results[2] ?? [];
       this.pr = results[3];
       // Drop unticked paths that no longer exist
       const present = new Set<string>(this.files.map((f: GitChangedFileItem): string => f.path));
       this.unticked = this.unticked.filter((p: string): boolean => present.has(p));
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      this.loadFailed();
     } finally {
       this.loading = false;
     }
@@ -148,7 +163,15 @@ export struct ChangesPage {
     this.errorText = '';
     try {
       this.status = await task();
-      this.files = await this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []);
+      const files = await this.store.gitChangesDetailed(this.hostId, this.projectPath)
+        .catch((): GitChangedFileItem[] | null => null);
+      if (files === null) {
+        // The write finished. A retry must only re-read the status and file list.
+        this.store.showToast(successMsg);
+        this.loadFailed();
+        return;
+      }
+      this.files = files;
       this.pr = await this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => this.pr);
       this.store.showToast(successMsg);
     } catch (err) {
@@ -630,6 +653,10 @@ export struct ChangesPage {
               if (this.selectedCommit.body.trim().length > 0) {
                 Text(this.selectedCommit.body).fontSize(13).fontColor(this.palette.ink2).width('100%').padding({ bottom: 6 });
               }
+              if (this.selectedCommit.files.length === 0) {
+                Text(yuyuUiCopy(this.language).gitEmptyCommit).fontSize(14).fontColor(this.palette.ink2)
+                  .width('100%').padding({ top: 12, bottom: 12 });
+              }
               ForEach(this.selectedCommit.files, (file: GitChangedFileItem, idx: number) => {
                 Row({ space: 8 }) {
                   Text(this.statusLetter(file.status))
@@ -646,12 +673,21 @@ export struct ChangesPage {
             }.padding(14);
           }.align(Alignment.Top).layoutWeight(1).width('100%');
         }.layoutWeight(1).width('100%');
+      } else if (this.status === null && this.errorText && this.tools?.gitFound !== false) {
+        Column({ space: 12 }) {
+          Text(this.errorText).fontSize(14).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+          Button(yuyuUiCopy(this.language).githubRetry)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .onClick((): void => { void this.reloadAll(); });
+        }.layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
       } else if (this.status === null || this.status.repo === null) {
         Column({ space: 8 }) {
           YuyuIcon({ icon: 'branch', iconSize: 28, tint: this.palette.faint });
           Text(this.tools?.gitFound === false ? this.copy().gitMissing : this.copy().notGitRepo)
             .fontSize(15).fontWeight(600).fontColor(this.palette.ink);
-          Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          if (!IOS_PARITY_UI || (this.tools?.gitFound === true && this.status?.repo === null)) {
+            Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          }
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
       } else {
@@ -679,6 +715,13 @@ export struct ChangesPage {
                 }
                 .layoutWeight(1)
                 .onClick((): void => { this.branchSheetOpen = true; });
+
+                Row() {
+                  YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.control });
+                }
+                .width(40).height(40).justifyContent(FlexAlign.Center).enabled(!this.busy)
+                .accessibilityText(yuyuUiCopy(this.language).gitRefresh)
+                .onClick((): void => { void this.reloadAll(); });
 
                 Button(this.copy().fetch)
                   .height(30).fontSize(12.5).fontColor(this.palette.control)

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
@@ -1944,11 +1945,29 @@ const desk = { id: hostKeyOf(0x11), hostKey: hostKeyOf(0x11), name: 'desk-linux'
 const damagedAttic = { id: hostKeyOf(0x22), hostKey: hostKeyOf(0x22), name: 'attic-pc', platform: 'win32', addresses: 'front door', shelf: [1, 2] };
 const travel = { id: hostKeyOf(0x33), hostKey: hostKeyOf(0x33), name: 'travel-mac', platform: 'darwin', addresses: [] };
 
+test('a pairing identity survives metadata updates and restarts but changes on replacement', async () => {
+  const f = pairedFixture(desk);
+  const prior = f.LiveHost.pairingKey(desk.id);
+  const save = async phone => {
+    const review = await phone.LiveHost.beginPairingReview();
+    await phone.LiveHost.savePairedHost(desk, new Uint8Array(32).fill(4), { review, current: () => true });
+    await phone.LiveHost.clearPairingReview(review);
+    return phone.LiveHost.pairingKey(desk.id);
+  };
+  const initial = await save(f);
+  assert.notEqual(initial, prior);
+  await f.LiveHost.updatePairedHost({ ...desk, name: 'New name' });
+  const restarted = f.restart();
+  await restarted.LiveHost.loadPairedHosts();
+  assert.equal(restarted.LiveHost.pairingKey(desk.id), initial);
+  assert.notEqual(await save(restarted), initial);
+});
+
 /** The store of the app over the real `LiveHost` storage and a made-up asset store. */
 function pairedFixture(...records) {
   const f = storeFixture();
   f.regions.onStateChange = () => {};
-  const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', SECRET: 'secret',
+  const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', DATA_LABEL_NORMAL_3: 'version', SECRET: 'secret',
     ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
   const NOT_FOUND = 24000002;
   const rows = new Map();
@@ -2023,6 +2042,84 @@ function pairedFixture(...records) {
   for (const record of records) f.put(record.id, JSON.stringify(record));
   return f;
 }
+
+const { buildUnifiedReviewItems, buildOverviewResolvedEntries } = load('components/OverviewReviewTypes.ets', kit);
+
+async function handledRequests(...hosts) {
+  const f = pairedFixture(...hosts);
+  const { store } = f;
+  store.accountChanged();
+  await store.restoreHosts();
+  store.globalNeedItems = () => hosts.map(host => ({
+    id: host.id + '/request', kind: 'session', hostId: host.id, hostName: host.name, askedAt: 1,
+  }));
+  const receipt = host => {
+    const item = buildUnifiedReviewItems(store, null).find(row => row.hostId === host.id);
+    return {
+      key: item.key, hostId: item.hostId, hostName: item.hostName, resolutionScope: item.resolutionScope,
+      title: 'Review change', projectName: 'Project', answerLabel: 'Allowed', declined: false, at: 2,
+    };
+  };
+  f.handled = (id = null) => buildOverviewResolvedEntries(store, id, 'en').map(row => row.hostName);
+  f.receipts = hosts.map(receipt);
+  for (const row of f.receipts) store.recordOverviewResolved(row);
+  assert.equal(f.handled().length, hosts.length);
+  return f;
+}
+
+test('handled requests follow the signed-in account even when it has no computers', async () => {
+  const f = await handledRequests(desk);
+  const { store } = f;
+  const [receipt] = f.receipts;
+  f.account.state.reading.account.id = 'second';
+  store.accountChanged();
+  store.hosts = [];
+  assert.deepEqual(f.handled(), []);
+  f.account.state.reading.account.id = 'account-one';
+  store.accountChanged();
+  store.showHost(desk, 'connected');
+  store.recordOverviewResolved(receipt);
+  assert.deepEqual(store.overviewResolvedRecords, []);
+});
+
+test('handled requests stay on one server for the same account', async () => {
+  const f = await handledRequests(desk);
+  f.setHostStorageScope('another');
+  await f.store.handleInstanceSwitched(null);
+  assert.deepEqual(f.handled(), []);
+  assert.deepEqual(f.store.overviewResolvedRecords, []);
+});
+
+test('removing and pairing a computer with the same id keeps handled requests only for other computers', async () => {
+  const f = await handledRequests(desk, travel);
+  await f.store.removeHost(desk.id);
+  assert.deepEqual(f.handled(), [travel.name]);
+  await f.repair({ ...desk, name: 'Replacement' });
+  assert.ok(f.names().includes('Replacement'));
+  assert.deepEqual(f.handled(desk.id), []);
+  assert.deepEqual(f.handled(), [travel.name]);
+});
+
+test('handled requests are rechecked as soon as the pairing changes, before the host list refreshes', async () => {
+  const f = await handledRequests(desk);
+  const review = await f.LiveHost.beginPairingReview();
+  await f.LiveHost.savePairedHost({ ...desk, name: 'Replacement' }, new Uint8Array(32).fill(4),
+    { review, current: () => true });
+  assert.deepEqual(f.handled(), []);
+  assert.deepEqual(f.handled(desk.id), []);
+});
+
+test('handled requests survive backgrounding and reconnecting the same pairing', async () => {
+  const f = await handledRequests(desk);
+  f.store.setForeground(false);
+  f.store.showHost(desk, 'offline');
+  assert.deepEqual(f.handled(), [desk.name]);
+  f.store.setForeground(true);
+  f.store.showHost(desk, 'reconnecting');
+  f.store.showHost(desk, 'connected');
+  f.store.accountChanged();
+  assert.deepEqual(f.handled(desk.id), [desk.name]);
+});
 
 test('a damaged pairing hides no other computer and stays as it is stored', async () => {
   for (const bad of [JSON.stringify(damagedAttic), JSON.stringify(damagedAttic).slice(0, 40)]) {
@@ -2681,3 +2778,32 @@ for (const change of ['server switch', 'replacement', 'removal']) {
     assert.deepEqual(f.names(), change === 'removal' ? [] : [next.name]);
   });
 }
+
+test('pending approvals clear with their owner and keep other pairings on the same server', async () => {
+  for (const change of ['account', 'server', 'pairing']) {
+    const f = await handledRequests(desk, travel);
+    const { store } = f;
+    for (const host of [desk, travel]) {
+      const sid = host.id + '/s';
+      store.pendingAsksBySession[sid] = { requests: [], answeredHere: true, answeredRequestIds: ['done'],
+        resolutionScope: store.overviewResolutionScope(host.id), readKey: 'unchanged' };
+      store.pendingAskInFlight.set(sid, 1);
+    }
+    store.showHost(desk, 'reconnecting');
+    store.showHost(desk, 'connected');
+    store.accountChanged();
+    assert.equal(store.pendingAsksBySession[desk.id + '/s'].answeredHere, true);
+    if (change === 'account') {
+      f.account.state.reading.account.id = 'second';
+      store.accountChanged();
+    } else if (change === 'server') {
+      f.setHostStorageScope('another');
+      await store.handleInstanceSwitched(null);
+    } else {
+      store.pairedAgainOrRemoved(desk.id);
+    }
+    const kept = change === 'pairing' ? [travel.id + '/s'] : [];
+    assert.deepEqual(Object.keys(store.pendingAsksBySession), kept, change);
+    assert.deepEqual([...store.pendingAskInFlight.keys()], kept, change);
+  }
+});

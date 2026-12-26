@@ -1431,6 +1431,27 @@ test('prefilled Full chat access is unchanged on open and must be confirmed befo
   assert.equal(page.chatLevel, kit.BOT_DEFAULT_CHAT_LEVEL);
 });
 
+test('creating from a proposal explains missing device credentials without treating cancellation as an error', async () => {
+  for (const [language, result, message] of [
+    ['zh-CN', 'notEnrolled', '先给手机设个锁屏密码，或者关掉「允许权限请求前需要验证」。'],
+    ['en', 'unsupported', 'Set a screen lock first, or turn off “Require verification to allow a request”.'],
+    ['en', 'canceled', ''],
+  ]) {
+    const { store } = openApp(new Map(), {
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+      securityLock: { verifySensitiveAction: async () => result },
+    });
+    store.effectiveAppLanguage = () => language;
+    const notices = [];
+    store.showToast = text => notices.push(text);
+    const { page, calls } = proposalForm();
+    page.store.mayApproveBotChange = (...args) => store.mayApproveBotChange(...args);
+    await page.submitCreate();
+    assert.deepEqual(calls, []);
+    assert.deepEqual(notices, message ? [message] : []);
+  }
+});
+
 test('edited proposals verify Allow before creation, once even when Full access also requires it', async () => {
   for (const full of [false, true]) {
     for (const accepted of [false, true]) {

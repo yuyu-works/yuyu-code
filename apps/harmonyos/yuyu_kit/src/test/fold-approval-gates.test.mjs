@@ -192,6 +192,27 @@ function makeTwoFileDiffPerm(requestId = 'req-diff-2') {
   };
 }
 
+test('the approval card translates the tool alone and sends the original answer', async () => {
+  const request = {
+    requestId: 'r-mcp', sessionId: 's1', actionKind: 'review', toolKind: 'other',
+    title: 'mcp__kettu__terminal_run', rawInput: 'kettu: terminal_read', summary: '',
+    options: [{ optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' }],
+  };
+  const sent = [];
+  const card = open(ApprovalCard, {
+    request, agentName: 'Codex', palette, strings: { language: 'zh-CN' }, online: true,
+    onRespond: async (rid, oid) => { sent.push([rid, oid]); },
+  });
+  assert.match(textOn(card), /终端执行/);
+  card.strings = { language: 'en' };
+  const words = textOn(card);
+  assert.match(words, /Run in terminal/);
+  assert.doesNotMatch(words, /mcp__kettu__|kettu: terminal_run|终端执行/);
+  assert.match(words, /kettu: terminal_read/);
+  await press(card, 'Allow once');
+  assert.deepEqual(sent, [['r-mcp', 'once']]);
+});
+
 test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, OverviewDetailPage, and BotWorkRequestCard until expanded', async () => {
   // 1. ApprovalCard
   const perm = makeSevenAccessPerm('r-ac');

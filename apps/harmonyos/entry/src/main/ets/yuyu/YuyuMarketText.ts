@@ -1,6 +1,10 @@
 // Yuyu Code's own words for the Marketplace. Upstream's theme/*Strings.ets files are replaced verbatim
 // on sync, so Yuyu-only keys live here.
 
+export function customizeMcpImport(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '自定义服务器名称和密钥来源' : 'Customize server names and key sources';
+}
+
 /** Marks a long description shown in English for want of a translation. */
 export function yuyuEnglishOriginal(language: string): string {
   return language.toLowerCase().startsWith('zh') ? 'EN 原文' : 'EN';
@@ -62,6 +66,15 @@ export interface MarketControls {
   replacePlugin: string;
   replace: string;
   callsReadFailed: string;
+  turnServerOn: string;
+  turnServerOff: string;
+  mcpStarted: string;
+  mcpLastCall: string;
+  mcpStops: string;
+  instancesUnread: string;
+  mcpNamesOnly: string;
+  mcpGateway: string;
+  range30d: string;
   noComparableVersion: string;
   serverChanged: string;
   restoreFailed: string;
@@ -96,6 +109,15 @@ const CONTROLS_EN: MarketControls = {
   replace: "Replace",
   replacePlugin: "Replaces the installed plugin",
   callsReadFailed: "Could not load tool calls.",
+  turnServerOn: "Turn on",
+  turnServerOff: "Turn off",
+  mcpStarted: "Started",
+  mcpLastCall: "Last call",
+  mcpStops: "Stops if idle",
+  instancesUnread: "Could not read running instances.",
+  mcpNamesOnly: "Names only",
+  mcpGateway: "Gateway",
+  range30d: "30d",
   noComparableVersion: "No comparable version is available for this server.",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
   restoreLater: "The previous settings haven’t been restored yet. We’ll try again when the computer reconnects. Keep the app running until then.",
@@ -130,6 +152,15 @@ const CONTROLS_ZH: MarketControls = {
   replace: "替换",
   replacePlugin: "将替换已安装的插件",
   callsReadFailed: "读取工具调用记录失败。",
+  turnServerOn: "开启",
+  turnServerOff: "关闭",
+  mcpStarted: "启动时间",
+  mcpLastCall: "上次调用",
+  mcpStops: "空闲时停止于",
+  instancesUnread: "未能读取运行中的进程。",
+  mcpNamesOnly: "仅工具名称",
+  mcpGateway: "经网关",
+  range30d: "30 天",
   noComparableVersion: "这个服务没有可供比较的版本。",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
   restoreLater: "原来的设置还没恢复，连上电脑以后会接着恢复。在此之前请别退出应用。",

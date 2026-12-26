@@ -215,7 +215,7 @@ export struct RecentlyDeletedArtifactsPage {
                 this.selected = art;
                 this.viewerOpen = true;
               })
-              .bindContextMenu((): void => { this.RowMenu(art); }, ResponseType.LongPress);
+              .bindContextMenu(this.RowMenu(art), ResponseType.LongPress);
             }, (a: ArtifactSummary): string => `${a.hostId}/${a.id}:${a.version}`);
 
             Text(this.copy().trashFooter)

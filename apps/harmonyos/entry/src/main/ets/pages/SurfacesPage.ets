@@ -44,6 +44,7 @@ import type { TerminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
+  deviceDisconnectLabel,
   formatLiveCopy,
   SurfaceTabPill,
   TerminalKillConfirmSheet,
@@ -820,18 +821,33 @@ export struct SurfacesPage {
         action: (): void => this.referenceSurface(`terminal:${terminalDisplayName(term)}`),
       });
     }
-    if (this.rawSessionId().length > 0 && (term.owner !== undefined || term.control?.kind === 'agent')) {
+    const generation = this.pageGeneration;
+    if (this.rawSessionId().length > 0 && term.owner === undefined && term.agentAllowed === true) {
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
-        action: (): void => { void this.revokeAgentTerminalAccess(term); },
+        action: (): void => {
+          const current = this.terminals.find(t => t.id === term.id);
+          if (!this.locked && generation === this.pageGeneration && current && !current.owner && current.agentAllowed) {
+            void this.revokeAgentTerminalAccess(current);
+          }
+        },
       });
     }
-    items.push({
-      value: this.copy().restart,
-      action: (): void => {
-        void this.store.terminalRestart(this.hostId, term.id).then((): void => { void this.reloadAll(false); });
-      },
-    });
+    if (term.exitCode !== undefined || term.stale === true) {
+      items.push({
+        value: this.copy().restart,
+        action: (): void => {
+          const current = this.terminals.find(t => t.id === term.id);
+          if (this.locked || generation !== this.pageGeneration || !current ||
+            (current.exitCode === undefined && !current.stale)) return;
+          void this.store.terminalRestart(this.hostId, term.id).then((): void => {
+            if (generation === this.pageGeneration) void this.reloadAll(false);
+          }).catch((): void => {
+            if (generation === this.pageGeneration) this.store.showToast(terminalPageText(this.language).unconfirmed);
+          });
+        },
+      });
+    }
     items.push({
       value: this.copy().killTerminal,
       action: (): void => {
@@ -848,9 +864,7 @@ export struct SurfacesPage {
         action: (): void => this.referenceSurface(`device:${dev.name}`),
       },
       {
-        value: dev.bootedByHost
-          ? `${this.copy().disconnect} (${this.copy().kettuStartedShutsDown})`
-          : this.copy().disconnect,
+        value: deviceDisconnectLabel(dev, this.copy()),
         action: (): void => {
           const generation = this.pageGeneration;
           void this.store.deviceClose(this.hostId, dev.id, this.rawSessionId(), false).then((): void => {
@@ -1147,8 +1161,8 @@ export struct SurfacesPage {
 
       if (this.terminalOnly && this.listReady && !this.locked) {
         if (this.projectPath.length > 0) {
-          Text(terminalPageText(this.language).noSession)
-            .fontSize(12).fontColor(this.palette.ink3).padding(8);
+          Text(this.projectPath + ' · ' + terminalPageText(this.language).noSession)
+            .fontSize(12).fontColor(this.palette.ink3).padding(8).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
         } else if (!this.startFolder()) {
           Text(terminalPageText(this.language).noProject)
             .fontSize(12).fontColor(this.palette.ink3).padding(8);

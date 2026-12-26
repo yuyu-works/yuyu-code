@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import test from 'node:test';
+import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { blankComments, closing, split } from '../../../yuyu_kit/src/test/host-contract.mjs';
+
+// An inline arrow bypasses ArkUI's builder transform. Ignore nested callbacks
+// such as a menu item's action or a popup's onStateChange.
+function hasArrowBuilder(binding, args) {
+  const arrow = /^(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*(?::\s*[\w.<>[\]]+\s*)?=>/;
+  return split(args, ',').some(part => {
+    if (arrow.test(part)) return true;
+    if (binding !== 'bindPopup' || !part.startsWith('{')) return false;
+    return split(part.slice(1, -1), ',').some(field =>
+      /^builder\s*:/.test(field) && arrow.test(field.replace(/^builder\s*:\s*/, '')));
+  });
+}
+
+// The ArkUI compiler drops struct accessors and leaves $$ unresolved in these bindings.
+// Both work in the Node page harness.
+function unsupported(source) {
+  const code = blankComments(source).replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/gs,
+    text => text.replace(/[^\n]/g, ' '));
+  const found = [];
+  const line = index => code.slice(0, index).split('\n').length;
+  for (const match of code.matchAll(/\bstruct\s+([\w$]+)\s*\{/g)) {
+    const start = match.index + match[0].length;
+    const body = code.slice(start, closing(code, start - 1));
+    for (const field of body.matchAll(/\b(get|set)\s+([\w$]+)\s*\(/g)) {
+      found.push(`${line(start + field.index)} ${field[1]} ${match[1]}.${field[2]}`);
+    }
+  }
+  for (const match of code.matchAll(/\b(bindMenu|bindPopup|bindContextMenu)\s*\(/g)) {
+    const start = match.index + match[0].length;
+    const args = code.slice(start, closing(code, start - 1));
+    if (args.includes('$$')) found.push(`${line(match.index)} $$ in ${match[1]}`);
+    if (hasArrowBuilder(match[1], args)) {
+      found.push(`${line(match.index)} arrow builder in ${match[1]}`);
+    }
+  }
+  return found;
+}
+
+test('ArkUI structs use methods and menu and popup bindings use supported builders', () => {
+  assert.deepEqual(unsupported(`class Model { get value() { return 0; } }
+    struct View {
+      private get value() { return 1; }
+      set value(next: number) {}
+      build() {
+        Text('$$').bindSheet($$this.open, this.Content)
+          .bindMenu(/* $$ */ this.menu()).bindPopup(
+            $$this.show, { message: 'hello' })
+          .bindContextMenu(this.options(), $$this.trigger)
+          .bindMenu($$this.menuOpen, this.Menu)
+      }
+    }`), ['3 get View.value', '4 set View.value', '7 $$ in bindPopup',
+    '9 $$ in bindContextMenu', '10 $$ in bindMenu']);
+
+  assert.deepEqual(unsupported(`
+    Text().bindMenu((): void => { this.Options(item); })
+      .bindContextMenu(this.open, /* menu */ () => this.Options(item), ResponseType.LongPress)
+      .bindPopup(this.open, { builder: () => this.Content(), onStateChange: () => {} })
+      .bindMenu(this.Options(item), { onAppear: () => this.log() })
+      .bindMenu([{ value: 'Open', action: () => this.open() }])
+      .bindPopup(this.open, { builder: this.Content, onStateChange: (event) => {} })
+      .swipeAction({ end: { builder: () => this.Options(item) } })`), [
+    '2 arrow builder in bindMenu', '3 arrow builder in bindContextMenu', '4 arrow builder in bindPopup',
+  ]);
+
+  const root = new URL('../../../', import.meta.url);
+  const found = [];
+  for (const name of readdirSync(root, { recursive: true }).sort()) {
+    if (!name.endsWith('.ets')) continue;
+    const source = readFileSync(new URL(name, root), 'utf8');
+    for (const issue of unsupported(source)) found.push(`${name}:${issue}`);
+  }
+  assert.deepEqual(found, []);
+});
+
+test('an artifact card only binds a long press when its actions are available', () => {
+  const { ArtifactsTabView } = load('pages/ArtifactsTabView.ets', {
+    PersistentStorage: { persistProp() {} }, scaledFont: size => size, agentMarkMedia: () => undefined,
+  });
+  const host = { id: 'work', connection: 'connected' };
+  const page = Object.assign(new ArtifactsTabView.struct(), {
+    store: { hosts: [host], findSession() {}, isHostCloudEnabled: () => false },
+    palette: {}, strings: { language: 'en' }, time: () => '',
+    build() { this.Card({ hostId: host.id, title: 'Notes', kind: 'document' }); },
+  });
+  const menus = () => all(page, 'Stack').filter(node => node.bindContextMenu);
+  assert.equal(typeof menus()[0].bindContextMenu[0], 'function');
+  page.selecting = true;
+  assert.equal(menus().length, 0);
+  page.selecting = false;
+  host.connection = 'offline';
+  assert.equal(menus().length, 0);
+});
+
+test('a bot limit menu reopens with current values and preserves other limits changed while open', () => {
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    scaledFont: size => size, botV2Strings: () => ({ unlimitedLabel: 'Unlimited' }),
+  });
+  let bot = { id: 'a', hostId: 'h', limits: { maxConcurrent: 1, maxDaily: 3 } };
+  const saved = [];
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    palette: {}, store: {}, lang: () => 'en', bot: () => bot, online: () => true,
+    patchBot: change => saved.push(change), build() { this.LimitOptionRow('concurrent', 'Limit', ''); },
+  });
+  assert.ok(controls(page).some(item => item.label === '✓ 1 session'));
+  bot = { ...bot, limits: { ...bot.limits, maxConcurrent: 2 } };
+  const menu = controls(page);
+  assert.ok(menu.some(item => item.label === '✓ 2 sessions'));
+  bot = { ...bot, limits: { ...bot.limits, maxDaily: 7 } };
+  menu.find(item => item.label === '3 sessions').press();
+  assert.equal(saved[0].limits.maxDaily, 7);
+  assert.equal(saved[0].limits.maxConcurrent, 3);
+  bot = { ...bot, id: 'b' };
+  menu.find(item => item.label === '4 sessions').press();
+  assert.equal(saved.length, 1);
+});
+
+test('an open resource menu cannot restore a grant removed on the computer', async () => {
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', kit);
+  const folder = { kind: 'folder', path: '/work', level: 'read' };
+  const shown = { id: 'a', hostId: 'h', grants: [folder, { ...folder, path: '/other' }] };
+  const live = { ...shown, grants: [folder] };
+  const saved = [];
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    bot: () => live, online: () => true, patchBot: change => saved.push(change),
+  });
+  page.updateGrantLevel(shown, folder, 'write');
+  page.removeGrant(shown, folder);
+  assert.deepEqual(saved, []);
+  page.removeGrant(live, folder);
+  assert.deepEqual(saved, [{ grants: [] }]);
+});
