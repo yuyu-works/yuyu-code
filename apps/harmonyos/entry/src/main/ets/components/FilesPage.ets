@@ -8,6 +8,8 @@ import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFileTreeRows,
+  fileMatchSpans,
+  findEditorMatches,
   foldersAbove,
   isLazyIgnoredFolder,
   isValidProjectRelativePath,
@@ -15,7 +17,7 @@ import {
   outermostPaths,
   parentFolderOf,
 } from '@yuyu/kit';
-import type { FileTreeRow, GitChangedFileItem, IgnoredFileTree, ProjectFolderList } from '@yuyu/kit';
+import type { FileTreeRow, GitChangedFileItem, HighlightSpan, IgnoredFileTree, ProjectFolderList } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { isTrashUnavailableError } from '../state/GitFilesProtocol';
 import { HostCallError } from '../state/HostSessions';
@@ -37,6 +39,34 @@ import { TurnDots } from './TurnDots';
 
 interface FileTreeView {
   rows: FileTreeRow[];
+}
+
+interface FileHit {
+  line: number;
+  spans: HighlightSpan[];
+}
+
+interface FileHitGroup {
+  path: string;
+  name: string;
+  folder: string;
+  hits: FileHit[];
+}
+
+function groupFileHits(matches: FileSearchMatch[], query: string): FileHitGroup[] {
+  const groups = new Map<string, FileHitGroup>();
+  for (const match of matches) {
+    const path = match.path;
+    let group = groups.get(path);
+    if (group === undefined) {
+      group = { path, name: path.slice(path.lastIndexOf('/') + 1), folder: parentFolderOf(path), hits: [] };
+      groups.set(path, group);
+    }
+    const text = match.text.trim();
+    const ranges = findEditorMatches(text, query, { matchCase: false, wholeWord: false, useRegex: false });
+    group.hits.push({ line: match.line, spans: fileMatchSpans(text, ranges) });
+  }
+  return Array.from(groups.values());
 }
 
 @Component
@@ -63,7 +93,7 @@ export struct FilesPage {
   @State private showHidden: boolean = false;
   @State private changesOnly: boolean = false;
   @State private query: string = '';
-  @State private searchMatches: FileSearchMatch[] = [];
+  @State private searchGroups: FileHitGroup[] = [];
   @State private searchingText: boolean = false;
   @State private searchFailed: boolean = false;
   @State private searchTruncated: boolean = false;
@@ -122,7 +152,7 @@ export struct FilesPage {
     this.expandedList = [];
     this.changesMap = null;
     this.query = '';
-    this.searchMatches = [];
+    this.searchGroups = [];
     this.previewOpen = false;
     this.clipMode = 'none';
     this.clipPaths = [];
@@ -203,24 +233,33 @@ export struct FilesPage {
     }
   }
 
-  private async runContentSearch(rawQuery: string): Promise<void> {
+  private contentSearch(): boolean {
+    return this.query.startsWith('?') || this.query.startsWith('？');
+  }
+
+  private async runContentSearch(rawQuery: string, typing: boolean = false): Promise<void> {
     const project = this.projectPath;
     const host = this.hostId;
     const version = ++this.searchVersion;
-    this.searchMatches = [];
+    this.searchGroups = [];
     this.searchFailed = false;
     this.searchTruncated = false;
     this.searchingText = false;
     const q = rawQuery.slice(1).trim();
-    if (!rawQuery.startsWith('?') || q.length < 2) return;
+    if (!this.contentSearch() || q.length === 0) return;
     const owner = this.store.fileDraftRevision;
     const revision = this.projectRevision;
     this.searchingText = true;
+    if (typing) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 250); });
+      if (version !== this.searchVersion || revision !== this.projectRevision ||
+        owner !== this.store.fileDraftRevision || rawQuery !== this.query) return;
+    }
     const result = await this.store.searchProjectFiles(host, project, q).catch((): null => null);
     if (version !== this.searchVersion || revision !== this.projectRevision ||
       owner !== this.store.fileDraftRevision || host !== this.hostId ||
       project !== this.projectPath || rawQuery !== this.query) return;
-    this.searchMatches = result?.matches ?? [];
+    this.searchGroups = groupFileHits(result?.matches ?? [], q);
     this.searchTruncated = result?.truncated === true;
     this.searchFailed = result === null;
     this.searchingText = false;
@@ -556,7 +595,7 @@ export struct FilesPage {
       this.showHidden,
       this.changesMap ?? new Map<string, string>(),
       this.changesOnly && !this.query.trim(),
-      this.query.startsWith('?') ? '' : this.query,
+      this.contentSearch() ? '' : this.query,
       this.list.folders,
       ignored,
     );
@@ -699,11 +738,34 @@ export struct FilesPage {
               iconSize: 15,
               tint: row.ignored ? this.palette.faint : (row.folder ? this.palette.folder : this.palette.ink3),
             });
-            Text(row.name)
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1);
+            if (row.matchRanges !== undefined) {
+              Column({ space: 2 }) {
+                Text() {
+                  ForEach(fileMatchSpans(row.name, row.matchRanges, row.path.length - row.name.length), (part: HighlightSpan) => {
+                    Span(part.text).fontWeight(part.matched ? 600 : 400)
+                      .textBackgroundStyle({ color: part.matched ? this.palette.searchMark : Color.Transparent });
+                  });
+                }
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                if (row.path !== row.name) {
+                  Text() {
+                    ForEach(fileMatchSpans(parentFolderOf(row.path), row.matchRanges), (part: HighlightSpan) => {
+                      Span(part.text).textBackgroundStyle({ color: part.matched ? this.palette.searchMark : Color.Transparent });
+                    });
+                  }
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.START);
+                }
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+            } else {
+              Text(row.name)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            }
             if (row.folder && row.changed) {
               Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.warning);
             } else if (!row.folder && this.changesMap?.has(row.path)) {
@@ -750,8 +812,53 @@ export struct FilesPage {
             }.width('100%').padding({ left: 28 + row.depth * 16, right: 10, bottom: 6 });
           }
         }
-      }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded}:${row.changed}:${row.ignored}`);
+      }, (row: FileTreeRow): string =>
+        JSON.stringify([row.path, row.folder, row.expanded, row.changed, row.ignored, row.depth, this.query]));
     }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
+  }
+
+  @Builder
+  private SearchResults() {
+    List({ space: 4 }) {
+      ForEach(this.searchGroups, (group: FileHitGroup) => {
+        ListItemGroup() {
+          ListItem() {
+            Row({ space: 7 }) {
+              YuyuIcon({ icon: 'file', iconSize: 15, tint: this.palette.ink3 });
+              Text(group.name).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(500)
+                .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: group.folder ? '55%' : '80%' });
+              Text(group.folder).fontSize(12).fontColor(this.palette.ink3).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.START);
+              Text(String(group.hits.length)).fontSize(12).fontColor(this.palette.ink2);
+            }.width('100%').padding({ top: 10, bottom: 6 });
+          }
+          ForEach(group.hits, (hit: FileHit) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Text(String(hit.line)).fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3)
+                  .constraintSize({ minWidth: 24 }).textAlign(TextAlign.End);
+                Text() {
+                  ForEach(hit.spans, (part: HighlightSpan) => {
+                    Span(part.text).fontColor(part.matched ? this.palette.ink : this.palette.ink2)
+                      .textBackgroundStyle({ color: part.matched ? this.palette.searchMark : Color.Transparent });
+                  });
+                }
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+                .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .width('100%').padding({ top: 7, bottom: 7 })
+              .onClick((): void => {
+                this.previewPath = group.path;
+                this.previewLine = hit.line;
+                this.previewEditOnOpen = false;
+                this.previewOpen = true;
+              });
+            }
+          }, (hit: FileHit, index: number): string => `${hit.line}:${index}`);
+        }
+      }, (group: FileHitGroup): string => `${this.searchVersion}:${group.path}`);
+    }.layoutWeight(1).width('100%').padding(12);
   }
 
   build() {
@@ -765,7 +872,7 @@ export struct FilesPage {
             .borderRadius(10).padding({ left: 10, right: 10, top: 8, bottom: 8 }).layoutWeight(1)
             .onChange((v: string): void => {
               this.query = v;
-              void this.runContentSearch(v);
+              void this.runContentSearch(v, true);
             });
 
           Row() { YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.control }); }
@@ -802,25 +909,25 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
-      if (!this.store.hostOnline(this.hostId) && !this.query.startsWith('?')) {
+      if (!this.store.hostOnline(this.hostId) && !this.contentSearch()) {
         Text(projectFilesText(this.language).offline).fontSize(13).fontColor(this.palette.ink2).padding(6);
       }
-      if (this.list.truncated && !this.loading && !this.query.startsWith('?')) {
+      if (this.list.truncated && !this.loading && !this.contentSearch()) {
         Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
       }
-      if (this.loading && !this.query.startsWith('?')) {
+      if (this.loading && !this.contentSearch()) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-      } else if (this.errorText.length > 0 && !this.query.startsWith('?')) {
+      } else if (this.errorText.length > 0 && !this.contentSearch()) {
         Column({ space: 8 }) {
           Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger);
           Button(this.zh() ? '重试' : 'Retry').height(34).onClick((): void => { void this.reload(); });
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(20);
-      } else if (this.query.startsWith('?')) {
+      } else if (this.contentSearch()) {
         if (this.searchingText) {
           Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 18 }); }
             .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-        } else if (this.searchFailed || this.searchMatches.length === 0) {
+        } else if (this.searchFailed || this.searchGroups.length === 0) {
           Column({ space: 8 }) {
             if (this.searchFailed) {
               Text(this.store.hostOnline(this.hostId) ? projectFilesText(this.language).searchFailed
@@ -828,7 +935,7 @@ export struct FilesPage {
               Button(projectFilesText(this.language).retry).height(34)
                 .onClick((): void => { void this.runContentSearch(this.query); });
             } else {
-              Text(this.query.slice(1).trim().length < 2 ? projectFilesText(this.language).searchHint
+              Text(this.query.slice(1).trim().length === 0 ? projectFilesText(this.language).searchHint
                 : projectFilesText(this.language).noMatches).fontColor(this.palette.ink2);
             }
           }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(20);
@@ -836,25 +943,7 @@ export struct FilesPage {
           if (this.searchTruncated) {
             Text(projectFilesText(this.language).partialSearch).fontSize(12).fontColor(this.palette.ink3).padding(6);
           }
-          List({ space: 4 }) {
-            ForEach(this.searchMatches, (m: FileSearchMatch, idx: number) => {
-              ListItem() {
-                Column({ space: 2 }) {
-                  Text(`${m.path}:${m.line}`).fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control)
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(m.text.trim()).fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                }
-                .width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10).backgroundColor(this.palette.subtle)
-                .onClick((): void => {
-                  this.previewPath = m.path;
-                  this.previewLine = m.line;
-                  this.previewEditOnOpen = false;
-                  this.previewOpen = true;
-                });
-              }
-            }, (m: FileSearchMatch, idx: number): string => `${this.searchVersion}:${idx}:${m.path}:${m.line}`);
-          }.layoutWeight(1).width('100%').padding(12);
+          this.SearchResults();
         }
       } else {
         this.Tree({ rows: this.visibleRows() });

@@ -171,6 +171,54 @@ test('tablet session changes send one file list and one changes request for the 
   }
 });
 
+test('the same row updates the marked name and folder characters as the filter changes', async () => {
+  const { page } = browser(() => ({ paths: ['src/FooBar.ts'] }));
+  page.palette = { searchMark: 'mark' };
+  await tick();
+  const marks = () => all(page, 'Span').map(s => s.textBackgroundStyle[0].color === 'mark');
+  page.query = 'fb';
+  assert.deepEqual(marks(), [true, false, true, false, false]);
+  page.query = 'src/fo';
+  assert.deepEqual(marks(), [true, false, true]);
+  page.query = '';
+  assert.deepEqual(marks(), []);
+});
+
+test('content hits group by path, highlight literal text and open the correct file and line', async () => {
+  const { page } = browser(() => ({ paths: [] }));
+  page.palette = { searchMark: 'mark' };
+  await tick();
+  page.store.searchProjectFiles = async (host, project, query) => {
+    assert.deepEqual([host, project, query], ['h', '/p', 'a.']);
+    return { matches: [
+      { path: 'src/main.ts', line: 7, text: '  A. ab a.  ' },
+      { path: 'test/main.ts', line: 7, text: 'a.' },
+      { path: 'src/main.ts', line: 28, text: 'İ a.' },
+    ] };
+  };
+  await page.runContentSearch(page.query = '？ a. ');
+  assert.equal(all(page, 'ListItemGroup').length, 2);
+  assert.equal(all(page, 'Span').filter(s => s.textBackgroundStyle[0].color === 'mark').length, 4);
+  assert.match(textOn(page), /main\.ts src 2 7 A\. .*ab.*a\. 28 İ .*a\. file main\.ts test 1 7 a\./);
+  controls(page).find(c => c.label.startsWith('28 ')).press();
+  assert.deepEqual([page.previewOpen, page.previewPath, page.previewLine], [true, 'src/main.ts', 28]);
+});
+
+test('typing a new query skips the superseded search and marks a single Chinese character', async () => {
+  const { page } = browser(() => ({ paths: [] }));
+  await tick();
+  const sent = [];
+  page.store.searchProjectFiles = async (_host, _project, query) => {
+    sent.push(query);
+    return { matches: [{ path: '中文.md', line: 3, text: '搜索' }] };
+  };
+  const typing = query => page.runContentSearch(page.query = query, true);
+  await Promise.all([typing('?obsolete'), typing('？搜')]);
+  assert.deepEqual(sent, ['搜']);
+  assert.deepEqual(page.searchGroups[0].hits[0].spans,
+    [{ text: '搜', matched: true }, { text: '索', matched: false }]);
+});
+
 test('content search only finishes the newest request, even for repeated text', async () => {
   const { page } = browser(() => ({ paths: [] }));
   await tick();
@@ -188,10 +236,10 @@ test('content search only finishes the newest request, even for repeated text', 
   older.resolve(null);
   await first;
   assert.equal(page.searchingText, true);
-  assert.deepEqual(page.searchMatches, []);
+  assert.deepEqual(page.searchGroups, []);
   newer.resolve(result('latest'));
   await second;
-  assert.ok(textOn(page).includes('latest:3'));
+  assert.ok(textOn(page).includes('latest 1 3 latest'));
   assert.ok(textOn(page).includes('Only the first matches are shown.'));
   const late = Promise.withResolvers();
   page.store.searchProjectFiles = () => late.promise;
@@ -200,7 +248,7 @@ test('content search only finishes the newest request, even for repeated text', 
   await search('?aa');
   late.resolve(result('obsolete'));
   await before;
-  assert.ok(textOn(page).includes('current:3'));
+  assert.ok(textOn(page).includes('current 1 3 current'));
 });
 
 test('short, offline, failed and empty content searches have distinct outcomes', async () => {
@@ -210,7 +258,7 @@ test('short, offline, failed and empty content searches have distinct outcomes',
   page.store.hostOnline = () => false;
   page.store.searchProjectFiles = async () => null;
   await search('?');
-  assert.ok(textOn(page).includes('Enter at least two characters after the question mark.'));
+  assert.ok(textOn(page).includes('Type after ? to search inside the files.'));
   await search('?aa');
   assert.ok(textOn(page).includes('Computer offline.'));
   page.store.hostOnline = () => true;
