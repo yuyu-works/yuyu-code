@@ -48,7 +48,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
-import { findHiddenWork } from './inside'
+import { findHiddenWork, HiddenWorkReview } from './inside'
 import { readRefLog } from './ref-log'
 import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
@@ -2540,9 +2540,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function assertNothingHidden(
     record: WorktreeRecord,
     state: WorktreeInspection,
+    options: RemoveWorktreeOptions,
   ): Promise<void> {
+    const review =
+      options.confirmed && !options.onlySettled
+        ? new HiddenWorkReview(record.path, options.branch)
+        : null
     const seen = state.repositories ?? [{ ...state, path: record.path }]
     const found = await findHiddenWork({
+      ...(review ? { review } : {}),
       exec,
       platform,
       root: await canonicalOrResolved(record.path),
@@ -2557,9 +2563,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
     })
     if (found === null) return
+    const token = found.reason === 'unknown' ? undefined : review?.token()
+    if (token && token === options.expected.hiddenWork) return
     const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
     deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
-    throw new HiddenWorkError(found)
+    throw new HiddenWorkError(found, {
+      details: token && review ? review.details : [found],
+      needsDesktop: options.fromClient === true && options.expected.hiddenWork === undefined,
+      token,
+    })
   }
 
   /** One turn holds the check and the removal, so nothing changes in between. */
@@ -2607,7 +2619,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     if (state.exists && (options.onlySettled || !options.confirmed || options.checkHiddenWork)) {
-      await assertNothingHidden(record, state)
+      await assertNothingHidden(record, state, options)
     }
     if (options.stillWanted?.() === false) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
@@ -2682,7 +2694,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     )
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
-      if (state.exists) await assertNothingHidden(record, state)
+      if (state.exists) await assertNothingHidden(record, state, options)
       // Git refuses to remove one that is locked or has submodules, by when the others would be gone.
       for (const { repo, path: folder } of ordered) {
         if ((await entryOf(repo, folder))?.locked) {

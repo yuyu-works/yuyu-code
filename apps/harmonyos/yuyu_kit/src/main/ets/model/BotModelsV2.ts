@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import type { ConfigChoice, PermissionRequest, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
+import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
@@ -383,6 +383,7 @@ export type ManagedSshServerTier = 'standard' | 'production';
 export interface ManagedSshServer {
   id: string;
   alias: string;
+  name?: string;
   host: string;
   port: number;
   username: string;
@@ -393,9 +394,9 @@ export interface ManagedSshServer {
 }
 
 export function managedSshServerEndpoint(server: ManagedSshServer): string {
-  return server.port === 22
-    ? `${server.username}@${server.host}`
-    : `${server.username}@${server.host}:${server.port}`;
+  const user = server.username.length > 0 ? `${server.username}@` : '';
+  const port = server.port === 22 ? '' : `:${server.port}`;
+  return `${user}${server.host}${port}`;
 }
 
 export interface SshVaultSnapshot {
@@ -544,6 +545,14 @@ export function isBotFullAccessMode(mode: string): boolean {
     lower.includes('yolo') ||
     lower.includes('danger')
   );
+}
+
+/** Only an explicit change to a Full access mode needs the mode picker check. */
+export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
+  current: string | boolean | undefined = option?.value): boolean {
+  if (option?.category !== 'mode' || typeof value !== 'string' || value === current) return false;
+  const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
+  return isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '');
 }
 
 export function isBotPermissionModeAllowed(
@@ -873,6 +882,10 @@ export interface BotChannelProject {
   hostId: string | null;
   path: string;
   name: string;
+}
+
+export function sameBotChannelProject(selected: BotChannelProject | undefined, choice: BotChannelProject): boolean {
+  return selected !== undefined && selected.hostId === choice.hostId && selected.path === choice.path;
 }
 
 export interface BotChannelIdentity {

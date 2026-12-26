@@ -1276,6 +1276,7 @@
     "inUse": "If a program such as an editor or a dev server has a file in this folder open, close it and try again.",
     "keep": "Keep",
     "removeAll": "Delete worktree and branch",
+    "hiddenWork": "Removing this worktree will also discard the following work. Confirm again to remove it.",
     "removeKeepBranch": "Delete worktree only",
     "remove": "Delete worktree",
     "removed": "Removed the worktree of “{{title}}”",
