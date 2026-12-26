@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
+import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
@@ -518,6 +518,30 @@ test('a switch keeps the old picture until consent and return does not overwrite
   assert.equal(starts[1].target.node.id, 'a');
   starts[1].save();
   assert.deepEqual(saved, []);
+});
+
+test('shared failure details omit routes without a diagnosis', () => {
+  const failure = new kit.DataLaneFailure(undefined, undefined, 'busy', 'South');
+  const lines = computerLiveDiagnosticsLines(failure, 'en');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /South is at capacity/);
+});
+
+test('a busy switch shows only the node failure and the way back', () => {
+  const { stage, old, output } = switching();
+  const failure = new kit.DataLaneFailure('cellular', { kind: 'unsupported' }, 'busy', 'South');
+  const stopped = { ...new DesktopViewState(), phase: 'stopped', issue: 'restricted', failure };
+  output.update({ ...stopped, previousNode: old });
+  const page = textOn(stage);
+  assert.match(page, /South has no video bandwidth/);
+  assert.match(page, /Return to North/);
+  assert.doesNotMatch(page, /cellular|Peer to peer|Update|same Wi-Fi|Direct/);
+  stage.language = 'zh-CN';
+  assert.match(textOn(stage), /South 的画面带宽已满/);
+  assert.doesNotMatch(textOn(stage), /蜂窝|更新电脑|同一无线局域网/);
+  stage.language = 'en';
+  output.update(stopped);
+  assert.match(textOn(stage), /cellular.*Peer to peer.*South has no video bandwidth/s);
 });
 
 test('a new computer session invalidates both the switch and return prompts', async () => {

@@ -1210,6 +1210,11 @@ test('a failed switch offers the previous route without automatic or legacy fall
     } else if (failure === 'offline') await next.viewer.start(undefined, first.choices, true);
     else await next.start(true);
     assert.equal(next.sent('open').length, 0);
+    if (failure === 'legacy') {
+      assert.equal(next.state.failure.direct, undefined);
+      assert.equal(next.state.failure.peer, undefined);
+      assert.equal(next.state.failure.relay, 'unsupported');
+    }
     assert.equal(next.state.previousNode, previous);
     assert.equal(next.viewer.switchNode(target, assert.fail, () => true), false);
     const back = { node: previous, authorization: {} };

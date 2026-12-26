@@ -599,6 +599,10 @@ struct DesktopStage {
     return '';
   }
 
+  private nodeOnlyFailure(): boolean {
+    return !!this.info.previousNode || (!this.info.failure?.direct && !this.info.failure?.peer);
+  }
+
   private statusText(): string {
     const copy = this.copy();
     const issue = this.info.issue;
@@ -613,6 +617,7 @@ struct DesktopStage {
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
     if (issue === 'restricted') {
+      if (this.nodeOnlyFailure()) return this.relayReason();
       return this.info.failure?.relay === 'approval-timeout'
         ? rdApprovalRetryText(this.language)
         : copy.help;
@@ -738,7 +743,7 @@ struct DesktopStage {
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
             .textAlign(TextAlign.Center);
         }.width('100%');
-        if (this.info.issue === 'restricted') {
+        if (this.info.issue === 'restricted' && !this.nodeOnlyFailure()) {
           Column() {
             this.StageReason(this.copy().direct, this.directReason());
             Divider().color(this.palette.line);

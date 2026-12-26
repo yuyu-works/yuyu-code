@@ -357,7 +357,8 @@ export class RemoteDesktopViewer {
       };
       this.deadline(60000);
       if (!binding.link.features.includes(DATA_LANE_FEATURE)) {
-        if (this.change || (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay')) {
+        if (this.change) throw new DataLaneFailure(undefined, undefined, 'unsupported');
+        if (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay') {
           throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, options.rd ? 'unsupported' : 'unavailable');
         }
         this.trace?.mark('legacy');
