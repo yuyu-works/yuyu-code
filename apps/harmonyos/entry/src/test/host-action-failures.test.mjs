@@ -629,6 +629,23 @@ test('reverting either path follows later computer edits and saves only the othe
   }
 });
 
+test('a path supplied with surrounding spaces is never normalized by saving its neighbor', async () => {
+  for (const index of [0, 1]) {
+    const mac = await computerSettings();
+    const { page, settings, sent } = mac;
+    settings.terminal.shellPath = '/bin/zsh ';
+    settings.git.worktreeRoot = '/trees ';
+    pushSettings(mac);
+    const inputs = all(page, 'TextInput');
+    inputs[1 - index].onChange[0]('/temporary');
+    inputs[1 - index].onChange[0](index === 0 ? '/trees ' : '/bin/zsh ');
+    assert.equal(page.canSavePaths(), false);
+    inputs[index].onChange[0]('/mine');
+    await page.saveTextFields();
+    assert.deepEqual(sent, [index === 0 ? { path: '/mine' } : { patch: { git: { worktreeRoot: '/mine' } } }]);
+  }
+});
+
 test('a path conflict requires a choice for the value currently shown on the computer', async () => {
   const mac = await computerSettings();
   const { page, settings, sent } = mac;

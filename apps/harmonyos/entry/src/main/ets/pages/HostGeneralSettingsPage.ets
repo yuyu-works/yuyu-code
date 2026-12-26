@@ -30,6 +30,11 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 type GeneralSwitch = 'strictPermissions' | 'agentPasswords' | 'backgroundFetch';
 type GeneralSetting = GeneralSwitch | 'autoFixMaxFailures';
 
+// Compare the original text first. Trimming applies only to new input.
+function pathDiffers(draft: string, saved: string): boolean {
+  return draft !== saved && draft.trim() !== saved;
+}
+
 @Component
 export struct HostGeneralSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -230,20 +235,20 @@ export struct HostGeneralSettingsPage {
   }
 
   private get shellEdited(): boolean {
-    return this.shellPathDraft.trim() !== this.shellBase;
+    return pathDiffers(this.shellPathDraft, this.shellBase);
   }
 
   private get worktreeEdited(): boolean {
-    return this.worktreeDirDraft.trim() !== this.worktreeBase;
+    return pathDiffers(this.worktreeDirDraft, this.worktreeBase);
   }
 
   private syncPaths(st: HostSettings | undefined = this.settings()): void {
     if (st === undefined) return;
-    if (!this.shellEdited || this.shellPathDraft.trim() === st.terminal.shellPath) {
+    if (!this.shellEdited || !pathDiffers(this.shellPathDraft, st.terminal.shellPath)) {
       this.shellBase = st.terminal.shellPath;
       this.shellPathDraft = this.shellBase;
     }
-    if (!this.worktreeEdited || this.worktreeDirDraft.trim() === st.git.worktreeRoot) {
+    if (!this.worktreeEdited || !pathDiffers(this.worktreeDirDraft, st.git.worktreeRoot)) {
       this.worktreeBase = st.git.worktreeRoot;
       this.worktreeDirDraft = this.worktreeBase;
     }
@@ -256,8 +261,8 @@ export struct HostGeneralSettingsPage {
 
   private pathConflict(shell: boolean): boolean {
     const current = this.currentPath(shell);
-    return shell ? this.shellEdited && current !== this.shellBase && current !== this.shellPathDraft.trim() :
-      this.worktreeEdited && current !== this.worktreeBase && current !== this.worktreeDirDraft.trim();
+    return shell ? this.shellEdited && current !== this.shellBase && pathDiffers(this.shellPathDraft, current) :
+      this.worktreeEdited && current !== this.worktreeBase && pathDiffers(this.worktreeDirDraft, current);
   }
 
   private resolvePath(shell: boolean, shown: string, keepMine: boolean): void {
@@ -275,8 +280,8 @@ export struct HostGeneralSettingsPage {
     const st = this.settings();
     return st !== undefined && this.fresh && !this.saving && this.store.hostOnline(this.hostId) &&
       !this.pathConflict(true) && !this.pathConflict(false) &&
-      ((this.shellEdited && this.shellPathDraft.trim() !== st.terminal.shellPath) ||
-        (this.worktreeEdited && this.worktreeDirDraft.trim() !== st.git.worktreeRoot));
+      ((this.shellEdited && pathDiffers(this.shellPathDraft, st.terminal.shellPath)) ||
+        (this.worktreeEdited && pathDiffers(this.worktreeDirDraft, st.git.worktreeRoot)));
   }
 
   private async saveTextFields(): Promise<void> {
