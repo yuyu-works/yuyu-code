@@ -221,6 +221,7 @@ import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
+import { holdTurnPolicy, type TurnPolicy } from './turn-policy'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -807,12 +808,8 @@ interface ThreadRecord {
   planProposeTimer: ReturnType<typeof setTimeout> | null
   /** The items of questions Codex asked without waiting, each asked of the user once. */
   asked: Set<string>
-  /**
-   * Sandbox type active for the currently running turn, or null while idle. Prevents mid-turn
-   * `thread/settings/update` from flipping MCP approval policy to `never` while the running turn
-   * stays locked to a restricted sandbox.
-   */
-  activeTurnSandbox: SandboxPolicy['type'] | null
+  /** Null between turns and when Codex started a turn without telling us its policy. */
+  activeTurnPolicy: TurnPolicy | null
   /** Whether a Full access `approvalPolicy: 'never'` sync was deferred until the running turn ends. */
   deferredModeSync: boolean
   /**
@@ -892,7 +889,7 @@ function threadRecord(
     plan: null,
     planProposeTimer: null,
     asked: new Set(),
-    activeTurnSandbox: null,
+    activeTurnPolicy: null,
     deferredModeSync: false,
     sandboxConstrained: false,
     lastCompletedTurnId: null,
@@ -1120,7 +1117,7 @@ export class CodexConnection implements AgentConnection {
         if (record.agentTurnId === null) continue
         record.agentTurnId = null
         record.running = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
         const target = this.targets.get(record.id)
         if (target) {
           target.apply({
@@ -3528,8 +3525,8 @@ export class CodexConnection implements AgentConnection {
     if (record.sandboxConstrained) return 'on-request'
     if (
       forSettingsUpdate &&
-      record.activeTurnSandbox !== null &&
-      record.activeTurnSandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy !== null &&
+      record.activeTurnPolicy.sandbox !== 'dangerFullAccess'
     ) {
       return 'on-request'
     }
@@ -3572,14 +3569,30 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  async holdTurn(sessionId: string, signal = AbortSignal.timeout(2500)): Promise<boolean> {
+    const record = this.threads.get(sessionId)
+    const active = record?.activeTurnPolicy
+    if (!record || !active) return false
+    const wanted = modeOf(record.settings.mode)
+    if (!wanted) return false
+    const turnId = record.prompting?.turnId ?? record.running?.id ?? null
+    const held = await holdTurnPolicy(this.rpc, sessionId, turnId, active, wanted, signal)
+    // Changing the parent's reviewer does not establish the policy of a running child.
+    return (
+      held &&
+      record.activeTurnPolicy === active &&
+      !this.descendantsOf(sessionId).some((id) => this.threads.get(id)?.running)
+    )
+  }
+
   /** Pushes updated permission settings to Codex app-server and any discovered native subagents. */
   private async syncModeSettings(record: ThreadRecord): Promise<void> {
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     const midTurnRestrictedUpgrade =
       mode.approvalPolicy === 'never' &&
       !record.sandboxConstrained &&
-      record.activeTurnSandbox !== null &&
-      record.activeTurnSandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy !== null &&
+      record.activeTurnPolicy.sandbox !== 'dangerFullAccess'
     record.deferredModeSync = midTurnRestrictedUpgrade
     const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
@@ -4501,7 +4514,7 @@ export class CodexConnection implements AgentConnection {
     } catch {
       if (record.prompting !== prompting) return
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
       prompting.reject(this.turnFailure(error, !this.isCustomProviderThread(record.id)))
     }
   }
@@ -4514,7 +4527,7 @@ export class CodexConnection implements AgentConnection {
     }
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
-    record.activeTurnSandbox = null
+    record.activeTurnPolicy = null
     record.lastCompletedTurnId = turn.status === 'completed' && turn.id ? turn.id : null
     if (record.deferredModeSync) {
       record.deferredModeSync = false
@@ -4964,17 +4977,19 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async startTurn(record: ThreadRecord, input: UserInput[]): Promise<{ turn: Turn }> {
-    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
-    const turnSandbox = record.followConfigPolicy
-      ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
-      : mode.sandbox.type
-    record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
-    record.deferredModeSync = false
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
-      return await this.skillLists.startTurn(record.id, () =>
-        this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input)),
-      )
+      return await this.skillLists.startTurn(record.id, () => {
+        const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+        const policy = record.followConfigPolicy ? record.nativePolicy : mode
+        const sandbox = policy?.sandbox.type ?? mode.sandbox.type
+        record.activeTurnPolicy = {
+          sandbox: record.sandboxConstrained ? 'workspaceWrite' : sandbox,
+          reviewer: policy?.approvalsReviewer ?? null,
+        }
+        record.deferredModeSync = false
+        return this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input))
+      })
     } catch (error) {
       undoTrack()
       throw error
@@ -5004,7 +5019,7 @@ export class CodexConnection implements AgentConnection {
     prompting.cancelledBeforeDispatch = true
     if (record.prompting === prompting) {
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
     }
     prompting.resolve(stopped('cancelled'))
     return true
@@ -5027,7 +5042,7 @@ export class CodexConnection implements AgentConnection {
         this.finishCodexSuggestion(record, this.targets.get(record.id), 'abort')
         record.abandonedTurnIds.add(turnId)
         record.prompting = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
         if (record.running?.id === turnId) record.running = null
         prompting.resolve(stopped('cancelled'))
       }
@@ -5076,14 +5091,14 @@ export class CodexConnection implements AgentConnection {
     } catch (error) {
       if (record.prompting === prompting) {
         record.prompting = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
       }
       throw error
     }
     void this.closed.then(() => {
       if (record.prompting !== prompting) return
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
       prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
     })
     return done

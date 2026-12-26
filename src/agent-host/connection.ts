@@ -1033,6 +1033,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
+  holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
