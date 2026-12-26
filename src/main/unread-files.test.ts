@@ -9,7 +9,10 @@ import { readJsonFile, UnreadFileError } from './json-file'
 import { createLogger } from './log'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import {
+  DeviceKeyDecryptionError,
   loadAccessKeys,
+  loadDeviceKey,
+  resetDeviceKey,
   loadIdentity,
   loadRelayKey,
   OwnRelayAccessKeysStore,
@@ -55,7 +58,7 @@ vi.mock('node:fs/promises', async (original) => {
       return Promise.reject(Object.assign(new Error('EPERM: not permitted'), { code: 'EPERM' }))
     }) as typeof real.readFile,
     rename: async (from: string, to: string) => {
-      if (!stuck.has(from)) return real.rename(from, to)
+      if (!stuck.has(from) && !stuck.has(to)) return real.rename(from, to)
       throw Object.assign(new Error('EPERM: not permitted'), { code: 'EPERM' })
     },
   }
@@ -656,5 +659,97 @@ describe('teams repo-bindings.json that could not be read', () => {
     expect(await readTeamRepoBindings(dir, storageKey, accountId, teamId)).toEqual({})
     const beside = await readdir(teamFolder)
     expect(beside.some((name) => name.startsWith('repo-bindings.corrupt-'))).toBe(true)
+  })
+})
+
+describe('outbound device key recovery', () => {
+  async function setup() {
+    let locked = false
+    const secure: IdentityCipher = {
+      ...cipher,
+      available: async () => true,
+      plainText: () => false,
+      decrypt: async (data) => {
+        if (locked && data.toString() === original.privateKey) throw new Error('locked')
+        return cipher.decrypt(data)
+      },
+    }
+    const original = await loadDeviceKey(dir, secure)
+    const path = join(dir, 'remote', 'device-key.json')
+    const saved = await readFile(path, 'utf8')
+    locked = true
+    const failure = await loadDeviceKey(dir, secure).catch((error: unknown) => error)
+    if (!(failure instanceof DeviceKeyDecryptionError))
+      throw new Error('Expected decryption failure')
+    return { secure, original, path, saved, failure, unlock: () => (locked = false) }
+  }
+
+  it('keeps the old file on unlock, stale approval, unsafe storage or failed rename', async () => {
+    const { secure, path, saved, failure, unlock } = await setup()
+    const reset = (overrides: Partial<IdentityCipher> = {}, active = true) =>
+      resetDeviceKey(dir, { ...secure, ...overrides }, failure, () => active)
+    for (const overrides of [
+      { available: async () => false },
+      { plainText: () => true },
+      { encrypt: async () => Promise.reject(new Error('locked')) },
+      { decrypt: async () => Promise.reject(new Error('locked')) },
+    ]) {
+      await expect(reset(overrides)).rejects.toThrow()
+      expect(await readFile(path, 'utf8')).toBe(saved)
+    }
+    await expect(reset({}, false)).rejects.toThrow()
+    stuck.add(path)
+    await expect(reset()).rejects.toThrow()
+    stuck.clear()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    unlock()
+    await expect(reset()).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    const changed = JSON.stringify({ ...JSON.parse(saved), privateKey: 'Y2hhbmdlZA==' })
+    await writeFile(path, changed)
+    await expect(reset()).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(changed)
+  })
+
+  it('never replaces an unreadable, missing, malformed or future file on retry', async () => {
+    const { secure, path, saved, failure } = await setup()
+    failing.set(path, Infinity)
+    await expect(loadDeviceKey(dir, secure, true)).rejects.toBeInstanceOf(UnreadFileError)
+    failing.clear()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    for (const text of ['{', JSON.stringify({ ...JSON.parse(saved), version: 2 })]) {
+      await writeFile(path, text)
+      await expect(loadDeviceKey(dir, secure, true)).rejects.toThrow()
+      await expect(resetDeviceKey(dir, secure, failure, () => true)).rejects.toThrow()
+      expect(await readFile(path, 'utf8')).toBe(text)
+    }
+    await rm(path)
+    await expect(loadDeviceKey(dir, secure, true)).rejects.toThrow()
+    expect(await readdir(dirname(path))).toEqual([])
+  })
+
+  it('replaces only the approved outbound key once and reads it after restart', async () => {
+    const { secure, original, path, failure } = await setup()
+    await loadIdentity(dir, secure)
+    await loadRelayKey(dir, secure)
+    for (const name of ['devices.json', 'hosts.json', 'relay-access-key.json']) {
+      await writeFile(join(dirname(path), name), 'preserved')
+    }
+    const others = async () => {
+      const names = (await readdir(dirname(path)))
+        .sort()
+        .filter((name) => name !== 'device-key.json')
+      return Promise.all(names.map((name) => readFile(join(dirname(path), name), 'utf8')))
+    }
+    const before = await others()
+    const reset = () => resetDeviceKey(dir, secure, failure, () => true)
+    const results = await Promise.allSettled([reset(), reset()])
+    const kept = await loadDeviceKey(dir, secure)
+    expect(results.filter((result) => result.status === 'fulfilled')).toEqual([
+      { status: 'fulfilled', value: kept },
+    ])
+    expect(kept.privateKey === original.privateKey).toBe(false)
+    expect(kept.plainText).toBe(false)
+    expect(await others()).toEqual(before)
   })
 })

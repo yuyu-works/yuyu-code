@@ -6,11 +6,14 @@
 // remote host alone. `remote/relay-access-key.json` keeps the access key of the owner's own relay
 // the same way, once one was given.
 
+import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stamped } from '@shared/file-stamp'
 import { generateKeyPair } from '@shared/remote/noise'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
+import { replaceFile } from './atomic-write'
+import { canProtectSecrets } from './secret-storage'
 import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from './json-file'
 import { createLogger } from './log'
 import { removeEmptiedFile } from './sync/synced-files'
@@ -103,11 +106,13 @@ async function loadKey(
   cipher: IdentityCipher,
   lost: string,
   kind: KeyKind = 'x25519',
+  retry = false,
 ): Promise<RemoteIdentity> {
   const path = join(userDataPath, 'remote', name)
   const read = await readJsonFile(path)
   // It is tried again when next asked for; a new one in its place would lose the one in the file.
   if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
+  if (retry && read.kind !== 'ok') throw new Error('Cannot read the existing device key')
   if (read.kind === 'missing') return keep(path, await newKey(kind), cipher)
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
@@ -117,15 +122,15 @@ async function loadKey(
   }
   const file = read.kind === 'ok' ? parseFile(read.value) : null
   if (!file) {
+    if (retry) throw new Error('Invalid device key file')
     const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
     log.warn(`remote/${name} is invalid${reason}; ${lost}`)
     log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
     return keep(path, await newKey(kind), cipher)
   }
   if (!file.encrypted) return { privateKey: file.privateKey, plainText: true }
-  const { result, shouldReEncrypt } = await cipher.decrypt(Buffer.from(file.privateKey, 'base64'))
-  if (!isKey(result)) throw new Error(`remote/${name} does not decrypt to a key`)
-  if (shouldReEncrypt) return keep(path, result, cipher)
+  const { result, shouldReEncrypt } = await decryptKey(file, cipher, name)
+  if (!retry && shouldReEncrypt) return keep(path, result, cipher)
   return { privateKey: result, plainText: file.plainText }
 }
 
@@ -166,13 +171,78 @@ export function loadRelayKey(
 export function loadDeviceKey(
   userDataPath: string,
   cipher: IdentityCipher,
+  retry = false,
 ): Promise<RemoteIdentity> {
   return loadKey(
     userDataPath,
     DEVICE_KEY_FILE,
     cipher,
     'this computer has to be added to its hosts again',
+    'x25519',
+    retry,
   )
+}
+
+// Keep the sealed bytes out of logs and IPC. Only a failed decrypt of this
+// particular file can authorize a replacement, never a read or migration error.
+export class DeviceKeyDecryptionError extends Error {
+  readonly #sealed: string
+
+  constructor(sealed: string) {
+    super('Cannot decrypt the connection key')
+    this.#sealed = sealed
+  }
+
+  matches(file: IdentityFile): boolean {
+    return file.encrypted && file.privateKey === this.#sealed
+  }
+}
+
+async function decryptKey(file: IdentityFile, cipher: IdentityCipher, name: string) {
+  try {
+    const decrypted = await cipher.decrypt(Buffer.from(file.privateKey, 'base64'))
+    if (!isKey(decrypted.result)) throw new Error(`remote/${name} does not decrypt to a key`)
+    return decrypted
+  } catch (error) {
+    if (name === DEVICE_KEY_FILE) throw new DeviceKeyDecryptionError(file.privateKey)
+    throw error
+  }
+}
+
+export async function resetDeviceKey(
+  userDataPath: string,
+  cipher: IdentityCipher,
+  failure: DeviceKeyDecryptionError,
+  active: () => boolean,
+): Promise<RemoteIdentity> {
+  const path = join(userDataPath, 'remote', DEVICE_KEY_FILE)
+  if (!active() || !(await canProtectSecrets(cipher))) throw new Error('Reset unavailable')
+  const privateKey = await newKey()
+  const sealed = await cipher.encrypt(privateKey)
+  if ((await cipher.decrypt(sealed)).result !== privateKey) throw new Error('Key check failed')
+  const next: IdentityFile = {
+    version: VERSION,
+    encrypted: true,
+    plainText: false,
+    privateKey: sealed.toString('base64'),
+  }
+  // Check inside the atomic writer's turn, after the temporary file was flushed.
+  await replaceFile(
+    path,
+    `${JSON.stringify(next, null, 2)}\n`,
+    async (from, to) => {
+      const read = await readJsonFile(path)
+      const current = read.kind === 'ok' ? parseFile(read.value) : null
+      if (!current || !failure.matches(current)) throw new Error('Device key changed')
+      const recovered = await decryptKey(current, cipher, DEVICE_KEY_FILE).catch(() => null)
+      if (recovered || !(await canProtectSecrets(cipher)) || !active()) {
+        throw new Error('Reset no longer applicable')
+      }
+      await rename(from, to)
+    },
+    FILE_MODE,
+  )
+  return { privateKey, plainText: false }
 }
 
 /** Replaces the identity with a new key, as resetting remote access does. */
