@@ -42,7 +42,7 @@ export interface HostUpload {
 }
 
 export type FileQuestion = 'trash' | 'permanent' | 'replace';
-type Confirm = (action: FileQuestion, path: string) => Promise<boolean>;
+type Confirm = (action: FileQuestion, path: string, reason?: string) => Promise<boolean>;
 
 interface CallFailure {
   code?: string;
@@ -288,7 +288,7 @@ export class HostFilesState {
         await this.mutate(visit, client, client.wire.fsDelete([entry.path]));
       } catch (error) {
         if (!isTrashUnavailableError(error) || !this.current(visit)) throw error;
-        if (!await confirm('permanent', entry.path) || !this.current(visit)) return false;
+        if (!await confirm('permanent', entry.path, (error as Error).message) || !this.current(visit)) return false;
         if (this.store.requireHostClient(this.host) !== client) return false;
         await this.mutate(visit, client, client.wire.fsDelete([entry.path], true));
       }

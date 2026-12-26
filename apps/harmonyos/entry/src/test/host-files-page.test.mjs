@@ -138,3 +138,41 @@ test('upload picks one original file, rejects oversized inputs before reading an
   assert.deepEqual(await pickHostUpload({}), { name: '鱼 #.jpg', bytes: Uint8Array.of(1, 2) });
   assert.deepEqual(ops, [['files', 1], 'close', ['files', 1], [2, 2, kit.MAX_UPLOAD_BYTES], 'close']);
 });
+
+test('trash failure quotes the computer before offering permanent deletion', async () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, HostFilesState, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
+  });
+  for (const language of ['zh-CN', 'en']) {
+    const dialogs = [];
+    const sent = [];
+    const reason = 'Volume is read-only ($&).';
+    const client = new HostSessions('mac', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'fs.delete') {
+        sent.push(params);
+        client.receive({ type: 'error', id, error: { code: 'unavailable', message: reason } });
+        return;
+      }
+      const result = method === 'fs.roots' ? { home: '/c', sep: '/', roots: [] } :
+        { path: '/c', entries: [{ path: '/c/a', name: 'a', kind: 'file', readable: true }] };
+      client.receive({ type: 'response', id, result });
+    }, () => {});
+    const store = {
+      requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+      onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+    };
+    const page = open(HostFilesPage, { store, hostId: 'mac', palette: {}, strings: { language } });
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: async dialog => { dialogs.push(dialog); return { index: dialogs.length === 1 ? 1 : 0 }; },
+    }) });
+    await settle();
+    page.menu(page.files.entries[0]).at(-1).action();
+    await settle();
+    assert.equal(dialogs.length, 2);
+    assert.ok(dialogs[1].message.includes(reason), dialogs[1].message);
+    assert.match(dialogs[1].message, language === 'zh-CN' ? /没能放进废纸篓.*找不回来/s : /move.*Trash.*get it back/is);
+    assert.deepEqual(sent, [{ paths: ['/c/a'] }]);
+    page.aboutToDisappear();
+  }
+});

@@ -125,13 +125,13 @@ export struct HostFilesPage {
     return error ? words.hostFailed : '';
   }
 
-  private async confirm(action: FileQuestion, path: string): Promise<boolean> {
+  private async confirm(action: FileQuestion, path: string, reason: string = ''): Promise<boolean> {
     const copy = this.copy();
     const words = hostFilesCopy(this.strings.language);
     const label = action === 'replace' ? words.hostReplace :
       action === 'permanent' ? copy.deleteForGood : copy.moveToTrash;
     const hint = action === 'replace' ? words.hostReplaceHint :
-      action === 'permanent' ? words.hostDeleteHint : copy.trashHint;
+      action === 'permanent' ? words.hostDeleteHint.replace('{reason}', (): string => reason ? '\n' + reason : '') : copy.trashHint;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog({
         title: label,
@@ -226,7 +226,7 @@ export struct HostFilesPage {
     items.push({ value: copy.deleteAction, action: (): void => {
       this.localError = '';
       void this.model().remove(entry,
-        (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
+        (action: FileQuestion, path: string, reason?: string): Promise<boolean> => this.confirm(action, path, reason));
     } });
     return items;
   }
