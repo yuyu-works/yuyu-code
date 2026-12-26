@@ -80,6 +80,7 @@ import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
 import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
+import { installPrompt } from './prompt'
 import {
   IDLE_TAB_RELEASE_MS,
   idleTabsToRelease,
@@ -120,6 +121,9 @@ export const THAW_PAINT_TIMEOUT_MS = 48
 
 /** How long a page may take to confirm its size before what waits on it goes on. */
 const SIZE_MS = 2_000
+
+/** A prompt pauses the page until Chromium receives an answer. */
+const PROMPT_TIMEOUT_MS = 120_000
 
 /** Grace window pairing a user pointer/touch activation with the resulting WebContents focus event. */
 const USER_FOCUS_GRACE_MS = 250
@@ -270,6 +274,7 @@ interface Tab {
   devtoolsShown: boolean
   /** Pending interactive JS dialog (`alert`, `confirm`, `prompt`, `beforeunload`) waiting on the user. */
   dialog: BrowserJavaScriptDialog | null
+  promptTimer?: NodeJS.Timeout
   /** True while `destroy()` is tearing down this tab so any `beforeunload` dialog auto-accepts. */
   closing: boolean
   /** Recent console errors and uncaught exceptions captured over CDP. */
@@ -300,6 +305,12 @@ function delay(ms: number): Promise<void> {
 
 function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
+}
+
+function clearDialog(tab: Tab): void {
+  clearTimeout(tab.promptTimer)
+  tab.promptTimer = undefined
+  tab.dialog = null
 }
 
 function normalizeDialogType(value: unknown): BrowserDialogType {
@@ -671,7 +682,7 @@ export class BrowserViews {
     const tab = this.tabsOf(browser).find((candidate) => candidate.dialog?.id === dialogId)
     if (!tab || !tab.dialog) return false
     const dialog = tab.dialog
-    tab.dialog = null
+    clearDialog(tab)
     this.emitTab(tab)
     const contents = this.contentsOf(tab)
     if (contents?.debugger.isAttached()) {
@@ -2825,6 +2836,9 @@ export class BrowserViews {
         const dtHost = tab.devtoolsHostWindow ?? host
         const pageFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
         const dtFullscreen = Boolean(dtHost && this.htmlFullscreenWindows.has(dtHost))
+        if (tab.id !== selected && tab.dialog?.type === 'prompt') {
+          this.dismissPendingDialog(tab, { emit: false })
+        }
         const isSelected = paneVisible && tab.id === selected
         const pageOn = isSelected && !pageFullscreen && !browser.frozen && !browser.pageFrameHidden
         const dtOn =
@@ -3568,6 +3582,7 @@ export class BrowserViews {
       if (!debuggerSession.isAttached()) {
         try {
           debuggerSession.attach('1.3')
+          installPrompt(debuggerSession, false)
         } catch (error) {
           log.warn(`Could not reattach page debugger: ${(error as Error).message}`)
           this.invalidateTab(tab)
@@ -3997,7 +4012,7 @@ export class BrowserViews {
       this.syncPinch(tab, true)
       tab.pinched = tab.everPinched ? 'maybe' : 'no'
       void this.disableAnnotate(tab, false)
-      if (tab.dialog) tab.dialog = null
+      if (tab.dialog) clearDialog(tab)
       if (tab.findActive) this.clearFind(tab, true)
       if (tab.consoleErrors.length > 0) this.resetConsoleErrors(tab, false)
       if (code > 0) tab.pendingCertError = null
@@ -4111,7 +4126,7 @@ export class BrowserViews {
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
-      tab.dialog = null
+      clearDialog(tab)
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
@@ -4140,7 +4155,7 @@ export class BrowserViews {
     contents.on('will-prevent-unload', (event) => {
       event.preventDefault()
       if (tab.dialog?.type === 'beforeunload') {
-        tab.dialog = null
+        clearDialog(tab)
         emit()
       }
     })
@@ -4265,7 +4280,7 @@ export class BrowserViews {
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
-      tab.dialog = null
+      clearDialog(tab)
       this.clearFocusRestore(tab)
       this.clearConsoleErrorFlush(tab)
       this.closeDevToolsForTab(tab, false)
@@ -4662,7 +4677,7 @@ export class BrowserViews {
   ): void {
     const pending = tab.dialog
     if (!pending) return
-    tab.dialog = null
+    clearDialog(tab)
     const accept =
       pending.type === 'alert' ||
       (pending.type === 'beforeunload' && options?.acceptBeforeUnload !== false)
@@ -4694,10 +4709,14 @@ export class BrowserViews {
   ): void {
     const type = normalizeDialogType(params.type)
     const tab = this.tabs.get(tabId)
-    if (!tab || this.shouldAutoHandleDialog(tab)) {
+    if (
+      !tab ||
+      this.shouldAutoHandleDialog(tab) ||
+      (type === 'prompt' && this.selected(tab.sessionId) !== tab)
+    ) {
       const accepted = type === 'alert' || type === 'beforeunload'
       if (tab?.dialog) {
-        tab.dialog = null
+        clearDialog(tab)
         this.emitTab(tab)
       }
       void debuggerSession
@@ -4712,8 +4731,10 @@ export class BrowserViews {
       tab.annotateToken = null
       tab.annotateContextId = null
     }
+    clearDialog(tab)
+    const id = this.nextDialogId++
     tab.dialog = {
-      id: this.nextDialogId++,
+      id,
       tabId,
       type,
       message: clampDialogText(params.message, BROWSER_DIALOG_LIMITS.message),
@@ -4722,6 +4743,12 @@ export class BrowserViews {
           ? clampDialogText(params.defaultPrompt, BROWSER_DIALOG_LIMITS.defaultPrompt)
           : '',
       url: normalizeDialogUrl(params.url, this.urlOf(tab)),
+    }
+    if (type === 'prompt') {
+      tab.promptTimer = setTimeout(() => {
+        this.answerDialog(tab.sessionId, id, false)
+      }, PROMPT_TIMEOUT_MS)
+      tab.promptTimer.unref()
     }
     this.emitTab(tab)
     this.scheduleIdleRelease()
@@ -4786,7 +4813,7 @@ export class BrowserViews {
       if (method === 'Page.javascriptDialogClosed') {
         const tab = this.tabs.get(tabId)
         if (tab?.dialog) {
-          tab.dialog = null
+          clearDialog(tab)
           this.emitTab(tab)
           this.scheduleIdleRelease()
         }
@@ -4800,6 +4827,7 @@ export class BrowserViews {
       )
     })
     void debuggerSession.sendCommand('Page.enable').catch(() => {})
+    installPrompt(debuggerSession, true)
     void debuggerSession.sendCommand('Runtime.enable').catch(() => {})
     void debuggerSession.sendCommand('Log.enable').catch(() => {})
   }

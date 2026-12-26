@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import vm from 'node:vm'
 import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -71,6 +72,7 @@ class FakeWebContents extends EventEmitter {
       this.goForwardCount += 1
     },
   }
+  scriptsAtLoad: Record<string, unknown>[] = []
   readonly loadedUrls: string[] = []
   url = ''
   title = ''
@@ -98,6 +100,9 @@ class FakeWebContents extends EventEmitter {
   }
 
   async loadURL(url: string): Promise<void> {
+    this.scriptsAtLoad = this.debugger.commands.flatMap(({ method, params }) =>
+      method === 'Page.addScriptToEvaluateOnNewDocument' && params ? [params] : [],
+    )
     this.loadedUrls.push(url)
     this.url = url
   }
@@ -1447,6 +1452,116 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     setLocale('zh-CN')
     views.lookChanged()
     expect(createdPopups[1]!.popup.title).toBe('开发者工具 - 浏览器')
+  })
+
+  it('restores synchronous prompt before page scripts and leaves iframe dialogs native', async () => {
+    const { views } = await setup(new FakeBrowserWindow())
+    views.show('prompts', null, false)
+    views.newTab('prompts', 'https://example.com/')
+    const scripts = createdViews[0]?.webContents.scriptsAtLoad ?? []
+    const native = vi.fn().mockReturnValueOnce('Ada').mockReturnValueOnce('').mockReturnValue(null)
+    const unsupported = () => {
+      throw new Error('prompt() is not supported.')
+    }
+
+    // Separate globals, with only DOM events shared between the page and the inspector world.
+    function documentWindow(main: boolean, withInspector = true) {
+      const target = new EventTarget()
+      function world(prompt: typeof unsupported | typeof native) {
+        const context = vm.createContext({
+          prompt,
+          CustomEvent,
+          addEventListener: target.addEventListener.bind(target),
+          removeEventListener: target.removeEventListener.bind(target),
+          dispatchEvent: target.dispatchEvent.bind(target),
+        })
+        vm.runInContext('window = globalThis', context)
+        vm.runInContext(main ? 'top = window' : 'top = {}', context)
+        return context
+      }
+      const page = world(main ? unsupported : native)
+      const isolated = world(native)
+      for (const { source, worldName } of scripts) {
+        if (worldName && !withInspector) continue
+        if (typeof source === 'string') vm.runInContext(source, worldName ? isolated : page)
+      }
+      return page
+    }
+
+    const page = documentWindow(true)
+    expect(vm.runInContext('window.prompt("<b>Name</b>", "Guest")', page)).toBe('Ada')
+    expect(native).toHaveBeenCalledWith('<b>Name</b>', 'Guest')
+    expect(vm.runInContext('prompt("Next", "default")', page)).toBe('')
+    expect(vm.runInContext('prompt()', page)).toBeNull()
+    expect(native).toHaveBeenCalledTimes(3)
+    vm.runInContext('prompt("a".repeat(3000), "b".repeat(3000))', page)
+    expect(native).toHaveBeenLastCalledWith(
+      'a'.repeat(BROWSER_DIALOG_LIMITS.message),
+      'b'.repeat(BROWSER_DIALOG_LIMITS.defaultPrompt),
+    )
+    const frame = documentWindow(false)
+    expect(frame.prompt).toBe(native)
+    native.mockReturnValueOnce('Frame')
+    expect(vm.runInContext('prompt("Name")', frame)).toBe('Frame')
+    expect(vm.runInContext('prompt()', documentWindow(true, false))).toBeNull()
+  })
+
+  it('cancels a prompt on tab switch, in the background and on close', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const id = 'switch-prompts'
+    views.show(id, null, false)
+    const other = views.newTab(id)
+    const tab = views.newTab(id, 'https://example.com/')
+    const dbg = createdViews.at(-1)?.webContents.debugger
+    if (!tab || !other || !dbg) throw new Error('Missing browser tabs')
+    const open = () => dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt' })
+    const answers = () => dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')
+    open()
+    const stale = states.at(-1)?.dialog
+    if (!stale) throw new Error('Missing prompt')
+    views.selectTab(id, other)
+    expect(answers()).toHaveLength(1)
+    open()
+    expect(answers()).toHaveLength(2)
+    views.selectTab(id, tab)
+    open()
+    expect(views.answerDialog(id, stale.id, true, 'late')).toBe(false)
+    views.closeTab(id, tab)
+    expect(answers().map((c) => c.params)).toEqual(Array(3).fill({ accept: false }))
+  })
+
+  it('expires only the unanswered prompt in a chain', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const id = 'prompt-timeout'
+    views.show(id, null, false)
+    views.newTab(id, 'https://example.com/')
+    const dbg = createdViews.at(-1)?.webContents.debugger
+    if (!dbg) throw new Error('Missing browser debugger')
+    vi.useFakeTimers()
+    try {
+      const open = () => dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt' })
+      open()
+      const first = states.at(-1)?.dialog
+      if (!first) throw new Error('Missing prompt')
+      vi.advanceTimersByTime(60_000)
+      dbg.sendCommandHandler = async (method) => {
+        if (method === 'Page.handleJavaScriptDialog') {
+          dbg.sendCommandHandler = null
+          open()
+        }
+      }
+      views.answerDialog(id, first.id, true, 'first')
+      vi.advanceTimersByTime(60_000)
+      expect(states.at(-1)?.dialog?.type).toBe('prompt')
+      vi.advanceTimersByTime(60_000)
+      expect(states.at(-1)?.dialog).toBeNull()
+      expect(dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')).toEqual([
+        { method: 'Page.handleJavaScriptDialog', params: { accept: true, promptText: 'first' } },
+        { method: 'Page.handleJavaScriptDialog', params: { accept: false } },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('presents interactive alert, confirm, prompt, and beforeunload dialogs during manual browsing (#7241)', async () => {
