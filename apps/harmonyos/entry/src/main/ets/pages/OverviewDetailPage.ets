@@ -616,6 +616,7 @@ export struct OverviewDetailPage {
       return;
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -624,13 +625,13 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      if (!this.store.isCurrentOverviewResolution(item)) return;
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
         this.advanceAfterResolve(item.key);
         return;
@@ -712,6 +713,7 @@ export struct OverviewDetailPage {
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -720,13 +722,13 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      if (!this.store.isCurrentOverviewResolution(item)) return;
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
         this.advanceAfterResolve(item.key);
         return;

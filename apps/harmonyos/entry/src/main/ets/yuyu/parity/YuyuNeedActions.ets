@@ -119,6 +119,7 @@ export async function answerChoices(
     }
     const target = pick.target;
     const openId = item.request?.id;
+    const original = store.pendingAsksBySession[target.sessionId];
     sessions.add(target.sessionId);
     const valid = (): boolean => active() && confirmed() && currentChoice(store, pick, allow) !== undefined;
     try {
@@ -139,7 +140,7 @@ export async function answerChoices(
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
       if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
-        store.markRequestAnsweredOptimistically(target.sessionId, openId);
+        store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({
         key: batchAnswerKey(target.id, target.requestId), hostId: pick.hostId, hostName: pick.hostName,
