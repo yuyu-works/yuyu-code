@@ -3,6 +3,7 @@
 import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
+  PhoneReportLog,
   AGENT_INBOX_DEFAULT_LATER_MS,
   AgentInboxAnswer,
   AgentInboxItem,
@@ -303,6 +304,7 @@ import {
   removePrefixFromSequence,
   ReportExtra,
   ReportRange,
+  ReportOwner,
   RichAgentStatus,
   seedSequence,
   SharingStatus,
@@ -1504,6 +1506,7 @@ export class AppStore implements BotGrantLabelStore {
   starDismissedPersistent: boolean = false;
   starOpenedPersistent: boolean = false;
   starStarredPersistent: boolean = false;
+  readonly phoneReportLog: PhoneReportLog = new PhoneReportLog();
   cloudEnabledByHost: Record<string, boolean> = {};
   promptSuggestionsByHost: Record<string, boolean> = {};
   browserTabsBySession: Record<string, SessionBrowserTab[]> = {};
@@ -12246,6 +12249,12 @@ export class AppStore implements BotGrantLabelStore {
 
   private showHost(host: PairedHost, signal: HostSignal, reason?: string): void {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
+    if (previous?.signal !== signal && (host.account === undefined || host.account === accountSession.state.reading?.account.id)) {
+      const owner: ReportOwner = { scope: currentHostStorageScope(), generation: accountSession.sessionGeneration };
+      if (signal === 'connected') this.phoneReportLog.record(owner, 'connected');
+      else if (previous?.signal === 'connected') this.phoneReportLog.record(owner, 'disconnected');
+      else if (signal === 'unreachable') this.phoneReportLog.record(owner, 'unavailable');
+    }
     if (signal === 'connected') {
       if (this.hostOfflineSince[host.id] !== undefined) {
         this.hostOfflineSince = recordDropKey(this.hostOfflineSince, host.id);
@@ -13605,12 +13614,19 @@ export class AppStore implements BotGrantLabelStore {
     await client.call(client.wire.diagnosticsRestartNormally());
   }
 
+  async draftHostProblemReport(hostId: string, language: string, error: string, canSend: () => boolean): Promise<string> {
+    const client = this.requireHostClient(hostId);
+    const res = await client.call(client.wire.draftReport(language, error), undefined, canSend);
+    return res.reportDraft ?? '';
+  }
+
   async buildHostProblemReport(
     hostId: string,
     description: string,
     range: ReportRange,
     extra: ReportExtra,
     sessionId?: string,
+    canSend?: () => boolean,
   ): Promise<DeviceReport> {
     const client = this.requireHostClient(hostId);
     let ctx: ReportContext | undefined = undefined;
@@ -13618,14 +13634,14 @@ export class AppStore implements BotGrantLabelStore {
       const reportCtx: ReportContext = { sessionId: rawSessionIdOf(sessionId) };
       ctx = reportCtx;
     }
-    const res = await client.call(client.wire.buildHostReport(description, range, extra, ctx));
+    const res = await client.call(client.wire.buildHostReport(description, range, extra, ctx), undefined, canSend);
     if (res.deviceReport === undefined) throw new Error('Failed to build report');
     return res.deviceReport;
   }
 
-  async submitHostProblemReport(hostId: string, ref: string): Promise<SubmittedReport> {
+  async submitHostProblemReport(hostId: string, ref: string, canSend?: () => boolean): Promise<SubmittedReport> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.submitReport(ref));
+    const res = await client.call(client.wire.submitReport(ref), undefined, canSend);
     if (res.submittedHostReport !== undefined) return res.submittedHostReport;
     if (res.submittedReport !== undefined) return { id: res.submittedReport.id };
     throw new Error('Failed to submit report');

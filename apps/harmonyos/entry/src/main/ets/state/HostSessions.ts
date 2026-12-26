@@ -16,6 +16,7 @@ type SendRequest = (
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
+  ['agents.draftReport', 60000],
   ['sessions.open', 120000],
   ['sessions.importBatch', 120000],
   ['sessions.discoverImportable', 120000],

@@ -49,7 +49,7 @@ import {
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
+  safeReportText, sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -654,6 +654,7 @@ export interface LiveSessionUpdate {
   hostSettings?: HostSettings;
   diagnosticsStatus?: HostDiagnosticsStatus;
   diagnosticsStopResult?: DiagnosticsStopRecordingResult;
+  reportDraft?: string;
   deviceReport?: DeviceReport;
   submittedHostReport?: SubmittedReport;
   computerUseStatus?: ComputerUseStatus;
@@ -4361,6 +4362,13 @@ export class LiveSessions {
 
   lightAgents(): LiveSessionRequest { return this.request('agents.lightAgents', null); }
 
+  draftReport(language: string, error: string = ''): LiveSessionRequest {
+    const screened = safeReportText(error).slice(0, 4000);
+    return this.request('agents.draftReport', {
+      language, origin: null, sessionId: null, agentId: null, error: screened.length > 0 ? screened : null,
+    });
+  }
+
   buildHostReport(description: string, range: ReportRange, extra: ReportExtra, context?: ReportContext): LiveSessionRequest {
     const ctx: WireObject | null = context === undefined ? null : {
       sessionId: context.sessionId ?? null,
@@ -5029,7 +5037,7 @@ export class LiveSessions {
       const cloud = optionalObject(raw?.cloud);
       const general = optionalObject(raw?.general);
       const update: LiveSessionUpdate = {
-        cloudEnabled: cloud?.enabled !== false,
+        cloudEnabled: typeof cloud?.enabled === 'boolean' ? cloud.enabled : undefined,
         hostSettings: parseHostSettings(result),
       };
       if (general !== undefined && typeof general.promptSuggestions === 'boolean') {
@@ -5230,6 +5238,10 @@ export class LiveSessions {
     }
     if (request.method === 'browser.tabs') {
       return { browserTabs: parseSessionBrowserTabs(result) };
+    }
+    if (request.method === 'agents.draftReport') {
+      const raw = optionalObject(result);
+      return { reportDraft: safeReportText(text(raw?.draft)) };
     }
     if (request.method === 'host.report') {
       const raw = optionalObject(result);

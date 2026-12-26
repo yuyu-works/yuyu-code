@@ -776,3 +776,37 @@ test('the app lock allows listing plugins but refuses plugin changes and bulk up
   await client.call(wire.applyPluginUpdate('example'));
   assert.deepEqual(sent, ['plugins.list', 'plugins.applyUpdate']);
 });
+
+test('drafting uses only the chosen computer, language and screened explicit error', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store, calls } = openApp();
+  const sent = [];
+  const host = new HostSessions('h2', 'Studio', async raw => { sent.push(JSON.parse(raw)); }, () => {});
+  store.clients.set('h2', host);
+  store.hostOnline = id => id === 'h2';
+  const draft = store.draftHostProblemReport('h2', 'zh-CN', '', () => true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'agents.draftReport');
+  assert.deepEqual(sent[0].params, { origin: null, sessionId: null, agentId: null, error: null, language: 'zh-CN' });
+  host.receive({ type: 'response', id: sent[0].id, result: { draft: '请重试\nBearer do-not-display', agent: null } });
+  assert.equal(await draft, '请重试\n[redacted]');
+  const next = store.draftHostProblemReport('h2', 'en', 'token=private\n' + '出错'.repeat(2300), () => true);
+  assert.equal(sent[1].params.language, 'en');
+  assert.equal(sent[1].params.error.length, 4000);
+  assert.doesNotMatch(sent[1].params.error, /private/);
+  host.receive({ type: 'response', id: sent[1].id, result: { draft: null, agent: 'Agent', fallbackFrom: null } });
+  assert.equal(await next, '');
+  const refused = store.draftHostProblemReport('h2', 'en', '', () => true);
+  host.receive({ type: 'error', id: sent[2].id, error: { code: 'unknown_method', message: 'not available' } });
+  await assert.rejects(refused);
+  await assert.rejects(store.draftHostProblemReport('h1', 'en', '', () => true), /offline/);
+  assert.equal(calls.length, 0);
+});
+
+test('reporting never treats a missing cloud setting as an affirmative answer', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  for (const enabled of [undefined, false, true]) {
+    const req = wire.getHostSettings();
+    assert.equal(wire.receive({ type: 'response', id: req.id, result: { cloud: { enabled } } }).cloudEnabled, enabled);
+  }
+});
