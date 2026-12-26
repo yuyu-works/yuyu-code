@@ -235,7 +235,6 @@ function SwitchTile({
       >
         <span className="tray-sw-icon">{iconNode}</span>
         <span className="tray-mini-label">
-          {!view.noDot && view.tone !== 'busy' && <span className="tray-sw-dot" aria-hidden />}
           <span className="tray-sw-note-txt">{view.short}</span>
         </span>
       </button>
@@ -261,7 +260,6 @@ function SwitchTile({
       <span className="tray-sw-text">
         <span className="tray-sw-title">{view.title}</span>
         <span className="tray-sw-note">
-          {!view.noDot && view.tone !== 'busy' && <span className="tray-sw-dot" aria-hidden />}
           <span className="tray-sw-note-txt">{view.note}</span>
         </span>
       </span>
