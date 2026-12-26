@@ -84,7 +84,8 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
     }
     return HomeCardStatus.joined([
       running > 0
-        ? Text("\(running) more running", tableName: "Yuyu").foregroundStyle(Palette.ink).fontWeight(.medium) : nil,
+        ? (stack == nil ? Text("\(running) running") : Text("\(running) more running", tableName: "Yuyu"))
+          .foregroundStyle(Palette.ink).fontWeight(.medium) : nil,
       waiting > 0 ? Text("\(waiting) need you").foregroundStyle(Palette.att) : nil,
       fresh > 0 ? Text("\(fresh) new", tableName: "Yuyu") : nil,
     ])

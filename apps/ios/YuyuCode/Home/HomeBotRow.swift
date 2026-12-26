@@ -19,6 +19,8 @@ struct HomeBotLine: Identifiable, Equatable {
   let at: Double?
 
   @MainActor init(_ item: HostBot, running: HomeRunning.Bot, preview: HomePreview<BotChat>, dispatch: HomeDispatch) {
+    var dispatch = dispatch
+    dispatch.agents = dispatch.agents.map { $0?.isEmpty == false ? $0 : item.bot.agentId }
     self.dispatch = dispatch
     self.preview = preview
     self.item = item
@@ -42,7 +44,7 @@ struct HomeBotLine: Identifiable, Equatable {
       text =
         running.projectWork?.title ?? requests.first { $0.status == .running }?.title
         ?? Self.chatTitle(bot, host) ?? bot.description
-    } else if host.state.isConnected && bot.unread {
+    } else if bot.unread {
       state = .done
       text = Self.said(latest) ?? Self.chatTitle(bot, host) ?? bot.description
     } else {
@@ -116,7 +118,7 @@ struct HomeBotRow: View {
     .homeCardSurface(selected: selected, dim: host.isOffline, open: open)
     .homeCardInsets(bottom: open ? 0 : 8)
     .swipeActions(edge: .leading) {
-      if bot.unread {
+      if host.state.isConnected && bot.unread {
         HomeSwipeButton(.read) {
           host.markBotSeen(bot.id)
         }

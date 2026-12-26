@@ -451,9 +451,7 @@ struct HomeView: View {
           HomePreviewTail(
             preview: preview, title: Text("All \(item.nodes.count) sessions", tableName: "Yuyu"),
             shortened: shortened, dim: item.host.isOffline,
-            agent: { row in
-              row.nodes.first?.session?.agentId ?? row.nodes.first?.task?.agents.first
-            },
+            agent: { $0.nodes.first?.cardAgent(in: app) },
             name: { $0.nodes.first?.title ?? "" },
             toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
             open: { item.openProjectPage(in: app) })
