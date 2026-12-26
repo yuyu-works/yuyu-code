@@ -5,6 +5,7 @@ import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
+import { installedTextOf } from './installed-text'
 import { updateFor } from './model'
 
 const t = i18n.getFixedT(null, 'marketplace')
@@ -113,6 +114,7 @@ export async function checkInstalledSkillUpdate({
       ...(listingId ? [market.getState().loadCommunityListing(listingId, true)] : []),
     ])
     const state = market.getState()
+    const name = installedTextOf(scope, i18n.language).skill(skill).name
     const info = state.skillUpdates[skill.id]
     const standing = listingId ? state.communityInstalled?.standings[listingId] : undefined
     if (info?.error) {
@@ -173,7 +175,7 @@ export async function checkInstalledMcpUpdate({
         scope,
         listingId,
         installedVersion: server.version,
-        name: server.title,
+        name: installedTextOf(scope, i18n.language).server(server).name,
         cloudOff,
       })
     }
