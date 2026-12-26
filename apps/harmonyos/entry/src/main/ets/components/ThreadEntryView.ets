@@ -554,7 +554,7 @@ export struct StoreThreadEntryView {
   onAskToRevise?: (target: RevisionTarget, prompt: string) => void;
   onShowEntry?: (entryId: string) => void;
   onOpenJobSheet?: (request: BotJobSheetRequest) => void;
-  onOpenArtifactLink?: (rawUrl: string) => void;
+  onOpenArtifactLink?: (rawUrl: string, hostId?: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
@@ -877,6 +877,8 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'genui' && this.row.entries[0].genUi !== undefined) {
         GenUiCard({
           entry: this.row.entries[0].genUi,
+          onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.hostId.length > 0
+            ? (url: string): void => this.onOpenArtifactLink?.(url, this.hostId) : undefined,
           online: this.online,
           palette: this.entryPalette(),
           lang: this.strings.language,
@@ -1087,6 +1089,7 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'bot_work_request' && this.row.entries[0].botWorkRequest !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          onOpenArtifactLink: this.onOpenArtifactLink,
           hostId: this.hostId,
           sessionId: this.sessionId,
           entry: this.row.entries[0].botWorkRequest,

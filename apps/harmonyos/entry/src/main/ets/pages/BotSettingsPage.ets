@@ -115,7 +115,7 @@ import {
 import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
 import { movedBotChatsText } from '../yuyu/YuyuBotMoveText';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
@@ -1389,7 +1389,9 @@ export struct BotSettingsPage {
                   .fontColor(this.palette.ink3)
                   .width('100%');
               } else {
-                MarkdownText({
+                HostMarkdownText({
+                  store: this.store,
+                  hostId: this.hostId,
                   blocks: parseMarkdown(this.roleDraft),
                   palette: this.palette,
                   language: this.lang(),

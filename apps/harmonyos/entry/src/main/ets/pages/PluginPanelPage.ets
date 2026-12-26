@@ -47,7 +47,7 @@ import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { PluginPanelMark } from '../components/PluginPanelMark';
 import { TurnDots } from '../components/TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -545,7 +545,9 @@ export struct PluginPanelPage {
           }
 
           if ((detail.body ?? '').length > 0) {
-            MarkdownText({
+            HostMarkdownText({
+              store: this.store,
+              hostId: this.hostId,
               blocks: parseMarkdown(detail.body!) as MarkdownBlock[],
               palette: this.palette,
               language: this.language,

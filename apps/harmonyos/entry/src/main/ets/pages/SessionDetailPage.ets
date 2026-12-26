@@ -2327,8 +2327,9 @@ export struct SessionDetailPage {
     }
   }
 
-  private openArtifactLink(rawUrl: string): void {
-    this.artifactLink = this.store.openArtifactLink(rawUrl, this.resolvedHostId(),
+  private openArtifactLink(rawUrl: string, hostId: string = this.resolvedHostId()): void {
+    if (hostId.length === 0) return;
+    this.artifactLink = this.store.openArtifactLink(rawUrl, hostId,
       (art: ArtifactSummary, inTrash: boolean, placePath: string): void => {
         this.openArtifactViewer(art, placePath, inTrash, true);
       });
@@ -2619,7 +2620,7 @@ export struct SessionDetailPage {
                     onAskToRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
                     onShowEntry: (entryId: string): void => this.revealEntry(entryId),
                     onOpenJobSheet: (request: BotJobSheetRequest): void => this.openJobSheet(request),
-                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+                    onOpenArtifactLink: (rawUrl: string, hostId?: string): void => this.openArtifactLink(rawUrl, hostId),
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
                     onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -3732,7 +3733,7 @@ export struct SessionDetailPage {
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
         onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
-        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl, this.viewingArtifact?.hostId),
       });
     }
   }
