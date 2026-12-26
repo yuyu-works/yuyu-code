@@ -67,7 +67,9 @@ struct RequestBarLabel: View {
     var seen: Set<String> = []
     return Array(
       items.filter { item in
-        seen.insert(item.bot(in: app)?.ref.botId ?? item.agentIds.first ?? item.id).inserted
+        let key =
+          item.bot(in: app).map { "\($0.ref.hostId)/\($0.ref.botId)" } ?? item.agentIds.first ?? item.id
+        return seen.insert(key).inserted
       }.prefix(3))
   }
 

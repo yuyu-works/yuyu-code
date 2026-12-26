@@ -119,6 +119,10 @@ import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.common.TypingDotsCapsule
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
@@ -275,21 +279,29 @@ fun ProjectPageScreen(
             }
             .sortedByDescending { it.updatedAt }
     }
-    val botsAtWork = remember(activeBotSessions, hostState.bots, allHosts) {
+    val activeBotHostPairs = collectKeyedHostStates(
+        if (activeBotSessions.any { !it.bot?.homeHostId.isNullOrBlank() }) allHosts else emptyList(),
+    )
+    val botsAtWork = remember(activeBotSessions, hostState, allHosts, activeBotHostPairs) {
         if (activeBotSessions.isEmpty()) return@remember emptyList()
+        val hostStatesById = buildMap {
+            put(host.id, hostState)
+            for ((h, st) in activeBotHostPairs) put(h.id, st)
+            for (h in allHosts) if (h.id !in this) put(h.id, h.state.value)
+        }
+        val hostsById = buildMap {
+            put(host.id, host)
+            for (h in allHosts) put(h.id, h)
+        }
+        var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
         activeBotSessions.mapNotNull { summary ->
             val ref = summary.bot ?: return@mapNotNull null
-            val candidateHosts = buildList {
-                ref.homeHostId?.let { id -> allHosts.firstOrNull { it.id == id }?.let(::add) }
-                add(host)
-                addAll(allHosts)
-            }.distinctBy { it.id }
-            val match = candidateHosts.firstNotNullOfOrNull { h ->
-                val st = if (h.id == host.id) hostState else h.state.value
-                val b = st.bot(ref.botId)
-                if (b != null) h to b else null
-            } ?: return@mapNotNull null
-            ProjectBotWorkItem(bot = match.second, home = match.first, summary = summary)
+            val homeId = resolveBotHomeHost(host.id, ref) {
+                homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+            }
+            val homeHost = hostsById[homeId]?.takeIf { it.isPairedBotHomeHost } ?: return@mapNotNull null
+            val bot = hostStatesById[homeId]?.takeIf { it.isPairedBotHomeHost }?.bot(ref.botId) ?: return@mapNotNull null
+            ProjectBotWorkItem(bot = bot, home = homeHost, summary = summary)
         }
     }
 

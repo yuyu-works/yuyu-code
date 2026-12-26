@@ -153,6 +153,11 @@ import {
   primaryDeliverableOf,
   PrimaryDeliverable,
   QueuedBotShare,
+  BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
+  buildBotHomeHostSnapshots,
+  isPairedBotHomeHost,
+  resolveBotHomeHost,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
   ShareAccount,
@@ -791,6 +796,7 @@ type AgentSignInLinkListener = (hostId: string, event: AgentSignInLinkEvent) => 
 
 export interface AppTurnCompletedEvent {
   hostId: string;
+  botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
   sessionTitle: string;
@@ -2065,6 +2071,13 @@ export class AppStore implements BotGrantLabelStore {
 
   /** App-wide RequestStore: every pending request across all (or specified) paired hosts. */
   globalNeedItems(hostIds?: string[]): NeedItem[] {
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     return buildGlobalNeedItems({
       hosts: this.hosts,
       hostOnline: (id: string): boolean => this.hostOnline(id),
@@ -2078,6 +2091,7 @@ export class AppStore implements BotGrantLabelStore {
       routines: this.routines,
       pendingAsks: this.pendingAsksBySession,
       hostIds,
+      botHomeHostSnapshots: getSnapshots,
     });
   }
 
@@ -4634,8 +4648,62 @@ export class AppStore implements BotGrantLabelStore {
     return bot.activeCount + this.botHandoffTasks(bot).running.length;
   }
 
+  hasPairedHost(hostId: string): boolean {
+    for (let i = 0; i < this.hosts.length; i++) {
+      if (this.hosts[i].id === hostId) return isPairedBotHomeHost(this.hosts[i]);
+    }
+    return false;
+  }
+
+  botHomeHostSnapshots(): BotHomeHostSnapshot[] {
+    return buildBotHomeHostSnapshots(
+      this.hosts,
+      this.bots,
+      this.botRequests,
+      this.botSessions.concat(this.sessions),
+      this.remoteAccessStatusByHost,
+    );
+  }
+
+  resolveBotHomeHost(
+    sessionHostId: string,
+    botRef: BotSessionRef | undefined,
+    snapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
+  ): string {
+    return resolveBotHomeHost(
+      sessionHostId,
+      botRef,
+      snapshots !== undefined ? snapshots : (): BotHomeHostSnapshot[] => this.botHomeHostSnapshots(),
+    );
+  }
+
+  resolveBotForSession(
+    sessionHostId: string,
+    botRef: BotSessionRef | undefined,
+    snapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
+  ): BotView | undefined {
+    if (botRef === undefined || botRef.botId.length === 0) return undefined;
+    const homeHostId = this.resolveBotHomeHost(sessionHostId, botRef, snapshots);
+    if (!this.hasPairedHost(homeHostId)) return undefined;
+    return this.botById(homeHostId, botRef.botId);
+  }
+
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
-    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts, this.bots);
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
+    return collectWaitingBotWork(
+      bots,
+      this.botRequests,
+      this.botSessions,
+      this.hosts,
+      this.bots,
+      getSnapshots,
+    );
   }
 
   discoveredTargetsForHost(host: HostSummary): BotHostTarget[] {
@@ -6921,16 +6989,20 @@ export class AppStore implements BotGrantLabelStore {
     const thread = this.getThread(fullSessionId);
     const isBotWork = summary?.origin === 'bot_work' || thread.origin === 'bot_work' || summary?.bot?.role === 'work';
     const botRef = summary?.bot;
-    const botHomeHostId = botRef?.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : workHostId;
-    const bot = botRef?.botId !== undefined && botRef.botId.length > 0
+    const botHomeHostId = this.resolveBotHomeHost(workHostId, botRef);
+    const homePaired = this.hasPairedHost(botHomeHostId);
+    const bot = homePaired && botRef?.botId !== undefined && botRef.botId.length > 0
       ? this.botById(botHomeHostId, botRef.botId)
       : undefined;
-    const hostRequests = bot !== undefined
-      ? this.requestsForBot(botHomeHostId, bot.id)
-      : this.botRequests.filter((r: BotRequest): boolean => r.hostId === botHomeHostId);
-    const workReq = findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId);
-    const resolvedBot = bot ?? (workReq !== undefined ? this.botById(workReq.hostId, workReq.botId) : undefined);
+    const hostRequests = !homePaired
+      ? []
+      : (bot !== undefined
+        ? this.requestsForBot(botHomeHostId, bot.id)
+        : this.botRequests.filter((r: BotRequest): boolean => r.hostId === botHomeHostId));
+    const workReq = homePaired ? findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId) : undefined;
+    const resolvedBot = homePaired
+      ? (bot ?? (workReq !== undefined ? this.botById(workReq.hostId, workReq.botId) : undefined))
+      : undefined;
     const resolvedHomeHostId = resolvedBot !== undefined ? resolvedBot.hostId : botHomeHostId;
     const botMainSessionId = resolvedBot !== undefined
       ? (defaultBotChat(resolvedBot)?.sessionId ?? resolvedBot.mainSessionId)
@@ -6942,7 +7014,7 @@ export class AppStore implements BotGrantLabelStore {
       workSessionId,
       workRequest: workReq,
       botHomeHostId: resolvedHomeHostId,
-      botHomeHostOnline: this.hostOnline(resolvedHomeHostId),
+      botHomeHostOnline: homePaired && this.hostOnline(resolvedHomeHostId),
       botMainSessionId,
       directRestrictedByHost: this.isBotWorkDirectRestricted(fullSessionId),
     };
@@ -10000,6 +10072,13 @@ export class AppStore implements BotGrantLabelStore {
       if (prevList[i].hostId === hostId) prevById.set(prevList[i].id, prevList[i]);
     }
     const hostName = this.hostById(hostId)?.name ?? hostId;
+    let cachedBotHomeSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getBotHomeSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedBotHomeSnapshots === undefined) {
+        cachedBotHomeSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedBotHomeSnapshots;
+    };
     for (let i = 0; i < nextHostList.length; i++) {
       const next = nextHostList[i];
       const prev = prevById.get(next.id);
@@ -10015,17 +10094,21 @@ export class AppStore implements BotGrantLabelStore {
         next.origin === 'bot_work' || (next.parentId !== undefined && next.parentId.length > 0);
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
-      const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
+      const botHomeHostId = this.resolveBotHomeHost(hostId, next.bot, getBotHomeSnapshots);
+      const canOpenBotHome = isBot && this.hasPairedHost(botHomeHostId);
+      const botView = botId !== undefined && canOpenBotHome ? this.botById(botHomeHostId, botId) : undefined;
       const chatSessionId = rawSessionIdOf(next.id, hostId);
-      const latestReq = selectTurnCompletionRequest(
-        chatSessionId,
-        next.bot?.requestId,
-        this.botRequests,
-        this.bots,
-        hostId,
-        prev.updatedAt,
-        this.notifiedDeliverableRequestIds,
-      );
+      const latestReq = (!isBot || canOpenBotHome)
+        ? selectTurnCompletionRequest(
+          chatSessionId,
+          next.bot?.requestId,
+          this.botRequests,
+          this.bots,
+          isBot ? botHomeHostId : hostId,
+          prev.updatedAt,
+          this.notifiedDeliverableRequestIds,
+        )
+        : undefined;
       if (latestReq !== undefined) {
         this.notifiedDeliverableRequestIds.add(latestReq.id);
         if (this.notifiedDeliverableRequestIds.size > 200) {
@@ -10038,13 +10121,18 @@ export class AppStore implements BotGrantLabelStore {
       }
       const reqDeliverables = deliverablesOfRequest(latestReq);
       // Work reports to the chat that asked for it, which is where its notification leads.
-      const work = next.origin === 'bot_work' ? this.botRequests.find((r: BotRequest): boolean =>
-        r.hostId === hostId && r.id === next.bot?.requestId) : undefined;
+      const work = next.origin === 'bot_work' && canOpenBotHome ? this.botRequests.find((r: BotRequest): boolean =>
+        r.hostId === botHomeHostId && r.id === next.bot?.requestId) : undefined;
       const place = work !== undefined ? botReportPlace(work, this.bots) : undefined;
-      const chatId = place?.chatId ??
-        (botView !== undefined ? botChatForSessionId(botView, chatSessionId)?.id : undefined);
+      const chatId = canOpenBotHome
+        ? (place?.chatId ?? (botView !== undefined ? botChatForSessionId(botView, chatSessionId)?.id : undefined))
+        : undefined;
+      const resolvedBotId = canOpenBotHome
+        ? (place !== undefined && place.botId.length > 0 ? place.botId : botId)
+        : undefined;
       hook({
         hostId,
+        botHomeHostId: isBot ? (canOpenBotHome ? botHomeHostId : null) : undefined,
         hostName,
         sessionId: next.id,
         sessionTitle: next.title,
@@ -10059,9 +10147,9 @@ export class AppStore implements BotGrantLabelStore {
         sessionOrigin: next.origin,
         parentId: next.parentId,
         routineId: next.routine?.routineId,
-        botId: place !== undefined && place.botId.length > 0 ? place.botId : botId,
+        botId: resolvedBotId,
         chatId,
-        botName: next.bot?.botName ?? botView?.name,
+        botName: botView?.name ?? next.bot?.botName,
         requestId: next.bot?.requestId ?? latestReq?.id,
         deliverableCount: reqDeliverables.length > 0 ? reqDeliverables.length : undefined,
         primaryDeliverable: primaryDeliverableOf(reqDeliverables),
@@ -11544,6 +11632,18 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  async refreshHostRemoteStatus(hostId: string): Promise<void> {
+    if (!this.hostOnline(hostId)) return;
+    try {
+      const val = await this.requestHost(hostId, 'remote.status', null);
+      if (val !== null) {
+        this.applyRemoteStatusRaw(hostId, val);
+      }
+    } catch {
+      // Older hosts or transient disconnects may not return remote.status; retry on next connect or remote.changed.
+    }
+  }
+
   async loadHostRemoteAccess(hostId: string): Promise<void> {
     if (!this.hostOnline(hostId)) {
       throw new Error('offline');
@@ -11785,7 +11885,8 @@ export class AppStore implements BotGrantLabelStore {
     if (signal !== 'connected') {
       this.setHostSlow(host.id, false);
     }
-    if (signal !== 'connected' && (reason === 'removed' || reason === 'rejected' || reason === 'other_account')) {
+    if (!isPairedBotHomeHost(next)) {
+      this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, host.id);
       this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
       this.botAvatarImages?.evictHost(host.id);
     }
@@ -12134,6 +12235,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
+    void this.refreshHostRemoteStatus(host.id);
     void this.refreshStarState(host.id);
     void this.reconcileHostUpdateOnConnect(host.id, host.version);
     if ((this.hostLoadWatchCounts.get(host.id) ?? 0) > 0 && this.connections.get(host.id)?.loadSupported === true) {
