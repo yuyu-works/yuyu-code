@@ -525,6 +525,35 @@ test('update all uses only the computers, actions and strategy shown together', 
   }
 });
 
+test('update starts keep the offered version and phase through the first write', async () => {
+  for (const [status, label, type] of [
+    [READY, copy.updateRestartToInstall, HostUpdatesPage],
+    [READY, copy.updateRestartNow, FleetUpdateSheet],
+    [READY, copy.fleetUpdateAll, FleetUpdateSheet],
+    [AVAILABLE, copy.updateDownloadNow, HostUpdatesPage],
+    [AVAILABLE, copy.updateDownloadNow, FleetUpdateSheet],
+    [AVAILABLE, copy.fleetUpdateAll, FleetUpdateSheet],
+  ]) {
+    const changes = [update({ kind: status.state.kind, version: '1.2.0' }), status === READY ? prompt : started];
+    if (status === AVAILABLE) changes.push(update({ ...status.state, mode: 'link' }));
+    for (const next of changes) {
+      const mac = await paired(status);
+      const page = await show(type, mac);
+      const old = controls(page).filter(c => c.label === label).at(-1);
+      const release = holdUpdate(mac);
+      await press(page, label, -1);
+      statusEvent(mac, next);
+      await release();
+      old.press();
+      await settled();
+      assert.deepEqual(mac.asked, [], label);
+      assert.equal(mac.store.hostUpdateBusy('h1'), false);
+      assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
+      assert.equal(mac.store.hostUpdateTrackersByHost.h1.status.stateKind, next.state.kind);
+    }
+  }
+});
+
 test('update actions share one pending call per computer across both pages', async () => {
   for (const [status, label, method] of [
     [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],

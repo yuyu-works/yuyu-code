@@ -25,6 +25,21 @@ export function sameUpdateBatch(shown: UpdateBatchItem[], latest: UpdateBatchIte
   });
 }
 
+export function canStartUpdate(status: HostUpdateStatus | undefined, action: 'download' | 'restart'): boolean {
+  if (!status || status.mode === 'link') return false;
+  const phase = effectiveUpdatePhase(status);
+  if (phase !== 'ready' && phase !== 'available' && phase !== 'failed' && phase !== 'cancelled') return false;
+  if (action === 'restart') return status.stateKind === 'ready';
+  return status.stateKind === 'error' || (status.stateKind === 'available' && (status.availableMode ?? 'install') === 'install');
+}
+
+export function sameUpdateTarget(shown?: HostUpdateStatus, latest?: HostUpdateStatus): boolean {
+  return shown !== undefined && latest !== undefined && shown.requestId === latest.requestId &&
+    shown.stateKind === latest.stateKind && effectiveUpdatePhase(shown) === effectiveUpdatePhase(latest) &&
+    shown.mode === latest.mode && shown.availableMode === latest.availableMode &&
+    updateTargetVersion(shown) === updateTargetVersion(latest);
+}
+
 export function acceptedUpdate(item: UpdateBatchItem, status?: HostUpdateStatus): string | undefined {
   if (!status?.requestId || !status.initiator || !initiatorIsThisDevice(status.initiator, item.device) ||
     updateTargetVersion(status) !== item.version || !item.current()) return undefined;

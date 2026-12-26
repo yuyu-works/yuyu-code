@@ -854,7 +854,9 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
-import { acceptedUpdate, batchAnswer, continuesUpdate, sameUpdateBatch, UpdateBatchItem } from '../yuyu/YuyuUpdateBatch';
+import {
+  acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, sameUpdateBatch, sameUpdateTarget, UpdateBatchItem,
+} from '../yuyu/YuyuUpdateBatch';
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
@@ -15628,7 +15630,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   updateStart(hostId: string, action: 'download' | 'restart', batch?: UpdateBatchItem): () => Promise<void> {
-    const current = batch?.current ?? this.updateOwner(hostId);
+    const owner = batch?.current ?? this.updateOwner(hostId);
+    const shown = this.hostUpdateTrackersByHost[hostId]?.status;
+    // The offer only applies through the first write. The accepted request changes phase as it progresses.
+    const current = (): boolean => owner() && canStartUpdate(shown, action) &&
+      sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
     if (action === 'restart') {
       return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
         (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), current, batch);
