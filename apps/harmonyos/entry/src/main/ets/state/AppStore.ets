@@ -17280,7 +17280,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async setMcpKeys(hostId: string, serverId: string, values: Record<string, string | null>,
     current?: () => boolean): Promise<void> {
-    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values), undefined, current);
+    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values),
+      undefined, current, current ? 'noReplay' : undefined);
   }
 
   async fetchMcpConnections(hostId: string): Promise<Record<string, McpMarketConnection>> {
@@ -17291,7 +17292,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async connectMcp(hostId: string, serverId: string, openOnHost?: boolean,
     current?: () => boolean): Promise<McpConnectStart | null> {
     const raw = await this.requestHost(hostId, 'market.connect', buildMcpConnectParams(serverId, openOnHost),
-      undefined, current);
+      undefined, current, current ? 'noReplay' : undefined);
     return parseMcpConnectStart(raw);
   }
 
@@ -17352,12 +17353,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async putKeptMarketSkills(hostId: string, skills: KeptMarketSkill[],
-    field: 'on' | 'agents' | 'install' = 'on'): Promise<void> {
+    field: 'on' | 'agents' | 'install' = 'on', current?: () => boolean): Promise<void> {
+    if (current && !current()) throw new HostRequestNotStarted('offline');
     try {
-      await this.requestHost(hostId, 'settings.update', buildSkillEditPutParams(skills));
+      await this.requestHost(hostId, 'settings.update', buildSkillEditPutParams(skills), undefined, current,
+        current ? 'noReplay' : undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('skillsEdit')) throw (err instanceof Error ? err : new Error(msg));
+      if (!msg.includes('skillsEdit') || (current && (!(err instanceof HostCallError) ||
+        err.code !== 'invalid_params' || !current()))) throw (err instanceof Error ? err : new Error(msg));
       const rows = await this.legacySkillList(hostId);
       const entries = rows.map((row: KeptMarketSkill): Object => row.raw as Object);
       for (const change of skills) {
@@ -17373,7 +17377,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             : withSessionChanges(fresh, { on: change.on });
         }
       }
-      await this.requestHost(hostId, 'settings.update', buildRawLegacySkillsFullPatchParams(entries));
+      if (current && !current()) throw new HostRequestNotStarted('offline');
+      await this.requestHost(hostId, 'settings.update', buildRawLegacySkillsFullPatchParams(entries),
+        undefined, current, current ? 'noReplay' : undefined);
     }
   }
 
@@ -17396,6 +17402,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     sourceKind: 'catalog' | 'kettu' | 'github' | 'local',
     sourceValue: string,
     agents: 'all' | string[] = 'all',
+    current?: () => boolean,
   ): Promise<KeptMarketSkill> {
     const params = sourceKind === 'catalog'
       ? buildAddCatalogSkillParams(sourceValue)
@@ -17404,7 +17411,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         : (sourceKind === 'github'
           ? buildAddGitHubSkillParams(sourceValue)
           : buildAddLocalSkillParams(sourceValue)));
-    const raw = await this.requestHost(hostId, 'market.addSkill', params);
+    if (current && !current()) throw new HostRequestNotStarted('offline');
+    const raw = await this.requestHost(hostId, 'market.addSkill', params, undefined, current,
+      current ? 'noReplay' : undefined);
     const parsed = parseKeptMarketSkill(raw);
     if (parsed === null) {
       throw new Error('Host returned an empty skill entry.');
@@ -17420,7 +17429,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       on: true,
       raw: parsed.raw,
     };
-    await this.putKeptMarketSkills(hostId, [readySkill], 'install');
+    await this.putKeptMarketSkills(hostId, [readySkill], 'install', current);
     return readySkill;
   }
 
@@ -17482,7 +17491,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let preparingLegacy = false;
     try {
       try {
-        return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
+        return await this.requestHost(hostId, 'settings.update', patch, undefined, current, 'noReplay');
       } catch (err) {
         if (!(err instanceof HostCallError) || err.code !== 'invalid_params' ||
           !err.hostText.includes('marketplace.mcpEdit')) throw err as Error;
@@ -17502,7 +17511,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       if (!found && after !== null) entries.push(after);
       preparingLegacy = false;
-      return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
+      return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries),
+        undefined, current, 'noReplay');
     } catch (err) {
       // Keep this boundary around the write only. A failed readback says nothing about delivery.
       if (install && (preparingLegacy || this.mcpWriteNotApplied(err as Error))) {
@@ -17715,8 +17725,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseInspectedPluginPlan(raw);
   }
 
-  async installInspectedPlugin(hostId: string, token: string): Promise<void> {
-    await this.requestHost(hostId, 'plugins.install', buildPluginTokenParams(token));
+  async installInspectedPlugin(hostId: string, token: string, current?: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'plugins.install', buildPluginTokenParams(token), undefined, current, 'noReplay');
     void this.refreshHostPlugins(hostId);
   }
 
@@ -17744,8 +17754,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseBundlePlan(raw);
   }
 
-  async commitBundle(hostId: string, token: string, values: Record<string, string>): Promise<Object | null> {
-    return this.requestHost(hostId, 'market.bundleCommit', buildBundleCommitParams(token, values));
+  async commitBundle(hostId: string, token: string, values: Record<string, string>,
+    current?: () => boolean): Promise<Object | null> {
+    return this.requestHost(hostId, 'market.bundleCommit', buildBundleCommitParams(token, values),
+      undefined, current, 'noReplay');
   }
 
   async cancelBundle(hostId: string, token: string): Promise<void> {

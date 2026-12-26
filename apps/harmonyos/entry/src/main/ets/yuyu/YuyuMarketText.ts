@@ -56,7 +56,25 @@ export interface MarketControls {
   detectSignIn: string;
   detecting: string;
   detectFailed: string;
+  installedComputers: string;
+  installMore: string;
+  removeFrom: string;
+  confirmRemoval: string;
+  removePluginContents: string;
+  removeFailed: string;
+  removeUnconfirmed: string;
+  removeChanged: string;
   installComputers: string;
+  installSeveral: string;
+  retryComputer: string;
+  checkComputer: string;
+  installItemFailed: string;
+  installStopped: string;
+  installReadFailed: string;
+  installUnavailable: string;
+  signInEach: string;
+  keysOnComputers: string;
+  replaceThemeOn: string;
   installDifferent: string;
   installReplacement: string;
   installOffline: string;
@@ -110,7 +128,25 @@ const CONTROLS_EN: MarketControls = {
   detectSignIn: "Check sign-in method",
   detecting: "Checking sign-in method…",
   detectFailed: "Couldn’t check the sign-in method. Check the address and try again.",
+  installedComputers: "Installed on",
+  installMore: "Install on more",
+  removeFrom: "Remove from {host}…",
+  confirmRemoval: "Remove {name} from {host}?",
+  removePluginContents: "This also removes the plugin’s skills, MCP servers, commands, roles and workflows.",
+  removeFailed: "Couldn’t remove {name} from {host}.",
+  removeUnconfirmed: "Removal not confirmed",
+  removeChanged: "The installation on {host} changed. Check it before removing it.",
   installComputers: "Install on",
+  installSeveral: "Install on {count} computers",
+  retryComputer: "Retry on {host}",
+  checkComputer: "Check {host}",
+  installItemFailed: "Couldn’t install this item",
+  installStopped: "Not started",
+  installReadFailed: "Couldn’t check what’s installed",
+  installUnavailable: "Computer unavailable. Reopen the list to check again.",
+  signInEach: "Sign in once for each computer, one after the other.",
+  keysOnComputers: "Keys are saved on each computer you choose.",
+  replaceThemeOn: "Replace the theme “{name}” on {host}?",
   installDifferent: "The version, permissions or package contents changed. Review it on this computer.",
   installReplacement: "Would replace an installation. Review it on this computer.",
   installOffline: "Computer disconnected",
@@ -164,7 +200,25 @@ const CONTROLS_ZH: MarketControls = {
   detectSignIn: "检查登录方式",
   detecting: "正在检查登录方式…",
   detectFailed: "无法检查登录方式，请检查地址后重试。",
+  installedComputers: "已安装到以下电脑",
+  installMore: "安装到更多电脑",
+  removeFrom: "从 {host} 移除…",
+  confirmRemoval: "从 {host} 移除“{name}”吗？",
+  removePluginContents: "插件自带的技能、MCP 服务器、命令、角色和工作流也会一起移除。",
+  removeFailed: "未能从 {host} 移除“{name}”。",
+  removeUnconfirmed: "暂时无法确认是否已移除",
+  removeChanged: "{host} 上的安装记录已变化，请重新检查后再移除。",
   installComputers: "安装到以下电脑",
+  installSeveral: "安装到 {count} 台电脑",
+  retryComputer: "在{host}上重试",
+  checkComputer: "检查{host}",
+  installItemFailed: "未能安装",
+  installStopped: "尚未开始",
+  installReadFailed: "未能读取已安装清单",
+  installUnavailable: "电脑不可用，请重新打开列表再试。",
+  signInEach: "接下来需要在每台电脑上依次登录。",
+  keysOnComputers: "密钥会保存在你勾选的每台电脑上。",
+  replaceThemeOn: "替换{host}上的主题“{name}”？",
   installDifferent: "版本、权限或包内容有变化，请在这台电脑上重新确认。",
   installReplacement: "会替换已有插件，请在这台电脑上重新确认。",
   installOffline: "电脑已断开连接",
