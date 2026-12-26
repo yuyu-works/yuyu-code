@@ -103,7 +103,7 @@ import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveMarketplaceLink } from '../state/MarketplaceLookup';
 import type { MarketplaceLinkResult } from '../state/MarketplaceLookup';
 import { marketInstalledNotice, marketLinkNotice, marketUpdateResult } from '../yuyu/YuyuMarketText';
-import { buildCommunityQueryParams, skillUpdateParams } from '../state/MarketplaceProtocol';
+import { batchPlugin, buildCommunityQueryParams, marketBatchUpdates, skillUpdateParams } from '../state/MarketplaceProtocol';
 import {
   parseMarketWireEvent,
   parseMcpDiscoveryResult,
@@ -1244,26 +1244,9 @@ export struct SearchMarketplace {
     return plugin !== undefined && pluginUpdateNeedsComputer(plugin);
   }
 
-  private batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
-    if (!item.availableUpdateRevision) return undefined;
-    return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
-      !p.updateError && p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
-  }
-
   private updatableItems(): MarketplaceInstalledItem[] {
-    const out: MarketplaceInstalledItem[] = [];
-    const plugins = this.store.hostPlugins(this.effectiveHostId());
-    for (let i = 0; i < this.installedSummary.items.length; i++) {
-      const it = this.installedSummary.items[i];
-      if (it.builtIn || it.external || this.installedState(it.kind) !== 'ready') continue;
-      if (it.kind === 'plugin') {
-        if (this.batchPlugin(it, plugins) !== undefined) out.push(it);
-      } else if (it.kind === 'skill' && (it.hasUpdate || this.skillUpdates[it.id]?.hasUpdate) &&
-        skillUpdateParams(it) !== null) {
-        out.push(it);
-      }
-    }
-    return out;
+    return marketBatchUpdates(this.installedSummary, this.store.hostPlugins(this.effectiveHostId()), this.skillUpdates,
+      (kind: MarketplaceItemKind): boolean => this.installedState(kind) === 'ready');
   }
 
   private async runUpdateAll(): Promise<void> {
@@ -1279,7 +1262,7 @@ export struct SearchMarketplace {
         if (!current()) return;
         try {
           if (item.kind === 'plugin') {
-            const plugin = this.batchPlugin(item, this.store.hostPlugins(host));
+            const plugin = batchPlugin(item, this.store.hostPlugins(host));
             if (!plugin) continue;
             await this.store.applyHostPluginUpdate(host, plugin);
             const after = this.store.hostPlugins(host).find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
