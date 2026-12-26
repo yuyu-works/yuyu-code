@@ -56,6 +56,36 @@ describe('the gate a Bot session runs behind, per level', () => {
         undefined,
         fs,
       )
+    const relative = {
+      toolKind: 'edit' as const,
+      locations: ['..\\..\\team\\repo\\x'],
+      options: ALLOW,
+    }
+    expect(
+      resolvedScopeAnswer(
+        scopeOfLevel('write'),
+        project,
+        relative,
+        'win32',
+        [],
+        { launchMapping: mapping },
+        fs,
+      ),
+    ).toBeNull()
+    expect(
+      resolvedScopeAnswer(scopeOfLevel('write'), project, relative, 'win32', [], undefined, fs),
+    ).toBe('allow')
+    expect(
+      resolvedScopeAnswer(
+        scopeOfLevel('write'),
+        project,
+        { ...relative, locations: ['src\\x'] },
+        'win32',
+        [],
+        { launchMapping: mapping },
+        fs,
+      ),
+    ).toBe('allow')
     expect(answerFor('Z:\\repo\\ok.txt')).toBe('allow')
     expect(answerFor('Z:\\..\\team\\repo\\secret.txt')).toBeNull()
     expect(answerFor('Z:\\repo\\..\\repo\\secret.txt')).toBeNull()

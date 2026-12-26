@@ -8,7 +8,14 @@ import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { Platform } from '@shared/platform'
 import type { Patch, ToolContent, ToolEntry } from '@shared/thread'
 import { parseWslUncPath } from '@shared/wsl-path'
-import { canonicalizePath, isInside, normalizeLocalPath, pathKey, samePath } from './paths'
+import {
+  canonicalizePath,
+  isAbsolutePath,
+  isInside,
+  normalizeLocalPath,
+  pathKey,
+  samePath,
+} from './paths'
 import type { MapperEffect, MapperOutput } from './session-updates'
 
 export type { MappedDriveRoot } from '@shared/mapped-drive'
@@ -178,6 +185,15 @@ export function hasWindowsParentSegment(raw: string): boolean {
 export function shareRootHasSubdir(shareRoot: string): boolean {
   const parsed = parseCanonicalUnc(shareRoot)
   return parsed !== null && parsed.segments.length > 0
+}
+
+/** A relative path starts on the launch drive. Its root can be below the UNC share root,
+ * so traversing the UNC path instead can name a different file. Check before URL decoding. */
+export function ambiguousMappedPath(raw: string, mapping?: MappedDriveRoot | null): boolean {
+  if (!mapping || !hasWindowsParentSegment(raw) || !shareRootHasSubdir(mapping.shareRoot))
+    return false
+  const local = normalizeLocalPath(raw, 'win32')
+  return !isAbsolutePath(local, 'win32') || targetsMappedDrive(local, mapping)
 }
 
 /**

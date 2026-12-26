@@ -6,7 +6,13 @@ import type { Platform } from '@shared/platform'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { PermissionKind, ToolKind } from '@shared/thread'
 import { matchesStepAllowedPath } from '@shared/workflow'
-import { hasWindowsParentSegment, isWindowsDrivePath, shareRootHasSubdir } from '../mapped-paths'
+import {
+  ambiguousMappedPath,
+  hasWindowsParentSegment,
+  isWindowsDrivePath,
+  shareRootHasSubdir,
+  type MappedDriveRoot,
+} from '../mapped-paths'
 import { isAbsolutePath, normalizeLocalPath, pathKey } from '../paths'
 
 export { askingModeForScope }
@@ -29,6 +35,8 @@ function allowedKinds(level: PermissionScope['level']): readonly ToolKind[] {
 }
 
 export interface ScopeCheckOptions {
+  /** Where the reporting process started. This never grants another root. */
+  launchMapping?: MappedDriveRoot | null
   /** Allow read and search requests outside the project directory (for example, full-access routines). */
   allowOutsideReads?: boolean
   /** Additional granted folder roots where the current scope level permits reads, writes, and commands. */
@@ -74,6 +82,12 @@ export function withinScope(
   if (!allowedKinds(scope.level).includes(toolKind)) return false
   if (toolKind === 'fetch' && !scope.web) return false
   const reading = toolKind === 'read' || toolKind === 'search'
+  if (
+    platform === 'win32' &&
+    options?.launchMapping &&
+    locations.some((raw) => ambiguousMappedPath(raw, options.launchMapping))
+  )
+    return false
   if (reading && options?.allowOutsideReads) return true
   if (locations.length === 0) {
     return toolKind === 'think' || toolKind === 'fetch' || toolKind === 'execute'
@@ -138,7 +152,13 @@ export function prepareScopeCheck(
 
   const resolvedLocations: string[] = []
   for (const location of locations) {
-    const canonical = resolveScopeLocation(canonicalProject, location, platform, fsOps)
+    const canonical = resolveScopeLocation(
+      canonicalProject,
+      location,
+      platform,
+      fsOps,
+      options?.launchMapping,
+    )
     if (canonical === null) return null
     resolvedLocations.push(canonical)
   }
@@ -180,7 +200,9 @@ export function withinResolvedScope(
   if (!allowedKinds(scope.level).includes(toolKind)) return false
   if (toolKind === 'fetch' && !scope.web) return false
   const reading = toolKind === 'read' || toolKind === 'search'
-  if (reading && options?.allowOutsideReads) return true
+  if (reading && options?.allowOutsideReads) {
+    return withinScope(scope, projectPath, request, platform, readRoots, options)
+  }
   if (locations.length === 0) {
     return toolKind === 'think' || toolKind === 'fetch' || toolKind === 'execute'
   }
@@ -329,7 +351,9 @@ function resolveScopeLocation(
   location: string,
   platform: Platform,
   fsOps: ScopeFs,
+  launchMapping?: MappedDriveRoot | null,
 ): string | null {
+  if (platform === 'win32' && ambiguousMappedPath(location, launchMapping)) return null
   const local = normalizeLocalPath(location, platform)
   if (isAmbiguousLocation(location, local, platform)) return null
   const sep = separator(platform)

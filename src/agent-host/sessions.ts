@@ -135,7 +135,6 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
-  effectiveTaskPermissionLevel,
   explicitTaskPermission,
   isReadOnlyModeValue,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -1185,6 +1184,7 @@ import { ArchivedList } from './sessions/archived-list'
 import { noteMissingUpstream } from './sessions/missing-upstream'
 import type { ResolvedLaunchPath } from './mapped-paths'
 import { CommandLists } from './sessions/command-lists'
+import { SessionPermissionScope } from './sessions/permission-scope'
 import { MappedSessionLaunch } from './sessions/mapped-launch'
 import { StreamedText } from './sessions/streamed-text'
 import { tellOwnPlan } from './sessions/own-plan'
@@ -1740,6 +1740,7 @@ export class SessionManager {
   readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
   private readonly commandLists: CommandLists
+  private readonly permissionScope: SessionPermissionScope
   private readonly mappedCwd: MappedSessionLaunch
 
   constructor(private readonly deps: SessionManagerDeps) {
@@ -1868,6 +1869,7 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.permissionScope = new SessionPermissionScope(deps)
     this.mappedCwd = new MappedSessionLaunch({
       deps,
       live: this.live,
@@ -12386,6 +12388,7 @@ export class SessionManager {
       context: () => ({
         thread: live.thread,
         cwd: workDir(live.record),
+        launchMapping: live.launchMapping,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
         replaying: live.replaying,
         cancelling:
@@ -39330,51 +39333,6 @@ export class SessionManager {
     )
   }
 
-  /** Extra readable and writable roots configured for a routine or Bot session. */
-  private scopeExtraRoots(live: Live): { readRoots: string[]; writeRoots: string[] } {
-    const bot = live.record.bot
-    const readRoots = bot
-      ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? [])
-      : live.routineReadRoots
-    const writeRoots = bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : []
-    return { readRoots: [...new Set(readRoots)], writeRoots: [...new Set(writeRoots)] }
-  }
-
-  /** The `allow_once` option the run's scope allows, or null when the request waits. */
-  private routineAnswer(
-    live: Live,
-    scope: PermissionScope,
-    request: PermissionRequest,
-  ): string | null {
-    // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
-    if (request.plan !== undefined || request.elicitation || request.questions) return null
-    if (request.unlisted || request.askedByPlugin) return null
-    const allowOutsideReads = this.routineAllowsOutsideReads(live)
-    // Full access asks nothing, so there the agent's own ask rules do not count either.
-    if (request.mustAsk && !allowOutsideReads) return null
-    const entry = live.thread.byId[request.toolEntryId]
-    if (entry?.kind !== 'tool') return null
-    if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
-      return null
-    }
-    const { readRoots, writeRoots } = this.scopeExtraRoots(live)
-    return resolvedScopeAnswer(
-      scope,
-      workDir(live.record),
-      {
-        toolKind: entry.toolKind,
-        locations: entry.locations.map((location) => location.path),
-        options: request.options,
-      },
-      this.deps.platform,
-      readRoots,
-      {
-        ...(allowOutsideReads ? { allowOutsideReads: true } : {}),
-        ...(writeRoots.length > 0 ? { writeRoots } : {}),
-      },
-    )
-  }
-
   /** Classify work before applying a grant, using the same rules as the user-facing card. */
   private classifyBotWorkPermission(
     live: Live,
@@ -39413,8 +39371,8 @@ export class SessionManager {
                   : 'read',
             )
           : null)
-      const { readRoots, writeRoots } = this.scopeExtraRoots(live)
-      const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
+      const { readRoots, writeRoots } = this.permissionScope.extraRoots(live)
+      const scopeOptions = { writeRoots, launchMapping: live.launchMapping }
       const inGrant =
         effectiveScope !== null &&
         withinResolvedScope(
@@ -39480,89 +39438,6 @@ export class SessionManager {
       ...(mcpTool ? { mcpTool } : {}),
       ...(live.record.origin === 'routine' ? { requiresUser: true, userOnly: true as const } : {}),
     }
-  }
-
-  /**
-   * Resolves the automatic `allow_once` answer for a workflow step (or policy-governed unranked
-   * sub/remote session) according to its unified `WorkflowPermissionMode`:
-   * - `full-access`: the caller has already handled direct owner requests.
-   * - `auto`: auto-approves non-risky in-workspace edits, commands and web fetches only when the
-   *   harness is unranked or clamped below rank 3; native rank-3 harnesses keep their own boundary.
-   * - `accept-edits`: auto-approves non-risky in-workspace reads/edits only when the harness is
-   *   unranked or clamped below rank 2; never auto-approves shell commands.
-   * - `ask`: never auto-approves; always prompts the user.
-   * - `null` (legacy task without a policy): falls back to non-risky in-workspace `STEP_SCOPE`.
-   */
-  private stepAnswer(live: Live, request: PermissionRequest): string | null {
-    if (
-      request.plan !== undefined ||
-      request.elicitation ||
-      request.questions ||
-      request.nonBlocking ||
-      request.mustAsk ||
-      request.askedByPlugin
-    ) {
-      return null
-    }
-    const entry = live.thread.byId[request.toolEntryId]
-    if (entry?.kind === 'tool' && entry.question !== undefined) return null
-    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
-    const level = effectiveTaskPermissionLevel({
-      agentId: live.record.agentId,
-      config: live.thread.session.config,
-      policy,
-    })
-    if (level === 'full-access' || level === 'ask') return null
-    if (entry?.kind !== 'tool') return null
-    const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
-    if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {
-      return null
-    }
-    const harness = harnessOf(live.record.agentId)
-    const liveEffective = effectiveModeOf(live.record.agentId, live.thread.session.config)
-    const liveRank =
-      isRanked(harness) && liveEffective && !liveEffective.planning
-        ? modeRank(harness, liveEffective.value)
-        : null
-    if (level === 'auto') {
-      if (liveRank !== null && liveRank >= 3) return null
-      return resolvedScopeAnswer(
-        { level: 'commands', web: true },
-        workDir(live.record),
-        {
-          toolKind: entry.toolKind,
-          locations: entry.locations.map((location) => location.path),
-          options: request.options,
-        },
-        this.deps.platform,
-      )
-    }
-    if (level === 'accept-edits') {
-      if (liveRank !== null && liveRank >= 2) return null
-      return resolvedScopeAnswer(
-        { level: 'edit', web: false },
-        workDir(live.record),
-        {
-          toolKind: entry.toolKind,
-          locations: entry.locations.map((location) => location.path),
-          options: request.options,
-        },
-        this.deps.platform,
-      )
-    }
-    if (live.record.origin !== 'task' || !this.deps.task?.current?.working(live.id)) {
-      return null
-    }
-    return resolvedScopeAnswer(
-      STEP_SCOPE,
-      workDir(live.record),
-      {
-        toolKind: entry.toolKind,
-        locations: entry.locations.map((location) => location.path),
-        options: request.options,
-      },
-      this.deps.platform,
-    )
   }
 
   private requestPermission(
@@ -39770,6 +39645,7 @@ export class SessionManager {
         !pending.elicitation &&
         !pending.nonBlocking &&
         !pending.askedByPlugin &&
+        !this.permissionScope.ambiguous(live, entry) &&
         !this.isOutsideStepAllowedPaths(live, entry)
       ) {
         out.push(requestId)
@@ -39897,9 +39773,10 @@ export class SessionManager {
       this.touch(live.id)
       return Promise.resolve({ unsupported: unattendedQuestion })
     }
-    const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
+    const ambiguous = this.permissionScope.ambiguous(live, gateEntry)
+    const blockedByPath = ambiguous || this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
-      !blockedByStepPaths &&
+      !blockedByPath &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -39957,11 +39834,16 @@ export class SessionManager {
     // Scoped sessions (a Routine's unattended run and background continuations, a Bot's sessions,
     // a task's) answer within their scope; anything outside it waits for the user.
     const scopeActive =
-      !blockedByStepPaths &&
+      !blockedByPath &&
       live.routineScope !== null &&
       (live.record.origin !== 'routine' || this.routineRunActive(live))
     if (scopeActive && !workDecision?.requiresUser) {
-      const optionId = this.routineAnswer(live, live.routineScope!, request)
+      const optionId = this.permissionScope.routineAnswer(
+        live,
+        live.routineScope!,
+        request,
+        this.routineAllowsOutsideReads(live),
+      )
       if (optionId !== null) {
         // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level;
         // a task's sessions, AutoFix's included, within the task's.
@@ -39993,7 +39875,12 @@ export class SessionManager {
       live.routineScope === null &&
       (this.routineAllowsOutsideReads(live) || live.routineReadRoots.length > 0)
     ) {
-      const optionId = this.routineAnswer(live, { level: 'read', web: false }, request)
+      const optionId = this.permissionScope.routineAnswer(
+        live,
+        { level: 'read', web: false },
+        request,
+        this.routineAllowsOutsideReads(live),
+      )
       if (optionId !== null) {
         this.emit(live, [
           {
@@ -40013,7 +39900,7 @@ export class SessionManager {
     // 外部文件夹或其子目录时，仅对工作区之外且落在已授权 readRoots / writeRoots 内的非高危操作自动放行，
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
-      !blockedByStepPaths &&
+      !blockedByPath &&
       live.record.bot &&
       live.routineScope === null &&
       !workDecision?.requiresUser &&
@@ -40031,7 +39918,7 @@ export class SessionManager {
         entry.locations.length > 0 &&
         !riskyRequest(entry.toolKind, entry.rawInput, request.shell)
       ) {
-        const { readRoots, writeRoots } = this.scopeExtraRoots(live)
+        const { readRoots, writeRoots } = this.permissionScope.extraRoots(live)
         if (readRoots.length > 0 || writeRoots.length > 0) {
           const cwd = workDir(live.record)
           const locations = entry.locations.map((loc) => loc.path)
@@ -40092,7 +39979,7 @@ export class SessionManager {
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
     const held = this.outsideTurns.isHeld(live)
     const hasPolicyGate =
-      !blockedByStepPaths &&
+      !blockedByPath &&
       !held &&
       !request.mustAsk &&
       !request.askedByPlugin &&
@@ -40104,7 +39991,7 @@ export class SessionManager {
           policyForGate?.level != null &&
           !this.policyReplacedByMode(live.id)))
     if (hasPolicyGate && !requireApproval && !workDecision?.requiresUser) {
-      const optionId = this.stepAnswer(live, request)
+      const optionId = this.permissionScope.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
           {
@@ -40204,7 +40091,7 @@ export class SessionManager {
       !risky
     // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
-      !blockedByStepPaths &&
+      !blockedByPath &&
       !held &&
       !request.askedByPlugin &&
       (fullAccessRoutineAutoAllow ||
@@ -40274,9 +40161,8 @@ export class SessionManager {
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
     // Nothing answered it so far, so it is the user's, unless a plugin they let approve did.
-    const approvedByPlugin = request.askedByPlugin
-      ? null
-      : this.pluginRequests.approval(live, request)
+    const approvedByPlugin =
+      ambiguous || request.askedByPlugin ? null : this.pluginRequests.approval(live, request)
     if (approvedByPlugin) return Promise.resolve(approvedByPlugin)
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
@@ -40291,7 +40177,7 @@ export class SessionManager {
       !(asked?.kind === 'tool' && asked.question !== undefined)
     const baseOptions = request.options
     const sessionAllowAction =
-      blockedByStepPaths || request.mustAsk || request.askedByPlugin
+      blockedByPath || request.mustAsk || request.askedByPlugin
         ? null
         : resolveSessionAlwaysAllowAction({
             agentId: live.record.agentId,
@@ -42211,7 +42097,11 @@ export class SessionManager {
     if (explicitSessionGrant && entry?.kind === 'tool' && entry.permission?.mustAsk) return null
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
-    if (this.isOutsideStepAllowedPaths(target, entry)) return null
+    if (
+      this.permissionScope.ambiguous(target, entry) ||
+      this.isOutsideStepAllowedPaths(target, entry)
+    )
+      return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 

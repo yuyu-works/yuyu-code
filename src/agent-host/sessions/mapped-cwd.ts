@@ -92,6 +92,7 @@ export class SessionMappedCwd {
 
   /** Records the active mapping and persisted `launchCwd` after opening a new/renewed session. */
   recordNewLaunch(live: Live, resolved: ResolvedLaunchPath): void {
+    live.launchMapping = resolved.mapping
     live.activeMappedDrive = resolved.mapping
     if (resolved.mapping) live.record.launchCwd = resolved.cwd
     else delete live.record.launchCwd
@@ -99,6 +100,7 @@ export class SessionMappedCwd {
 
   /** Records the active in-memory mapping for a resumed/loaded session without altering `launchCwd`. */
   recordExistingLaunch(live: Live, resolved: ResolvedLaunchPath): void {
+    live.launchMapping = resolved.mapping
     live.activeMappedDrive = resolved.mapping
   }
 
