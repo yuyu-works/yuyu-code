@@ -146,16 +146,20 @@ struct HomeRowFrame: ViewModifier {
       .padding(.trailing, trailing)
       .grayscale(dim ? 1 : 0)
       .opacity(dim ? 0.62 : 1)
-      .background {
-        if selected {
-          RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.selected).padding(.horizontal, 6)
-        }
-      }
+      .homeRowSelection(selected)
       .contentShape(Rectangle())
   }
 }
 
 extension View {
+  func homeRowSelection(_ selected: Bool) -> some View {
+    background {
+      if selected {
+        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.selected).padding(.horizontal, 6)
+      }
+    }
+  }
+
   func homeRow(
     _ height: CGFloat = HomeSize.row, leading: CGFloat = HomeSize.edge, trailing: CGFloat = HomeSize.edge,
     dim: Bool = false, selected: Bool = false

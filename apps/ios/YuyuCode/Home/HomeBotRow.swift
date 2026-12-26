@@ -107,7 +107,7 @@ struct HomeBotRow: View {
         }
         .lineLimit(1)
       }
-      .homeRow(HomeSize.bot, trailing: HomeSize.beforeAdd, dim: host.isOffline, selected: selected)
+      .homeRow(HomeSize.bot, trailing: HomeSize.beforeAdd, dim: host.isOffline)
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
@@ -133,6 +133,7 @@ struct HomeBotRow: View {
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
       enabled: host.state.isConnected && !starting, action: startChat
     )
+    .homeRowSelection(selected)
     .swipeActions(edge: .leading) {
       if bot.unread {
         SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) {
