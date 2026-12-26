@@ -1,9 +1,9 @@
-/* Personal Agent (#408) styles: sidebar badge & one-click setup, routing receipt cards,
+/* Personal Agent (#408) styles: sidebar & one-click setup, routing receipt cards,
    a job's question, reassign menu, inline deliverables, right-side artifact drawer, and Bot
    Settings blocks.
    Uses only existing theme tokens and respects --motion-scale for reduced motion. */
 
-/* ---------- Sidebar & TopBar badge ---------- */
+/* ---------- Settings & TopBar badge ---------- */
 
 .kpa-tag {
   display: inline-flex;
@@ -20,25 +20,24 @@
   white-space: nowrap;
 }
 
-/* The badge takes room the name needs: the assistant's row leaves out its time once anything
-   else sits at the end, and its computer's name gives way before its own. */
-.kettu-bot-row__head:has(.kpa-tag)
+/* Keep the assistant name readable when the row also shows a computer or status. */
+.kettu-bot-row__head[data-personal]
   .kettu-bot-row__top-end:has(.kettu-host-pill, .kettu-row-end:not([data-empty]))
   .kettu-bot-row__time {
   display: none;
 }
 
-.kettu-bot-row__head:has(.kpa-tag) .kettu-bot-row__top-end:has(.kettu-host-pill) {
+.kettu-bot-row__head[data-personal] .kettu-bot-row__top-end:has(.kettu-host-pill) {
   flex-shrink: 999;
   min-width: 22px;
 }
 
-.kettu-bot-row__head:has(.kpa-tag)
+.kettu-bot-row__head[data-personal]
   .kettu-bot-row__top-end:has(.kettu-host-pill):has(.kettu-row-end:not([data-empty])) {
   min-width: 42px;
 }
 
-.kettu-bot-row__head:has(.kpa-tag) .kettu-host-pill {
+.kettu-bot-row__head[data-personal] .kettu-host-pill {
   flex: 0 1 auto;
   min-width: 22px;
   overflow: hidden;
