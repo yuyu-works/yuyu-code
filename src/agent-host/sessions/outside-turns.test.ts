@@ -282,6 +282,7 @@ async function setup(
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
     timings: { botModeRetryMs: number }
+    runningTurns: { give(live: unknown, turn: unknown): Promise<void> }
     holdReason(live: unknown): string | null
     release(live: unknown, why: string): void
     releasing: Map<string, Promise<void>>
@@ -2425,6 +2426,175 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect([h.modeFor('Go on'), h.agent.mode]).toEqual([mode, mode])
   }
 
+  it.each([
+    ['claude-code', 'acceptEdits', FULL, ASK, EVERY_MODE],
+    ['codex', 'workspace-write', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'checks the Bot mode at dispatch and on every retry with %s',
+    async (agentId, start, full, read, modes) => {
+      const h = await setup(start, { ...own, agentId }, modes)
+      vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(async () => {
+        await h.sessions.setConfigOption(CHAT, 'mode', full)
+      })
+      await fromBot(h, 'Check the logs')
+      await h.reached('Check the logs')
+      const sent = () => h.agent.prompts.map((p) => p.mode)
+      expect(sent()).toEqual([read])
+      await h.sessions.setConfigOption(CHAT, 'mode', full)
+      h.agent.busy!()
+      await vi.waitFor(() => expect(sent()).toHaveLength(2))
+      expect(sent()).toEqual([read, read])
+      h.finish()
+      await h.idle()
+      await goesOnIn(h, full)
+    },
+  )
+
+  it.each([
+    ['claude-code', FULL, ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'reapplies the Bot mode on a rate limit retry with %s',
+    async (agentId, full, read, modes) => {
+      const h = await setup(full, { ...own, agentId }, modes)
+      await fromBot(h, 'Read this')
+      await h.reached('Read this')
+      await h.sessions.setConfigOption(CHAT, 'mode', full)
+      h.agent.busy!()
+      await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+      expect(h.agent.prompts.map((p) => p.mode)).toEqual([read, read])
+    },
+  )
+
+  it('rechecks a Bot retry after a concurrent mode choice', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    const arrive = hold(h)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await vi.waitFor(() => expect(h.agent.modes).toContain(FULL))
+    h.agent.busy!()
+    await settled()
+    const before = h.agent.prompts.length
+    arrive()
+    await picked
+    expect(before).toBe(1)
+    await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([ASK, ASK])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, FULL)
+  })
+
+  it('queues the Bot message again when the last downgrade is refused', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(async () => {
+      await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+      h.agent.refuses = [ASK]
+    })
+    await fromBot(h, 'Check the logs')
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    expect(h.agent.prompts).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    h.agent.refuses = []
+    await h.reached('Check the logs')
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([ASK])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, FULL)
+  })
+
+  it.each(['takes', 'ignores'])(
+    'honors stop during Bot preparation when the agent %s the mode',
+    async (how) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      const arrive = hold(h)
+      if (how === 'ignores') h.agent.ignores = [ASK]
+      await fromBot(h, 'Read this')
+      await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+      const stopped = await h.sessions.stopFromTool(CHAT)
+      arrive()
+      await settled()
+      expect(h.agent.prompts).toEqual([])
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(0)
+      expect(stopped.clearedQueue).toBe(1)
+      await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+    },
+  )
+
+  it('keeps the queued message on disk if shutdown comes before the Bot mode takes effect', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    const saved = (await sessionsFile(dir, () => {}).load()).sessions.find((r) => r.id === CHAT)
+    arrive()
+    await settled()
+    expect(saved?.pendingInterSession?.map((item) => item.from?.sessionId)).toEqual(['bot-main'])
+    expect(h.agent.prompts).toEqual([])
+  })
+
+  it('sends the owner in their own mode while a Bot mode change is pending', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.type('My work')
+    await settled()
+    const early = h.modeFor('My work')
+    arrive()
+    await h.reached('My work')
+    expect(early).toBeUndefined()
+    expect(h.modeFor('My work')).toBe(FULL)
+    expect(h.agent.mode).toBe(FULL)
+    h.finish()
+    await h.reached('Read this')
+    expect(h.modeFor('Read this')).toBe(ASK)
+  })
+
+  it('waits for a pending Antigravity downgrade to take effect before sending', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    h.agent.end!()
+    h.agent.end = null
+    await h.idle()
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'Read the log')
+    await settled()
+    expect(h.modeFor('Read the log')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    h.agent.refuses = []
+    await h.reached('Read the log')
+    expect(h.modeFor('Read the log')).toBe(ASK)
+  })
+
+  it('does not steer through a pending Antigravity downgrade', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    const cancel = vi.spyOn(h.sessions, 'cancel').mockResolvedValue(undefined)
+    await h.sessions.sendFromBot(
+      CHAT,
+      'Read the log',
+      {
+        sessionId: 'bot-main',
+        title: 'Dev',
+        report: false,
+        bot: { id: 'bot-1', name: 'Dev', level: 'read' },
+      },
+      { now: true },
+    )
+    expect(h.agent.steered).toEqual([])
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('stays after a restart in the middle of it', async () => {
     const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
     const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
@@ -2537,6 +2707,77 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
       expect(h.inside.live.get(CHAT)!.botModeRetry).toBeUndefined()
     },
   )
+
+  const fullBot = (h: Host, id: string, text: string, now = false) =>
+    h.sessions.sendFromBot(
+      CHAT,
+      text,
+      { sessionId: id + '-main', title: id, report: false, bot: { id, name: id, level: 'full' } },
+      { now },
+    )
+
+  it('delivers independent messages during a mode retry and keeps the sender in order', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    const retry = live.interSessionTimer
+    await fullBot(h, 'bot-1', 'Second')
+    await fullBot(h, 'other', 'Independent')
+    await h.reached('Independent')
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([FULL])
+    h.finish()
+    await h.idle()
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    await h.reached('Child result')
+    expect(h.modeFor('Child result')).toBe(FULL)
+    expect(h.modeFor('Second')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(2)
+    expect(live.interSessionTimer).toBe(retry)
+    expect(live.botModeRetry?.failures).toBe(1)
+    h.finish()
+    await h.idle()
+    h.agent.refuses = []
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await h.reached('First')
+    expect(h.modeFor('First')).toBe(ASK)
+    expect(h.modeFor('Second')).toBeUndefined()
+    h.finish()
+    await h.reached('Second')
+    expect(h.modeFor('Second')).toBe(FULL)
+  })
+
+  it('keeps an urgent message from overtaking its own mode retry', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    await fullBot(h, 'bot-1', 'Urgent', true)
+    await settled()
+    expect(h.agent.prompts).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT).map((p) => p.from?.bot?.level)).toEqual([
+      'read',
+      'full',
+    ])
+  })
+
+  it('drains a report queued during a failed downgrade', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    const arrive = hold(h)
+    h.agent.ignores = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    arrive()
+    await h.reached('Child result')
+    expect(h.modeFor('First')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    expect(h.agent.modes).toEqual([ASK])
+  })
 
   it('leaves the owner free to write and retries when they change mode', async () => {
     const h = await setup(FULL, own, EVERY_MODE)

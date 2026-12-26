@@ -252,6 +252,11 @@ export class OutsideTurns {
     return level && this.capped(live, level, senderOf(live.record, prompt))
   }
 
+  canRunAsOwn(live: Live, prompt: LevelPrompt): boolean {
+    const level = this.levelFor(live, prompt)
+    return level === null || this.runsAsOwn(live, level)
+  }
+
   /**
    * Whether the session's agent cannot be held to the level of `prompt`: it has no mode narrow
    * enough, and Kettu does not answer its requests either.
@@ -519,19 +524,53 @@ export class OutsideTurns {
    */
   async apply(live: Live): Promise<HostError | null> {
     const restoring = this.onTheirWay.get(live)?.restoring
-    // A Bot's own turn was put at its level before it opened.
-    while (!live.botTurn) {
+    const opening = live.turn
+    if (live.preparingBotMode) await live.preparingBotMode.catch(() => {})
+    for (;;) {
       // What is on its way decides which mode the agent is in, and which one is the owner's.
       for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
       if (live.closing || live.removing) return null
       if (restoring && this.onTheirWay.get(live)?.restoring !== restoring) return null
+      if (live.botTurn) {
+        if (live.turn !== opening) return null
+        const error = await this.holdBot(live)
+        if (error || !this.host.changing(live)) return error
+        continue
+      }
       const turn = live.outsideTurn
       const unheld = turn ? await this.hold(live, turn) : await this.comeBack(live)
       if (turn && !unheld) delete turn.unheld
       // The owner may have set another level while the agent took this one.
       if (unheld || !this.host.changing(live)) return unheld
     }
-    return null
+  }
+
+  /** A choice made after the Bot turn opened belongs to the owner's next prompt. */
+  private async holdBot(live: Live): Promise<HostError | null> {
+    const plan = live.botTurnMode
+    if (!plan) return this.refusal()
+    const within = () => {
+      const option = modeOptionOf(live)
+      return (
+        option?.id === plan.optionId &&
+        typeof option.value === 'string' &&
+        !isWiderMode(live.record.agentId, option.value, plan.mode) &&
+        !isWiderMode(live.record.agentId, nextModeOf(live) ?? option.value, plan.mode)
+      )
+    }
+    if (within()) return null
+    const own = ownModeOf(live)
+    if (own === null || modeOptionOf(live)?.id !== plan.optionId) return this.refusal()
+    if (own !== plan.mode) {
+      this.keep(live, { optionId: plan.optionId, value: own, applied: plan.mode })
+    }
+    try {
+      await this.host.setMode(live.id, plan.optionId, plan.mode)
+    } catch (error) {
+      this.host.log(`Could not lower session ${live.id} before sending: ${String(error)}`)
+      return this.refusal()
+    }
+    return within() ? null : this.refusal()
   }
 
   /** Has the agent work in the mode `turn` takes; the answer is why it must not run. */

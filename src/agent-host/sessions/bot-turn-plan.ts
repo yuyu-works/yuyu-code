@@ -7,7 +7,7 @@ import { harnessOf } from '@shared/agents'
 import { template } from '@shared/message-templates'
 import type { ModeRank } from '@shared/permission-modes'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
-import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
+import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
 import { t } from '../i18n'
 import { canSend } from './agent-tasks'
 import { nextModeOf, ownModeOf } from './bot-levels'
@@ -36,8 +36,19 @@ export function planBotTurn(
   const agentId = live.record.agentId
   if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
   const turn = botTurnLevel(level, rankOf(agentId, userConfig))
-  if (!turn.lowers || turn.level === 'full') return { mode: null }
-  const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
+  if (turn.level === 'full') return { mode: null }
+  // Antigravity can leave the process in full access until a pending restart succeeds.
+  const pending = nextModeOf(live)
+  if (!turn.lowers) {
+    if (pending === null) return { mode: null }
+    const next = config.map((item) => (item === option ? { ...item, value: pending } : item))
+    if (
+      !botTurnLevel(turn.level, rankOf(agentId, config)).lowers &&
+      !botTurnLevel(turn.level, rankOf(agentId, next)).lowers
+    )
+      return { mode: null }
+  }
+  const asking = turn.lowers ? askingModeForScope(agentId, scopeLevelOf(turn.level)) : own
   if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
     return null
   }
@@ -64,7 +75,47 @@ export function droppedNotice(batch: readonly { from?: FromSession }[], agent: s
 /** Another delivery request must not bring the same message forward during its delay. */
 export function waitingForBotMode(live: Live): boolean {
   const retry = live.botModeRetry
-  return !!retry && live.interSessionTimer !== null && live.pendingInterSession[0]?.id === retry.id
+  return (
+    !!retry &&
+    live.interSessionTimer !== null &&
+    live.pendingInterSession.some((item) => item.id === retry.id)
+  )
+}
+
+export function clearBatchTimer(live: Live): void {
+  if (live.interSessionTimer && !waitingForBotMode(live)) {
+    clearTimeout(live.interSessionTimer)
+    live.interSessionTimer = null
+  }
+}
+
+function senderKey({ from }: QueuedPrompt): string {
+  const sender = from?.bot ? 'bot:' + from.bot.id : 'session:' + (from?.sessionId ?? '')
+  return (from?.hostId ?? '') + '\0' + sender
+}
+
+/** Each sender's first unsent message decides whether that sender can go during the delay. */
+export function batchDuringBotRetry(
+  live: Live,
+  pending: readonly QueuedPrompt[],
+  canRun: (item: QueuedPrompt) => boolean,
+): QueuedPrompt[] {
+  const waiting = new Set<string>()
+  for (const item of pending) {
+    const sender = senderKey(item)
+    if (waiting.has(sender)) continue
+    if (item.id !== live.botModeRetry?.id && canRun(item)) return [item]
+    waiting.add(sender)
+  }
+  return []
+}
+
+/** Even an urgent message must wait behind its sender's earlier work. */
+export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean): boolean {
+  if (!item.now) return false
+  if (!waitingForBotMode(live)) return true
+  const sender = senderKey(item)
+  return !live.pendingInterSession.some((pending) => senderKey(pending) === sender) && canRun()
 }
 
 /** Keep the message queued and tell the owner once if the agent keeps declining its mode. */
@@ -123,7 +174,7 @@ interface BotTurnHost {
   current(): boolean
   changing(): boolean
   busy(): boolean
-  requeue(): void
+  restore(): void
   retry(): void
   resume(): void
   start(): void
@@ -132,6 +183,7 @@ interface BotTurnHost {
 /** Check the actual mode and start the turn in the same tick, before another setting can take over. */
 export async function prepareBotTurn(
   live: Live,
+  item: QueuedPrompt,
   plan: Extract<BotTurnPlan, { mode: string }>,
   host: BotTurnHost,
 ): Promise<void> {
@@ -143,12 +195,14 @@ export async function prepareBotTurn(
   try {
     // A put-back still on its way is serialized before this, so it is set again after it.
     if (ok && (option?.value !== plan.mode || lent)) {
-      await host.setMode(plan.optionId, plan.mode)
+      live.preparingBotMode = host.setMode(plan.optionId, plan.mode)
+      await live.preparingBotMode
     }
   } catch (error) {
     ok = false
     host.log(`Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`)
   } finally {
+    delete live.preparingBotMode
     live.deliveringInterSession = false
   }
   if (!host.current() || live.closing || live.removing) return
@@ -165,17 +219,24 @@ export async function prepareBotTurn(
       }
     }
   }
+  // Stop and withdrawal remove the queued item even while the agent is taking its mode.
+  if (!live.pendingInterSession.includes(item)) {
+    host.restore()
+    host.resume()
+    return
+  }
   // Replan after an overlapping choice, keeping the restore mark in case that choice fails.
   const changing = host.changing()
   if (!lowered || changing || !canSend(live.thread.session.status) || host.busy()) {
     // Something else took the session first; the message waits for its next idle moment.
-    host.requeue()
     if (!lowered && !changing) host.retry()
     else host.resume()
     return
   }
+  live.pendingInterSession = live.pendingInterSession.filter((pending) => pending !== item)
   live.routineScope = plan.scope
   live.botTurn = true
+  live.botTurnMode = plan
   live.used = true
   live.userTurn = false
   live.channelTurn = false
