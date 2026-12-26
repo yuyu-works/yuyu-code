@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.anzhiyu.yuyucode.android.system.authorizeApprovalGate
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
@@ -19,6 +20,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -252,6 +254,75 @@ class NewBotScreenRecompositionTest {
             draft.chatLevel
         }
         assertEquals(levels, restored)
+    }
+
+    @Test
+    fun sshExecRequiresFreshConfirmationPerServerAndHome() = runCompositionTest { setContent, recompose ->
+        val first = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val second = BotGrant.Ssh("two", level = BotSshGrantLevel.EXEC)
+        val read = BotGrant.Ssh("three")
+        val remote = BotGrant.Computer(hostId = "remote", level = BotGrantLevel.WRITE)
+        for (verify in listOf(false, true)) {
+            var registry = SaveableStateRegistry(null) { true }
+            var host by mutableStateOf("a")
+            lateinit var access: NewBotFullAccessState
+            val form: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    access = rememberNewBotFullAccessState(
+                        "form", host, listOf(first, second, read, remote), BotGrantLevel.READ,
+                        verificationEnabled = verify,
+                    )
+                }
+            }
+            fun restore() {
+                val saved = registry.performSave()
+                setContent {}
+                registry = SaveableStateRegistry(saved) { true }
+                setContent(form)
+            }
+            setContent(form)
+            restore()
+            assertEquals(listOf(read, remote), access.grants)
+            assertEquals(PendingFullGrant(first, "a"), access.pendingFullGrantPrompt)
+            var checks = 0
+            suspend fun confirm(accepted: Boolean) {
+                val prompt = requireNotNull(access.pendingFullGrantPrompt)
+                if (authorizeApprovalGate(false, true, false, verify, verify = { checks++; accepted })) {
+                    access.confirmCurrentPendingGrant(prompt.hostId, prompt.grant.id)
+                }
+                recompose()
+            }
+            if (verify) {
+                confirm(false)
+                assertFalse(first in access.grants)
+            }
+            confirm(true)
+            assertTrue(first in access.grants)
+            assertEquals(PendingFullGrant(second, "a"), access.pendingFullGrantPrompt)
+            access.dismissCurrentPendingGrant()
+            recompose()
+            access.onHomeComputerSwitched("b")
+            host = "b"
+            recompose()
+            assertEquals(listOf(read, remote), access.grants)
+            assertEquals(PendingFullGrant(first, "b"), access.pendingFullGrantPrompt)
+            restore()
+            access.confirmCurrentPendingGrant("a", first.id)
+            recompose()
+            assertEquals(PendingFullGrant(first, "b"), access.pendingFullGrantPrompt)
+            assertEquals(listOf(read, remote), access.grants)
+            confirm(true)
+            assertEquals(if (verify) 3 else 0, checks)
+            assertFalse(access.hasUnverifiedFullAccess)
+            assertTrue(first in access.grants)
+            restore()
+            access.dismissCurrentPendingGrant()
+            recompose()
+            restore()
+            assertNull(access.pendingFullGrantPrompt)
+            assertEquals(listOf(read, remote), access.grants)
+            setContent {}
+        }
     }
 
     @Test

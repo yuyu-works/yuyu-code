@@ -77,7 +77,6 @@ import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
-import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -192,11 +191,13 @@ fun NewBotScreen(
     )
     val selectedHostId = homeSelection.selectedHostId
     val latestHomeId by rememberUpdatedState(selectedHostId)
+    val verificationEnabled by app.lock.confirmFullAccess.collectAsState()
     val accessState = rememberNewBotFullAccessState(
         prefillKey = prefill,
         currentHostId = selectedHostId,
         initialGrants = prefill?.grants.orEmpty(),
         initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
+        verificationEnabled = verificationEnabled,
     )
     accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
     val grants = accessState.grants
@@ -912,19 +913,7 @@ fun NewBotScreen(
             existingGrants = grants,
             onAdd = { added ->
                 addResourceOpen = false
-                if (added.isFullAccess) {
-                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
-                } else if (added is BotGrant.Ssh &&
-                    added.level == BotSshGrantLevel.EXEC &&
-                    (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
-                ) {
-                    scope.launch {
-                        if (!app.lock.mayChooseFullAccess()) return@launch
-                        accessState.requestAddGrant(added, expectedHostId = sheetHostId)
-                    }
-                } else {
-                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
-                }
+                accessState.requestAddGrant(added, expectedHostId = sheetHostId)
             },
             onDismiss = { addResourceOpen = false },
         )
@@ -969,26 +958,34 @@ fun NewBotScreen(
 
     accessState.pendingFullGrantPrompt?.let { pending ->
         val target = pending.grant
+        val ssh = target as? BotGrant.Ssh
         val promptHostState = allHostPairs.firstOrNull { it.first.id == pending.hostId }?.second
         val promptLookup = remember(promptHostState, appState.hosts) {
             BotGrantLookup.from(promptHostState, appState.hosts)
         }
         val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
+        val resource = formatBotGrantDialogTarget(target, promptLookup)
+        val message = if (ssh != null) {
+            val computer = formatNewBotHomeLabel(promptHostState?.name, pending.hostId.orEmpty())
+            "$botLabel · $computer\n$resource\n" + BotV2Labels.sshLevelSummary(ssh.level)
+        } else {
+            YuyuStrings.tf(
+                "%@ will be able to edit files and run commands in “%@” without asking for confirmation each step.",
+                botLabel,
+                resource,
+            )
+        }
         AlertDialog(
             onDismissRequest = { accessState.dismissCurrentPendingGrant() },
             containerColor = colors.card,
-            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
-            text = {
+            title = {
                 Text(
-                    text = YuyuStrings.tf(
-                        "%@ will be able to edit files and run commands in “%@” without asking for confirmation each step.",
-                        botLabel,
-                        formatBotGrantDialogTarget(target, promptLookup),
-                    ),
-                    style = YuyuType.body,
-                    color = colors.ink2,
+                    if (ssh != null) YuyuStrings.t("SSH access") else YuyuStrings.t("Grant Full access?"),
+                    style = YuyuType.navTitle,
+                    color = colors.dangerStrong,
                 )
             },
+            text = { Text(message, style = YuyuType.body, color = colors.ink2) },
             dismissButton = {
                 TextButton(onClick = { accessState.dismissCurrentPendingGrant() }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
@@ -1005,7 +1002,10 @@ fun NewBotScreen(
                         }
                     },
                 ) {
-                    Text(YuyuStrings.t("Grant Full access"), color = colors.dangerStrong)
+                    Text(
+                        if (ssh != null) YuyuStrings.t("Allow") else YuyuStrings.t("Grant Full access"),
+                        color = colors.dangerStrong,
+                    )
                 }
             },
         )
