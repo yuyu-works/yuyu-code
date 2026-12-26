@@ -317,7 +317,7 @@ export struct HomeBotsSection {
         : bot.name,
     )
     .onClick((): void => this.onOpenBot(bot.hostId, bot.id))
-    .bindContextMenu((): void => { this.BotContextMenu(bot); }, ResponseType.LongPress);
+    .bindContextMenu(this.BotContextMenu(bot), ResponseType.LongPress);
   }
 
   @Builder

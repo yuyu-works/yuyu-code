@@ -1074,3 +1074,24 @@ for (const stage of ['moving', 'moved', 'reopened']) {
     assert.equal(disk.has(key + '.unreadable'), false);
   });
 }
+
+test('a late shared session error retains its request until the outcome is known', async () => {
+  for (const code of ['internal', 'timeout', 'host_restarted', 'forbidden']) {
+    const { app, page, sent, reply } = await sendingShare();
+    const id = app.writes.at(-1)[2].requestId;
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    reply.reject(new HostCallError(code, code));
+    await sent;
+    assert.equal(app.removed, undefined);
+    const stored = app.disk.get(page.draftId());
+    assert.deepEqual(stored.shareSends?.map(send => send.requestId) ?? [], code === 'forbidden' ? [] : [id]);
+    page.aboutToDisappear();
+    const next = computers([photo, { content: 'first' }], app.disk);
+    await choose(next);
+    const reopened = next.editor();
+    await tick();
+    assert.equal(reopened.shareUnconfirmed, code !== 'forbidden');
+    assert.deepEqual(next.writes, []);
+  }
+});

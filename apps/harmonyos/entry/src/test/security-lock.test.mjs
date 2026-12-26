@@ -650,8 +650,9 @@ test('tools open after device verification while App Lock settings are still una
     if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
   };
   h.store.initialize({});
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets');
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
-    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine,
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine, deviceDisconnectLabel,
   });
   let opened = 0;
   const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });
@@ -835,4 +836,26 @@ test('a rejected privacy change keeps the last confirmed window mode separate fr
   assert.equal(h.store.snapshot().hideInRecents, false);
   assert.equal(h.store.snapshot().windowPrivacyApplied, true);
   assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+});
+
+test('sharing waits for foreground and any unlock due on return', async () => {
+  const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN });
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(100);
+  assert.equal(h.store.canProcessShares, false);
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN);
+  h.store.lockIfDue();
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  const off = createSecurityLockHarness({ lockEnabled: false });
+  off.store.onBackground();
+  assert.equal(off.store.canProcessShares, true);
 });

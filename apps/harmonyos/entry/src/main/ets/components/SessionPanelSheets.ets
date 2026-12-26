@@ -12,6 +12,7 @@ import type {
   TerminalInfoFull,
 } from '@yuyu/kit';
 import {
+  IOS_PARITY_UI,
   browserTabDisplayName,
   browserTabSubtitle,
   directSubagentsOf,
@@ -1034,6 +1035,21 @@ export struct SessionPanelSheet {
 
   // MARK: Model Requests
 
+  private emptyRequestsText(): string {
+    const totals = this.reqOverview;
+    if (IOS_PARITY_UI && totals && (totals.requests !== 0 || (totals.costUsd ?? 0) > 0 ||
+      (totals.input ?? 0) + (totals.cacheRead ?? 0) + (totals.cacheWrite ?? 0) + (totals.output ?? 0) > 0)) {
+      return this.zh() ? '电脑没有给出逐条明细' : 'No per-request details from this computer';
+    }
+    return this.zh() ? '暂无模型请求记录' : 'No model requests recorded';
+  }
+
+  private hasRequestDetails(): boolean {
+    const turns = this.reqPage?.turns ?? [];
+    return IOS_PARITY_UI ? turns.some((turn: ModelRequestTurnGroup): boolean => turn.requests.length > 0) :
+      turns.length > 0;
+  }
+
   @Builder
   private RequestsBody() {
     Scroll() {
@@ -1085,14 +1101,21 @@ export struct SessionPanelSheet {
           .backgroundColor(this.palette.subtle);
         }
 
-        if (this.reqPage === null || this.reqPage.turns.length === 0) {
-          Text(this.zh() ? '暂无模型请求记录' : 'No model requests recorded')
+        if (IOS_PARITY_UI && (this.reqPage === null || this.reqOverview === null)) {
+          Text(this.zh() ? '未能读取模型请求记录' : 'Could not load model requests')
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.danger);
+          Button(this.strings.retry)
+            .fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+            .onClick((): void => { void this.loadPanel(); });
+        } else if (!this.hasRequestDetails()) {
+          Text(this.emptyRequestsText())
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .width('100%')
             .textAlign(TextAlign.Center)
             .padding({ top: 36 });
-        } else {
+        }
+        if (this.reqPage !== null && this.hasRequestDetails()) {
           ForEach(this.reqPage.turns, (turn: ModelRequestTurnGroup) => {
             Column({ space: 8 }) {
               if (turn.prompt.length > 0) {

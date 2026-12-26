@@ -811,6 +811,16 @@ export struct FullPullRequestSheet {
     }
   }
 
+  private blocker(): string {
+    if (this.pr.state !== 'open' && this.pr.state !== 'draft') return '';
+    const copy = yuyuUiCopy(this.language);
+    if (this.pr.mergeable === 'conflicting') return copy.prConflict.replace('{base}', this.pr.base);
+    if (this.pr.review === 'changes_requested') return copy.prChangesRequested;
+    if (this.pr.review === 'review_required') return copy.prWaiting;
+    if (this.pr.checks.state === 'failing') return copy.prChecksFailing;
+    return this.pr.mergeable === 'blocked' ? copy.prBlocked : '';
+  }
+
   private openUrl(): string {
     // Only message references are GitHub-specific. Changes also shows GitLab merge requests.
     if (this.referenceUrl === null) return this.pr.url;
@@ -855,7 +865,7 @@ export struct FullPullRequestSheet {
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
               .backgroundColor(this.palette.subtle);
-            if (this.reviewLabel()) {
+            if (this.reviewLabel() && (!this.blocker() || this.pr.review === 'approved')) {
               Text(this.reviewLabel())
                 .fontSize(11).fontColor(this.palette.ink2)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -867,6 +877,10 @@ export struct FullPullRequestSheet {
             }
           }
 
+          if (this.blocker()) {
+            Text(this.blocker()).fontSize(13).fontColor(this.palette.ink)
+              .padding(10).borderRadius(10).backgroundColor(this.palette.subtle).width('100%');
+          }
           if (this.pr.changedFiles !== undefined) {
             Text(formatFileCount(this.pr.changedFiles, this.language))
               .fontSize(12).fontColor(this.palette.ink3);

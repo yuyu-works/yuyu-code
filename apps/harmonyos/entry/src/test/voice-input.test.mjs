@@ -3,6 +3,7 @@ import test from 'node:test';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
 import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 
 function setup(t, options = {}) {
@@ -293,14 +294,14 @@ function recordingBar(t, options = {}) {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
     VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
-    supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
+    supportsVoiceInput: () => true, voiceText, emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
     AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
     requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
   });
   const draft = () => ({ target: 'mac/session', text: 'ab', caret: 1 });
   const bar = Object.assign(new VoiceRecordingBar.struct(), {
-    original: draft(), draft, insert: text => changes.push(text),
+    language: 'en', original: draft(), draft, insert: text => changes.push(text),
     getUIContext: () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) }),
     ...options.props,
   });
@@ -671,4 +672,25 @@ test('opening the widget picker stops dictation and rejects its late transcript'
   assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
   complete();
   assert.deepEqual(changes, []);
+});
+
+test('recording shows elapsed time and the active engine in both languages', async t => {
+  const local = recordingBar(t, { props: { language: 'zh-CN' } });
+  await settled();
+  assert.match(local.bar.status(), /本机识别 · 0:00/);
+  local.bar.cancel();
+  const options = {
+    cloud: true, props: { language: 'en' },
+    vault: { load: () => ({ selected: true }), revision: 1 },
+    cloudEngine: class {
+      start(listener) { listener.started(); }
+      cancel() {}
+      shutdown() {}
+    },
+  };
+  const { bar } = recordingBar(t, options);
+  await settled();
+  options.cloud = false;
+  bar.seconds = 9;
+  assert.equal(bar.status(), 'Volcengine · 0:09');
 });

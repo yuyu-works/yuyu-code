@@ -163,10 +163,20 @@ export struct HostDevicesPage {
 
   private detail(device: MobileDeviceInfo): string {
     const copy = terminalDevicesCopy(this.language);
-    const owner = device.sessionId ? this.owner(device) : undefined;
-    const state = device.state === 'unavailable' ? copy.deviceUnavailable :
-      device.state === 'shutdown' ? copy.deviceShutdown : device.platform.toUpperCase() + ' ' + (device.osVersion ?? '');
-    return device.sessionId ? (owner?.title || devicePreviewText(this.language).refreshOwner) + ' · ' + state : state;
+    const text = devicePreviewText(this.language);
+    const kind = device.kind === 'simulator' ? text.simulator : device.kind === 'emulator' ? text.emulator : text.physical;
+    const platform = device.platform === 'android' ? 'Android' :
+      (device.model ?? device.name).toLowerCase().includes('ipad') ? 'iPadOS' : 'iOS';
+    const facts: string[] = [kind, device.osVersion ? platform + ' ' + device.osVersion : platform];
+    if (device.state === 'unavailable') facts.push(copy.deviceUnavailable);
+    else if (device.state === 'shutdown') facts.push(copy.deviceShutdown);
+    else if (device.connection === 'usb') facts.push(text.usb);
+    else if (device.connection === 'network') facts.push(text.network);
+    if (device.sessionId) {
+      const title = this.owner(device)?.title;
+      facts.push(title ? text.usedBy.split('{session}').join(title) : text.refreshOwner);
+    }
+    return facts.join(' · ');
   }
 
   private group(held: boolean): MobileDeviceInfo[] {

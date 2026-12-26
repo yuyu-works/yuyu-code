@@ -150,7 +150,10 @@ export struct VoiceRecordingBar {
 
   private status(): string {
     const copy = voiceText(this.language);
-    if (this.phase === 'recording') return '0:' + this.seconds.toString().padStart(2, '0');
+    if (this.phase === 'recording') {
+      const engine = this.cloud ? copy.cloud : copy.onDevice;
+      return engine + ' · 0:' + this.seconds.toString().padStart(2, '0');
+    }
     return this.phase === 'finishing' ? copy.finishing : copy.preparing;
   }
 
@@ -162,7 +165,7 @@ export struct VoiceRecordingBar {
         .onClick((): void => this.cancel());
       Text(this.status())
         .layoutWeight(1).textAlign(TextAlign.Center)
-        .fontSize(15).fontColor(this.palette.ink).maxLines(1);
+        .fontSize(15).fontColor(this.palette.ink).maxLines(2);
       Button(voiceText(this.language).finish)
         .height(34).fontSize(14).fontColor(this.palette.primaryInk)
         .backgroundColor(this.palette.primaryBg)

@@ -20,7 +20,7 @@ import type {
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
-  McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
+  MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
@@ -44,9 +44,9 @@ import type {
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parseDeviceJoin, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
@@ -727,6 +727,14 @@ export interface HostFolderListing {
 }
 
 export type LiveProject = Project;
+
+export interface ProjectRemovalImpact {
+  sessionCount: number;
+  archivedCount: number;
+  runningCount: number;
+  activeIds: string[];
+  signature: string;
+}
 
 export interface ProjectUpdatePatch {
   name?: string | null;
@@ -1566,13 +1574,6 @@ function imageBlobRefs(value: unknown): ImageBlobRef[] {
   return refs;
 }
 
-function parseMcpToolRef(value: unknown): McpToolRef | undefined {
-  const raw = optionalObject(value);
-  const server = text(raw?.server);
-  const tool = text(raw?.tool);
-  return server.length > 0 && tool.length > 0 ? { server, tool } : undefined;
-}
-
 function parseToolInputDigest(value: unknown): ToolInputDigest | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
@@ -2071,6 +2072,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
         : undefined;
       const planVersion = optionalNumber(raw.planVersion);
       const mcpTool = parseMcpToolRef(permission?.mcpTool);
+      const displayMcpTool = parseMcpToolRef(permission?.displayMcpTool);
       const elicitation = parsePendingElicitation(permission?.elicitation);
       const isElicitation = elicitation !== undefined && elicitation.kind !== 'other' || askedElicitation !== undefined;
       return {
@@ -2088,10 +2090,11 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool),
+          command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
           mcpTool,
+          displayMcpTool,
           rawInput: input || undefined,
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
@@ -3798,6 +3801,63 @@ export class LiveSessions {
     }
     this.summaryCache = nextCache;
     return out;
+  }
+
+  // Match the desktop's primary path, explicit folder owner, then the first project using the folder.
+  // Use the full list: Home omits archived children and can show the same Bot work in several places.
+  projectRemovalImpact(projects: Project[], path: string, platform: string): ProjectRemovalImpact {
+    const key = (value: string): string => normalizeBotProjectPath(value, platform);
+    const primary = new Map<string, Set<string>>();
+    const folders = new Map<string, string>();
+    for (const project of projects) {
+      const owner = key(project.path);
+      const paths = new Set<string>();
+      for (const folder of project.folders ?? []) {
+        const folderKey = key(folder);
+        paths.add(folderKey);
+        if (!folders.has(folderKey)) folders.set(folderKey, owner);
+      }
+      primary.set(owner, paths);
+    }
+    const target = key(path);
+    const belongs = (session: SessionSummary): boolean => {
+      if (session.scratch || !session.projectPath) return false;
+      const folder = key(session.projectPath);
+      if (primary.has(folder)) return folder === target;
+      const explicit = text(this.summaries.get(session.id)?.projectOwner);
+      const owner = explicit ? key(explicit) : '';
+      if (primary.get(owner)?.has(folder)) return owner === target;
+      return (folders.get(folder) ?? owner) === target;
+    };
+    const all = this.allSummaries();
+    const members: string[] = [];
+    const activeIds: string[] = [];
+    let archivedCount = 0;
+    let runningCount = 0;
+    all.forEach((session: SessionSummary): void => {
+      if (session.prepared) return;
+      let root = session;
+      if (root.origin === 'subagent') {
+        const seen = new Set<string>();
+        while (root.origin === 'subagent' && root.parentId && !seen.has(root.id)) {
+          seen.add(root.id);
+          const parent = all.get(root.parentId);
+          if (!parent) break;
+          root = parent;
+        }
+      }
+      if (root.origin === 'task' || root.origin === 'routine') return;
+      if (!belongs(session) && (root === session || !belongs(root))) return;
+      const archived = this.isArchived(session.id, all);
+      if (archived) archivedCount++;
+      else if (session.origin !== 'subagent') {
+        activeIds.push(this.hostId + '/' + session.id);
+        if (session.phase === 'running' || session.phase === 'background') runningCount++;
+      }
+      members.push(JSON.stringify([session.id, session.createdAt, archived]));
+    });
+    return { sessionCount: members.length, archivedCount, runningCount, activeIds,
+      signature: JSON.stringify([Array.from(primary.get(target) ?? []).sort(), members.sort()]) };
   }
 
   /** The session as it is now, without its entries. The thread kept here stays as it is. */
@@ -6436,6 +6496,7 @@ export class LiveSessions {
     const projectPath = text(raw.projectPath);
     const projectName = scratch === true ? '' : (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '');
     const pendingRequestCount = number(raw.permissionCount);
+    const activity = optionalObject(raw.activity);
     const status = text(raw.status);
     const validStatus: SessionStatus | undefined =
       status === 'starting' || status === 'auth_required' || status === 'ready' ||
@@ -6553,6 +6614,9 @@ export class LiveSessions {
       status: validStatus, attention,
       phase: needsYou ? 'needs_you' : status === 'failed' || raw.attention === 'error' ? 'error' : sessionWorkPhase(work),
       needsYouReason: needsYou ? status : undefined, pendingRequestCount,
+      activity: activity === undefined ? undefined : {
+        title: text(activity.title), detail: text(activity.detail), toolKind: text(activity.toolKind),
+      },
       contextPercent: limit > 0 ? Math.min(100, Math.max(0, number(usage.used) * 100 / limit)) : 0,
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,

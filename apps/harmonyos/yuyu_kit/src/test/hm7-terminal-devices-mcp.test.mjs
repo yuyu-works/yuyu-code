@@ -748,10 +748,11 @@ async function devicePage(t, options = {}) {
     },
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseMobileDeviceWireEvent,
     ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
-    mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
+    deviceDisconnectLabel, mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
     util: { Base64Helper: class { decodeSync(s) { return new Uint8Array(Buffer.from(s, 'base64')); } } },
     DeviceVideoController: class { surfaceId = '1'; },

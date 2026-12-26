@@ -239,6 +239,16 @@ export struct WorkflowDetailPage {
     }
   }
 
+  @Builder
+  private RetryFile() {
+    if (this.hostOnline() && !this.loadingFile) {
+      Button(workflowCopy(this.lang).retry)
+        .fontColor(this.palette.control)
+        .backgroundColor(this.palette.controlTint)
+        .onClick((): void => { if (this.hostOnline() && !this.loadingFile) void this.loadFile(); });
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
@@ -284,9 +294,18 @@ export struct WorkflowDetailPage {
         .alignItems(VerticalAlign.Center);
 
         if (this.entry() === undefined) {
-          Column() {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+          Column({ space: 12 }) {
+            if (this.hostOnline() && this.loadingFile) {
+              TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+            } else {
+              Text(this.hostOnline() ? this.errorText : workflowCopy(this.lang).offline)
+                .fontSize(14)
+                .fontColor(this.palette.ink2)
+                .textAlign(TextAlign.Center);
+              this.RetryFile();
+            }
           }
+          .padding(16)
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
@@ -398,6 +417,9 @@ export struct WorkflowDetailPage {
             .width('100%')
             .borderRadius(10)
             .backgroundColor(this.palette.dangerTint);
+          if (this.wfFile === undefined) {
+            this.RetryFile();
+          }
         }
 
         // Head summary card
