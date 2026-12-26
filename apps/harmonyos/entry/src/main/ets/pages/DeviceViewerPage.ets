@@ -4,7 +4,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { createDeviceDecoder, VideoDecoder } from 'libyuyu_rd_native.so';
 import { DeviceVideoController } from '../components/DeviceVideoController';
-import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../state/HostSessions';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import {
@@ -112,7 +112,7 @@ export struct DeviceViewerPage {
   // Only chunks still in the local queue can be reclaimed when the preview pauses.
   private pendingText: string = '';
   private sendingText: MobileDeviceInput | null = null;
-  private textUnconfirmed: boolean = false;
+  private textNotice: '' | 'unsent' | 'unconfirmed' = '';
   @State private watching: boolean = false;
   private pendingSeed: string = '';
   private pendingAck: number = 0;
@@ -153,7 +153,7 @@ export struct DeviceViewerPage {
     this.syncDeviceListWatch();
     this.stopStream();
     this.sendingText = null;
-    this.textUnconfirmed = false;
+    this.textNotice = '';
     this.textDraft = '';
     this.route = '';
     this.blocked = false;
@@ -196,7 +196,7 @@ export struct DeviceViewerPage {
   aboutToDisappear(): void {
     this.isOnScreen = false;
     this.sendingText = null;
-    this.textUnconfirmed = false;
+    this.textNotice = '';
     this.controller.changed = undefined;
     this.route = '';
     this.stopStream();
@@ -294,9 +294,11 @@ export struct DeviceViewerPage {
   }
 
   private showTextNotice(): void {
-    if (!this.textUnconfirmed || !this.foreground || this.inactive || this.security.locked) return;
-    this.textUnconfirmed = false;
-    this.store.showToast(devicePreviewText(this.language).textUnconfirmed);
+    if (!this.textNotice || !this.foreground || this.inactive || this.security.locked) return;
+    const copy = devicePreviewText(this.language);
+    const notice = this.textNotice === 'unsent' ? copy.textNotSent : copy.textUnconfirmed;
+    this.textNotice = '';
+    this.store.showToast(notice);
   }
 
   syncVisibility(): void {
@@ -488,8 +490,14 @@ export struct DeviceViewerPage {
             if (this.sendingText !== input || host !== this.hostId || id !== this.device.id ||
               session !== this.sessionId || session !== this.device.sessionId) return;
             this.restorePendingText();
+            if (error instanceof HostRequestNotStarted) {
+              this.textDraft = input.text + this.textDraft;
+              this.textNotice = 'unsent';
+              this.showTextNotice();
+              return;
+            }
             if (!(error instanceof HostCallError) && !isUnsentHostRequest(error as Error)) {
-              this.textUnconfirmed = true;
+              this.textNotice = 'unconfirmed';
               this.showTextNotice();
               return;
             }

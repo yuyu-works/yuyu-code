@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { HostCallError, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
 
 import {
@@ -735,7 +735,7 @@ async function devicePage(t, options = {}) {
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
-    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, isUnsentHostRequest, parseMobileDeviceWireEvent,
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseMobileDeviceWireEvent,
     ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
     mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
@@ -1074,3 +1074,31 @@ test('losing input while typing returns the queued text once and preserves the e
   assert.equal(calls.filter(c => c[0] === 'toast').length, 1);
   assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).type), ['text', 'touch']);
 });
+
+for (const paused of [false, true]) {
+  test('device text keeps the unsent input before newer edits, paused=' + paused, async t => {
+    const ack = Promise.withResolvers();
+    const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+    page.language = paused ? 'zh-CN' : 'en';
+    const input = 'a'.repeat(4096) + 'tail';
+    page.textDraft = input;
+    page.sendText();
+    page.textDraft = 'later';
+    if (paused) {
+      page.foreground = false;
+      page.syncVisibility();
+    }
+    ack.reject(new HostRequestNotStarted('unavailable'));
+    await tick(0);
+    assert.equal(page.textDraft, input + 'later');
+    if (paused) {
+      assert.equal(calls.some(c => c[0] === 'toast'), false);
+      page.foreground = true;
+      page.syncVisibility();
+      await tick(0);
+    }
+    page.syncVisibility();
+    assert.deepEqual(calls.filter(c => c[0] === 'toast'), [['toast', devicePreviewText(page.language).textNotSent]]);
+    assert.equal(calls.filter(c => c[0] === 'input').length, 1);
+  });
+}
