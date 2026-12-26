@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const source = readFileSync(new URL('../main/ets/components/SessionWorkbenchSheet.ets', import.meta.url), 'utf8');
 
@@ -41,4 +42,23 @@ test('the count is read again when the git status in the store changed, and only
   assert.equal(page.changedFiles, 2);
   page.followOnline();
   assert.equal(reads, 2);
+});
+
+test('the new changes panel suggests git init only with Git installed', () => {
+  const words = load('theme/GitFilesStrings.ets');
+  for (const enabled of [true, false]) {
+    const { ChangesPage } = load('components/ChangesPage.ets', { ...words, IOS_PARITY_UI: enabled, SheetSize: {} });
+    const page = Object.assign(new ChangesPage.struct(), { palette: {}, loading: false, status: { repo: null } });
+    for (const language of ['zh-CN', 'en']) {
+      const copy = words.gitFilesCopy(language);
+      page.language = language;
+      page.tools = { gitFound: false };
+      assert.ok(textOn(page).includes(copy.gitMissing));
+      assert.equal(textOn(page).includes('git init'), !enabled);
+      page.tools = null;
+      assert.equal(textOn(page).includes('git init'), !enabled);
+      page.tools = { gitFound: true };
+      assert.ok(textOn(page).includes(copy.notGitRepoHint));
+    }
+  }
 });

@@ -7,6 +7,7 @@
 import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  IOS_PARITY_UI,
   computeGitJourney,
   computeGitNextStep,
   gitDirtyCount,
@@ -651,7 +652,9 @@ export struct ChangesPage {
           YuyuIcon({ icon: 'branch', iconSize: 28, tint: this.palette.faint });
           Text(this.tools?.gitFound === false ? this.copy().gitMissing : this.copy().notGitRepo)
             .fontSize(15).fontWeight(600).fontColor(this.palette.ink);
-          Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          if (!IOS_PARITY_UI || (this.tools?.gitFound === true && this.status?.repo === null)) {
+            Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          }
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
       } else {
