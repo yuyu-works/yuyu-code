@@ -1,0 +1,8 @@
+{
+  "string": [
+    {
+      "name": "microphone_permission_reason",
+      "value": "Turn spoken Mandarin into draft text offline. Audio stays on this device."
+    }
+  ]
+}

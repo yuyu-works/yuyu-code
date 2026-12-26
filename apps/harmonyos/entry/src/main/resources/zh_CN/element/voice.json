@@ -1,0 +1,8 @@
+{
+  "string": [
+    {
+      "name": "microphone_permission_reason",
+      "value": "将普通话离线转成输入框中的文字，声音不会离开这台设备。"
+    }
+  ]
+}

@@ -4,6 +4,8 @@
 // ComposerMenuLayer is the matching overlay the page draws over everything: the mode, model,
 // computer and project menus in cards right at their buttons, as on iOS.
 
+import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import { camera } from '@kit.CameraKit';
 import type {
@@ -90,8 +92,11 @@ struct SendFace {
 @Component
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @State private voice: VoiceDraft | null = null;
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
+  currentHost: () => string = (): string => this.host?.id ?? '';
+  currentPrompt: () => string = (): string => this.text;
   @Prop parent: SessionSummary | undefined = undefined;
   @Prop returnToSend: boolean = false;
   @Prop items: DraftTile[] = [];
@@ -140,6 +145,10 @@ export struct NewSessionComposer {
   private controlsY: number = 0;
   private trayItemY: number = 0;
   private composerY: number = 0;
+
+  private voiceDraft(): VoiceDraft {
+    return { target: this.currentHost(), text: this.currentPrompt(), caret: this.caret };
+  }
 
   private updateMentionDetection(value: string, caretPos: number): void {
     const found = mentionQueryAt(value, caretPos);
@@ -261,6 +270,7 @@ export struct NewSessionComposer {
           }
           TextArea({ placeholder: this.parent === undefined ? this.strings.nsDescribeTask :
             (this.strings.language === 'zh-CN' ? '要它做什么？' : 'What should it do?'), text: this.text, controller: this.editor })
+            .enabled(this.voice === null)
             .fontSize(scaledFont(16, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .placeholderColor(this.palette.faint)
@@ -281,6 +291,19 @@ export struct NewSessionComposer {
               this.caret = nextCaret;
               this.updateMentionDetection(value, nextCaret);
             });
+        if (this.voice !== null) {
+          VoiceRecordingBar({
+            original: this.voice, target: this.host?.id ?? '',
+            palette: this.palette, language: this.strings.language, editor: this.editor,
+            draft: (): VoiceDraft => this.voiceDraft(),
+            insert: (text: string, caret: number): void => {
+              this.caret = caret;
+              this.onText(text);
+              this.updateMentionDetection(text, caret);
+            },
+            onClose: (): void => { this.voice = null; },
+          });
+        }
         Row({ space: 4 }) {
           this.AttachButton();
           if (this.workflowName.length > 0) {
@@ -321,6 +344,12 @@ export struct NewSessionComposer {
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.End);
+          if (!this.starting && this.parent === undefined) {
+            VoiceButton({
+              palette: this.palette, language: this.strings.language,
+              onStart: (): void => { this.voice = this.voiceDraft(); },
+            });
+          }
           Row() {
             SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
           }
@@ -330,6 +359,7 @@ export struct NewSessionComposer {
           .enabled(this.enabledState && !this.starting && attachmentsReady(this.items))
           .accessibilityText(this.strings.nsStartSession);
         }
+        .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
         .onAreaChange((_old: Area, next: Area): void => {

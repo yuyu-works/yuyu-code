@@ -96,7 +96,7 @@ import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
 import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
 type NewSessionModeTab = 'session' | 'workflow';
@@ -1148,8 +1148,13 @@ export struct NewSessionPage {
     .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 });
   }
 
+  private coversVoiceInput(): boolean {
+    return this.browsingFolders || this.showProjectSheet || this.worktreeSettingsOpen || this.previewArtifact !== null;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Column() {
         this.TopHeaderBar();
 
@@ -1396,6 +1401,8 @@ export struct NewSessionPage {
 
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
         NewSessionComposer({
+          currentHost: (): string => this.hostId,
+          currentPrompt: (): string => this.prompt,
           editor: this.editor,
           text: this.prompt,
           enabledState: this.host() !== undefined && this.agentId.length > 0 &&

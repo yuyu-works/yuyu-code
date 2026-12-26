@@ -10,6 +10,8 @@
 // - Device-local input preferences (Return-to-send & RunningSendMode Queue vs Send now / steer)
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
+import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
@@ -186,7 +188,9 @@ struct HandoverBanner {
 export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @State private voice: VoiceDraft | null = null;
   editor: TextAreaController = new TextAreaController();
+  currentSession: () => string = (): string => this.session.id;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -332,9 +336,14 @@ export struct ComposerBar {
     return this.pending.isShowingSpinner('primary') || this.pending.isShowingSpinner('primary-stop');
   }
 
+  private voiceDraft(): VoiceDraft {
+    return { target: this.currentSession(), text: this.draft.text, caret: this.caret };
+  }
+
   private syncSessionReset(): void {
     if (this.lastSessionId !== this.session.id) {
       this.lastSessionId = this.session.id;
+      this.caret = 0;
       this.suggestionState.reset();
       this.pending.reset();
       this.activeMentionQuery = null;
@@ -1323,6 +1332,7 @@ export struct ComposerBar {
           Stack({ alignContent: Alignment.TopStart }) {
             TextArea({ placeholder: this.placeholder(), text: this.draft.text, controller: this.editor })
               .id('session-reply')
+              .enabled(this.voice === null)
               .fontSize(scaledFont(16, this.textSizeIndex))
               .fontColor(this.palette.ink)
               .placeholderColor(this.palette.faint)
@@ -1385,6 +1395,18 @@ export struct ComposerBar {
           .width('100%');
 
           // Bottom controls row inside composer card
+          if (this.voice !== null) {
+            VoiceRecordingBar({
+              original: this.voice, target: this.session.id,
+              palette: this.palette, language: this.strings.language, editor: this.editor,
+              draft: (): VoiceDraft => this.voiceDraft(),
+              insert: (text: string, caret: number): void => {
+                this.caret = caret;
+                this.updateDraft(text);
+              },
+              onClose: (): void => { this.voice = null; },
+            });
+          }
           Row({ space: 4 }) {
             this.AttachButton();
             this.ModeChip();
@@ -1393,6 +1415,12 @@ export struct ComposerBar {
             }
             .layoutWeight(1)
             .justifyContent(FlexAlign.End);
+            if (!this.isPrimaryBusy()) {
+              VoiceButton({
+                palette: this.palette, language: this.strings.language,
+                onStart: (): void => { this.voice = this.voiceDraft(); },
+              });
+            }
             if (this.controls().separateStop) {
               Row() {
                 if (this.isStopSpinning()) {
@@ -1447,6 +1475,7 @@ export struct ComposerBar {
             .accessibilityText(this.actionLabel())
             .bindContextMenu(this.SendActions, ResponseType.LongPress);
           }
+          .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 8 })
           .onAreaChange((_old: Area, next: Area): void => {

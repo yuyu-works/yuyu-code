@@ -117,6 +117,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
+import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
@@ -2259,8 +2260,13 @@ export struct SessionDetailPage {
     }
     return out;
   }
+  private coversVoiceInput(): boolean {
+    return this.sheetOpen || this.jobSheetOpen;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       ThemeBackgroundLayer({
         region: 'thread',
         fallbackRegion: 'window',
@@ -2974,6 +2980,7 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            currentSession: (): string => this.store.activeSessionId ?? '',
             threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,

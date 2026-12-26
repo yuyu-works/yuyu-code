@@ -1,3 +1,4 @@
+import { backSteps } from '../state/BackSteps';
 import type { MediaItem } from '@yuyu/kit';
 import { TOP_INSET_KEY } from '../entryability/EntryAbility';
 import type { DraftTile } from '../state/AttachmentDraft';
@@ -115,6 +116,7 @@ export struct AttachmentTray {
     .padding({ left: 14, right: 14, bottom: 6 })
     .onTouch((event: TouchEvent): void => event.stopPropagation())
     .bindContentCover($$this.viewerOpen, this.ImageViewer, {
+      onWillAppear: (): void => backSteps.notifyCover(),
       modalTransition: ModalTransition.ALPHA,
       onDisappear: (): void => this.closeImagePreview(),
     });
@@ -229,7 +231,10 @@ struct AttachmentTile {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
           .bindMenu(this.PasteMenu)
-          .bindSheet($$this.previewing, this.Preview, { height: SheetSize.LARGE, showClose: false });
+          .bindSheet($$this.previewing, this.Preview, {
+            onWillAppear: (): void => backSteps.notifyCover(),
+            height: SheetSize.LARGE, showClose: false,
+          });
       } else if (isPreviewableDraftImage(this.item)) {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })

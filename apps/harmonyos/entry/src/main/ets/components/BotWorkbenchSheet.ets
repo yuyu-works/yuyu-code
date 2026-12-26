@@ -2,6 +2,7 @@
 // 1:1 port of Kettu for iOS BotWorkbenchSheet.swift.
 
 import { showAppAlert } from '../state/AppAlert';
+import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   authorizedBotTargets,
@@ -1725,26 +1726,32 @@ export struct BotWorkbenchSheet {
       // Separate zero-size sheet anchors: ArkUI overwrites earlier .bindSheet() calls on the same node.
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.projectsSheetOpen, this.ProjectsSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.editorOpen, this.EditorSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.channelSheetOpen, this.ChannelConfigSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.roleEditorOpen, this.RoleEditorSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.previewOpen, this.FilePreviewSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
     }
