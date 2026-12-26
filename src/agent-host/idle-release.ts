@@ -210,6 +210,7 @@ export interface IdleReleaseDeps {
 export class IdleRelease {
   readonly guard = new CacheGuard()
   private memory: MemoryReading = UNKNOWN
+  private memoryAt = -Infinity
   private timer: ReturnType<typeof setInterval> | null = null
   private started = false
   private active = false
@@ -247,6 +248,17 @@ export class IdleRelease {
 
   memoryState(): MemoryState {
     return this.memory.state
+  }
+
+  /** Reuse the last reading from either monitor, allowing for a poll still in flight. */
+  underPressure(now: number): boolean {
+    const age = now - this.memoryAt
+    return (
+      age >= 0 &&
+      age < 2 * MEMORY_READ_MS &&
+      this.memory.state !== 'unknown' &&
+      (this.memory.state === 'critical' || (this.memory.pressure ?? 0) >= PRESSURE_WARNING)
+    )
   }
 
   rule(): IdleReleaseRule | null {
@@ -307,6 +319,7 @@ export class IdleRelease {
   heard(next: MemoryReading): void {
     const before = this.memory.state
     this.memory = next
+    this.memoryAt = Date.now()
     if (next.state === before || !this.timer) return
     const detail =
       next.available === null
