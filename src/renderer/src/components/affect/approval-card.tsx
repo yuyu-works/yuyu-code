@@ -10,8 +10,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
-import { activeElementInRoot } from "../../lib/affect-popover";
+import { createImeCompositionGuard, isRepeatedApprovalEnter, resolveApprovalCardKey } from "@shared/ime-guard";
+import { activeElementInRoot, guardModEnterButton } from "../../lib/affect-popover";
 
 /*
  * Approval Card – an AI agent asks before it does something consequential, in a single self-contained file.
@@ -76,6 +76,8 @@ export type ApprovalCardProps = {
   actionsDisabled?: boolean;
   /** No buttons and no shortcuts, e.g. while the approved action runs elsewhere */
   hideActions?: boolean;
+  /** Key guard advertised for outer shortcut handlers (default "mod-enter"). */
+  confirmKey?: "enter" | "mod-enter";
   className?: string;
 };
 
@@ -109,6 +111,7 @@ export function ApprovalCard({
   approveDisabled = false,
   actionsDisabled = false,
   hideActions = false,
+  confirmKey = "mod-enter",
   className,
 }: ApprovalCardProps) {
   const id = useId();
@@ -193,6 +196,10 @@ export function ApprovalCard({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!(resolved || busy || hideActions || actionsDisabled) && isRepeatedApprovalEnter(e)) {
+      e.preventDefault();
+      return;
+    }
     const action = resolveApprovalCardKey(e, {
       disabled: resolved || busy || hideActions || actionsDisabled,
       imeGuard,
@@ -372,7 +379,8 @@ export function ApprovalCard({
           type="button"
           className="ui-apc__btn ui-apc__btn--primary ui-apc__approve"
           disabled={actionsDisabled}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-keyshortcuts={confirmKey === "mod-enter" ? "Meta+Enter Control+Enter" : "Enter"}
+          data-confirm-key={confirmKey === "mod-enter" ? "mod-enter" : undefined}
           aria-disabled={busy || approveDisabled || actionsDisabled || undefined}
           data-off={approveDisabled || undefined}
           onClick={() => !actionsDisabled && void approve()}
@@ -385,7 +393,7 @@ export function ApprovalCard({
           ) : (
             shortcuts && (
               <kbd className="ui-apc__kbd" aria-hidden="true">
-                {mod === "⌘" ? "⌘↵" : "Ctrl ↵"}
+                {confirmKey === "mod-enter" ? (mod === "⌘" ? "⌘↵" : "Ctrl ↵") : "↵"}
               </kbd>
             )
           )}
@@ -408,6 +416,7 @@ export function ApprovalCard({
       data-actions={actions}
       onCompositionStart={() => imeGuard.onCompositionStart()}
       onCompositionEnd={() => imeGuard.onCompositionEnd()}
+      onKeyDownCapture={guardModEnterButton}
       onKeyDown={onKeyDown}
       onPointerEnter={() => setHover(true)}
       onPointerLeave={() => setHover(false)}

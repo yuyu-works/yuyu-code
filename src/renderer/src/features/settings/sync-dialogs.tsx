@@ -639,7 +639,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
 
   return (
     <>
-      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog protected surface="confirm" open={open} onOpenChange={(next) => !next && onClose()}>
         <SettingsDialogContent className="ks-dialog--wide">
           <SettingsDialogHeader title={t('sync.dialogs.conflict.title')}>
             {t('sync.dialogs.conflict.description')}
@@ -793,6 +793,8 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
 
       {/* 快照回滚二次确认，防止误还原覆盖当前配置 */}
       <AlertDialog
+        protected
+        surface="confirm"
         open={confirmSnapshot !== null}
         onOpenChange={(next) => !next && setConfirmSnapshot(null)}
       >

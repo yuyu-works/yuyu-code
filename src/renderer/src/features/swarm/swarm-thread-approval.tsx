@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -60,8 +61,8 @@ export const SwarmThreadApprovals = memo(function SwarmThreadApprovals({
                 <span className="ksw-approval-row__sep" aria-hidden>
                   ·
                 </span>
-                <span className="ksw-approval-row__req" title={approval.title}>
-                  {approval.title}
+                <span className="ksw-approval-row__req" title={markHidden(approval.title)}>
+                  {markHidden(approval.title)}
                 </span>
               </>
             )}

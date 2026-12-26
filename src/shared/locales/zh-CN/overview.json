@@ -83,6 +83,7 @@
       "runningFooter_other": "正在跑 {{count}} 个作业",
       "quietFooter": "查看全景与近期交付",
       "batchSelected_other": "已选 {{count}} 项安全授权",
+      "batchReview": "去确认",
       "emptyFiltered": "当前筛选下没有待评审项",
       "backToQueue": "待评审列表"
     },
@@ -92,6 +93,7 @@
       "openTask": "打开需求",
       "destructiveTitle": "高危破坏性操作",
       "destructiveBody": "此操作不可撤回，不能批量允许，请逐项核对命令与目标后再决定。",
+      "truncatedInput": "内容太长，只显示了开头",
       "botDeliveryTag": "Bot 交付",
       "botDeliveryTitle": "{{project}} 工作树改动待交付",
       "botDeliveryStuck": "{{project}} 交付步骤中断，请决定下一步",
@@ -120,6 +122,7 @@
       "allowOnce": "允许一次",
       "allowAlways": "总是允许",
       "allowSession": "本会话允许",
+      "allowSessionFullAccess": "本会话始终允许（切换为完全访问）",
       "deny": "拒绝",
       "approvePlan": "批准并执行计划",
       "requestChanges": "打回修改",

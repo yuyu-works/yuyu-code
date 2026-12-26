@@ -642,6 +642,7 @@
     "closeSessionsFirst": "请先关闭使用 {{agent}} 的会话",
     "stillRunning": "{{agent}} 未能停止，仍在运行，请等它退出后再试",
     "noLogout": "{{agent}} 不支持退出登录",
+    "noSubscription": "{{agent}} 现在登录的不是订阅账号",
     "agyLocalLogoutFailed": "无法删除 {{agent}} 的本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} 已完成远端退出，但 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedWithRemote": "{{agent}} 退出登录失败（{{remoteError}}），且 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
@@ -1063,6 +1064,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "授权刚变过，卡片已更新，请重新看过再点。",
     "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",

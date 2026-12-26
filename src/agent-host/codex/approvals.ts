@@ -1,6 +1,7 @@
 // The requests `codex app-server` sends for the user to answer, as Kettu's permission requests:
 // each option is a decision the request lists, under the option ids codex-acp used.
 
+import { approvalInputOf, commandFields } from '@shared/command-input'
 import { template } from '@shared/message-templates'
 import type {
   FormValues,
@@ -21,7 +22,12 @@ import { formFields, isWebUrl } from '../elicitation'
 import { named, t, titled } from '../i18n'
 import { answerWords } from '../question-answers'
 import { SERVICE_NAME } from '../service-name'
-import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
+import {
+  commandInputOf,
+  findActiveToolEntryId,
+  type MapperContext,
+  type MapperOutput,
+} from '../session-updates'
 import { askedAccess } from './asked-access'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { commandFacts, type ThreadMapper } from './mapper'
@@ -214,8 +220,34 @@ export function commandApproval(
       : []),
     ...access.content,
   ]
-  const started = findActiveToolEntryId(ctx, params.itemId) !== null
+  const started = findActiveToolEntryId(ctx, params.itemId)
+  const existing = started ? ctx.thread.byId[started] : undefined
+  // Codex builds the RPC envelope. Only its execution fields belong on the command card.
+  const input: Record<string, unknown> = {
+    command: params.command,
+    cwd: params.cwd,
+    networkApprovalContext: network ?? undefined,
+    additionalPermissions: params.additionalPermissions ?? undefined,
+  }
+  if (params.environmentId != null && params.environmentId !== 'local') {
+    input.environmentId = params.environmentId
+  }
+  if (params.kind && params.kind !== 'command') input.kind = params.kind
+  // A running command can ask for approval with only part of its original input.
+  const previous = existing?.kind === 'tool' ? existing.commandInput : null
+  if (existing?.kind === 'tool') {
+    const original = previous ? commandFields(approvalInputOf(existing)) : null
+    input.command ??= original?.command ?? existing.rawInput
+    if (original?.cwd != null) input.cwd ??= original.cwd
+  }
+  const commandInput = commandInputOf(
+    input,
+    ctx.cwd ?? ctx.thread.session.projectPath,
+    ctx.platform,
+    (existing?.kind === 'tool' ? existing.rawInput : facts?.rawInput) ?? null,
+  )
   const entryId = mapper.tool(ctx, out, params.itemId, {
+    ...(commandInput || (previous && params.cwd != null) ? { commandInput } : {}),
     ...(started
       ? {}
       : {
