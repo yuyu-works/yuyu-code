@@ -39,12 +39,12 @@ describe('tools/install/remote-desktop.mjs', () => {
     rmSync(outDir, { recursive: true, force: true })
   })
 
-  it('pins release 1.1.2+2 with URL-encoded tag, sha256 checksums, and THIRD_PARTY_NOTICES.md', () => {
+  it('pins release 1.1.4 with URL-encoded tag, sha256 checksums, and THIRD_PARTY_NOTICES.md', () => {
     const script = readFileSync(SCRIPT, 'utf8')
-    expect(script).toContain("const VERSION = '1.1.2+2'")
+    expect(script).toContain("const VERSION = '1.1.4'")
     expect(script).toContain('remote-desktop-v${encodeURIComponent(VERSION)}')
-    expect(script).toContain('883e7fadbf6b5a8c43eef500945a82afd0071dd2b17f51e86e7fa56c1915469e')
-    expect(script).toContain('047a51d9078b1f9ec0f610f64817c7e9e423868d563884a295d33117b412df80')
+    expect(script).toContain('d80f64dae575dee76c8b6eae71139d7439ebe852b8af57911ec3099c65ba6119')
+    expect(script).toContain('b4207a138bfc18277e4548e1d2db3ed532447e020f1680dd8807cff3952536bc')
     expect(script).toContain('73e1ed6c58f9adad03a05d52521333a7b98439c3ae67a37bde8522d4c1a62afe')
     expect(script).toMatch(/url:\s*`[^`]*\/THIRD_PARTY_NOTICES\.md`/)
     expect(script).toMatch(/file:\s*'THIRD_PARTY_NOTICES\.txt'/)
@@ -72,7 +72,7 @@ describe('tools/install/remote-desktop.mjs', () => {
     const macDir = join(outDir, 'rd-mac')
     mkdirSync(macDir, { recursive: true })
     writeFileSync(join(macDir, 'yuyu-remote-desktop'), 'stub')
-    writeFileSync(join(macDir, 'version'), '1.1.2+2 darwin-arm64\n')
+    writeFileSync(join(macDir, 'version'), '1.1.4 darwin-arm64\n')
     const mac = await runInstallScript([
       '--platform',
       'darwin',
@@ -82,12 +82,12 @@ describe('tools/install/remote-desktop.mjs', () => {
       macDir,
     ])
     expect(mac.code).toBe(0)
-    expect(mac.stdout).toContain("Remote Desktop's program 1.1.2+2 for darwin-arm64 is already in")
+    expect(mac.stdout).toContain("Remote Desktop's program 1.1.4 for darwin-arm64 is already in")
 
     const winDir = join(outDir, 'rd-win')
     mkdirSync(winDir, { recursive: true })
     writeFileSync(join(winDir, 'yuyu-remote-desktop.exe'), 'stub')
-    writeFileSync(join(winDir, 'version'), '1.1.2+2 win32-x64\n')
+    writeFileSync(join(winDir, 'version'), '1.1.4 win32-x64\n')
     const win = await runInstallScript([
       '--platform',
       'win32',
@@ -97,7 +97,7 @@ describe('tools/install/remote-desktop.mjs', () => {
       winDir,
     ])
     expect(win.code).toBe(0)
-    expect(win.stdout).toContain("Remote Desktop's program 1.1.2+2 for win32-x64 is already in")
+    expect(win.stdout).toContain("Remote Desktop's program 1.1.4 for win32-x64 is already in")
   })
 
   it('still fails closed when VERSION or checksums are cleared unless --allow-unconfigured is set', async () => {
@@ -106,7 +106,7 @@ describe('tools/install/remote-desktop.mjs', () => {
     copyFileSync(DOWNLOAD, join(scriptDir, 'download.mjs'))
     const unconfiguredScript = join(scriptDir, 'remote-desktop.mjs')
     const patched = readFileSync(SCRIPT, 'utf8').replace(
-      "const VERSION = '1.1.2+2'",
+      "const VERSION = '1.1.4'",
       "const VERSION = ''",
     )
     writeFileSync(unconfiguredScript, patched)

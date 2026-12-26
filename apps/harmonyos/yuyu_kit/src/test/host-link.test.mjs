@@ -3,9 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
+  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
 } from '../main/ets/index.ts';
+import { controls, load, open, textOn } from './ets-page.mjs';
+import { HostImportState } from '../../../entry/src/main/ets/state/HostImportState.ts';
+import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/HostStorageState.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
@@ -490,6 +493,139 @@ test('resume never repeats a worktree retry or skip, even when the host did not 
   await read;
   assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['sessions.list']);
   assert.deepEqual(await Promise.all(actions), ['unconfirmed', 'unconfirmed']);
+});
+
+test('unread role writes never replay on resume, while role reads still recover', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const call = (id, method) => f.link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
+  const writes = [call(1, 'roles.save'), call(2, 'roles.delete')].map(p => p.catch(e => e.message));
+  const read = call(3, 'roles.list');
+  await until(() => f.rounds[0].requests.length === 3);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2 && f.rounds[1].requests.some(r => r.method === 'roles.list'));
+  const replay = f.rounds[1].requests;
+  await f.rounds[1].send({ type: 'response', id: replay.at(-1).id, result: { roles: [] } });
+  await read;
+  assert.deepEqual(replay.map(r => r.method), ['roles.list']);
+  assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
+});
+
+test('reconnecting never sends a storage cleanup or an import batch again', async t => {
+  const f = await fixture(t, n => n > 1 ? { resumed: { request: 0 } } : {});
+  const writes = ['storage.clean', 'sessions.importBatch'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: i + 1, method, params: {} })).catch(e => e.message));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 3, method: 'storage.scan', params: null }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'storage.scan'));
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests.at(-1).id, result: {} });
+  await read;
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['storage.scan'], 'writes replayed on resume');
+  assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
+});
+
+const connectionActions = [
+  'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
+  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+];
+
+function sendActions(link, firstId) {
+  const outcomes = {};
+  for (const [i, method] of connectionActions.entries()) {
+    const upload = method === 'files.upload';
+    const params = upload ? { source: { bytes: null } } : {};
+    const raw = JSON.stringify({ type: 'request', id: firstId + i, method, params });
+    void link.send(raw, upload ? Uint8Array.of(7) : undefined).then(
+      () => { outcomes[method] = 'answered'; },
+      error => { outcomes[method] = error.message; });
+  }
+  return outcomes;
+}
+
+async function checkActions(outcomes, reason) {
+  // Pending calls must already have failed, without waiting for another welcome.
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...outcomes }, Object.fromEntries(connectionActions.map(method => [method, reason])));
+}
+
+test('connection actions fail on drop, refuse to queue and never cross a resumed or fresh session', async t => {
+  for (const resumed of [true, false]) {
+    const welcome = Promise.withResolvers();
+    const f = await fixture(t, round => round === 1 ? { features: ['bytes'] } : welcome.promise);
+    const send = (id, method) => f.link.send(JSON.stringify({ type: 'request', id, method, params: {} }))
+      .then(() => 'answered', error => error.message);
+    const sent = sendActions(f.link, 1);
+    const controls = ['files.write', 'fs.roots'];
+    const pending = controls.map((method, i) => send(50 + i, method));
+    await until(() => f.rounds[0].requests.length === connectionActions.length + controls.length);
+    assert.deepEqual(f.rounds[0].requests.map(r => r.method), [...connectionActions, ...controls]);
+    f.rounds[0].drop();
+    await until(() => f.rounds[1]?.hello);
+    await checkActions(sent, 'Request cancelled');
+    await checkActions(sendActions(f.link, 101), 'offline');
+    const barrier = send(200, 'sessions.list');
+    welcome.resolve({ features: ['bytes'], ...(resumed ? { resumed: { request: 0 } } : {}) });
+    const next = f.rounds[1];
+    await until(() => next.requests.some(r => r.method === 'sessions.list'));
+    assert.deepEqual(next.requests.map(r => r.method), resumed ? [...controls, 'sessions.list'] : ['sessions.list']);
+    assert.equal(next.wireMessages.some(m => m.kind === 'bytes'), false);
+    for (const { id } of next.requests) await next.send({ type: 'response', id, result: {} });
+    assert.equal(await barrier, 'answered');
+    assert.deepEqual(await Promise.all(pending), controls.map(() => resumed ? 'answered' : 'host_restarted'));
+  }
+});
+
+test('connection actions behind an upload are cancelled when moving and refused during the move', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, round => round === 1 ? { features: ['bytes'] } : welcome.promise);
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = f.link.send(attachment(500), Uint8Array.of(1)).catch(error => error.message);
+  await until(() => f.rounds[0].wireMessages.some(m => m.kind === 'bytes'));
+  const queued = sendActions(f.link, 1);
+  const from = f.link.connection;
+  const target = f.link.makeConnection();
+  await target.prepare(f.host, f.key, from.routes(f.host, false));
+  const moving = f.link.move(from, target, false);
+  await until(() => f.rounds[1]?.hello);
+  await checkActions(queued, 'Request cancelled');
+  await checkActions(sendActions(f.link, 101), 'offline');
+  welcome.resolve({ features: ['bytes'], resumed: { request: 0 } });
+  assert.equal(await moving, true);
+  blocked.resolve();
+  const barrier = f.link.send(JSON.stringify({ type: 'request', id: 501, method: 'sessions.list' }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'sessions.list'));
+  assert.equal(f.rounds[0].requests.length, 0);
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['attachments.add', 'sessions.list']);
+  for (const { id } of f.rounds[1].requests) await f.rounds[1].send({ type: 'response', id, result: {} });
+  await barrier;
+  assert.equal(await upload, undefined);
+});
+
+test('closing a link cancels connection actions even without a drop callback', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const sent = sendActions(f.link, 1);
+  await until(() => f.rounds[0].requests.length === connectionActions.length);
+  f.link.close();
+  await checkActions(sent, 'Request cancelled');
+});
+
+test('resuming a link never replays an SSH import, even when the host reports it unread', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const write = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sshVault.importServers',
+    params: { candidates: [{ alias: 'web' }] } })).catch(error => error);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sshVault.get', params: null }));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.requests.some(r => r.method === 'sshVault.get'));
+  const requests = f.rounds[1].requests;
+  await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
+  await read;
+  assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
+  assert.ok(await write instanceof Error);
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
@@ -1255,6 +1391,69 @@ test('resumed connection re-registers expectRawResponse and clears stale raw han
   }
 });
 
+test('host files stream project uploads in source.bytes', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const first = f.rounds[0];
+  const params = { projectPath: '/p', path: 'notes', source: { bytes: null } };
+  const send = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'files.upload', params }), Uint8Array.of(7));
+  await Promise.race([send, until(() => first.requests.length === 1)]);
+  assert.deepEqual(first.requests[0].params.source.bytes, { $stream: 1 });
+  assert.deepEqual([...first.wireMessages.find(m => m.kind === 'bytes').data], [7]);
+  await first.send({ type: 'response', id: first.requests[0].id, result: null });
+  await send;
+});
+
+test('host file actions never move to a resumed connection or wait for one', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, n => n === 1 ? { features: ['bytes'] } : welcome.promise);
+  const actions = [
+    ['fs.delete', { paths: ['/a'], permanently: true }],
+    ['fs.write', { path: '/a', text: 'changed', version: null }],
+    ['files.upload', { projectPath: '/', path: 'a', source: { bytes: null }, replace: true }],
+    ['fs.mkdir', { path: '/b' }], ['fs.rename', { from: '/b', to: '/c' }],
+  ];
+  function send(id, method, params) {
+    return f.link.send(JSON.stringify({ type: 'request', id, method, params }),
+      method === 'files.upload' ? Uint8Array.of(7) : undefined).then(() => 'ok', e => e.message);
+  }
+  const pending = actions.map(([method, params], i) => send(i + 1, method, params));
+  await until(() => f.rounds[0].requests.length === actions.length);
+  f.rounds[0].drop();
+  await until(() => f.rounds.length === 2);
+  const offline = send(21, ...actions[0]);
+  const read = send(22, 'fs.roots', {});
+  welcome.resolve({ resumed: { request: 0 }, features: ['bytes'] });
+  await until(() => f.rounds[1]?.requests.some(r => r.method === 'fs.roots'));
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['fs.roots']);
+  assert.equal(f.rounds[1].wireMessages.some(m => m.kind === 'bytes'), false);
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests[0].id, result: {} });
+  assert.equal(await read, 'ok');
+  assert.equal(await offline, 'offline');
+  assert.deepEqual(await Promise.all(pending), actions.map(() => 'Request cancelled'));
+});
+
+test('project writes and deletes still resume when the host has not read them', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, n => n === 1 ? {} : welcome.promise);
+  const actions = [
+    ['files.write', { projectPath: '/p', path: 'a', text: 'changed', version: 'v1' }],
+    ['files.delete', { projectPath: '/p', paths: ['b'] }],
+  ];
+  const pending = actions.map(([method, params], i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: i + 1, method, params })).then(() => 'ok', e => e.message));
+  await until(() => f.rounds[0].requests.length === actions.length);
+  f.rounds[0].drop();
+  await until(() => f.rounds.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 3, method: 'fs.roots', params: {} }));
+  welcome.resolve({ resumed: { request: 0 } });
+  await until(() => f.rounds[1].requests.some(r => r.method === 'fs.roots'));
+  const received = f.rounds[1].requests;
+  for (const request of received) await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+  await read;
+  assert.deepEqual(await Promise.all(pending), ['ok', 'ok']);
+  assert.deepEqual(received.slice(0, 2).map(r => [r.method, r.params]), actions);
+});
+
 async function resumableDesktop(t, change = '', route = 'rdRelay') {
   const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
   let allowed = true, account = 'alice';
@@ -1563,7 +1762,7 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
 }
 
 /** The store's connection callbacks and cancellation path, with the real request queue. */
-async function gitWatchFixture(t, resumeFirst = true) {
+async function connectedAppFixture(t, resumeFirst = true) {
   const f = await fixture(t, round => ({
     relay: { id: 'a'.repeat(26), urls: ['https://relay.invalid'] },
     features: ['bytes'], ...(round > 1 && (resumeFirst || round > 2) ? { resumed: { request: 0 } } : {}),
@@ -1618,7 +1817,7 @@ async function gitWatchFixture(t, resumeFirst = true) {
 }
 
 test('Git panel reads do not accumulate across four resumes with unread requests', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   void f.store.watchPanelGit('h1', '/work');
   const counts = [];
   for (let round = 0; round <= 4; round++) {
@@ -1631,7 +1830,7 @@ test('Git panel reads do not accumulate across four resumes with unread requests
 
 for (const resume of [true, false]) {
   test(`GitHub watches queued behind an upload die on disconnect before ${resume ? 'resume' : 'a fresh connection'}`, async t => {
-    const f = await gitWatchFixture(t, resume);
+    const f = await connectedAppFixture(t, resume);
     const blocked = Promise.withResolvers();
     t.after(blocked.resolve);
     f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
@@ -1664,7 +1863,7 @@ async function openGitPanel(f) {
 
 for (const resume of [true, false]) {
   test(`Git panel folders left offline are ${resume ? 'unwatched once on resume' : 'forgotten on a fresh link'}`, async t => {
-    const f = await gitWatchFixture(t, resume);
+    const f = await connectedAppFixture(t, resume);
     await openGitPanel(f);
     await f.offline();
     const left = ['/one', '/two', '/three'];
@@ -1688,7 +1887,7 @@ for (const resume of [true, false]) {
 
 for (const offline of [true, false]) {
   test(`Git panel reopened offline cancels an ${offline ? 'offline' : 'unacknowledged'} unwatch`, async t => {
-    const f = await gitWatchFixture(t);
+    const f = await connectedAppFixture(t);
     await openGitPanel(f);
     if (offline) await f.offline();
     f.store.unwatchPanelGit('h1', '/one');
@@ -1704,7 +1903,7 @@ for (const offline of [true, false]) {
 }
 
 test('Git watches restore once per welcome even with relay.own and a rename', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   for (const folder of ['/one', '/two', '/closed']) void f.store.watchPanelGit('h1', folder);
   const sent = [];
   for (let round = 0; round <= 4; round++) {
@@ -1734,7 +1933,7 @@ test('Git watches restore once per welcome even with relay.own and a rename', as
 });
 
 test('Git watches cancel the old queue before moving from relay to direct without a disconnect', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   const { link, store } = f;
   f.dialer.dialRelay = f.dialer.dialDirect;
   const move = async kind => {
@@ -1783,7 +1982,7 @@ test('Git watches cancel the old queue before moving from relay to direct withou
 
 for (const replacement of [false, true]) {
   test(`Git watches restore once when ${replacement ? 'a new link has the same generation' : 'computer live is ready first'}`, async t => {
-    const f = await gitWatchFixture(t);
+    const f = await connectedAppFixture(t);
     await openGitPanel(f);
     if (replacement) {
       const next = f.store.newLink('h1');
@@ -1807,9 +2006,88 @@ for (const replacement of [false, true]) {
 }
 
 test('Git watches forget a folder when its last page closes after host removal', async t => {
-  const f = await gitWatchFixture(t);
+  const f = await connectedAppFixture(t);
   await openGitPanel(f);
   f.store.closeClient('h1');
   f.store.unwatchPanelGit('h1', '/one');
   assert.equal(f.store.gitPanelWatches.size, 0);
+});
+
+async function storagePage(t, name, method, result) {
+  const f = await connectedAppFixture(t);
+  const parts = { HostImportState, HostStorageState, canClean, formatDiskBytes, scaledFont: n => n,
+    ...load('theme/HostAdminStrings.ets'), ...load('yuyu/HostStorageStrings.ets') };
+  let dialog;
+  const page = open(load('pages/' + name + '.ets', parts)[name], {
+    store: f.store, hostId: f.hostInfo.id, palette: {}, strings: { language: 'en' },
+    getUIContext: () => ({ showAlertDialog(d) { dialog = d; } }),
+  });
+  t.after(() => page.aboutToDisappear());
+  const peer = f.rounds[0];
+  const read = () => peer.requests.find(r => r.method === method);
+  await until(read);
+  await peer.send({ type: 'response', id: read().id, result });
+  await until(() => page.model.ready());
+  const press = label => controls(page).find(c => c.label.includes(label)).press();
+  return { ...f, page, press, confirm: () => dialog.secondaryButton.action() };
+}
+
+async function duringFailedMove(f, submit) {
+  const from = f.link.connection;
+  const target = f.link.makeConnection();
+  const welcome = Promise.withResolvers();
+  target.connectPrepared = () => welcome.promise;
+  const moving = f.link.move(from, target, false);
+  assert.equal(f.link.moving, true);
+  submit();
+  await new Promise(setImmediate);
+  welcome.reject(new Error('Failed to switch paths'));
+  assert.equal(await moving, false);
+  assert.equal(f.link.connection, from);
+  await f.delivered(0);
+  assert.deepEqual(f.rounds.flatMap(round => round.requests.filter(r =>
+    r.method === 'storage.clean' || r.method === 'sessions.importBatch')), []);
+}
+
+test('cleanup during a failed move keeps the scan and requires a new confirmation', async t => {
+  const category = { id: 'caches', bytes: 10, fileCount: 1, cleanable: true, protected: false };
+  const f = await storagePage(t, 'HostStoragePage', 'storage.scan',
+    { scannedAt: 5, totalBytes: 10, cleanableBytes: 10, categories: [category] });
+  const scan = f.page.model.scan;
+  f.press('HTTP');
+  f.press('Clean selected');
+  await duringFailedMove(f, f.confirm);
+  assert.match(textOn(f.page), /Cleanup request was not sent/);
+  assert.doesNotMatch(textOn(f.page), /couldn’t be confirmed/);
+  assert.equal(f.page.model.scan, scan);
+  assert.deepEqual([...f.page.model.selected], ['caches']);
+  assert.deepEqual(f.page.model.confirmation, []);
+  f.page.strings = { language: 'zh-CN' };
+  assert.match(textOn(f.page), /清理请求没有发出去，什么都没清/);
+  f.confirm();
+  await f.delivered(0);
+  assert.equal(f.rounds[0].requests.some(r => r.method === 'storage.clean'), false);
+});
+
+test('session import during a failed move keeps ordinary sessions and copies selected', async t => {
+  const sessions = ['ordinary', 'copy'].map(key => ({
+    dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: key === 'copy',
+  }));
+  const f = await storagePage(t, 'HostImportSessionsPage', 'sessions.discoverImportable', { sessions });
+  f.press('Select all');
+  await duringFailedMove(f, () => f.press('Import 2'));
+  const peer = f.rounds[0];
+  const refresh = peer.requests.filter(r => r.method === 'sessions.discoverImportable')[1];
+  if (refresh) await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
+  await until(() => !f.page.model.loading);
+  assert.match(textOn(f.page), /This batch was not sent/);
+  assert.doesNotMatch(textOn(f.page), /A copy may already exist|Some results are unknown/);
+  assert.deepEqual([...f.page.model.selected], ['ordinary', 'copy']);
+  assert.equal(f.page.model.uncertain.size, 0);
+  assert.equal(f.page.model.ready(), true);
+  assert.equal(refresh, undefined);
+  f.page.strings = { language: 'zh-CN' };
+  assert.match(textOn(f.page), /这一批没有发出去/);
+  assert.match(textOn(f.page), /导入 2 条/);
+  assert.equal(f.page.model.inFlight.length, 0);
 });

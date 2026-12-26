@@ -65,3 +65,6 @@ export const TEAM_TASKS: boolean = false
  * no such feature, so every client, phones included, shows Bots as before.
  */
 export const PERSONAL_AGENT_V1: boolean = true
+
+/** A receiving host that accepts Yuyu webhook headers and query parameters. */
+export const YUYU_WEBHOOK_NAMES_FEATURE = 'yuyu-webhook-names'
