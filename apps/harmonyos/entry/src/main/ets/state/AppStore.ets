@@ -11895,8 +11895,6 @@ export class AppStore implements BotGrantLabelStore {
       }
       member.review = undefined;
     }
-    round.group = undefined;
-    round.code = '';
     this.publishAccountRound(round);
   }
 
@@ -11905,12 +11903,12 @@ export class AppStore implements BotGrantLabelStore {
     if (!group) return;
     const parts: GroupTranscriptInput[] = [];
     for (const member of round.members) {
-      if (!member.transcript || member.phase !== 'compare') return;
+      // An individual match does not change the exchanges the approving device grouped.
+      if (!member.transcript) return;
       parts.push({ relayId: member.id, transcript: member.transcript });
     }
     const code = await outgoingGroupCode(group, parts).catch(() => null);
-    if (round.group !== group || !code || !round.members.every(item =>
-      this.isCurrentMember(round, item) && item.phase === 'compare')) return;
+    if (round.group !== group || !code || !round.members.every(item => this.isCurrentMember(round, item))) return;
     round.code = code;
     this.publishAccountRound(round);
   }
@@ -11987,8 +11985,6 @@ export class AppStore implements BotGrantLabelStore {
     const round = this.accountRound;
     const member = round?.members.find(item => item.attempt === attempt);
     if (!round || !member || member.phase !== 'compare') return;
-    round.code = '';
-    round.group = undefined;
     await this.matchMember(round, member);
   }
 
@@ -13334,11 +13330,10 @@ export class AppStore implements BotGrantLabelStore {
       if (round.members.length === 1) return this.matchMember(round, round.members[0]);
       const group = round.group;
       if (!group || !round.code || code !== round.code || group.hosts.length !== round.members.length ||
-        !round.members.every((item, index) => this.isCurrentMember(round, item) && item.phase === 'compare' &&
+        !round.members.every((item, index) => this.isCurrentMember(round, item) &&
           item.id === group.hosts[index] && item.transcript !== undefined)) return;
-      round.code = '';
-      round.group = undefined;
-      await Promise.all(round.members.map(item => this.matchMember(round, item)));
+      const remaining = round.members.filter(item => item.phase === 'compare' && !item.confirmed);
+      await Promise.all(remaining.map(item => this.matchMember(round, item)));
       return;
     }
     this.pendingPair?.confirmPairing(true);

@@ -317,11 +317,13 @@ export struct PairingSheet {
         this.CodeDigitBox(4);
         this.CodeDigitBox(5);
       }
-      YuyuButton({
-        text: pairingText(this.strings.language).match, icon: 'check',
-        palette: this.palette, textSizeIndex: this.store.textSizeIndex,
-        onTap: (): void => { void this.store.confirmPairing(this.store.pairing.verificationCode); },
-      });
+      if (this.store.pairing.members?.some((item: PairingMemberView) => item.phase === 'compare')) {
+        YuyuButton({
+          text: pairingText(this.strings.language).match, icon: 'check',
+          palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => { void this.store.confirmPairing(this.store.pairing.verificationCode); },
+        });
+      }
     }
     Text(pairingText(this.strings.language).compare)
       .fontSize(this.ts(13.5))

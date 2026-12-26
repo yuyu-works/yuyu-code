@@ -2422,3 +2422,40 @@ test('a single computer warns before pairing again after a lost welcome', async 
   assert.equal(f.pairings[1].matches, 0);
   assert.equal(f.store.pairing.step, 'connecting');
 });
+
+test('the same group code covers the remaining members after an individual match', async () => {
+  for (const when of ['before', 'after']) {
+    const f = await groupFixture();
+    const [a, b, c] = f.pairings;
+    const ready = gate();
+    const publish = f.store.publishAccountRound.bind(f.store);
+    f.store.publishAccountRound = round => { publish(round); if (round.code) ready.resolve(round.code); };
+    readyMember(a);
+    if (when === 'before') await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+    readyMember(c);
+    readyMember(b);
+    assert.ok(f.store.accountRound.group, when);
+    const code = await ready.promise;
+    if (when === 'after') {
+      await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+      addedMember(a);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.store.pairing.members[0].phase, 'added');
+    }
+    assert.match(code, /^\d{6}$/);
+    assert.equal(f.store.pairing.verificationCode, code);
+    assert.deepEqual(f.pairings.map(m => m.matches), [1, 0, 0]);
+    await f.store.confirmPairing(code);
+    await f.store.confirmPairing(code);
+    assert.deepEqual(f.pairings.map(m => m.matches), [1, 1, 1]);
+    assert.equal(f.store.pairing.verificationCode, code);
+    b.onStep({ kind: 'failed', failure: 'rejected' });
+    assert.equal(f.store.pairing.verificationCode, code);
+    await f.store.retryPairingMember(f.store.pairing.members[1].attempt);
+    assert.equal(f.store.pairing.verificationCode, '');
+    readyMember(f.pairings[3]);
+    await f.store.confirmPairing(code);
+    assert.equal(f.pairings[3].matches, 0);
+    f.store.closePairingSheet();
+  }
+});
