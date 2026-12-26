@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 import UniformTypeIdentifiers
 
@@ -22,6 +24,58 @@ import UniformTypeIdentifiers
     let fill = "q \(color) 0 0 320 480 re f Q".padding(toLength: range.count, withPad: " ", startingAt: 0)
     data.replaceSubrange(range, with: fill.utf8)
     return data
+  }
+
+  // Keep the media outside the crop white. Only the drawing inside the rotated crop should count.
+  private func croppedPDF(_ box: CGRect, rotation: Int, drawing: String) -> Data {
+    let crop = "\(box.minX) \(box.minY) \(box.maxX) \(box.maxY)"
+    let objects = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [-64 -64 2200 2200] /CropBox [\(crop)] "
+        + "/Rotate \(rotation) /Resources << >> /Contents 4 0 R >>",
+      "<< /Length \(drawing.utf8.count) >>\nstream\n\(drawing)\nendstream",
+    ]
+    var pdf = "%PDF-1.4\n"
+    var xref = "xref\n0 5\n0000000000 65535 f \n"
+    for (index, object) in objects.enumerated() {
+      xref += String(format: "%010ld 00000 n \n", pdf.utf8.count)
+      pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+    }
+    let offset = pdf.utf8.count
+    pdf += xref + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+    return Data(pdf.utf8)
+  }
+
+  @Test(arguments: [0, 90, 180, 270])
+  func distinguishesFractionalSolidCropsFromEdgeDetails(_ rotation: Int) async throws {
+    for box in [
+      CGRect(x: 17.25, y: 31.5, width: 319.5, height: 481.25),
+      CGRect(x: -12.75, y: 18.5, width: 1694.5, height: 640.25),
+    ] {
+      let fill = "0.1 0.3 0.7 rg \(box.minX) \(box.minY) \(box.width) \(box.height) re f"
+      let solid = croppedPDF(box, rotation: rotation, drawing: fill)
+      await #expect(throws: HostRequestError.self) {
+        _ = try await ArtifactPDFDocument.check(solid)
+      }
+      let edge = "1 g \(box.maxX - 1) \(box.minY) 1 12 re f"
+      let marked = croppedPDF(box, rotation: rotation, drawing: fill + "\n" + edge)
+      let pdf = try await ArtifactPDFDocument.check(marked)
+      let source = try #require(CGImageSourceCreateWithData(pdf.thumbnail as CFData, nil))
+      let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+      let landscape = rotation % 180 == 0 ? box.width > box.height : box.height > box.width
+      #expect(max(image.width, image.height) <= 1024)
+      #expect((image.width > image.height) == landscape)
+    }
+  }
+
+  @Test func keepsAnImageOnlyCrop() async throws {
+    let bytes = croppedPDF(
+      CGRect(x: 12, y: 16, width: 100, height: 80), rotation: 90,
+      drawing: "q 24 0 0 24 30 40 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID FF00000000FF> EI Q")
+    let pdf = try await ArtifactPDFDocument.check(bytes)
+    #expect(pdf.previewPage == 1)
+    #expect(pdf.data == bytes)
   }
 
   @Test func skipsSolidCoversWithTheSameByteCountAsTheBody() async throws {

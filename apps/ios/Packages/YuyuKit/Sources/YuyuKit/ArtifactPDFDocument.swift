@@ -35,8 +35,9 @@ public struct ArtifactPDFDocument: Sendable {
       try Task.checkCancellation()
       try autoreleasepool {
         guard let page = pdf.page(at: index) else { throw invalid }
-        let box = page.getBoxRect(.cropBox)
-        guard box.width.isFinite, box.height.isFinite, !box.isEmpty else { throw invalid }
+        let box = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
+        guard !box.isEmpty, box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite
+        else { throw invalid }
         if first == nil, let png = try thumbnail(page, box: box) { first = (index, png) }
       }
     }
@@ -46,11 +47,16 @@ public struct ArtifactPDFDocument: Sendable {
 
   private static func thumbnail(_ page: CGPDFPage, box: CGRect) throws -> Data? {
     let rotated = page.rotationAngle % 180 != 0
+    let pageRect = CGRect(
+      x: 0, y: 0, width: rotated ? box.height : box.width, height: rotated ? box.width : box.height)
     let scale = 1024 / max(box.width, box.height)
     guard scale.isFinite else { throw invalid }
-    let width = max(1, Int(((rotated ? box.height : box.width) * scale).rounded()))
-    let height = max(1, Int(((rotated ? box.width : box.height) * scale).rounded()))
+    let width = max(1, Int((pageRect.width * scale).rounded()))
+    let height = max(1, Int((pageRect.height * scale).rounded()))
     let rect = CGRect(x: 0, y: 0, width: width, height: height)
+    let scaleX = rect.width / pageRect.width
+    let scaleY = rect.height / pageRect.height
+    guard scaleX.isFinite, scaleY.isFinite else { throw invalid }
     guard
       let context = CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -58,9 +64,10 @@ public struct ArtifactPDFDocument: Sendable {
     else { throw invalid }
     context.setFillColor(gray: 1, alpha: 1)
     context.fill(rect)
-    // Map the crop box to the rounded pixel dimensions exactly. A fractional white border
-    // around a solid cover would otherwise look like ink.
-    context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: false))
+    // The PDF transform only scales down. Let it position and rotate the crop at its native
+    // size, then map both axes to the exact pixel bounds so no margin counts as page content.
+    context.scaleBy(x: scaleX, y: scaleY)
+    context.concatenate(page.getDrawingTransform(.cropBox, rect: pageRect, rotate: 0, preserveAspectRatio: false))
     context.drawPDFPage(page)
     guard let pixels = context.data else { throw invalid }
     let samples = UnsafeRawBufferPointer(start: pixels, count: width * height * 4)
