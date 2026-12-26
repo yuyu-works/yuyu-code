@@ -2,6 +2,9 @@ import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { threadFromSnapshot } from '@shared/thread'
+import type { Live } from './live'
+import { rereadHistory } from './reread-history'
 import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import {
@@ -445,6 +448,203 @@ describe('manual history reload', () => {
     expect((await file.load())?.sessions[0]?.outsideTail).toBe('same-tail')
     return { sessions, file, id, threads, fake, outside, options }
   }
+
+  function replay(entries: ThreadEntry[]): NonNullable<FakeCodexHooks['onRead']> {
+    return async (target) => {
+      for (const entry of entries) target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+    }
+  }
+
+  function original(saved: ThreadEntry[]) {
+    const ids = new Set(saved.map((entry) => entry.id))
+    const before = JSON.stringify(saved)
+    return (entries: ThreadEntry[]) => {
+      expect(JSON.stringify(entries.filter((entry) => ids.has(entry.id)))).toBe(before)
+      expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length)
+    }
+  }
+
+  function prompt(id: string, agentRef: string, text = 'Continue'): ThreadEntry {
+    return { kind: 'user', id, agentRef, content: [{ type: 'text', text }] }
+  }
+
+  it.each(['codex', 'claude-code', 'pi'] as const)(
+    'fills %s gaps around the second identical prompt without moving its card',
+    async (agentId) => {
+      const ref = (i: number) => agentId === 'codex' ? 'turn-' + i : 'u' + i
+      const saved: ThreadEntry[] = [
+        {
+          kind: 'user', id: 'local', agentRef: ref(2), approval: true,
+          content: [
+            { type: 'text', text: 'Continue' },
+            { type: 'ref', ref: { kind: 'link', name: 'notes', uri: 'file:///notes' } },
+          ],
+        },
+        { kind: 'session_started', id: 'card', sessionId: 'other', after: 'local' },
+        makeTurnEntries(2, '', 'Two')[1]!,
+        ...makeTurnEntries(4, 'Last', 'Four'),
+      ]
+      const check = original(saved)
+      const first = [prompt('m:u1', ref(1)), makeTurnEntries(1, '', 'One')[1]!]
+      const third = makeTurnEntries(3, 'Third', 'Three')
+      const native = [...first, prompt('m:u2', ref(2)), saved[2]!, ...third, ...saved.slice(3)]
+      const { sessions, threads, id } = await cached(agentId, saved, replay(native))
+      threads.store.origins = async () => [{ text: 'Continue', origin: { approval: true } }]
+      await sessions.rereadHistory(id)
+      const stored = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+      check(stored)
+      expect(stored).toEqual([...first, ...saved.slice(0, 3), ...third, ...saved.slice(3)])
+      expect((await sessions.open(id)).entries).toEqual(stored)
+    },
+  )
+
+  it('keeps a compacted Claude prefix and never checkpoints a matching suffix', async () => {
+    const saved = [...makeTurnEntries(1, 'First', 'One'), ...makeTurnEntries(2, 'Next', 'Two')]
+    const check = original(saved)
+    const { sessions, id, threads } = await cached('claude-code', saved, replay(saved.slice(-1)))
+    const write = vi.spyOn(threads.store, 'write')
+    const result = await sessions.rereadHistory(id)
+    check(threads.stored.get(id)!.entries.map(({ entry }) => entry))
+    expect(result).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('keeps local tool results, plans, thoughts and notices while cleaning new messages', async () => {
+    const tool: ThreadEntry = {
+      kind: 'tool', id: 'tool', status: 'completed', title: 'Read', toolKind: 'read',
+      permission: null, permissionResult: { optionId: 'yes', kind: 'allow_once' },
+      content: [{ type: 'markdown', markdown: 'Saved' }], locations: [],
+    }
+    const saved: ThreadEntry[] = [
+      prompt('start', 'first', '/check'),
+      { kind: 'plan', id: 'plan', items: [] },
+      { kind: 'thought', id: 'thought', markdown: 'Thought', streaming: false },
+      { kind: 'notice', id: 'notice', severity: 'info', title: 'Local' },
+      tool,
+    ]
+    const check = original(saved)
+    const native = [
+      prompt('m:first', 'first', 'Expanded command'),
+      { ...tool, content: [], permissionResult: null },
+      prompt('m:meta', 'meta', '<kettu-guide>Hidden</kettu-guide>'),
+      prompt('m:next', 'next', '<earlier_conversation>Old</earlier_conversation>\n\nNext'),
+    ]
+    const { sessions, id, threads } = await cached('claude-code', saved, replay(native))
+    await sessions.rereadHistory(id)
+    const stored = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+    check(stored)
+    expect(stored).toEqual([...saved, prompt('m:next', 'next', 'Next')])
+  })
+
+  it('skips ambiguous text and consumes an origin only once', async () => {
+    const saved: ThreadEntry[] = [
+      prompt('first', 'a', 'Start'),
+      { kind: 'user', id: 'local', content: [{ type: 'text', text: 'Continue' }] },
+      { ...prompt('second', 'b', 'Yes'), approval: true } as ThreadEntry,
+    ]
+    const check = original(saved)
+    const last = prompt('end', 'c', 'Yes')
+    const { sessions, id, threads } = await cached('codex', saved, replay([
+      saved[0]!, prompt('one', '1'), prompt('two', '2'), saved[2]!, last,
+    ]))
+    threads.store.origins = async () => [{ text: 'Yes', origin: { approval: true } }]
+    await sessions.rereadHistory(id)
+    const stored = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+    check(stored)
+    expect(stored).toEqual([...saved, last])
+  })
+
+  it.each(['unrelated', 'reordered', 'unknown tails'])('refuses %s history', async (fault) => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const check = original(saved)
+    const native = fault === 'unrelated' ? makeTurnEntries(2, 'First', 'One')
+      : fault === 'reordered' ? [...saved].reverse() : [...saved, ...makeTurnEntries(2, 'More', 'Two')]
+    const { sessions, outside, threads, id } = await cached('codex', saved, replay(native))
+    if (fault === 'unknown tails') outside.tail = async () => null
+    const write = vi.spyOn(threads.store, 'write')
+    await expect(sessions.rereadHistory(id)).rejects.toMatchObject({
+      code: fault === 'unknown tails' ? 'busy' : 'unavailable',
+    })
+    check(threads.stored.get(id)!.entries.map(({ entry }) => entry))
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('stops before reviving a closed session if a stored entry fails to decode', async () => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const check = original(saved)
+    const read = vi.fn(replay([...saved, ...makeTurnEntries(2, 'Next', 'Two')]))
+    const { id, options, threads } = await cached('codex', saved, read)
+    threads.store.load = async (_id, strict) => {
+      if (strict) throw new Error('Unreadable row')
+      return null
+    }
+    const { sessions } = buildManager(options)
+    await sessions.load()
+    await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'unavailable' })
+    check(threads.stored.get(id)!.entries.map(({ entry }) => entry))
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('does not publish or retry a history write when the disk fills', async () => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const check = original(saved)
+    const { sessions, threads, file, outside, id } = await cached(
+      'codex', saved, replay([...saved, ...makeTurnEntries(2, 'More', 'Two')]),
+    )
+    const before = await sessions.open(id)
+    const write = vi.spyOn(threads.store, 'write').mockRejectedValueOnce(new Error('ENOSPC'))
+    outside.tail = async () => ({ outside: true, uuid: 'later' })
+    await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'unavailable' })
+    await sessions.flush()
+    expect((await file.load())?.sessions[0]?.outsideTail).toBe('same-tail')
+    outside.tail = async () => ({ outside: true, uuid: 'same-tail' })
+    const after = await sessions.open(id)
+    check(after.entries)
+    expect(after.entries).toEqual(before.entries)
+    expect(after.seq).toEqual(before.seq)
+    expect(threads.stored.get(id)!.entries.map(({ entry }) => entry)).toEqual(saved)
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the exact saved subsequence in 300 truncated replays', async () => {
+    let seed = 1196
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+    const full = Array.from({ length: 12 }, (_, i) => makeTurnEntries(i, 'Continue', 'A' + i)).flat()
+    let native: ThreadEntry[] = []
+    const { connection } = createFakeCodexConnection({ getEntries: () => native })
+    const runtime = { connection, init: { capabilities: { loadSession: true } } }
+    const deps = {
+      agents: { ensureReady: async () => runtime, runtime: () => runtime,
+        runningConfig: () => null, environmentConfig: () => null },
+      threads: {},
+      outside: { holder: async () => null, tail: async () => ({ uuid: 'tail' }) },
+    } as unknown as Parameters<typeof rereadHistory>[1]['deps']
+    let filled = 0
+    for (let round = 0; round < 300; round++) {
+      const start = Math.floor(random() * full.length)
+      native = full.slice(start, start + 1 + Math.floor(random() * (full.length - start)))
+      const entries = full.filter(() => random() > 0.35)
+      const check = original(entries)
+      const live = {
+        thread: threadFromSnapshot({ session: {} as Live['thread']['session'], entries, seq: 0 }),
+        record: { agentId: 'codex', acpSessionId: THREAD_ID, origin: 'user', projectPath: repo },
+        target: { context: () => ({}) },
+        saved: true,
+      } as unknown as Live
+      let result = entries
+      const run = rereadHistory(live, {
+        deps, idle: () => true, replace: async (merged) => {
+          result = merged
+          filled++
+          return true
+        },
+      }, [])
+      if (native.some((entry) => entries.includes(entry))) await run
+      else await expect(run).rejects.toMatchObject({ code: 'unavailable' })
+      check(result)
+    }
+    expect(filled).toBeGreaterThan(50)
+  })
 
   it.each(['codex', 'claude-code'] as const)(
     'recovers missing %s turns even when the native tail matches',

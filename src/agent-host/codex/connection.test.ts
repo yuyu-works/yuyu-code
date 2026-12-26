@@ -4151,6 +4151,25 @@ describe('forks', () => {
 })
 
 describe('a replay', () => {
+  it('keeps turn and item identities on reread prompts', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set('thread-old', [
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'Continue', text_elements: [] }],
+        },
+      },
+    ])
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries()).toMatchObject([{ kind: 'user', id: 'm:u2', agentRef: 'turn-2' }])
+  })
+
   it('reads the stored history without resuming the thread or taking its writer lock', async () => {
     const { server, connection } = await connect()
     server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))

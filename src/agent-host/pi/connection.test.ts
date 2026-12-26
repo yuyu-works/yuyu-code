@@ -1511,6 +1511,30 @@ describe('sessions pi keeps', () => {
     expect(spawned[0]!.exitCode).toBe(0)
   })
 
+  it.each(['bad line', 'missing parent', 'missing leaf'])(
+    'refuses to reread a Pi branch with a %s',
+    async (fault) => {
+      const setup = await connect()
+      const file = await sessionFile(setup, 'pi-session-1', 'Saved')
+      const next = {
+        type: 'message',
+        id: 'b',
+        parentId: fault === 'missing parent' ? 'gone' : 'a1',
+        message: { role: 'user', content: text('Later') },
+      }
+      if (fault === 'bad line') await appendFile(file, '{broken\n')
+      await appendFile(file, JSON.stringify(next) + '\n')
+      const seen = watch()
+      const before = JSON.stringify(seen.entries())
+      await expect(
+        setup.connection.replayHistory('pi-session-1', setup.cwd, seen.target, {
+          branchLeafId: fault === 'missing leaf' ? 'gone' : 'b',
+        }),
+      ).rejects.toThrow()
+      expect(JSON.stringify(seen.entries())).toBe(before)
+    },
+  )
+
   it('replays the active branch of a session it loads', async () => {
     const setup = await connect({
       script: (pi) => {
