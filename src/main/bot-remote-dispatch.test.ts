@@ -1472,6 +1472,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { session: { id: 'copy-1', title: 'Copied' } }
         case 'bots.workRetry':
           return true
+        case 'sessions.botWorkFullAccess':
+          return null
         case 'sessions.botWorkDelivery':
           return { delivery: null }
         case 'artifacts.versions':
@@ -1491,6 +1493,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       })
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      confirm_full_access: {
+        kind: 'confirm_full_access',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      },
       work_retry: { kind: 'work_retry', hostId: HOST_ID, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
@@ -1566,6 +1575,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { permissionResult: { optionId: 'allow', kind: 'allow_once' } },
     })
     expect(results.copy_work_session).toEqual({ ok: true, data: { id: 'copy-1', title: 'Copied' } })
+    expect(results.confirm_full_access).toEqual({ ok: true, data: null })
     expect(results.work_delivery).toEqual({ ok: true, data: { delivery: null } })
     expect(results.session_state).toEqual({
       ok: true,
