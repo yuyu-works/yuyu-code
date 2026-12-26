@@ -178,7 +178,7 @@ import {
   basenameOf,
   range,
 } from './session-tools/text'
-import { agentListText, subscriptionNotice } from './session-tools/agent-list'
+import { agentListText, isSubscriptionNotice, subscriptionNotice } from './session-tools/agent-list'
 import {
   callingPlugin,
   pastCeiling,
@@ -1262,7 +1262,7 @@ export class SessionTools {
         harness: entry.harnessName,
         is_you: false,
         status: entry.status,
-        ...(entry.subscription ? { subscription: entry.subscription } : {}),
+        ...(isSubscriptionNotice(entry.subscription) ? { subscription: entry.subscription } : {}),
         modes,
         models: entry.models,
         efforts: entry.efforts,

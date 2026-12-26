@@ -2,10 +2,11 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus } from '@shared/agent-host'
-import { endsSoon, type SubscriptionNotice } from '@shared/agent-subscription'
+import { endsSoon, isCalendarDay, type SubscriptionNotice } from '@shared/agent-subscription'
 import type { AgentLimitWindows } from '@shared/host-dispatch'
 import { localDay } from '@shared/remote/relay-report'
 import type { AgentId } from '@shared/thread'
+import { isTime } from '../agent-manager/kept-subscription'
 import type { OfferedModel, OfferedServiceTier } from '../started-options'
 import { iso, limitOutput, limitText, modelsText, result } from './text'
 import type { ToolAgentStatus } from './types'
@@ -17,6 +18,14 @@ export function subscriptionNotice({ subscription }: Pick<AgentStatus, 'subscrip
   if (subscription?.stopped) return { subscription: { stoppedAt: subscription.stopped.at } }
   if (!subscription?.date || !endsSoon(subscription, localDay(Date.now()))) return {}
   return { subscription: { endsOn: subscription.date.day } }
+}
+
+/** A bad date in a paired computer's catalog invalidates only that agent's notice. */
+export function isSubscriptionNotice(value: unknown): value is SubscriptionNotice {
+  if (typeof value !== 'object' || value === null) return false
+  return 'stoppedAt' in value
+    ? isTime(value.stoppedAt)
+    : 'endsOn' in value && isCalendarDay(value.endsOn)
 }
 
 type SubscriptionOutput = { stopped_since: string } | { ends_on: string }

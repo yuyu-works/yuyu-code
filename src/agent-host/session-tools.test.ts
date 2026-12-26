@@ -4643,24 +4643,22 @@ describe('list_agents limits', () => {
       channel?: boolean
       oldRemote?: boolean
       here?: Record<string, AgentSubscription>
-      there?: SubscriptionNotice
+      there?: Record<string, SubscriptionNotice>
     } = {},
   ) {
     const planLimits = vi.fn(() => windows)
     const listRemoteAgents = vi.fn(async (_host: string, _agent?: AgentId, limits?: boolean) => ({
-      agents: [
-        {
-          id: 'codex',
-          name: 'Codex',
-          harnessId: 'codex',
-          harnessName: 'Codex',
-          status: 'ready',
-          ...(options.there ? { subscription: options.there } : {}),
-          offersFullAccess: true,
-          models: null,
-          efforts: null,
-        },
-      ],
+      agents: Object.entries(options.there ?? { codex: undefined }).map(([id, subscription]) => ({
+        id,
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        status: 'ready',
+        ...(subscription ? { subscription } : {}),
+        offersFullAccess: true,
+        models: null,
+        efforts: null,
+      })),
       roles: [],
       ...(limits && !options.oldRemote ? { limits: windows } : {}),
     }))
@@ -4725,7 +4723,7 @@ describe('list_agents limits', () => {
       }
       const since = { stopped_since: '2026-12-20T08:00:00.000Z' }
       const told = async (channel: boolean, there: SubscriptionNotice) => {
-        const { t } = limitTools({ channel, here, there })
+        const { t } = limitTools({ channel, here, there: { codex: there } })
         const [local, remote] = [await listed(t, {}), await listed(t, { host: 'box' })]
         const agents = [...local.content.agents, ...remote.content.agents]
         // Nobody is kept from starting work there.
@@ -4754,6 +4752,23 @@ describe('list_agents limits', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('drops invalid remote subscription notices without losing any agents', async () => {
+    const { t } = limitTools({
+      there: {
+        codex: { stoppedAt: 1e20 },
+        'codex~work': { endsOn: '2026-13-40' },
+        'codex~home': { endsOn: '2026-12-31' },
+      },
+    })
+    const { content, raw } = await listed(t, { host: 'box' })
+    expect(content.agents.map((agent) => agent.id)).toEqual(['codex', 'codex~work', 'codex~home'])
+    expect(content.agents[0]).not.toHaveProperty('subscription')
+    expect(content.agents[1]).not.toHaveProperty('subscription')
+    expect(content.agents[2]?.subscription).toEqual({ ends_on: '2026-12-31' })
+    expect(raw).not.toMatch(/stopped since|2026-13-40/)
+    expect(raw).toContain('subscription ends on 2026-12-31')
   })
 
   it('keeps them from a session that came through a channel and from clients outside', async () => {

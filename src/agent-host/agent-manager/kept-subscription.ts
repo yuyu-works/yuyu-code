@@ -14,7 +14,7 @@ export interface KeptSubscription extends SubscriptionFacts {
   stopped?: { at: number; seenAt: number }
 }
 
-const isTime = (value: unknown): value is number =>
+export const isTime = (value: unknown): value is number =>
   typeof value === 'number' && value >= Date.UTC(2000, 0, 1) && value < Date.UTC(2101, 0, 1)
 
 /** Apply the same calendar bounds to vendor timestamps as to saved subscriptions. */
