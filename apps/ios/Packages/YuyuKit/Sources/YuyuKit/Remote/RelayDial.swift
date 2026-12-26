@@ -77,6 +77,8 @@ private actor DialToken {
   private var waits = RelayTokenWait()
   private var pending: Task<String?, Never>?
   private(set) var given: String?
+  private var receivedAt: ContinuousClock.Instant?
+  private var waitedTogether = false
 
   init(timeout: Duration?, waiting: (@Sendable (Bool) async -> Void)?) {
     self.timeout = timeout
@@ -93,7 +95,13 @@ private actor DialToken {
 
   func value(_ fetch: @escaping @Sendable () async -> String?, refresh: Bool = false) async -> String? {
     guard !Task.isCancelled else { return nil }
-    if refresh { pending = nil }
+    if refresh {
+      pending = nil
+      receivedAt = nil
+      waitedTogether = false
+    } else if pending != nil, receivedAt == nil {
+      waitedTogether = true
+    }
     let request = pending ?? Task { await wait(for: fetch) }
     pending = request
     return await withTaskCancellationHandler {
@@ -101,6 +109,17 @@ private actor DialToken {
     } onCancel: {
       request.cancel()
     }
+  }
+
+  /// A missing node grant or concurrent waiters tell us the lookup held up the dial.
+  /// Otherwise even an immediate answer arrives after the first attempt was scheduled.
+  func sponsorStart(
+    scheduled: ContinuousClock.Instant, mixed: Bool, needsGrant: Bool
+  ) -> ContinuousClock.Instant? {
+    if let receivedAt, receivedAt > scheduled, needsGrant || waitedTogether {
+      return receivedAt + Relay.sponsorStartDelay
+    }
+    return mixed ? scheduled + Relay.sponsorStartDelay : nil
   }
 
   /// The service may keep working for another dial. Losing this race must not wait for it.
@@ -115,8 +134,12 @@ private actor DialToken {
     }
     var iterator = answers.makeAsyncIterator()
     let token = await iterator.next() ?? nil
-    if let token { given = token }
-    waits.update(false, at: .now)
+    let now = ContinuousClock.now
+    if let token {
+      given = token
+      receivedAt = now
+    }
+    waits.update(false, at: now)
     await waiting?(false)
     return token
   }
@@ -216,14 +239,27 @@ extension Relay {
       case timeout
     }
 
-    @Sendable func attempt(_ endpoint: RelayEndpoint, tierIndex: Int) async -> Event {
+    @Sendable func attempt(
+      _ endpoint: RelayEndpoint, tierIndex: Int, mixed: Bool, scheduled: ContinuousClock.Instant
+    ) async -> Event {
       let relay = endpoint.origin
       let credential: String?
       let nodeToken: String?
       if endpoint.sendsToken {
-        guard allowed(), let token = await shared.value(token), !Task.isCancelled, allowed() else {
+        guard allowed(), let token = await shared.value(token) else {
           return .settled(nil, tierIndex: tierIndex)
         }
+        if endpoint.isSponsor, endpoint.proPool != .premium,
+          let start = await shared.sponsorStart(
+            scheduled: scheduled, mixed: mixed, needsGrant: regions != nil && endpoint.token == nil)
+        {
+          do {
+            try await Task.sleep(until: start)
+          } catch {
+            return .settled(nil, tierIndex: tierIndex)
+          }
+        }
+        guard !Task.isCancelled, allowed() else { return .settled(nil, tierIndex: tierIndex) }
         if let regions {
           guard let current = await regions.authorizedForDial(endpoint), !Task.isCancelled, allowed() else {
             return .settled(nil, tierIndex: tierIndex)
@@ -320,16 +356,10 @@ extension Relay {
         nextBatch += 1
         let started = nextBatch
         let mixed = batch.contains { !$0.isSponsor }
+        let scheduled = ContinuousClock.now
         for endpoint in batch {
           group.addTask {
-            if endpoint.isSponsor, endpoint.proPool != .premium, mixed {
-              do {
-                try await Task.sleep(for: Relay.sponsorStartDelay)
-              } catch {
-                return .settled(nil, tierIndex: batchIndex)
-              }
-            }
-            return await attempt(endpoint, tierIndex: batchIndex)
+            await attempt(endpoint, tierIndex: batchIndex, mixed: mixed, scheduled: scheduled)
           }
         }
         if nextBatch < batches.count {

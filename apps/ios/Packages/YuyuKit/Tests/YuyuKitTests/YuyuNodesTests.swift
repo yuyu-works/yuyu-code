@@ -658,6 +658,46 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(opened.withLock { $0 } == ["jp-1.example.com", "s-1.example.com"])
   }
 
+  @Test func anOfficialNodeOpensBeforeASponsorWhenBothWaitForTheToken() async throws {
+    let service = Latch()
+    service.shut()
+    defer { service.open() }
+    let starts = Mutex(0)
+    let opened = Mutex<[(host: String, at: ContinuousClock.Instant)]>([])
+    let relays = FakeRelays()
+    let endpoints = ["https://s-1.example.com", "https://jp-1.example.com"].enumerated().map { index, origin in
+      relays.set(.refusing(4404), for: origin)
+      var endpoint = RelayEndpoint(origin: origin)
+      endpoint.isSponsor = index == 0
+      return endpoint
+    }
+    let dial = Task {
+      try await Relay.dial(
+        relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        token: {
+          await service.pass()
+          return "kr1.1"
+        }, timeout: .seconds(2), stagger: .zero, mode: .auto,
+        allowed: {
+          starts.withLock { $0 += 1 }
+          return true
+        },
+        open: { url, pin in
+          opened.withLock { $0.append((url.host() ?? "", .now)) }
+          return try relays.open(url, pin)
+        })
+    }
+    // Each attempt checks permission once before awaiting the shared lookup.
+    try await waitFor { service.held == 1 && starts.withLock { $0 } == 2 }
+    let released = ContinuousClock.now
+    service.open()
+    _ = try await dial.value
+    let attempts = opened.withLock { $0 }
+    #expect(attempts.map(\.host) == ["jp-1.example.com", "s-1.example.com"])
+    let sponsor = try #require(attempts.first { $0.host == "s-1.example.com" })
+    #expect(sponsor.at - released >= Relay.sponsorStartDelay)
+  }
+
   @Test(arguments: [false, true])
   func aNodeWorthMovingToIsAskedBeforeTheRestOfItsTier(coolingDown: Bool) async throws {
     let relays = FakeRelays()
