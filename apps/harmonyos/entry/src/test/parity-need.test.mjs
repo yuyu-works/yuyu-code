@@ -242,3 +242,26 @@ test('the drawer receives the session-scoped item id and older computers cannot 
   page.readings = [{ hostId: 'b', missing: ['agentInbox.list'] }];
   assert.doesNotMatch(textOn(page), /Review notes/);
 });
+
+test('unrelated store updates preserve overview cards and a change in one result leaves its neighbors in place', () => {
+  const other = { ...finished, key: 'other', title: 'Another decision' };
+  const { page, store } = fixture({ teamState }, {
+    sessions: [session], overviewResolvedRecords: [finished, other], openAgentInboxItems: () => [message],
+  });
+  // A Line builder retains its tap callback for as long as its list key is stable.
+  const tap = label => controls(page).find(c => c.label.includes(label)).press;
+  const labels = ['Navigation', 'Build docs', 'Review notes', 'Earlier decision', 'Another decision'];
+  const before = labels.map(tap);
+  store.selectedHostId = 'b';
+  store.sessions = [{ ...session, updatedAt: session.updatedAt + 1 }];
+  labels.forEach((label, i) => assert.equal(tap(label), before[i], label));
+  store.overviewResolvedRecords = [{ ...finished, title: 'Updated decision' }, other];
+  assert.notEqual(tap('Updated decision'), before[3]);
+  assert.equal(tap('Another decision'), before[4]);
+  store.sessions = [{ ...session, title: 'Build app' }];
+  assert.notEqual(tap('Build app'), before[1]);
+  assert.equal(tap('Navigation'), before[0]);
+  store.overviewResolvedRecords = [other];
+  assert.doesNotMatch(textOn(page), /Updated decision/);
+  assert.equal(tap('Another decision'), before[4]);
+});

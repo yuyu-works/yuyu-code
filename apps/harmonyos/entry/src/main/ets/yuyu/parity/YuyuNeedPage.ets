@@ -66,7 +66,6 @@ export struct YuyuNeedPage {
   }, 0);
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
-  @State private revision: number = 0;
 
   aboutToAppear(): void {
     this.update();
@@ -125,7 +124,16 @@ export struct YuyuNeedPage {
 
   private update(): void {
     this.view = this.read();
-    this.revision++;
+  }
+
+  private lineKey(row: NeedLine): string {
+    return JSON.stringify([needKey(row), row.title, row.detail]);
+  }
+
+  // The outer ForEach retains its first day object. Look up the current children
+  // so updating one result does not remount its entire day.
+  private dayItems(key: string): NeedDone[] {
+    return this.view.days.find((day: OverviewDoneDayGroup<NeedDone>): boolean => day.key === key)?.items ?? [];
   }
 
   private requestBatch(keys: string[], allow: boolean): void {
@@ -268,7 +276,9 @@ export struct YuyuNeedPage {
         this.Line(row.kind === 'message' ? 'chat' : 'bell', row.title, row.detail, row.unread,
           (): void => this.openReview(row));
       }
-    }, (row: NeedReview): string => needKey(row) + '/' + row.revision + '/' + row.unread);
+    }, (row: NeedReview): string => JSON.stringify([
+      needKey(row), row.kind, row.revision, row.unread, row.messageId, row.need?.title,
+    ]));
   }
 
   @Builder
@@ -276,7 +286,7 @@ export struct YuyuNeedPage {
     ForEach(paused ? this.view.paused : this.view.running, (row: NeedJob) => {
       this.Line(row.state === 'running' ? 'play' : 'pause', row.title, row.detail, false,
         (): void => this.onOpenJob(row.hostId, row.key));
-    }, (row: NeedJob): string => needKey(row) + '/' + this.revision);
+    }, (row: NeedJob): string => this.lineKey(row));
   }
 
   @Builder
@@ -285,7 +295,7 @@ export struct YuyuNeedPage {
       this.Heading(yuyuTeamCopy(this.language).overviewGroup);
       ForEach(this.view.teams, (row: TeamOverviewRow) => {
         this.Line('users', row.title, row.detail, false, (): void => this.onOpenTeam(row.teamId, row.requestId));
-      }, (row: TeamOverviewRow): string => row.teamId.length + ':' + row.teamId + row.requestId + '/' + this.revision);
+      }, (row: TeamOverviewRow): string => JSON.stringify([row.teamId, row.requestId, row.title, row.detail]));
     }
     if (this.view.waiting.length) {
       this.Heading(projectStrings(this.language).needsYouTitle);
@@ -305,10 +315,10 @@ export struct YuyuNeedPage {
     }
     ForEach(this.view.days, (day: OverviewDoneDayGroup<NeedDone>) => {
       this.Heading(fmtOverviewDayHeading(day.kind, day.dayStartMs, this.language));
-      ForEach(day.items, (row: NeedDone) => {
+      ForEach(this.dayItems(day.key), (row: NeedDone) => {
         this.Line('check', row.title, row.detail, false, (): void => this.onOpenDone(row.hostId, row.key));
-      }, (row: NeedDone): string => needKey(row));
-    }, (day: OverviewDoneDayGroup<NeedDone>): string => day.key + '/' + this.revision);
+      }, (row: NeedDone): string => this.lineKey(row));
+    }, (day: OverviewDoneDayGroup<NeedDone>): string => JSON.stringify([day.key, day.kind, day.dayStartMs]));
   }
 
   build() {
@@ -323,7 +333,7 @@ export struct YuyuNeedPage {
           ForEach(this.view.notes, (note: NeedNotice) => {
             Text(this.note(note)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
               .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12);
-          }, (note: NeedNotice): string => note.host.id + '/' + this.revision);
+          }, (note: NeedNotice): string => JSON.stringify([note.host.id, this.note(note)]));
           if (this.view.empty) {
             Column({ space: 10 }) {
               YuyuIcon({ icon: 'check', iconSize: 32, tint: this.palette.ink2 });
