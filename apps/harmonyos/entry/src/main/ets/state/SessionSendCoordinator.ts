@@ -425,8 +425,10 @@ export class SessionSendCoordinator {
           if (!this.adapter.loadDraft(sessionId).held.some((item: HeldMessage): boolean => item.id === next.id)) continue;
           if (next.sendNow && (!this.adapter.isLive(sessionId) || !this.adapter.canSend(sessionId))) break;
         }
-        // checkSend confirms only the body. Send now also needs the fresh queue below.
-        if (status === 'arrived' && (!next.sendNow || !next.sent)) {
+        // Once review starts, the user can queue an identical message. A late receipt
+        // confirms the original body, but only its saved queue ID can authorize Send now.
+        const needsQueueId = next.sendNow === true && next.send?.needsReview === true && !queuedId;
+        if (status === 'arrived' && (!next.sendNow || !next.sent || needsQueueId)) {
           if (next.sendNow) this.adapter.onStillQueued?.();
           this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
           await this.adapter.persistDraft(sessionId);
@@ -436,7 +438,7 @@ export class SessionSendCoordinator {
         const age = next.sent === undefined ? -1 : this.adapter.now() - next.sent.at;
         const review = next.send?.needsReview === true || (next.send?.unsure === true &&
           !(status === 'missing' && age >= 0 && age < AUTO_RETRY_MS));
-        if (next.sent !== undefined) {
+        if (next.sent !== undefined && !needsQueueId) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;

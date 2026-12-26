@@ -463,6 +463,40 @@ for (const old of [true, false]) {
   });
 }
 
+for (const lateReceipt of [false, true]) {
+  test('Send now under review leaves a later identical queue choice alone, late receipt=' + lateReceipt, async t => {
+    const { h, notices } = await loseNowReply(t);
+    const { store, fullSessionId: id } = h;
+    let received = false;
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'sessions.checkSend') {
+        const answer = received ? { type: 'response', result: { sent: true } }
+          : { type: 'error', error: { code: 'unknown_method', message: 'Unknown method' } };
+        client.receive({ ...answer, id: req.id });
+        return true;
+      }
+      if (req.method === 'sessions.queue') {
+        client.receive({ type: 'response', id: req.id, result: { itemId: 'later' } });
+        return true;
+      }
+      return false;
+    });
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', seq: 1 }) });
+    const [original] = store.loadDraft(id).held;
+    assert.equal(original.send.needsReview, true);
+    store.setDraft(id, 'Instead');
+    assert.equal(await store.sendMessage(id, 'Instead', 'send', [], true), true);
+    h.disconnect();
+    received = lateReceipt;
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue: [queuedNow('later')], seq: 2 }) });
+    await flushMicrotasks(40);
+    assert.deepEqual(h.rpcCalls.filter(c => c.method === 'sessions.sendNow'), []);
+    assert.equal(h.rpcCalls.filter(c => c.method === 'sessions.queue').length, 2);
+    assert.deepEqual(store.loadDraft(id).held, lateReceipt ? [] : [original]);
+    if (lateReceipt) assert.match(notices.at(-1), /queue.*Send now/i);
+  });
+}
+
 test('Send now leaves ambiguous copies in the queue and explains the manual action', async t => {
   const { recover, notices } = await loseNowReply(t);
   assert.deepEqual(await recover([queuedNow('first'), queuedNow('second')]), []);
@@ -474,6 +508,25 @@ test('Send now does not interrupt a turn again after the message reached the thr
   const { recover, notices } = await loseNowReply(t);
   const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
   assert.deepEqual(await recover([], { entries }), []);
+  assert.deepEqual(notices, []);
+});
+
+for (const old of [true, false]) {
+  test('Send now warns when an earlier copy entered the thread, old computer=' + old, async t => {
+    const { recover, notices } = await loseNowReply(t, { before: [queuedNow('prior')] });
+    const entries = [makeUserEntry('prior-entry', 'Instead', Date.now())];
+    assert.deepEqual(await recover([queuedNow('target')], { entries, old }), []);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /queue.*Send now/i);
+  });
+}
+
+test('Send now ignores earlier, foreign and already expedited copies beside a delivered message', async t => {
+  const prior = queuedNow('prior');
+  const { recover, notices } = await loseNowReply(t, { before: [prior] });
+  const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
+  const queue = [prior, queuedNow('foreign', 'another-phone'), { ...queuedNow('target'), now: true }];
+  assert.deepEqual(await recover(queue, { entries }), []);
   assert.deepEqual(notices, []);
 });
 
