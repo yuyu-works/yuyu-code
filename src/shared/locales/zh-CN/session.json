@@ -305,6 +305,8 @@
       "trust": "信任文件夹"
     },
     "outsideScope": "超出此定时任务的权限：{{level}}。",
+    "routineModeUnavailable": "智能体本次未提供「完全访问」模式，此操作仍需你确认。",
+    "routineNeedsApproval": "此操作仍需你确认。",
     "autoReview": {
       "escalated": "自动审查 · 已升级确认",
       "approved": "自动审查 · 已自动放行",

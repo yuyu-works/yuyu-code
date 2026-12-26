@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
+import { routineApprovalContext } from '@shared/routine-hold'
 import type { RoutineRun } from '@shared/routines'
 import type { BotWorkRequestEntry, ThreadEntry, ToolEntry } from '@shared/thread'
 import {
@@ -51,10 +52,10 @@ interface Run {
   work(): BotRequest
 }
 
-/** Starts a routine that asks for a command its scope leaves to the user, and waits for the ask. */
+/** Starts a routine whose agent requests approval for a command, and waits for the ask. */
 async function waitingRun(
   window: TestPort,
-  options: { bot?: boolean; asks?: number; project?: string } = {},
+  options: { bot?: boolean; asks?: number; project?: string; fullAccess?: boolean } = {},
 ) {
   const bot =
     options.bot === false
@@ -73,7 +74,8 @@ async function waitingRun(
     botId: bot?.id ?? null,
     options: [],
     trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
-    scope: { level: 'read', web: false },
+    scope: { level: options.fullAccess ? 'commands' : 'read', web: false },
+    ...(options.fullAccess ? { permissionMode: 'full-access' as const } : {}),
     timeLimitMinutes: 15,
     keptRunSessions: 100,
   })
@@ -276,10 +278,64 @@ it.each(['quits', 'crashes'])(
   },
 )
 
+it('distinguishes a missing Full access mode from a narrower or unknown one', async () => {
+  const { window } = await start()
+  const { runSession, run } = await waitingRun(window, { bot: false, fullAccess: true })
+  const [routine] = (await window.request('routines.list', undefined)).routines
+  const session = window.thread(runSession).session
+  const entry = window.entries(runSession).find(asked)!
+  const permission = entry.permission!
+  const mode = session.config.find((option) => option.category === 'mode')!
+  const offered = { ...mode, choices: [...mode.choices!, { value: 'yolo', name: 'Full access' }] }
+
+  expect(routineApprovalContext(routine, session, permission)).toBe('no-full-access-mode')
+  for (const config of [
+    [offered],
+    [{ ...offered, value: 'yolo' }],
+    [{ ...mode, value: 'plan' }],
+    [{ ...mode, choices: [] }],
+    [],
+  ]) {
+    expect(routineApprovalContext(routine, { ...session, config }, permission)).toBeNull()
+  }
+  const held = { ...routine!, hold: { outside: false, level: 'read' as const } }
+  expect(routineApprovalContext(held, session, permission)).toBeNull()
+  const ranked = { agentId: 'claude-code' as const }
+  expect(
+    routineApprovalContext({ ...routine!, ...ranked }, { ...session, ...ranked }, permission),
+  ).toBeNull()
+  expect(routineApprovalContext(routine, session, { ...permission, mustAsk: true })).toBeNull()
+  expect(
+    routineApprovalContext(routine, session, { ...permission, risk: 'destructive' }),
+  ).toBeNull()
+  expect(routineApprovalContext({ ...routine!, activeRun: null }, session, permission)).toBeNull()
+  const edited = { ...routine!, updatedAt: run().startedAt! + 1 }
+  expect(routineApprovalContext(edited, session, permission)).toBeNull()
+
+  await window.request('permissions.respond', {
+    sessionId: runSession,
+    requestId: permission.requestId,
+    optionId: 'reject-once',
+  })
+  await window.until(() => run().status === 'succeeded')
+  expect(window.thread(runSession).byId[entry.id]).toMatchObject({
+    permission: null,
+    permissionResult: { optionId: 'reject-once' },
+  })
+})
+
 it('asks only in the session of a run whose routine has no Bot', async () => {
   const { host, window } = await start()
   const started = await waitingRun(window, { bot: false })
   const [request] = window.entries(started.runSession).filter(asked)
+  const [routine] = (await window.request('routines.list', undefined)).routines
+  expect(
+    routineApprovalContext(
+      routine,
+      window.thread(started.runSession).session,
+      request!.permission!,
+    ),
+  ).toBe('read')
   expect(attentions(host)).toHaveLength(1)
   expect(badge(host)).toMatchObject({ count: 1 })
   await window.request('permissions.respond', {

@@ -1,15 +1,71 @@
 // How far a Routine goes when the turn that made, changed or ran it was not the owner's own: it
 // keeps where that turn came from and the level it had, and its runs go no further.
 
+import { harnessOf } from './agents'
 import {
   capBotRoutinePermissionMode,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   minGrantLevel,
+  requestedModeGrantLevel,
   scopeLevelOf,
 } from './bot-grants'
 import { isBotGrantLevel, type BotGrantLevel } from './bots'
-import type { Routine, RoutineHold } from './routines'
+import { isRankedHarness, isReadOnlyModeValue } from './permission-modes'
+import type { PermissionScope, Routine, RoutineHold, RoutineView } from './routines'
+import { isConfigValue, type PendingPermission, type SessionView } from './thread'
+
+/** What a pending approval can say about this run. Never use it to decide the request. */
+export function routineApprovalContext(
+  routine: RoutineView | undefined,
+  session: SessionView | undefined,
+  permission: PendingPermission,
+): PermissionScope['level'] | 'no-full-access-mode' | null {
+  if (!routine || !session?.routine) return null
+  if (session.routine.outside || routineHoldOf(routine)) return null
+  if (permission.plan || permission.questions || permission.elicitation) return null
+  if (permission.mustAsk || permission.autoReview || permission.reason) return null
+
+  // The routine can be edited while its run is waiting. The session has no copy of that preset.
+  const run = routine.activeRun
+  if (
+    !run ||
+    routine.id !== session.routine.routineId ||
+    run.id !== session.routine.runId ||
+    run.sessionId !== session.id ||
+    run.startedAt == null ||
+    routine.updatedAt == null ||
+    routine.updatedAt > run.startedAt
+  ) {
+    return null
+  }
+  const full = routine.botId ? routine.botFullAccess : routine.permissionMode === 'full-access'
+  if (!full) return routine.scope?.level ?? null
+  if (permission.risk === 'destructive' || permission.risk === 'risky' || permission.risky)
+    return null
+
+  // Bot grants and host restrictions on ranked agents can also remove a Full access choice.
+  const { agentId, config } = session
+  if (routine.botId || session.bot || !agentId || agentId !== routine.agentId) return null
+  if (isRankedHarness(harnessOf(agentId))) return null
+  const [mode, another] = config?.filter((option) => option.category === 'mode') ?? []
+  if (
+    !mode ||
+    another ||
+    mode.type !== 'select' ||
+    mode.pending ||
+    typeof mode.value !== 'string' ||
+    mode.value === 'plan' ||
+    isReadOnlyModeValue(mode.value) ||
+    !isConfigValue(mode, mode.value)
+  ) {
+    return null
+  }
+  const offered = mode.choices?.some(
+    ({ value }) => requestedModeGrantLevel(agentId, value) === 'full',
+  )
+  return offered === false ? 'no-full-access-mode' : null
+}
 
 /**
  * What a Routine marked before the level was kept has: it came through a channel, perhaps from the

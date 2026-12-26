@@ -21,6 +21,7 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
   resolveSessionAlwaysAllowAction,
 } from '@shared/permission-modes'
+import { routineApprovalContext } from '@shared/routine-hold'
 import {
   askedAccessOf,
   previewsCommand,
@@ -326,12 +327,14 @@ export function PermissionEntry({
   const agentId = agentIdOverride !== undefined ? agentIdOverride : sessionAgentId
   const hostId = hostIdOverride !== undefined ? hostIdOverride : sessionHostId
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
-  const level = useRoutinesStore((s) =>
-    routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
-  )
   const targetSessionId = respondSessionId ?? sessionId
   const configTargetSessionId = configSessionId ?? targetSessionId
   const sessionView = useThreadsStore((s) => s.replicas[configTargetSessionId]?.state?.session)
+  const routineContext = useRoutinesStore((s) =>
+    routine && entry.permission
+      ? routineApprovalContext(s.byId[routine.routineId], sessionView, entry.permission)
+      : null,
+  )
   const isScratch = useSessionsStore((s) => Boolean(s.byId[configTargetSessionId]?.scratch))
   const optionNames = useOptionNames()
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -666,10 +669,16 @@ export function PermissionEntry({
         />,
       )
     }
-    if (level) {
+    if (routine) {
       more.push(
         <p key="scope" className="ks-permission__note">
-          {t('permission.outsideScope', { level: t(`routines:permission.level.${level}.name`) })}
+          {routineContext === 'no-full-access-mode'
+            ? t('permission.routineModeUnavailable')
+            : routineContext
+              ? t('permission.outsideScope', {
+                  level: t(`routines:permission.level.${routineContext}.name`),
+                })
+              : t('permission.routineNeedsApproval')}
         </p>,
       )
     }

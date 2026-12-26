@@ -323,6 +323,8 @@
       "trust": "Trust folder"
     },
     "outsideScope": "Outside this routine's permissions: {{level}}.",
+    "routineModeUnavailable": "The agent doesn’t offer Full access for this run. This action still needs your approval.",
+    "routineNeedsApproval": "This action still needs your approval.",
     "autoReview": {
       "escalated": "Auto review · Escalated",
       "approved": "Auto review · Approved",
