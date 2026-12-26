@@ -133,7 +133,7 @@ public enum UsagePageMerge {
       ? statusList.first
       : UsageStatus(
         fromComputer: statusList.contains(where: \.fromComputer),
-        scanning: statusList.compactMap(\.scanning).first,
+        scanning: statusList.compactMap(\.scanning).max { $0.bytes < $1.bytes },
         recordSince: statusList.compactMap(\.recordSince).min(),
         logs: statusList.flatMap(\.logs),
         unavailable: statusList.allSatisfy(\.unavailable)
@@ -355,5 +355,22 @@ public enum UsageChartSafety {
     let y = plot.maxY + GeometrySafety.finite(yOffset)
     guard width > 0, centerX.isFinite, y.isFinite else { return nil }
     return OverlayBandFrame(width: width, centerX: centerX, y: y)
+  }
+}
+
+extension UsageStatus {
+  /// A restart clears sync timestamps even when the host already has usage.
+  public func importing(neverCounted: Bool) -> ScanProgress? {
+    guard let progress = scanning, progress.bytes > 0, neverCounted || progress.bytes >= 50_000_000 else {
+      return nil
+    }
+    return progress
+  }
+}
+
+extension UsagePageMerge {
+  /// A nil scope means the first answer is still pending. Only an unfiltered answer can confirm no history.
+  public static func neverCounted(first: Double?, plain: Bool?, focused: Bool) -> Bool {
+    first == nil && plain == true && !focused
   }
 }

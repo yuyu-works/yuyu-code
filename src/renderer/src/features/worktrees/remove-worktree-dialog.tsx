@@ -36,6 +36,7 @@ import {
   type LooseAt,
   type RemovalQuestion,
 } from './remove-worktree-model'
+import { useHiddenWork } from './hidden-work'
 import { WorktreeStake } from './worktree-stake'
 
 /** The question `askRemoval` asks, mounted once for the window. */
@@ -67,6 +68,7 @@ type Failure =
 function RemovalForm({ question }: { question: RemovalQuestion }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const { target } = question
+  const { reviewed, dialog } = useHiddenWork()
   const [inspected, setInspected] = useState<Inspected | null>(question.inspected)
   const [readError, setReadError] = useState<string | null>(null)
   // Each check of the worktree; 0 while the one handed in is still current.
@@ -113,9 +115,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     setFailure(null)
     useWorktreeRemoval.setState({ busy: true })
     try {
-      const outcome = await target.remove(branch, inspected)
+      const result = await reviewed(inspected, (shown) => target.remove(branch, shown))
+      if (!result) return
       closeRemoval()
-      if (outcome) toastRemoval(outcome)
+      if (result.outcome) toastRemoval(result.outcome)
     } catch (error) {
       const code = errorCode(error)
       setFailure(
@@ -301,6 +304,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           )}
       </AlertDialogFooter>
 
+      {dialog}
       <Dialog open={branching} onOpenChange={setBranching}>
         <DialogContent finalFocus={keep}>
           {start && (
