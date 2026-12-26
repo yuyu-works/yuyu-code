@@ -26,8 +26,6 @@ function removal(holdRemoval = false) {
   });
   const rows = hosts.map(({ id }) => {
     const project = { path: '/code', name: id === 'a' ? 'Alpha' : 'Beta' };
-    store.hostProjectsByHost[id] = [project];
-    store.projectsLoadedHosts[id] = true;
     const wire = new LiveSessions(id, 'Computer ' + id);
     store.clients.set(id, { wire, call: async (request, upload, current, mode) => {
       if (request.method === 'updates.runningWork') return { workingSessionIds: [] };
@@ -42,6 +40,7 @@ function removal(holdRemoval = false) {
       sent.push({ id, method: request.method, path: request.params.path, current, mode });
       return holdRemoval ? queued.promise : {};
     } });
+    store.receiveUpdate(id, { projects: [project] });
     list(id, [session('s')]);
     return { hostId: id, project, line: { kind: 'recent' }, nodes: [{ session: { id: id + '/s' } }] };
   });
@@ -203,6 +202,33 @@ test('a failed read cannot confirm an empty project and a complete empty list ca
   store.failedListHosts = [];
   await tab.beginRemoveProject(rows[0]);
   assert.match(textOn(tab), /0 sessions.*0 archived/);
+});
+
+test('a reconnect needs current project ownership even after the session list arrives', async () => {
+  const { store, tab, rows, list, sent } = removal();
+  const client = store.clients.get('a');
+  const call = client.call;
+  const previous = [rows[0].project, { path: '/extra', name: 'Extra' }];
+  store.receiveUpdate('a', { projects: previous });
+  assert.ok(store.projectRemovalImpact('a', '/code'));
+  store.hostConnectionGeneration = () => 2;
+  const reply = Promise.withResolvers();
+  let reads = 0;
+  client.call = async (request, ...args) => {
+    if (request.method !== 'projects.list') return call(request, ...args);
+    if (++reads === 1) return reply.promise;
+    throw new Error('offline');
+  };
+  const reading = store.readProjectList('a', client);
+  list('a', [session('moved', { projectPath: '/extra', projectOwner: '/code', archivedAt: 1 })]);
+  await tab.beginRemoveProject(rows[0]);
+  assert.equal(tab.removeTarget, null);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(store.projectsForHost('a'), previous);
+  reply.resolve({ projects: [{ ...rows[0].project, folders: ['/code', '/extra'] }] });
+  await reading;
+  await tab.beginRemoveProject(rows[0]);
+  assert.match(textOn(tab), /1 session.*1 archived/);
 });
 
 test('a project folder added while the dialog is open must be confirmed again', async () => {

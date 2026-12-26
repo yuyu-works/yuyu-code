@@ -1271,6 +1271,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private listReadSequence: number = 0;
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
+  private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -3247,16 +3248,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Only a successful write supersedes earlier reads. A newer request may still fail.
   private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
+    const generation = this.hostConnectionGeneration(hostId);
     const request = ++this.listReadSequence;
     const res = await client.call(client.wire.listProjects());
-    if (res.projects !== undefined && this.clients.get(hostId) === client &&
-      request >= (this.lastProjectList.get(client) ?? 0)) {
-      this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
-      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
-      this.lastProjectList.set(client, request);
-      this.saveListsToCache(hostId);
-      if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-    }
+    if (this.clients.get(hostId) !== client || this.hostConnectionGeneration(hostId) !== generation ||
+      res.projects === undefined) return undefined;
+    // Edits replace whole folder lists, so callers must also see the winning reply or event.
+    if (request < (this.lastProjectList.get(client) ?? 0)) return this.hostProjectsByHost[hostId];
+    this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+    this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+    this.lastProjectList.set(client, request);
+    this.projectListGeneration.set(client, generation);
+    this.saveListsToCache(hostId);
+    if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
     return res.projects;
   }
 
@@ -3347,10 +3351,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  // Keep the cached projects visible, but only count ownership confirmed on this connection.
+  private hasCurrentProjectList(hostId: string, client: HostSessions): boolean {
+    return this.projectsLoadedHosts[hostId] === true &&
+      this.projectListGeneration.get(client) === this.hostConnectionGeneration(hostId);
+  }
+
   projectRemovalImpact(hostId: string, path: string, checked?: ProjectRemovalWork): ProjectRemovalImpact | undefined {
     const client = this.clients.get(hostId);
     if (!client || !client.wire.sessionListReady || this.failedListHosts.includes(hostId) ||
-      !this.projectsLoadedHosts[hostId] || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
+      !this.hasCurrentProjectList(hostId, client) || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
     return client.wire.projectRemovalImpact(this.hostProjectsByHost[hostId] ?? [], path,
       this.hostById(hostId)?.platform ?? '', this.tasks, this.routines, checked);
   }
@@ -3362,7 +3372,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const same = (): boolean => this.clients.get(hostId) === client &&
       this.hostConnectionGeneration(hostId) === connection && (!current || current());
     const reads: Promise<void>[] = [];
-    if (!this.projectsLoadedHosts[hostId]) {
+    if (!this.hasCurrentProjectList(hostId, client)) {
       reads.push(this.readProjectList(hostId, client).then((): void => {}, (): void => {}));
     }
     if ((!client.wire.sessionListReady || this.failedListHosts.includes(hostId)) &&
@@ -11459,7 +11469,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.projects !== undefined && update.ack?.method !== 'projects.list') {
       const client = this.clients.get(hostId);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
-      if (client) this.lastProjectList.set(client, ++this.listReadSequence);
+      if (client) {
+        this.lastProjectList.set(client, ++this.listReadSequence);
+        this.projectListGeneration.set(client, this.hostConnectionGeneration(hostId));
+      }
       if (update.ack === undefined && this.onCardProjects) this.onCardProjects(hostId);
       else this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
