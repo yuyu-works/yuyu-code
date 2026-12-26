@@ -176,7 +176,7 @@ test('Bot and project headings keep the chevron on one line except at large text
   }
 });
 
-test('Bot and batch counts drop the entire total before the activity or chevron, except at large type', () => {
+function homeCountViews() {
   const heading = open(cards.YuyuHomeHeading, { palette, data: {
     kind: 'bot', title: 'Helper', runningText: '9 running', waitingText: '1 needs you', total: '46 chats',
     accessibilityLabel: 'Helper · 46 chats · 9 running · 1 needs you',
@@ -184,19 +184,32 @@ test('Bot and batch counts drop the entire total before the activity or chevron,
   const batch = open(cards.YuyuHomeCard, { palette, data: {
     title: 'Helper', subtitle: '', stacked: true, face: bot, counts: { running: '3 running', rest: '25 sessions' },
   } });
-  for (const [view, total] of [[heading, '46 chats'], [batch, '25 sessions']]) {
-    for (const size of [2, 5]) {
+  return [[heading, '46 chats'], [batch, '25 sessions']];
+}
+
+test('Bot and batch counts drop the entire total before truncating activity beside the chevron', () => {
+  for (const [view, total] of homeCountViews()) {
+    for (const size of [2, 3, 4, 5]) {
       view.textSizeIndex = size;
       const fields = textNodes(view).filter(field => field.set.displayPriority);
       assert.deepEqual(fields.map(field => field.set.maxLines[0]), [1, 1]);
+      assert.equal(fields[0].set.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+      assert.ok(fields[0].set.constraintSize[0].maxWidth.startsWith('calc(100% - '));
       assert.equal(fields[1].text, ' · ' + total);
       assert.ok(fields[0].set.displayPriority[0] > fields[1].set.displayPriority[0]);
       assert.ok(all(view, 'YuyuIcon').at(-1).displayPriority[0] > fields[1].set.displayPriority[0]);
       assert.ok(all(view, 'Row').some(row => row.accessibilityText?.[0].includes(total)));
     }
+  }
+});
+
+test('two-line Bot and batch summaries keep their text and chevron out of priority layout', () => {
+  for (const [view, total] of homeCountViews()) {
     view.textSizeIndex = 6;
-    const fields = textNodes(view).filter(field => field.set.displayPriority);
-    assert.deepEqual(fields.map(field => field.set.maxLines[0]), [2]);
+    const summary = textNodes(view).find(field => !field.text && field.set.flexShrink);
+    assert.equal(summary.set.maxLines[0], 2);
+    assert.equal(summary.set.displayPriority, undefined);
+    assert.equal(all(view, 'YuyuIcon').at(-1).displayPriority, undefined);
     assert.ok(textOn(view).includes(total + ' chevron-'));
   }
 });

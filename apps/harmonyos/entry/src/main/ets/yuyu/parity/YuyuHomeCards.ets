@@ -77,6 +77,41 @@ function countLines(textSizeIndex: number): number {
   return textSizeIndex >= 6 ? 2 : 1;
 }
 
+interface SplitCountArgs {
+  running?: string;
+  waiting?: string;
+  total?: string;
+  palette: ThemePalette;
+  textSizeIndex: number;
+  batch: boolean;
+  chevron: string;
+}
+
+// Priority layout can hide a whole group before shrinking it. Reserve the
+// chevron and its margin inside the row before measuring the activity text.
+@Builder
+function SplitCounts($$: SplitCountArgs) {
+  Text() {
+    if ($$.running) {
+      Span($$.running).fontColor($$.palette.ink).fontWeight($$.batch ? FontWeight.Medium : FontWeight.Regular);
+    }
+    if ($$.waiting) {
+      if ($$.running) {
+        Span(' · ').fontColor($$.palette.ink3);
+      }
+      Span($$.waiting).fontColor($$.palette.att);
+    }
+  }.fontSize(scaledFont($$.batch ? 13.5 : 14, $$.textSizeIndex))
+    .lineHeight(scaledFont(18, $$.textSizeIndex) + 'fp')
+    .constraintSize({ maxWidth: $$.batch ? 'calc(100% - 17vp)' : 'calc(100% - 18vp)' })
+    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).displayPriority(2);
+  Text(' · ' + $$.total).fontSize(scaledFont($$.batch ? 13.5 : 14, $$.textSizeIndex))
+    .lineHeight(scaledFont(18, $$.textSizeIndex) + 'fp').fontColor($$.palette.ink3)
+    .maxLines(1).displayPriority(1);
+  YuyuIcon({ icon: $$.chevron, iconSize: 13, tint: $$.palette.ink3 })
+    .margin({ left: $$.batch ? 4 : 5 }).flexShrink(0).displayPriority(2);
+}
+
 @Component
 struct HomeRing {
   @Prop @Watch('draw') steps: HomeRingStep[] = [];
@@ -304,38 +339,39 @@ export struct YuyuHomeCard {
           FontWeight.Bold : FontWeight.Medium)
         .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
       Row({ space: this.isBatch() ? 0 : 4 }) {
-        Text() {
-          if (this.data.counts) {
-            if (this.data.counts.running) {
-              Span(this.data.counts.running).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
-            }
-            if (this.data.counts.waiting) {
-              if (this.data.counts.running) {
-                Span(' · ').fontColor(this.palette.ink3);
-              }
-              Span(this.data.counts.waiting).fontColor(this.palette.att);
-            }
-            if (this.data.counts.rest && !this.separateTotal()) {
-              Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
-                .fontColor(this.palette.ink3);
-            }
-          } else {
-            Span(this.data.subtitle).fontColor(this.subtitleColor());
-            if (this.data.detail) {
-              Span((this.data.subtitle ? ' · ' : '') + this.data.detail).fontColor(this.palette.ink3);
-            }
-          }
-        }.fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex) + 'fp')
-          .maxLines(this.isBatch() ? countLines(this.textSizeIndex) : (this.textSizeIndex > 2 ? 3 : 1))
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).displayPriority(this.isBatch() ? 2 : 1);
         if (this.separateTotal()) {
-          Text(' · ' + this.data.counts?.rest).fontSize(scaledFont(13.5, this.textSizeIndex))
-            .lineHeight(scaledFont(18, this.textSizeIndex) + 'fp').fontColor(this.palette.ink3)
-            .maxLines(1).displayPriority(1);
-        }
-        if (this.data.stacked) {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
-            .margin({ left: this.isBatch() ? 4 : 0 }).displayPriority(this.isBatch() ? 2 : 1);
+          SplitCounts({ running: this.data.counts?.running, waiting: this.data.counts?.waiting,
+            total: this.data.counts?.rest, palette: this.palette, textSizeIndex: this.textSizeIndex,
+            batch: true, chevron: 'chevron-right' });
+        } else {
+          Text() {
+            if (this.data.counts) {
+              if (this.data.counts.running) {
+                Span(this.data.counts.running).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+              }
+              if (this.data.counts.waiting) {
+                if (this.data.counts.running) {
+                  Span(' · ').fontColor(this.palette.ink3);
+                }
+                Span(this.data.counts.waiting).fontColor(this.palette.att);
+              }
+              if (this.data.counts.rest) {
+                Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
+                  .fontColor(this.palette.ink3);
+              }
+            } else {
+              Span(this.data.subtitle).fontColor(this.subtitleColor());
+              if (this.data.detail) {
+                Span((this.data.subtitle ? ' · ' : '') + this.data.detail).fontColor(this.palette.ink3);
+              }
+            }
+          }.fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex) + 'fp')
+            .maxLines(this.isBatch() ? countLines(this.textSizeIndex) : (this.textSizeIndex > 2 ? 3 : 1))
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          if (this.data.stacked) {
+            YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
+              .margin({ left: this.isBatch() ? 4 : 0 });
+          }
         }
         if (this.data.tag) {
           Row() {
@@ -463,28 +499,30 @@ export struct YuyuHomeHeading {
         this.DeviceName();
       }
       Row() {
-        Text() {
-          if (this.data.runningText) {
-            Span(this.data.runningText).fontColor(this.palette.ink);
-          }
-          if (this.data.waitingText) {
-            if (this.data.runningText) {
-              Span(' · ').fontColor(this.palette.ink3);
-            }
-            Span(this.data.waitingText).fontColor(this.palette.att);
-          }
-          if (this.data.total && !this.separateTotal()) {
-            Span((this.data.runningText || this.data.waitingText ? ' · ' : '') + this.data.total)
-              .fontColor(this.palette.ink3);
-          }
-        }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(countLines(this.textSizeIndex))
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).displayPriority(2);
         if (this.separateTotal()) {
-          Text(' · ' + this.data.total).fontSize(scaledFont(14, this.textSizeIndex))
-            .fontColor(this.palette.ink3).maxLines(1).displayPriority(1);
+          SplitCounts({ running: this.data.runningText, waiting: this.data.waitingText, total: this.data.total,
+            palette: this.palette, textSizeIndex: this.textSizeIndex, batch: false,
+            chevron: this.data.collapsed ? 'chevron-right' : 'chevron-down' });
+        } else {
+          Text() {
+            if (this.data.runningText) {
+              Span(this.data.runningText).fontColor(this.palette.ink);
+            }
+            if (this.data.waitingText) {
+              if (this.data.runningText) {
+                Span(' · ').fontColor(this.palette.ink3);
+              }
+              Span(this.data.waitingText).fontColor(this.palette.att);
+            }
+            if (this.data.total) {
+              Span((this.data.runningText || this.data.waitingText ? ' · ' : '') + this.data.total)
+                .fontColor(this.palette.ink3);
+            }
+          }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(countLines(this.textSizeIndex))
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          YuyuIcon({ icon: this.data.collapsed ? 'chevron-right' : 'chevron-down', iconSize: 13, tint: this.palette.ink3 })
+            .margin({ left: 5 });
         }
-        YuyuIcon({ icon: this.data.collapsed ? 'chevron-right' : 'chevron-down', iconSize: 13, tint: this.palette.ink3 })
-          .margin({ left: 5 }).displayPriority(2);
       }.width('100%').justifyContent(FlexAlign.Start);
     }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 3 });
   }
