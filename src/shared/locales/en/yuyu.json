@@ -1047,6 +1047,19 @@
     }
   },
   "teamWorkspace": {
+    "leave": {
+      "team": "Leave team",
+      "project": "Leave project",
+      "teamTitle": "Leave the team “{{name}}”?",
+      "projectTitle": "Leave the project “{{name}}”?",
+      "teamBody": "You’ll leave all projects in this team. The team and project keys will be deleted from this computer. You’ll need a new invitation to rejoin.",
+      "projectBody": "You’ll stay on the team. Only this project’s keys will be deleted from this computer. Ask a project lead to add you back if you want to rejoin.",
+      "owner": "You own this team. Transfer ownership to another member first, or dissolve the team.",
+      "lead": "You’re the only lead on the following projects. Make another member a lead on each one before leaving.",
+      "alone": "You’re the only member of this project. Add someone and make them a lead before leaving the project. You can also leave the whole team.",
+      "empty": "You’re the only member of these projects. Once you leave, only a project recovery code or the company’s recovery key can reopen them.",
+      "changed": "Project membership has changed. Check which projects would be affected again before leaving."
+    },
     "common": {
       "team": "Team",
       "back": "Back",
@@ -2226,6 +2239,12 @@
       "title_one": "{{count}} worktree of a team task is still on this computer",
       "title_other": "{{count}} worktrees of team tasks are still on this computer",
       "body": "A worktree is the separate copy of the code that a task worked in. Once the server is removed, the app can’t find what’s left here any more. It’s all in:",
+      "bodyMembership": "A worktree is a separate copy of the code a task worked in. After you leave, you may no longer find these files in the app. They are in:",
+      "keepFiles": "Leave and keep files",
+      "deleteFiles": "Leave and delete these worktrees",
+      "couldNotStop": "A task may still be running, so you haven’t left. Restart Yuyu Code and try again.",
+      "keptSome": "You’ve left. Some worktrees couldn’t be deleted. Their files are still on this computer.",
+      "changed": "A task or worktree has changed. Review the list again before leaving.",
       "bodyTeam": "A worktree is the separate copy of the code that a task worked in. Once the team is removed, the app can’t find what’s left here any more. It’s all in:",
       "reading": "Checking whether team tasks left worktrees on this computer…",
       "unknown": "Couldn’t check whether team tasks left worktrees on this computer. If they did, they are in:",

@@ -171,6 +171,12 @@ export const TEAM_TASK_INPUTS: {
   }),
   startRun: record({ ...command, previewId: newId }),
   runs: null,
+  runsForLeave: record({
+    teamId: id,
+    projectId: nullable(id),
+    myAccountId: id,
+    instanceId: text(128, 1),
+  }),
   answerConfirmation: record({
     ...{ ...run, confirmationId: text(128, 1) },
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
@@ -205,6 +211,7 @@ export function teamTaskCalls(tasks: TeamTasks, runner: TeamTaskRunner): TeamTas
     previewRun: (input) => runner.preview(input),
     startRun: (input) => runner.start(input),
     runs: () => runner.runs(),
+    runsForLeave: (input) => runner.runs(input),
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),

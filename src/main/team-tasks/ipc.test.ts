@@ -108,6 +108,10 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...command, previewId: id() },
   ],
   runs: [undefined, undefined],
+  runsForLeave: [
+    { teamId: id(), projectId: null, instanceId: 'official', myAccountId: id() },
+    { ...project, instanceId: id(), myAccountId: id() },
+  ],
   answerConfirmation: [
     { runId: id(), confirmationId: 'tool-1', decision: 'allow_once' },
     { runId: id(), confirmationId: 'tool-1', decision: 'reject_once' },

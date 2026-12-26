@@ -47,6 +47,7 @@ import { ProtectedPortalContext } from '@renderer/components/ui/protected-surfac
 import { useTeamsStore } from '@renderer/stores/teams'
 import { TaskBoard } from './board'
 import { ConfirmCard } from './confirm-card'
+import { findLeft, leaveWithCopies } from './left'
 import { codeNow, commandText, type ResultCode } from './model'
 import {
   command,
@@ -583,6 +584,74 @@ describe('a run on this computer', () => {
     putRun(run as TeamTaskRun)
     runChange({ ...run, phase: 'running' } as TeamTaskRun)
     expect(useTaskStore.getState().runs).toEqual([{ ...run, phase: 'running' }])
+  })
+})
+
+describe('permission to delete worktrees on leaving', () => {
+  const scope = { ...ids, instanceId: 'server', myAccountId: 'me' }
+
+  function setup() {
+    const calls: string[] = []
+    const run = { ...ids, taskId: 'task', attemptId: 'a', runId: 'a', endedAt: 1 } as TeamTaskRun
+    const runs = [run]
+    const found = {
+      runId: 'a',
+      branch: 'topic',
+      baseCommit: 'base',
+      headCommit: 'base',
+      exists: true,
+      dirtyFiles: [] as string[],
+      aheadCommits: 0,
+    }
+    tasks.api.runsForLeave = async (input) => {
+      expect(input).toEqual(scope)
+      return { ok: true, data: runs }
+    }
+    tasks.api.inspectWorktree = async () => ({ ok: true, data: { ...found } })
+    tasks.api.removeWorktree = async ({ runId }) => {
+      calls.push('delete ' + runId)
+      return { ok: true, data: undefined }
+    }
+    tasks.api.stop = async () => {
+      calls.push('stop')
+      run.endedAt = 2
+      return { ok: true, data: undefined }
+    }
+    const leave = async () => {
+      calls.push('leave')
+      return true
+    }
+    return { run, runs, found, calls, leave }
+  }
+
+  it('stops even when keeping files, and never deletes on refusal', async () => {
+    const { run, calls, leave } = setup()
+    run.endedAt = null
+    const shown = await findLeft([ids.teamId], scope)
+    await leaveWithCopies(scope, shown, false, false, leave)
+    expect(calls).toEqual(['stop', 'leave'])
+    await leaveWithCopies(scope, shown, true, true, async () => false)
+    expect(calls).toEqual(['stop', 'leave'])
+    await leaveWithCopies(scope, shown, true, true, leave)
+    expect(calls).toEqual(['stop', 'leave', 'leave', 'delete a'])
+  })
+
+  it('asks again about new attempts or changes, even if deletion was selected', async () => {
+    const { run, runs, calls, found, leave } = setup()
+    const shown = await findLeft([ids.teamId], scope)
+    runs.push({ ...run, attemptId: 'b', runId: 'b' })
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    runs.pop()
+    found.aheadCommits = 1
+    expect(await leaveWithCopies(scope, shown, true, false, leave)).toBe('changed')
+    expect(calls).toEqual([])
+    found.aheadCommits = 0
+    const editMeanwhile = async () => {
+      found.dirtyFiles.push('work')
+      return leave()
+    }
+    expect(await leaveWithCopies(scope, shown, true, false, editMeanwhile)).toBe('notDeleted')
+    expect(calls).toEqual(['leave'])
   })
 })
 

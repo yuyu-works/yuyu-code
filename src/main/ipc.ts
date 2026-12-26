@@ -136,6 +136,7 @@ import {
   parseCreateProjectInput,
   parseCreateTeamInput,
   parseExecuteOwnerTransferInput,
+  parseLeaveInput,
   parseOptionalUuidField,
   parsePrepareTransferAcceptInput,
   parsePublishResourceInput,
@@ -2084,6 +2085,10 @@ export function registerIpcHandlers({
   handle('teams:replay-restore', 1, (_, rawTeamId) =>
     onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId)),
   )
+  handle('teams:leave', 1, (_, rawInput) => {
+    const input = parseLeaveInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.leave(input))
+  })
   handle('teams:project-create', 1, (_, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))

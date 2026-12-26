@@ -657,6 +657,15 @@ export class TeamHttpClient {
     return this.request('POST', `/api/v1/teams/${teamId}/transfer`, body)
   }
 
+  leave(
+    teamId: string,
+    projectId: string | null,
+  ): Promise<TeamHttpResult<{ accountId: string; status?: string }>> {
+    const team = `/api/v1/teams/${teamId}`
+    const scope = projectId === null ? team : `${team}/projects/${projectId}`
+    return this.request('POST', `${scope}/leave`, {}, { fields: ['accountId'] })
+  }
+
   listProjects(teamId: string): Promise<TeamHttpResult<{ projects: WireProjectRecord[] }>> {
     return this.read(`/api/v1/teams/${teamId}/projects`, { lists: ['projects'] })
   }

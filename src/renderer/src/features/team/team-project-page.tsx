@@ -37,6 +37,7 @@ import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
 import { formatResyncError, formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { useConfirmDialog } from './confirm-dialog'
+import { LeaveMembership } from './leave-membership'
 import { emptyText, personName } from './team-status-format'
 import {
   buildConfirmedGroups,
@@ -1036,6 +1037,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 }
               >
                 <div className="yy-team-buttons">
+                  {isSelfMember && !isWebShrinkOnly && (
+                    <LeaveMembership
+                      key={`${detail.summary.instanceId}/${teamId}/${projectId}`}
+                      detail={detail}
+                      project={project}
+                      disabled={away || busy !== null}
+                    />
+                  )}
                   {canToggleRole && (
                     <Button
                       size="sm"
