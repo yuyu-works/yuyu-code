@@ -6,6 +6,24 @@ import Testing
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
   @Test("App Lock covers sharing")
+  func appLockCoversSharing() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = PendingShareStore(folder: folder)
+    let share = PendingShare(destination: .bot(hostId: "h", botId: "b"), text: "one", files: [], action: .sendNow)
+    try store.add(share, copying: [])
+    let record = folder.appending(path: share.id.uuidString).appending(path: "share.json")
+    let saved = try Data(contentsOf: record)
+    try FileManager.default.removeItem(at: record)
+    try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+    #expect(store.pending().isEmpty)
+    try #require(store.contains(share.id))
+    try FileManager.default.removeItem(at: record)
+    try saved.write(to: record)
+    #expect(store.pending() == [share])
+  }
+
+  @Test("App Lock covers sharing")
   @MainActor func appLockCoversSharingAccess() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -42,5 +60,28 @@ struct ShareLockTests {
     let confirmed = await ShareSheetAccess.authorize(in: folder) { true }
     try store.add(share, copying: [], access: #require(confirmed))
     #expect(store.pending() == [share])
+  }
+
+  @Test("App Lock covers sharing", arguments: [0, 60])
+  func appLockCoversSharing(delay: Int) {
+    var state = AppLockState(isEnabled: true)
+    #expect(!state.canProcessShares)
+    state.didDeclineUnlock()
+    #expect(!state.canProcessShares)
+    state.didUnlock()
+    #expect(state.canProcessShares)
+
+    let now = Date.now
+    state.sceneChanged(from: .active, to: .background, isEnabled: true, delaySeconds: delay, now: now)
+    #expect(!state.canProcessShares)
+    state.sceneChanged(from: .background, to: .inactive, isEnabled: true, delaySeconds: delay, now: now)
+    #expect(!state.canProcessShares)
+    state.sceneChanged(
+      from: .inactive, to: .active, isEnabled: true, delaySeconds: delay, now: now.addingTimeInterval(60))
+    #expect(!state.canProcessShares)
+    state.didUnlock()
+    #expect(state.canProcessShares)
+    state.sceneChanged(from: .active, to: .background, isEnabled: false, delaySeconds: delay)
+    #expect(state.canProcessShares)
   }
 }

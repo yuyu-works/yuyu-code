@@ -225,6 +225,8 @@ final class AppModel {
   @ObservationIgnored var unannouncedBotShareIds: Set<UUID> = []
   /// Share IDs explicitly cancelled by the user so late callbacks never resurrect them.
   @ObservationIgnored var cancelledBotShareIds: Set<UUID> = []
+  /// Identifies the waiting operations still owned by the serial queues.
+  @ObservationIgnored var botShareBatch = UUID()
   /// Per-host FIFO queue serializing offline Bot share deliveries.
   @ObservationIgnored let botShareSerialQueue = PendingShareHostSerialQueue()
 

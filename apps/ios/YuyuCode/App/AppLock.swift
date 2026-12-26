@@ -34,6 +34,7 @@ final class AppLock {
   }
 
   var locked: Bool { state.locked }
+  var canProcessShares: Bool { state.canProcessShares && !unlocking }
 
   static func publishShareLock(_ enabled: Bool) {
     guard let container = AppGroup.container else { return }

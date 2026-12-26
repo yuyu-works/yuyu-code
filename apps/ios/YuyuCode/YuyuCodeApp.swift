@@ -198,13 +198,16 @@ struct RootView: View {
         // Dynamic Island already reflects the focused session before the swipe-up transition ends.
         NotificationsModel.shared.syncLiveActivitiesNow(force: true)
       }
+      app.lock.sceneChanged(from: old, to: new)
       app.setForeground(new != .background)
       app.pairingLinks.suspended = new != .active
       // An initial camera permission prompt can make an empty scanner inactive.
       if (old == .active && new != .active && app.pairingLinks.hasTarget) || new == .background {
         app.interruptPairing()
       }
-      app.lock.sceneChanged(from: old, to: new)
+    }
+    .onChange(of: app.lock.canProcessShares) { _, ready in
+      if ready && app.isInFront { app.receiveShares() }
     }
     .onChange(of: app.lock.locked) { _, locked in
       if locked && app.openedPairing == nil { app.interruptPairing() }

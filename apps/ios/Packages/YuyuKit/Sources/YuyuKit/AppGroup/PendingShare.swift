@@ -211,8 +211,7 @@ public struct PendingShareStore: Sendable {
     }
   }
 
-  /// The shares waiting, the oldest first. What the extension left unfinished and shares this
-  /// version cannot read are removed.
+  /// The shares waiting, the oldest first. Protected files may be temporarily unavailable.
   public func pending(now: Date = .now) -> [PendingShare] {
     let manager = FileManager.default
     guard let entries = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])
@@ -224,12 +223,11 @@ public struct PendingShareStore: Sendable {
         if now.timeIntervalSince(created) > Self.staleAfter { try? manager.removeItem(at: entry) }
         continue
       }
+      guard let data = try? Data(contentsOf: entry.appending(path: Self.record)) else { continue }
       do {
-        let data = try Data(contentsOf: entry.appending(path: Self.record))
         shares.append(try JSONDecoder().decode(PendingShare.self, from: data))
       } catch {
-        Logger.appGroup.error("Dropped a share that cannot be read: \(error.localizedDescription)")
-        try? manager.removeItem(at: entry)
+        Logger.appGroup.error("Skipped a share that cannot be decoded: \(error.localizedDescription)")
       }
     }
     return shares.sorted { $0.sharedAt < $1.sharedAt }
