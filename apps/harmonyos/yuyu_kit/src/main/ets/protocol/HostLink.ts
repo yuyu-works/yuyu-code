@@ -1007,7 +1007,7 @@ export class HostLink {
     return true;
   }
 
-  private preferredOriginForHost(host: PairedHost): string | null {
+  private preferredOriginForHost(host: PairedHost, currentOrigin?: string): string | null {
     const relay = host.relay;
     if (relay === undefined) {
       return null;
@@ -1023,15 +1023,15 @@ export class HostLink {
       }
       return matched.url;
     }
-    if (routePref === 'follow') {
+    if (routePref === 'follow' && (currentOrigin === undefined || this.options.getPreferredRelayOrigin === undefined)) {
       const effective = this.effectivePolicyForHost(host);
-      // When following a host with explicit priority policy, tiered failover + 60s failback governs routing.
+      // Only the host-scoped resolver can check a pick against the current relay's tier.
       if (effective.hasHostPolicy && effective.mode === 'priority') {
         return null;
       }
     }
     if (this.options.getPreferredRelayOrigin !== undefined) {
-      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference);
+      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference, currentOrigin);
       if (routePref === 'official' && resolved !== null && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === resolved)) {
         return null;
       }
@@ -1392,7 +1392,7 @@ export class HostLink {
           },
           heldUp: (since: number): void => {
             if (this.connection === link && this.foreground && !this.comparing && this.allowTrials && link.supportsPathTrial &&
-              this.preferredOriginForHost(next) === null && this.times.question(link.pathKey)) this.compares.worse(since);
+              this.preferredOriginForHost(next, link.origin) === null && this.times.question(link.pathKey)) this.compares.worse(since);
           },
         }));
       void this.flush();
@@ -1636,7 +1636,7 @@ export class HostLink {
     if (!suspect && currentTier !== null && currentTier > 0 && !failbackReady) {
       this.scheduleFailbackCheck();
     }
-    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host);
+    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host, currentOrigin);
     const hasScopedPreference = preferredOrigin !== null;
     const preferred = (link: HostConnection): boolean =>
       preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
