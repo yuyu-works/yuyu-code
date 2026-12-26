@@ -264,7 +264,9 @@ struct HomeView: View {
         ForEach(nodes) { node in
           HomeNodeRow(
             node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true,
-            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
+            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node)
+          )
+          .zIndex(-1)
         }
       } header: {
         header {
@@ -441,12 +443,12 @@ struct HomeView: View {
           if row.botId == nil {
             ForEach(row.nodes) { node in
               HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
-                .transition(.identity)
+                .transition(.identity).zIndex(-1)
             }
           } else {
             HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
               sessionList = .work(host: item.host.id, project: item.id, row: row.id)
-            }.transition(.identity).plainRow()
+            }.transition(.identity).zIndex(-1).plainRow()
           }
         }
         if let preview = item.preview {

@@ -53,7 +53,6 @@ extension View {
         if belowHeader { motion.visible.insert(key) } else { motion.visible.remove(key) }
       }
       .onDisappear { motion.visible.remove(key) }
-      .zIndex(1)
   }
 }
 
