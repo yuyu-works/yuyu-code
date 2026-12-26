@@ -43456,6 +43456,15 @@ export class SessionManager {
     return this.turnOrigin(sessionId) === 'outside' || this.workOrigin(sessionId) === 'outside'
   }
 
+  /** A configuration request from the owner, independent of whether it needs a card. */
+  ownerConfigTurn(sessionId: string): boolean {
+    return (
+      this.isOwnerDirectSession(sessionId) &&
+      this.turnOrigin(sessionId) === 'owner' &&
+      this.actsForUser(sessionId)
+    )
+  }
+
   /**
    * Whether relaxed permissions allow direct non-sensitive changes with inline Undo: only for what
    * the owner's own message asks for in the session's last turn.
@@ -43463,9 +43472,7 @@ export class SessionManager {
   directConfigAccess(sessionId: string): boolean {
     return (
       this.deps.settings().strictPermissions !== true &&
-      this.isOwnerDirectSession(sessionId) &&
-      this.turnOrigin(sessionId) === 'owner' &&
-      this.actsForUser(sessionId) &&
+      this.ownerConfigTurn(sessionId) &&
       !this.isReadOnlyOrPlanMode(sessionId)
     )
   }

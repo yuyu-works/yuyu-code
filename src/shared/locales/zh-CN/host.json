@@ -2008,6 +2008,7 @@
     "heldUnapproved": "「{{name}}」和来源写入的内容不一样，所以留给用户自己批准",
     "editedChoose": "你可能改过「{{name}}」，所以没有用市场里的版本替换它。打开这个工作流，选择要用哪一版。",
     "invalid": "这个 工作流 有问题，要先改好",
+    "pinsWriteFailed": "无法保存工作流步骤的选择，请检查工作流库能否读写。",
     "noSuchStep": "这个工作流里没有这一步，或者这一步不是智能体做的",
     "notGithub": "请给出 GitHub 上一个文件的地址",
     "notFromGithub": "只有从 GitHub 加的 工作流 才能更新",
