@@ -1499,3 +1499,18 @@ test('a late vault response cannot replace a newer SSH address or authorize the 
     client.close();
   }
 });
+
+test('personal setup checks the captured owner at the first send and cannot replay', async () => {
+  const { store } = openApp();
+  let valid = true;
+  let sent;
+  store.clients.get('h1').call = async (request, _upload, current, mode) => {
+    sent = { request, current, mode };
+    return { botPersonalState: { personalBotId: 'made', routingMode: 'auto' } };
+  };
+  await store.setPersonalBot('h1', 'made', undefined, () => valid);
+  assert.equal(sent.mode, 'noReplay');
+  assert.equal(sent.current(), true);
+  valid = false;
+  assert.equal(sent.current(), false);
+});

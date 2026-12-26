@@ -17,6 +17,7 @@ export class NewBotProposal {
   readonly entryId: string;
   private readonly hostId: string;
   private readonly generation: number;
+  private readonly pairing: string;
   private readonly original: string | undefined;
   private readonly expiresAt: number | undefined;
   private readonly store: AppStore;
@@ -28,12 +29,14 @@ export class NewBotProposal {
     this.entryId = prefill.sourceEntryId ?? '';
     this.hostId = this.sessionId.split('/')[0];
     this.generation = store.hostConnectionGeneration(this.hostId);
+    this.pairing = store.hostPairingKey(this.hostId);
     this.original = prefill.sourceProposal;
     this.expiresAt = prefill.sourceExpiresAt;
   }
 
   private connected(): boolean {
-    return this.store.isHostConnected(this.hostId) && this.generation === this.store.hostConnectionGeneration(this.hostId);
+    return this.store.isHostConnected(this.hostId) && this.pairing === this.store.hostPairingKey(this.hostId) &&
+      this.generation === this.store.hostConnectionGeneration(this.hostId);
   }
 
   get unreachable(): boolean { return this.lostContact || !this.connected(); }

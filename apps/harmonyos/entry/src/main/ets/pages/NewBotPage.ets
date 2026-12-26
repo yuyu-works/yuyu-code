@@ -259,6 +259,10 @@ export struct NewBotPage {
     this.finishFullAccessConfirm();
   }
 
+  private fromProposal(): boolean {
+    return this.prefill !== null && (this.prefill.sourceSessionId !== undefined || this.prefill.sourceEntryId !== undefined);
+  }
+
   private async confirmPendingFullChatLevel(expectedHostId: string): Promise<void> {
     const name = this.name;
     const before = this.chatLevel;
@@ -266,7 +270,8 @@ export struct NewBotPage {
     const generation = this.store.hostConnectionGeneration(expectedHostId);
     this.pendingFullChatLevel = false;
     try {
-      const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+      // An edited proposal verifies Allow and Full access together just before creation.
+      const ok = this.fromProposal() || await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
       if (ok && !this.closed && this.hostId === expectedHostId && this.name === name && this.chatLevel === before &&
         this.store.isHostConnected(expectedHostId) && generation === this.store.hostConnectionGeneration(expectedHostId) &&
         !securityLock.isLocked && securityLock.lockCount === locks) {
@@ -290,7 +295,7 @@ export struct NewBotPage {
     const key = this.sshKey(target);
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
     try {
-      const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+      const ok = this.fromProposal() || await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
       if (ok && !this.closed && this.hostId === expectedHostId && this.name === name &&
         this.store.isHostConnected(expectedHostId) && generation === this.store.hostConnectionGeneration(expectedHostId) &&
         !securityLock.isLocked && securityLock.lockCount === locks && key === this.sshKey(target)) {
@@ -478,7 +483,7 @@ export struct NewBotPage {
     const originHostId = this.originHostId;
     const prefill = this.prefill;
     const store = this.store;
-    const proposal = prefill !== null && (prefill.sourceSessionId !== undefined || prefill.sourceEntryId !== undefined)
+    const proposal = prefill !== null && this.fromProposal()
       ? new NewBotProposal(store, prefill, originHostId) : undefined;
     const setAsPersonal = this.setAsPersonal;
     const trimmedName = this.name.trim();
@@ -506,12 +511,15 @@ export struct NewBotPage {
     this.creating = true;
     this.createError = '';
     try {
-      if (needsAuth) {
-        const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-        if (!ok || this.hostId !== targetHostId) {
-          return;
-        }
+      const home = store.botWriteGuard(targetHostId);
+      const stillOwned = (): boolean => home() && !securityLock.isLocked && securityLock.lockCount === locks;
+      if (proposal !== undefined) {
+        const full = draft.chatLevel === 'full' || draft.grants?.some(botGrantIsFullAccess) === true;
+        if (!await store.mayApproveBotChange(full, true)) return;
+      } else if (needsAuth && !await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()))) {
+        return;
       }
+      if (this.closed || this.hostId !== targetHostId || !stillOwned()) return;
       const exec = this.grants.filter((g: BotGrant): boolean => g.kind === 'ssh' && g.level === 'exec');
       if (exec.length > 0) {
         const vault = await store.getSshVault(targetHostId);
@@ -540,7 +548,7 @@ export struct NewBotPage {
           return;
         }
       }
-      const current = (): boolean => !this.closed && !securityLock.isLocked && securityLock.lockCount === locks &&
+      const current = (): boolean => !this.closed && stillOwned() &&
         this.hostId === targetHostId && isPairedBotHomeHost(store.hostById(targetHostId)) &&
         store.isHostConnected(targetHostId) && generation === store.hostConnectionGeneration(targetHostId) &&
         this.name.trim() === trimmedName && this.agentId === draft.agentId && this.chatLevel === draft.chatLevel &&
@@ -553,23 +561,27 @@ export struct NewBotPage {
       if (shouldSetCreatedBotAsPersonal(setAsPersonal, store.hostSupportsPersonalAgent(targetHostId))) {
         const failed = personalAgentCopy(this.lang()).personalSetupSetPersonalFailed;
         void finishInBackground(async (): Promise<void> => {
-          await store.setPersonalBot(targetHostId, created.id);
+          if (!stillOwned()) {
+            store.showToast(failed, '', undefined, 'alert');
+            return;
+          }
+          await store.setPersonalBot(targetHostId, created.id, undefined, stillOwned);
         }).catch((): void => { store.showToast(failed, '', undefined, 'alert'); });
       }
-      if (proposal?.unreachable) {
+      if (proposal?.unreachable && stillOwned()) {
         store.showToast(proposalNotMarkedText(this.lang()));
-      } else if (answerOrigin && proposal !== undefined) {
+      } else if (answerOrigin && proposal !== undefined && stillOwned()) {
         const answer = resolveBotChangeOriginAnswer(
           proposal.sessionId, proposal.entryId, originHostId, targetHostId, created.id,
         );
         if (answer !== null) {
           void finishInBackground(async (): Promise<void> => {
-            if (await proposal.check() !== 'createAndAnswer') {
-              if (proposal.unreachable) store.showToast(proposalNotMarkedText(this.lang()));
+            if (!stillOwned() || await proposal.check() !== 'createAndAnswer' || !stillOwned()) {
+              if (proposal.unreachable && stillOwned()) store.showToast(proposalNotMarkedText(this.lang()));
               return;
             }
             await store.answerBotChange(answer.sessionId, answer.entryId, answer.decision, undefined,
-              answer.createdBotId, undefined, undefined, (): boolean => proposal.currentAction() === 'createAndAnswer');
+              answer.createdBotId, undefined, undefined, (): boolean => stillOwned() && proposal.currentAction() === 'createAndAnswer');
           }).catch((): void => { /* The Bot already exists even if the card has expired. */ });
         }
       }

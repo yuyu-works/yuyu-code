@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { openApp } from './app-store.mjs';
 import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
 import { setImmediate } from 'node:timers/promises';
@@ -59,6 +60,14 @@ function makeStore(hosts, agentsByHost) {
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
     hostConnectionGeneration() { return 1; },
+    hostPairingKey(id) { return id; },
+    botWriteGuard(id) {
+      const key = this.hostPairingKey(id);
+      const generation = this.hostConnectionGeneration(id);
+      return () => this.isHostConnected(id) && this.hostPairingKey(id) === key &&
+        this.hostConnectionGeneration(id) === generation;
+    },
+    async mayApproveBotChange() { return true; },
     getThread() { return { entries: [] }; },
     requireHostClient() {
       return {
@@ -554,13 +563,9 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
 
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-b');
-  assert.equal(personalCalls.length, 1);
-  assert.equal(personalCalls[0].hostId, 'host-b', 'setPersonalBot must target captured host-b');
+  assert.equal(personalCalls.length, 0, 'removing the home cancels follow-up writes');
   await setImmediate();
-  assert.equal(answeredCalls.length, 1);
-  assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-origin-a');
-  assert.equal(answeredCalls[0].decision, 'decline', 'origin card must still know Bot was created on captured host-b');
-  assert.equal(answeredCalls[0].createdBotId, undefined);
+  assert.equal(answeredCalls.length, 0);
   assert.deepEqual(onCreatedCalls, [{ hostId: 'host-b', botId: 'bot-b-1' }], 'onCreated must open Bot on captured host-b');
 });
 
@@ -1050,8 +1055,8 @@ test('Renew the home computer confirmation and continue with the next grant', as
   assert.equal(page.grants.length, 0);
 });
 
-function proposalForm(changes = {}, options = {}) {
-  const page = newBotForm({}, options);
+function proposalForm(changes = {}, options = {}, parts = {}) {
+  const page = newBotForm(parts, options);
   const original = { id: 'card', action: 'create', expiresAt: 0, bot: { name: 'Assistant', grants: [] } };
   page.prefill = {
     sourceSessionId: 'a/from-chat', sourceEntryId: 'card',
@@ -1396,4 +1401,58 @@ test('prefilled Full chat access is unchanged on open and must be confirmed befo
   assert.equal(dialogs.length, 1);
   dialogs[0].cancel();
   assert.equal(page.chatLevel, kit.BOT_DEFAULT_CHAT_LEVEL);
+});
+
+test('edited proposals verify Allow before creation, once even when Full access also requires it', async () => {
+  for (const full of [false, true]) {
+    for (const accepted of [false, true]) {
+      let prompts = 0;
+      const { store } = openApp(new Map(), {
+        notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+        securityLock: {
+          verifySensitiveAction: async () => { prompts++; return accepted ? 'success' : 'canceled'; },
+          confirmRoutineFullAccess: async () => { prompts++; return true; },
+        },
+      });
+      const { page, calls } = proposalForm();
+      page.grants = [{ kind: 'computer', hostId: null, level: full ? 'full' : 'write' }];
+      page.store.mayApproveBotChange = (...args) => store.mayApproveBotChange(...args);
+      await page.submitCreate();
+      await setImmediate();
+      assert.equal(prompts, 1);
+      assert.deepEqual(calls.map(([kind]) => kind), accepted ? ['read', 'create', 'read', 'answer'] : []);
+    }
+  }
+});
+
+test('the original lock, pairing and connection also own personal setup and card replies', async () => {
+  for (const change of ['none', 'locked', 'unlocked', 'repaired', 'during-read', 'queued']) {
+    const lock = { lockCount: 0, isLocked: false };
+    const { page, current, calls } = proposalForm({}, { setAsPersonal: true }, { securityLock: lock });
+    const pending = Promise.withResolvers();
+    let reads = 0;
+    const followups = [];
+    page.store.hostSupportsPersonalAgent = () => true;
+    page.store.readProposal = async () => {
+      if (++reads === 2 && change === 'during-read') lock.lockCount++;
+      return current;
+    };
+    page.store.createBot = async () => { calls.push(['create']); return pending.promise; };
+    page.store.setPersonalBot = async (_host, _id, _mode, guard) => followups.push(['personal', guard]);
+    page.store.answerBotChange = async (...args) => followups.push(['answer', args.at(-1)]);
+    const creating = page.submitCreate();
+    await setImmediate();
+    if (change === 'locked' || change === 'unlocked') lock.lockCount++;
+    if (change === 'locked') lock.isLocked = true;
+    if (change === 'repaired') page.store.hostPairingKey = () => 'new';
+    pending.resolve({ id: 'made' });
+    await creating;
+    await setImmediate();
+    assert.equal(page.created, true);
+    assert.equal(calls.filter(([kind]) => kind === 'create').length, 1);
+    if (change === 'queued') lock.lockCount++;
+    assert.deepEqual(followups.map(([kind]) => kind), ['queued', 'none'].includes(change)
+      ? ['personal', 'answer'] : change === 'during-read' ? ['personal'] : [], change);
+    for (const [, guard] of followups) assert.equal(guard(), change === 'none', change);
+  }
 });

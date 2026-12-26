@@ -1257,3 +1257,24 @@ test('queued removals and downgrades cannot restore a different revoked grant', 
     assert.equal(current(), false);
   }
 });
+
+test('confirming a Bot proposal directly verifies Allow for write and SSH execution', async () => {
+  for (const grant of [ { ...folder, level: 'write' }, { kind: 'ssh', serverId: 'ops', level: 'exec' } ]) {
+    const lock = gate();
+    lock.enabled = false;
+    lock.verifySensitiveAction = async () => { lock.prompts++; return lock.verified ? 'success' : 'canceled'; };
+    const { store, calls } = openApp(new Map(), {
+      securityLock: lock,
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    const entry = { id: 'e', kind: 'bot_change', botChange: { id: 'e', action: 'create', bot: { grants: [grant] } } };
+    store.installThread('h1/s', { sessionId: 'h1/s', status: 'ready', entries: [entry] });
+    await assert.rejects(store.answerBotChange('h1/s', 'e', 'confirm'));
+    assert.equal(lock.prompts, 1);
+    assert.equal(calls.length, 0);
+    lock.verified = true;
+    await store.answerBotChange('h1/s', 'e', 'confirm');
+    assert.equal(lock.prompts, 2);
+    assert.equal(calls.length, 1);
+  }
+});
