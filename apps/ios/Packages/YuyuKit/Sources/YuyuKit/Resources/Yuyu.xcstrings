@@ -381,6 +381,17 @@
         }
       }
     },
+    "The download didn't finish. Please try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没下完，请再试一次。"
+          }
+        }
+      }
+    },
     "The other computer": {
       "extractionState": "manual",
       "localizations": {

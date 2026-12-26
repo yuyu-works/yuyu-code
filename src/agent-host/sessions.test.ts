@@ -18802,6 +18802,7 @@ describe('compaction and context synchronization', () => {
     const afterSwitch = await reloaded.open(created.id)
     expect(afterSwitch.session.usage?.pending).toBeUndefined()
     expect(afterSwitch.session.usage?.used).toBe(0)
+    await vi.waitFor(() => expect(reloaded.summary(created.id).status).toBe('ready'))
   })
 
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
@@ -20962,6 +20963,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         options: { mode: AGY_FULL },
       })
       await checkAgyApproval(fx, id, 'ask')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
     } finally {
       await fx.cleanup()
     }

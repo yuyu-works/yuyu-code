@@ -209,7 +209,7 @@ final class AccountModel {
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(
-      main: services.relay, token: { await regions.token(refused: $0) }, regions: regions,
+      main: services.relay, token: { await regions.token(refused: $0) }, account: signedInId.read, regions: regions,
       allowed: {
         policy().allowsOfficialRelay
           && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
