@@ -8,6 +8,7 @@ import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { WORKING_RUNS } from '@shared/routines'
 import { ACCOUNT_URL, REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
+import { YUYU_WEBHOOK_NAMES } from '@shared/yuyu/webhook-names'
 
 export const GUIDE_TOPICS = [
   'artifacts',
@@ -1058,8 +1059,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'webhook’s address starts one piece of work from the instruction the user wrote, with the ' +
       'request attached as data. The user picks whether it acts without asking or asks before each ' +
       'change, its project, its agent and model, and how many calls it takes in a minute. Calls ' +
-      'with the same key go on in one session: header `X-Kettu-Key`, else `?kettu_key=` in the ' +
-      'address, else `sessionKey` in a JSON body. That session ends for the key only when it is ' +
+      `with the same key go on in one session. Use the \`${YUYU_WEBHOOK_NAMES.key}\` header, ` +
+      `else \`?${YUYU_WEBHOOK_NAMES.keyParam}=\` in the address, else \`sessionKey\` in a JSON body. ` +
+      'The older `X-Kettu-Key` and `kettu_key` still work. ' +
+      'That session ends for the key only when it is ' +
       'archived or deleted, its agent or project no longer fits, or its worktree is gone. A call ' +
       'delivered again under the same delivery id is not worked on twice.\n' +
       '- Files in replies to a channel (`attach_reply_files`): in a channel chat, and in work ' +
