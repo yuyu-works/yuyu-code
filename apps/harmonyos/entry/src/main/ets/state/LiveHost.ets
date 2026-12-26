@@ -155,8 +155,19 @@ export interface PairingWrite {
   committed?: () => void;
 }
 
-interface StoredPairing extends PairedHost {
-  review?: string;
+function pendingQuery(review?: string): asset.AssetMap {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode('yuyu.pending-pairing.v1'));
+  if (review !== undefined) query.set(asset.Tag.ALIAS, utf8Encode('yuyu.pending.' + review));
+  return query;
+}
+
+async function discardPending(review?: string): Promise<void> {
+  try {
+    await asset.remove(pendingQuery(review));
+  } catch (error) {
+    if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+  }
 }
 
 function reviewQuery(id?: string): asset.AssetMap {
@@ -176,43 +187,37 @@ async function findAssets(query: asset.AssetMap, secret: boolean): Promise<asset
   }
 }
 
-function putHost(id: string, scope: string, data: Uint8Array, key: Uint8Array, replace: boolean = true): Promise<void> {
-  const attributes = assetQuery(id, scope);
+function pairingAsset(attributes: asset.AssetMap, data: Uint8Array, key: Uint8Array, replace: boolean): asset.AssetMap {
   attributes.set(asset.Tag.SECRET, key);
   attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, data);
   attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
   attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
   attributes.set(asset.Tag.CONFLICT_RESOLUTION, replace ? asset.ConflictResolution.OVERWRITE : asset.ConflictResolution.THROW_ERROR);
-  return asset.add(attributes);
+  return attributes;
 }
 
 async function writePairing(host: PairedHost, privateKey: Uint8Array, scope: string,
   guard: PairingWrite): Promise<void> {
-  // If the old entry is unreadable, only a create can proceed. Never overwrite it.
-  let rows: asset.AssetMap[] = [];
+  if (scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
+  const data = utf8Encode(JSON.stringify(host));
+  await asset.add(pairingAsset(pendingQuery(guard.review), data, privateKey, false));
   try {
-    rows = await findAssets(assetQuery(host.id, scope), true);
-  } catch {
-    // The atomic conflict check below still allows a new computer.
-  }
-  if (rows.length > 1 || scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
-  const staged = JSON.parse(JSON.stringify(host)) as StoredPairing;
-  staged.review = guard.review;
-  await putHost(host.id, scope, utf8Encode(JSON.stringify(staged)), privateKey, rows.length === 1);
-  if (scope === activeHostScopeKey && guard.current()) {
+    let replace = false;
+    try {
+      replace = (await findAssets(assetQuery(host.id, scope), true)).length === 1;
+    } catch {
+      // An unreadable entry must still be protected by the atomic create-only check.
+    }
+    // No await between checking both approvals and atomically replacing the live credential.
+    if (scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
+    asset.addSync(pairingAsset(assetQuery(host.id, scope), data, privateKey, replace));
     const alias = hostAssetAliasForScope(scope, host.id);
     hostVersions.set(alias, (hostVersions.get(alias) ?? 0) + 1);
     guard.committed?.();
-    return;
+  } finally {
+    // A crash or an unavailable store leaves only a disposable staging slot.
+    void discardPending(guard.review).catch((): void => {});
   }
-  // The serialized writer still owns this slot. Put back the exact record we replaced.
-  if (rows.length === 0) {
-    await asset.remove(assetQuery(host.id, scope));
-  } else {
-    await putHost(host.id, scope, rows[0].get(asset.Tag.DATA_LABEL_NORMAL_2) as Uint8Array,
-      rows[0].get(asset.Tag.SECRET) as Uint8Array);
-  }
-  throw new Error('Pairing cancelled');
 }
 
 /** Native host service. Credentials are retained in the OS Asset Store after approval. */
@@ -242,6 +247,8 @@ export class LiveHost {
   /** Each computer has a record of its own: one that cannot be read is left as it is, and the
    * others are listed. Throws when the store itself cannot be read. */
   static async loadPairedHosts(): Promise<StoredHosts> {
+    // Only the pending group is disposable. Review reminders are never commit tokens.
+    await serializeHostWrite(() => discardPending());
     return LiveHost.loadScopeStoredHosts(activeHostScopeKey);
   }
 
@@ -259,8 +266,7 @@ export class LiveHost {
     const stored: StoredHosts = { hosts: [], unreadable: [], copied: [], copyProblem: '', reviews };
     for (const row of rows) {
       try {
-        const host = storedHost(row) as StoredPairing;
-        if (!host.review || !reviews.includes(host.review)) stored.hosts.push(host);
+        stored.hosts.push(storedHost(row));
       } catch {
         const id = storedHostId(row, scopeKey);
         stored.unreadable.push(id);

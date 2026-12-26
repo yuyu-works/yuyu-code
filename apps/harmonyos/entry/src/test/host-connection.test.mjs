@@ -1870,15 +1870,27 @@ function pairedFixture(...records) {
       if (found.length === 0) throw missing();
       return found;
     },
-    async add(attributes) {
+    addSync(attributes) {
       if (f.full) throw Object.assign(new Error('no room'), { code: 24000006 });
       if (attributes.get(Tag.CONFLICT_RESOLUTION) === 1 && rows.has(alias(attributes))) throw new Error('conflict');
       rows.set(alias(attributes), new Map(attributes));
-      if (alias(attributes).startsWith('kettu.host.')) await f.added?.();
+    },
+    async add(attributes) {
+      this.addSync(attributes);
+      if (attributes.has(Tag.DATA_LABEL_NORMAL_2) && !alias(attributes).startsWith('kettu.damaged-host.')) {
+        await f.added?.();
+      }
     },
     async remove(query) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
-      assert.equal(query.has(Tag.ALIAS), true);
+      if (!query.has(Tag.ALIAS)) {
+        const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
+        assert.equal(group, 'yuyu.pending-pairing.v1');
+        for (const [key, row] of rows) {
+          if (row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group) rows.delete(key);
+        }
+        return;
+      }
       if (!rows.delete(alias(query))) throw missing();
     },
     async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
@@ -1893,6 +1905,12 @@ function pairedFixture(...records) {
     [Tag.ALIAS, kit.utf8Encode(`kettu.host.${id}`)], [Tag.DATA_LABEL_NORMAL_1, kit.utf8Encode('kettu.paired-host.v1')],
     [Tag.DATA_LABEL_NORMAL_2, kit.utf8Encode(text)], [Tag.SECRET, new Uint8Array(32).fill(9)],
   ]));
+  f.rows = rows;
+  f.restart = () => {
+    const restarted = pairedFixture();
+    for (const [name, data] of rows) restarted.rows.set(name, new Map(data));
+    return restarted;
+  };
   f.secret = id => rows.get(`kettu.host.${id}`)?.get(Tag.SECRET);
   f.stored = id => kit.utf8Decode(rows.get(`kettu.host.${id}`)?.get(Tag.DATA_LABEL_NORMAL_2) ?? new Uint8Array(0));
   f.copy = id => rows.get(`kettu.damaged-host.${id}`);
@@ -2046,19 +2064,34 @@ test('cancellation during storage leaves only the original record, including its
   }
 });
 
-test('an interrupted pairing leaves only an opaque review and never auto-dials the pending host', async () => {
-  const f = pairedFixture(desk);
-  const review = await f.LiveHost.beginPairingReview();
-  const other = await f.LiveHost.beginPairingReview();
-  await f.LiveHost.savePairedHost(travel, new Uint8Array(32), { review, current: () => true });
-  await f.LiveHost.clearPairingReview(other);
-  await f.store.restoreHosts();
-  assert.deepEqual(f.connected, [desk.name]);
-  assert.deepEqual(f.store.pairingReviews, [review]);
-  assert.match(review, /^[A-Za-z0-9_-]{22}$/);
-  assert.doesNotMatch(JSON.stringify(f.store.pairingReviews), /travel|address|key|nonce/);
-  await f.store.reviewedPairings();
-  assert.deepEqual((await f.LiveHost.loadPairedHosts()).reviews, []);
+test('after a crash reviewing devices cannot promote an unfinished pairing or replace an old key', async () => {
+  for (const target of [travel, desk]) {
+    const f = pairedFixture(desk);
+    const review = await f.LiveHost.beginPairingReview();
+    const other = await f.LiveHost.beginPairingReview();
+    await f.LiveHost.clearPairingReview(other);
+    // Preserve exactly what was on disk before the pending save could finish or undo itself.
+    let restart;
+    f.added = () => { restart ??= f.restart(); };
+    await assert.rejects(f.LiveHost.savePairedHost({ ...target, name: 'pending' }, new Uint8Array(32).fill(1),
+      { review, current: () => !restart }), /cancelled/);
+    await restart.store.restoreHosts();
+    assert.deepEqual(restart.connected, [desk.name]);
+    assert.deepEqual(restart.store.pairingReviews, [review]);
+    assert.match(review, /^[A-Za-z0-9_-]{22}$/);
+    assert.doesNotMatch(JSON.stringify(restart.store.pairingReviews), /travel|address|key|nonce/);
+    await restart.store.reviewedPairings();
+    const second = restart.restart();
+    const stored = await second.LiveHost.loadPairedHosts();
+    assert.deepEqual(stored.reviews, []);
+    assert.deepEqual(stored.hosts.map(host => host.name), [desk.name]);
+    assert.equal(second.stored(desk.id), JSON.stringify(desk));
+    assert.equal(second.secret(desk.id)[0], 9);
+    assert.equal(second.secret(travel.id), undefined);
+    assert.equal(second.rows.size, 1);
+    await second.store.restoreHosts();
+    assert.deepEqual(second.connected, [desk.name]);
+  }
 });
 
 test('a stale pairing generation and a locked or changed account cannot publish a pending save', async () => {
