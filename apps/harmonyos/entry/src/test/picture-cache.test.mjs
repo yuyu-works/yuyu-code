@@ -605,13 +605,22 @@ test('only an old message without a thumbnail says that its picture is loading',
 test('a restored draft opens the original this phone kept', async (t) => {
   const root = await place(t);
   const mac = computer();
-  let app = await start(root, { h1: mac });
+  const hosts = { h2: computer(), h1: mac };
+  let app = await start(root, hosts);
+  const other = await app.attach('h2', picture(2));
   const record = await app.attach('h1', picture(1));
-  app = await start(root, { h1: mac });
+  assert.equal(record.id, other.id);
+  app = await start(root, hosts);
+  app.pictures.of('h2');
+  app.store.activeSessionId = 'h1/s1';
+  app.store.attachmentDrafts.set('h1/s1', { hostId: 'h1', items: [{ record }] });
   const item = draftTileToMediaItem({ key: record.id, name: record.name, record, thumb: THUMB });
 
   const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', { deviceCache: () => app.store.deviceCache });
-  const viewer = open(MediaViewerSheet, { items: [item], initialSourceKey: item.sourceKey });
+  const viewer = open(MediaViewerSheet, {
+    hostId: 'h1', items: [item], initialSourceKey: item.sourceKey,
+    readDraftImage: (host, id, valid) => app.store.readDraftImage('h1/s1', host, id, valid),
+  });
   assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, THUMB);
   await app.drain();
   assert.deepEqual([viewer.slotStateOf(item.sourceKey).status, viewer.slotStateOf(item.sourceKey).dataUrl],
@@ -638,4 +647,47 @@ test('waiting on the cache queue stays reliable when disk writes and removals ar
   mac.sessions = ['s2'];
   await app.sessionsNow('h1');
   assert.deepEqual(await app.stored(), [hashOf(picture(9))]);
+});
+
+test('preview checks the local file, reads only the selected original and retains a thumbnail on refusal', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', { deviceCache: () => undefined });
+  const reads = [];
+  const item = id => draftTileToMediaItem({ key: id, name: id, localUri: 'file://' + id, thumb: THUMB,
+    record: { id, type: 'image', name: id } });
+  const items = ['local', 'expired', 'refused'].map(item);
+  const viewer = new MediaViewerSheet.struct();
+  Object.assign(viewer, {
+    hostId: 'h1', items, alive: true, currentSourceKey: items[0].sourceKey,
+    localImageReadable: async uri => uri === 'file://local',
+    readDraftImage: async (host, id) => {
+      reads.push([host, id]);
+      if (id === 'refused') throw new Error('denied');
+      return urlOf(picture(1));
+    },
+  });
+  await viewer.loadActiveAndNeighbors();
+  assert.equal(viewer.slotStateOf(items[0].sourceKey).dataUrl, 'file://local');
+  assert.deepEqual(reads, []);
+  await viewer.loadSlot(items[1]);
+  assert.equal(viewer.slotStateOf(items[1].sourceKey).dataUrl, urlOf(picture(1)));
+  await viewer.loadSlot(items[2]);
+  assert.equal(viewer.slotStateOf(items[2].sourceKey).dataUrl, THUMB);
+  assert.deepEqual(reads, [['h1', 'expired'], ['h1', 'refused']]);
+});
+
+test('a failed original without a thumbnail is retryable, and closing the viewer discards its late reply', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', {
+    deviceCache: () => undefined, yuyuMediaPreviewStrings: () => ({ draftImageUnavailable: 'Unavailable' }),
+  });
+  const item = { sourceKey: 'draft:1', mediaKind: 'image', attachmentId: 'att-1' };
+  const viewer = new MediaViewerSheet.struct();
+  Object.assign(viewer, { hostId: 'h1', items: [item], alive: true, readDraftImage: async () => undefined });
+  await viewer.loadSlot(item);
+  assert.deepEqual(viewer.slotStateOf(item.sourceKey), { status: 'error', errorText: 'Unavailable', retryable: true });
+  viewer.readDraftImage = async () => urlOf(picture(6));
+  await viewer.loadSlot(item, true);
+  assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, urlOf(picture(6)));
+  viewer.readDraftImage = async () => { viewer.aboutToDisappear(); return urlOf(picture(7)); };
+  await viewer.loadSlot(item, true);
+  assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, undefined);
 });

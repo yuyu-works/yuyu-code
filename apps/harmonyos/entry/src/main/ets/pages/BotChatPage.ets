@@ -1504,6 +1504,10 @@ export struct BotChatPage {
           if (this.firstTiles.length > 0) {
             AttachmentTray({
               items: this.firstTiles,
+              draftHost: this.hostId, draftOwner: this.firstDraftId,
+              readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
+              readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+                this.store.readDraftImage(this.firstDraftId, host, id, open),
               palette: this.palette,
               strings: this.strings,
               textSizeIndex: this.store.textSizeIndex,

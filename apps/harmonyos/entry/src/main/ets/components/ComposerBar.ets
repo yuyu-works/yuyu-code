@@ -91,6 +91,7 @@ import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
+import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import type { ProjectIcon } from '@yuyu/kit';
 import { OnlineMark } from './ComposerParts';
@@ -207,6 +208,10 @@ export struct ComposerBar {
   @Prop online: boolean = false;
   @Prop canSend: boolean = false;
   @Prop items: DraftTile[] = [];
+  @Prop draftHost: string = '';
+  @Prop draftOwner: string = '';
+  @Prop readUnsupported: boolean = false;
+  readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
@@ -1299,6 +1304,8 @@ export struct ComposerBar {
 
           if (this.items.length > 0) {
             AttachmentTray({
+              draftHost: this.draftHost, draftOwner: this.draftOwner, readUnsupported: this.readUnsupported,
+              readDraftImage: this.readDraftImage,
               items: this.items,
               palette: this.palette,
               strings: this.strings,

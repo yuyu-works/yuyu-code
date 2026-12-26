@@ -117,7 +117,7 @@ function paired(agent, error) {
     hostEnvironmentByHost: {}, textSizeIndex: 2,
     // What the New session page reads besides.
     hostSettingsByHost: {}, noProjectByHost: {},
-    sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, allAgentsByHost: {}, agentProvidersByHost: {},
+    sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
     canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
   }.report(agent);

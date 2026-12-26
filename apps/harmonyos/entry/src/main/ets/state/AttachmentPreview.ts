@@ -4,6 +4,8 @@
 import type { MediaItem } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { DraftTile } from './AttachmentDraft';
 
+export type DraftImageReader = (host: string, id: string, open: () => boolean) => Promise<string | undefined>;
+
 export interface DraftImageViewerSelection {
   items: MediaItem[];
   startIndex: number;
@@ -36,13 +38,22 @@ export function draftImagePreviewSource(tile: DraftTile): string | undefined {
 
 /** Whether tapping `tile` in the composer tray opens the full-screen image viewer. */
 export function isPreviewableDraftImage(tile: DraftTile): boolean {
-  return draftImagePreviewSource(tile) !== undefined;
+  return draftImagePreviewSource(tile) !== undefined || draftImageId(tile) !== undefined;
+}
+
+function draftImageId(tile: DraftTile): string | undefined {
+  const record = tile.record;
+  if (tile.error !== undefined || tile.pasted !== undefined || record?.type !== 'image' ||
+    (record.mimeType && !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(record.mimeType)) ||
+    (record.size != null && (record.size <= 0 || record.size > 20 * 1024 * 1024))) return undefined;
+  return nonEmpty(record.id);
 }
 
 /** Converts a previewable composer draft tile into a MediaViewerSheet item. */
 export function draftTileToMediaItem(tile: DraftTile): MediaItem | undefined {
   const src = draftImagePreviewSource(tile);
-  if (src === undefined) return undefined;
+  const attachmentId = draftImageId(tile);
+  if (src === undefined && attachmentId === undefined) return undefined;
   return {
     sourceKey: `draft:${tile.key}`,
     canonicalKey: `draft:${tile.key}`,
@@ -51,7 +62,8 @@ export function draftTileToMediaItem(tile: DraftTile): MediaItem | undefined {
     name: tile.name,
     mimeType: tile.record?.mimeType ?? undefined,
     dataUrl: src,
-    attachmentId: nonEmpty(tile.localUri) === undefined ? tile.record?.id : undefined,
+    thumb: nonEmpty(tile.thumb),
+    attachmentId,
     size: tile.record?.size ?? undefined,
   };
 }

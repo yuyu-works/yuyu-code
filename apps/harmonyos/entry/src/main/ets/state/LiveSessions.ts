@@ -127,7 +127,7 @@ import {
 } from './ArtifactsProtocol';
 import type { ArtifactProxyScope } from './ArtifactsProtocol';
 import {
-  buildMediaReadParams, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
+  buildMediaReadParams, decodeFlexibleBase64, mediaBytesToDataUrl, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
   parseGitThreadEntry, parseMediaFileMeta, parseMediaReadResult,
 } from './MediaProtocol';
 import type { MediaReadResult } from './MediaProtocol';
@@ -648,6 +648,7 @@ export interface LiveSessionUpdate {
   forwardsStatus?: UserForwardsStatus;
   inboxStatus?: HostInboxStatus;
   // HM-6 wire protocol upgrades & Host Admin Suite
+  draftImage?: { mimeType: string; bytes: Uint8Array; dataUrl: string };
   sessionBlob?: { hash: string; mimeType: string; dataUrl: string };
   hydratedEntry?: ThreadEntry;
   // HM-7 media & generic live host events
@@ -1448,6 +1449,16 @@ function contentText(value: unknown): string {
     if (part.type === 'markdown') return text(part.markdown);
     return '';
   }).filter((part: string): boolean => part.length > 0).join('\n');
+}
+
+function matchesImageType(bytes: Uint8Array, mime: string): boolean {
+  if (bytes.length < 12) return false;
+  if (mime === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  let header = '';
+  for (let i = 0; i < 12; i++) header += String.fromCharCode(bytes[i]);
+  if (mime === 'image/png') return header.startsWith('\x89PNG\r\n\x1a\n');
+  if (mime === 'image/gif') return header.startsWith('GIF87a') || header.startsWith('GIF89a');
+  return mime === 'image/webp' && header.startsWith('RIFF') && header.endsWith('WEBP');
 }
 
 function attachmentRecord(value: unknown): AttachmentRecord {
@@ -2653,6 +2664,9 @@ export class LiveSessions {
   }
 
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
+  readAttachment(id: string): LiveSessionRequest {
+    return this.request('attachments.read', { id: identifier(id) });
+  }
   listCommands(): LiveSessionRequest { return this.request('commands.list', null); }
   refreshModels(sessionId: string): LiveSessionRequest {
     return this.request('sessions.refreshModels', { sessionId: identifier(sessionId) });
@@ -5660,6 +5674,18 @@ export class LiveSessions {
     }
     if (request.method === 'artifacts.comments') {
       return { artifactComments: parseArtifactCommentThreads(result) };
+    }
+    if (request.method === 'attachments.read') {
+      const raw = object(result);
+      const mimeType = text(raw.mimeType);
+      const encoded = text(raw.bytes);
+      const limit = 20 * 1024 * 1024;
+      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mimeType) ||
+        !encoded || encoded.length > Math.ceil(limit / 3) * 4 ||
+        (encoded.includes('=') && (encoded.length % 4 !== 0 || encoded.indexOf('=') < encoded.length - 2))) return {};
+      const bytes = decodeFlexibleBase64(encoded);
+      if (bytes === null || bytes.length > limit || !matchesImageType(bytes, mimeType)) return {};
+      return { draftImage: { mimeType, bytes, dataUrl: mediaBytesToDataUrl(encoded, mimeType) } };
     }
     if (request.method === 'attachments.add') return { attachment: attachmentRecord(result) };
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };

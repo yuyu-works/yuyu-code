@@ -912,6 +912,11 @@ export interface PairingFlowState {
   failure: string;
 }
 
+interface DraftImageRead {
+  current: () => boolean;
+  result: Promise<LiveSessionUpdate>;
+}
+
 interface CommandRead {
   client: HostSessions;
   generation: number;
@@ -1640,6 +1645,8 @@ export class AppStore implements BotGrantLabelStore {
   activeTiles: DraftTile[] = [];
   newTiles: DraftTile[] = [];
   private attachmentDrafts: Map<string, AttachmentDraft> = new Map();
+  private draftImageReads: Map<string, DraftImageRead> = new Map();
+  draftImageUnsupported: Record<string, boolean> = {};
   private unusedAttachments: Map<string, Set<string>> = new Map();
   sessionIssue: string = '';
   queuedSend: string = '';
@@ -5552,6 +5559,7 @@ export class AppStore implements BotGrantLabelStore {
 
   private forgetComposerLists(hostId: string): void {
     this.commandReads.delete(hostId);
+    this.draftImageUnsupported = recordDropKey(this.draftImageUnsupported, hostId);
     this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
     this.optionUpdates.delete(hostId);
   }
@@ -8576,6 +8584,50 @@ export class AppStore implements BotGrantLabelStore {
     return true;
   }
 
+  async readDraftImage(draftId: string, hostId: string, id: string, open: () => boolean,
+    transient?: AttachmentDraft): Promise<string | undefined> {
+    const box = transient ?? this.attachmentDrafts.get(draftId);
+    if (!box || !hostId || hostId !== box.hostId || !id) return undefined;
+    const record = box.items.find((item: DraftTile): boolean => item.record?.id === id && !item.error)?.record;
+    if (record?.type !== 'image') return undefined;
+    const generation = this.hostConnectionGeneration(hostId);
+    const current = (): boolean => open() && generation === this.hostConnectionGeneration(hostId) &&
+      box.items.some((item: DraftTile): boolean => item.record === record && !item.error) &&
+      (transient !== undefined ? draftId.startsWith(hostId + '/') :
+        this.attachmentDrafts.get(draftId) === box && (draftId === NEW_SESSION_DRAFT
+          ? this.loadDraft(draftId).attachmentHost === hostId
+          : draftId.startsWith(hostId + '/') && (this.activeSessionId === draftId || this.tileWatchers.has(draftId))));
+    if (!current()) return undefined;
+    const cache = this.deviceCache?.pictures?.of(hostId);
+    const revision = cache?.clearingRevision ?? 0;
+    const kept = await cache?.attached(id);
+    if (!current()) return undefined;
+    if (kept) return kept;
+    const client = this.clients.get(hostId);
+    const online = (): boolean => current() && this.clients.get(hostId) === client && this.hostOnline(hostId);
+    if (!client || !online() || this.draftImageUnsupported[hostId]) return undefined;
+    const key = JSON.stringify([hostId, id]);
+    let read = this.draftImageReads.get(key);
+    if (!read || !read.current()) {
+      read = { current: online, result: client.call(client.wire.readAttachment(id), undefined, online) };
+      this.draftImageReads.set(key, read);
+    }
+    try {
+      const picture = (await read.result).draftImage;
+      if (!online() || !picture || (record.mimeType && record.mimeType !== picture.mimeType) ||
+        (record.size != null && record.size !== picture.bytes.length)) return undefined;
+      if (this.draftImageReads.get(key) === read) cache?.keepAttached(picture.bytes, picture.mimeType, id, revision);
+      return picture.dataUrl;
+    } catch (error) {
+      if (online() && this.isMethodUnavailable(error)) {
+        this.draftImageUnsupported = recordSet(this.draftImageUnsupported, hostId, true);
+      }
+      return undefined;
+    } finally {
+      if (this.draftImageReads.get(key) === read) this.draftImageReads.delete(key);
+    }
+  }
+
   removeAttachment(id: string, key: string): void { this.attachmentDrafts.get(id)?.remove(key); }
 
   setDraft(id: string, text: string): void {
@@ -9712,6 +9764,8 @@ export class AppStore implements BotGrantLabelStore {
     this.optionUpdates.clear();
     this.commandsByHost = {};
     this.commandReads.clear();
+    this.draftImageReads.clear();
+    this.draftImageUnsupported = {};
     this.preparedConfigsByKey = {};
     this.hostAgentsByHost = {};
     this.allAgentsByHost = {};

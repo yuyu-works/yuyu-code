@@ -25,6 +25,7 @@ const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
   ['sessions.snapshot', 60000],
   ['sessions.show', 60000],
   ['commands.list', 60000],
+  ['attachments.read', 60000],
   ['sessions.refreshModels', 60000],
   ['worktrees.setupLog', 60000],
   ['worktrees.retrySetup', 60000],

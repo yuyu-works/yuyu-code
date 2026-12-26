@@ -70,3 +70,79 @@ test('an agent option event survives a stale list while other agents and compute
   assert.deepEqual(modes(), ['kept', 'newer']);
   assert.equal(store.agentOptionsByHost.b[0].startMode, 'other');
 });
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const original = 'data:image/png;base64,' + png;
+const image = { id: 'att', name: 'a.png', type: 'image', mimeType: 'image/png', size: Buffer.from(png, 'base64').length };
+function own(store, host) {
+  const box = { hostId: host, items: [{ key: 'tile', record: image }] };
+  store.attachmentDrafts.set(host + '/s', box);
+  store.activeSessionId = host + '/s';
+  return box;
+}
+
+test('draft images read only from their owner, sharing a pending read but never a different computer cache', async () => {
+  const { store, a, b } = computers();
+  const cached = new Map([['b', original]]);
+  store.deviceCache = { pictures: { of: id => ({ attached: async () => cached.get(id), keepAttached(bytes, mime, key) {
+    assert.equal(key, image.id);
+    cached.set(id, `data:${mime};base64,` + Buffer.from(bytes).toString('base64'));
+  } }) } };
+  own(store, 'b');
+  assert.equal(await store.readDraftImage('b/s', 'b', 'att', () => true), original);
+  assert.equal(b.calls.length, 0);
+  own(store, 'a');
+  const read = () => store.readDraftImage('a/s', 'a', 'att', () => true);
+  const both = [read(), read()];
+  await tick();
+  assert.deepEqual(a.calls.map(c => [c.method, c.params]), [['attachments.read', { id: 'att' }]]);
+  a.answer(0, { mimeType: 'image/png', bytes: Buffer.from(png, 'base64').toString('base64url') });
+  assert.deepEqual(await Promise.all(both), [original, original]);
+  assert.equal(await read(), original);
+  assert.equal(a.calls.length, 1);
+  assert.equal(await store.readDraftImage('a/s', 'b', 'att', () => true), undefined);
+  assert.equal(b.calls.length, 0);
+});
+
+test('late draft originals after closing, removing, disconnecting or changing accounts are discarded', async () => {
+  for (const action of ['close', 'remove', 'disconnect', 'account', 'switch']) {
+    const { store, a, b } = computers();
+    const box = own(store, 'a');
+    let open = true;
+    const response = store.readDraftImage('a/s', 'a', 'att', () => open);
+    await tick();
+    if (action === 'close') open = false;
+    if (action === 'remove') box.items = [];
+    if (action === 'disconnect') store.hosts[0].signal = 'offline';
+    if (action === 'account') store.accountConnectionEpoch++;
+    if (action === 'switch') own(store, 'b');
+    a.answer(0, { mimeType: 'image/png', bytes: png });
+    assert.equal(await response, undefined, action);
+    assert.equal(box.items.length, action === 'remove' ? 0 : 1);
+    assert.equal(b.calls.length, 0);
+  }
+});
+
+test('refusals, malformed or oversized image bytes leave the draft intact and retryable', async () => {
+  const { store, a } = computers();
+  const box = own(store, 'a');
+  for (const payload of [null, { mimeType: 'text/plain', bytes: png }, { mimeType: 'image/png', bytes: '??' },
+    { mimeType: 'image/png', bytes: Buffer.alloc(image.size).toString('base64') },
+    { mimeType: 'image/png', bytes: png.slice(0, 20) }, { mimeType: 'image/jpeg', bytes: png },
+    { mimeType: 'image/png', bytes: 'a'.repeat(28_000_000) }]) {
+    const index = a.calls.length;
+    const read = store.readDraftImage('a/s', 'a', 'att', () => true);
+    await tick();
+    if (payload) a.answer(index, payload);
+    else a.reject(index, 'denied');
+    assert.equal(await read, undefined);
+    assert.deepEqual(box.items, [{ key: 'tile', record: image }]);
+  }
+  const last = store.readDraftImage('a/s', 'a', 'att', () => true);
+  await tick();
+  a.reject(a.calls.length - 1, 'unknown_method');
+  assert.equal(await last, undefined);
+  assert.equal(store.draftImageUnsupported.a, true);
+  assert.equal(store.draftImageUnsupported.b, undefined);
+  assert.ok(a.calls.every(c => c.method === 'attachments.read'));
+});

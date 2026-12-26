@@ -1438,6 +1438,10 @@ export struct NewSessionPage {
               : !this.hasNoModelSources()) &&
             (this.prompt.trim().length > 0 || this.store.newTiles.length > 0),
           items: this.store.newTiles,
+          draftHost: this.hostId, draftOwner: NEW_SESSION_DRAFT,
+          readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
+          readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+            this.store.readDraftImage(NEW_SESSION_DRAFT, host, id, open),
           canAttach: this.canAttach(),
           onRemoveAttachment: (key: string): void => {
             this.failed = false;

@@ -3067,6 +3067,10 @@ export struct SessionDetailPage {
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
             items: this.store.activeTiles,
+            draftHost: this.resolvedHostId(), draftOwner: this.sessionId,
+            readUnsupported: this.store.draftImageUnsupported[this.resolvedHostId()] === true,
+            readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+              this.store.readDraftImage(this.sessionId, host, id, open),
             canAttach: this.canAttach(),
             onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
             onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,

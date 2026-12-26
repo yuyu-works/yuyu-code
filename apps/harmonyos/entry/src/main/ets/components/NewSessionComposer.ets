@@ -55,6 +55,7 @@ import { ProjectIconMark } from './ProjectIconMark';
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
+import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -102,6 +103,10 @@ export struct NewSessionComposer {
   @Prop parent: SessionSummary | undefined = undefined;
   @Prop returnToSend: boolean = false;
   @Prop items: DraftTile[] = [];
+  @Prop draftHost: string = '';
+  @Prop draftOwner: string = '';
+  @Prop readUnsupported: boolean = false;
+  readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
   @Prop enabledState: boolean = false;
   @Prop palette: ThemePalette;
@@ -267,6 +272,8 @@ export struct NewSessionComposer {
         Column({ space: 0 }) {
           if (this.items.length > 0) {
             AttachmentTray({
+              draftHost: this.draftHost, draftOwner: this.draftOwner, readUnsupported: this.readUnsupported,
+              readDraftImage: this.readDraftImage,
               items: this.items, palette: this.palette, strings: this.strings, textSizeIndex: this.textSizeIndex,
               onRemoveAttachment: (key: string): void => this.onRemoveAttachment(key),
             });
