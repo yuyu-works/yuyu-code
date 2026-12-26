@@ -16782,6 +16782,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps a new chat when a later list overtakes older updates (#1173)', async () => {
+        const page = await openBotPage()
+        const made = botAt(5_000, [MAIN, SIDE, BLANK])
+        hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+        await page.bots().newChat(BOT_KEY)
+        hostAtMock.mockResolvedValueOnce(listOf(made))
+        expect(await page.bots().load(HOST_B)).toEqual({ ok: true })
+
+        for (const at of [3_500, 4_000, 5_000]) {
+          page.push(botAt(at, [MAIN, SIDE]))
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+        }
+        page.push(botAt(6_000, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(MAIN.id)
+        expect(page.openIds()).toEqual(['main', 'side'])
+        // The stream has caught up, even if the host's clock now goes back.
+        page.push(botAt(1_500, [MAIN]))
+        expect(page.openIds()).toEqual(['main'])
+      })
+
       it('stays on the blank chat its computer reuses for the click', async () => {
         const page = await openBotPage()
         // Made on another device, so its update still waits behind the older ones.
