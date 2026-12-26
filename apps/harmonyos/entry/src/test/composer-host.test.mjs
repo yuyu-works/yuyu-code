@@ -162,7 +162,7 @@ test('only a confirmed current workflow list can forget a project choice', async
     if (value === 'unsupported') a.reject(index, 'unknown_method');
     else a.answer(index, value);
     await result;
-    assert.equal(!!store.workflowsLoadedByHost.a, false);
+    assert.equal(store.workflowsLoadedByHost.a, false);
   }
   const final = store.refreshWorkflows('a');
   a.answer(a.calls.length - 1, []);

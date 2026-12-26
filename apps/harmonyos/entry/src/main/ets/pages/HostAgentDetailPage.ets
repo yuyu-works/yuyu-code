@@ -69,6 +69,7 @@ export struct HostAgentDetailPage {
   @State renameError: string = '';
   @State loadingAgent: boolean = false;
   @State binaryDraft: string = '';
+  private binaryTouched: boolean = false;
   @State showKeySheet: boolean = false;
   @State keyTargetProviderId: string = '';
   @State keyTargetTitle: string = '';
@@ -114,7 +115,7 @@ export struct HostAgentDetailPage {
     if (forceName || !this.nameTouched) {
       this.nameDraft = a.name;
     }
-    this.binaryDraft = a.binary ?? '';
+    if (!this.binaryTouched) this.binaryDraft = a.binary ?? '';
     if (!this.extrasLoaded && this.online()) {
       this.extrasLoaded = true;
       if (a.supportsClaudeSettings) {
@@ -695,7 +696,10 @@ export struct HostAgentDetailPage {
                       .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
                       .enabled(this.online() && !this.busy)
-                      .onChange((v: string): void => { this.binaryDraft = v; });
+                      .onChange((v: string): void => {
+                        this.binaryTouched = true;
+                        this.binaryDraft = v;
+                      });
                     Button(hostAdminStrings(this.strings.language).save)
                       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)

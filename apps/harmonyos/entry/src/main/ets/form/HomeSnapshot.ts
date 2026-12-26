@@ -1,3 +1,4 @@
+import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { validCardId, validTime } from './SessionSnapshot';
 
 export interface CardSpend {
@@ -6,6 +7,7 @@ export interface CardSpend {
 }
 
 export interface CardLimit {
+  key: string;
   host: string;
   title: string;
   windows: CardWindow[];
@@ -70,6 +72,7 @@ export interface HomeSnapshot extends HomeView {
   hosts: CardComputer[];
   updatedAt: number;
   spend?: CardSpend;
+  displayMode?: PlanLimitDisplayMode;
   picks: CardPick[];
 }
 
@@ -160,7 +163,10 @@ function readView(value: HomeView, data: HomeView): boolean {
   data.waiting = rows(value.waiting, ['waiting']);
   data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
   if (value.projects.length + data.waiting.length + data.bots.length + value.limits.length > 6) return false;
+  const keys: Set<string> = new Set();
   for (const row of value.limits) {
+    if (!validKey(row.key) || keys.has(row.key)) return false;
+    keys.add(row.key);
     if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
       row.windows.length === 0 || row.windows.length > 128) return false;
     const windows: CardWindow[] = [];
@@ -169,7 +175,7 @@ function readView(value: HomeView, data: HomeView): boolean {
         item.percent < 0 || item.percent > 100) return false;
       windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
     }
-    data.limits.push({ host: row.host, title: row.title, windows });
+    data.limits.push({ key: row.key, host: row.host, title: row.title, windows });
   }
   return true;
 }
@@ -183,6 +189,8 @@ export function readHome(raw: string): HomeSnapshot | null {
     const data = homeSnapshot();
     if (typeof value.ready !== 'boolean') return null;
     data.ready = value.ready;
+    if (value.displayMode !== undefined && value.displayMode !== 'used' && value.displayMode !== 'left') return null;
+    data.displayMode = value.displayMode;
     data.updatedAt = value.updatedAt;
     if (!validKey(value.ownerId) || !Array.isArray(value.hosts) || value.hosts.length > 256) return null;
     data.ownerId = value.ownerId;
