@@ -4,6 +4,7 @@
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
 import { providerErrorRedactor } from '../providers/headers'
+import { isCodexConfigWarningMessage } from './config-warning'
 import { isRecord } from './configured-mcp'
 import type { RequestId } from './protocol'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
@@ -452,9 +453,16 @@ export class RpcPeer {
     return providerErrorRedactor(null, {}, true, this.relaySecrets)
   }
 
-  private isPrivateWarning(params: unknown): boolean {
+  private isPrivateWarning(method: string, params: unknown): boolean {
     // The server can echo a value before the config response identifies it as a secret.
-    if (this.configReads.size) return true
+    if (this.configReads.size) {
+      if (method === 'configWarning') return true
+      const message = isRecord(params) ? params.message : null
+      if (typeof message === 'string' && isCodexConfigWarningMessage(message)) return true
+      for (const id of this.configReads) {
+        if (this.pending.has(id)) return true
+      }
+    }
     const text = JSON.stringify(params)
     if (!text) return false
     if (/experimental_bearer_token|http_headers/i.test(text)) return true
@@ -487,7 +495,6 @@ export class RpcPeer {
           const entry = this.pending.get(id)
           if (!entry) return
           this.pending.delete(id)
-          this.configReads.delete(id)
           cleanup()
           reject(abortError(signal))
         }
@@ -567,7 +574,7 @@ export class RpcPeer {
     if (typeof method === 'string') {
       if (
         (method === 'configWarning' || method === 'warning' || method === 'deprecationNotice') &&
-        this.isPrivateWarning(params)
+        this.isPrivateWarning(method, params)
       ) {
         return
       }
@@ -578,8 +585,11 @@ export class RpcPeer {
     }
     if (id === undefined || id === null) return
     // A timed-out read may still produce warnings and a late reply on this channel.
-    const configRead = this.configReads.delete(id)
-    if ((configRead || !this.pending.has(id)) && isRecord(result)) {
+    if (this.configReads.delete(id) && isRecord(result)) {
+      // A subsequent read also covers native credentials if an earlier read never replied.
+      for (const read of this.configReads) {
+        if (!this.pending.has(read)) this.configReads.delete(read)
+      }
       collectRelaySecrets(result.config, this.relaySecrets)
       if (Array.isArray(result.layers)) {
         for (const layer of result.layers) {

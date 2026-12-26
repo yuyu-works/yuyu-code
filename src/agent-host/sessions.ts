@@ -51,7 +51,7 @@ import {
   modelHasNoLevels,
   reconcileThoughtLevelForModelSwitch,
 } from '@shared/effort'
-import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
+import { isSpeedOption, isSpeedOptionId, modelHasNoSpeeds } from '@shared/speed-option'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
@@ -12740,10 +12740,12 @@ export class SessionManager {
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
-      ...(providerLaunch?.codexThreadConfig &&
-      opening?.thread.session.config.some((option) => option.inheritedServiceTier)
-        ? { followRelayTier: true }
-        : {}),
+      ...(providerLaunch?.codexThreadConfig && record.keptChoices?.some(isSpeedOptionId)
+        ? { followRelayTier: false }
+        : providerLaunch?.codexThreadConfig &&
+            opening?.thread.session.config.some((o) => o.inheritedServiceTier)
+          ? { followRelayTier: true }
+          : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
@@ -26823,6 +26825,9 @@ export class SessionManager {
     restartCarry = false,
   ): Promise<SessionSetup> {
     const canonicalCwd = cwd ?? (await this.cwdOf(live))
+    if (attach.providerLaunch?.codexThreadConfig && !restartCarry) {
+      applyInitialRelaySpeed(attach, agentValues(live.thread.session.config))
+    }
     const { setup, launch } = await this.mappedCwd.openNew(live, connection, canonicalCwd, attach)
     // Index writes are queued by reference. Do not expose the new id or reset the carry
     // until all fallible bookkeeping has completed.
@@ -41633,6 +41638,7 @@ export class SessionManager {
       if (item.id !== option.id) return item
       const rest = { ...item, value } as ConfigOption
       delete rest.pending
+      delete rest.inheritedServiceTier
       return rest
     })
     const modelBefore = modelOf(previousConfig)

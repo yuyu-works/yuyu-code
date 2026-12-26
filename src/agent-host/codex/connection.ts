@@ -2123,7 +2123,7 @@ export class CodexConnection implements AgentConnection {
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const serviceTier =
-      options.followRelayTier || known?.inheritedServiceTier
+      (options.followRelayTier ?? known?.inheritedServiceTier)
         ? await this.relayServiceTier(options, builtConfig)
         : STANDARD_SERVICE_TIER
     const resumeKnownModel =

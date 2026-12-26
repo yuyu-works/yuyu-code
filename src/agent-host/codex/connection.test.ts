@@ -6716,6 +6716,44 @@ describe('managed Codex relay', () => {
     }
   })
 
+  it('protects config warnings before and after a late relay reply', async () => {
+    const { server, connection, value, logs } = await connect()
+    const read = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<unknown>()
+    const marker = 'synthetic-late-value'
+    let leaked = false
+    value.traffic = (_, message) => {
+      leaked ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => {
+      read.resolve()
+      return reply.promise
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', { providerLaunch: launch() })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_000)
+      const { sessionId: threadId } = await opening
+      const target = threadTarget()
+      connection.register(threadId, target.target)
+      server.notify('configWarning', { threadId, summary: 'Invalid configuration ' + marker })
+      const config = native()
+      Object.assign(config.model_providers.current, { http_headers: { custom: marker } })
+      reply.resolve({ config: {}, layers: [{ config }] })
+      await vi.advanceTimersByTimeAsync(1)
+      server.notify('warning', { threadId, message: 'Failed to parse config ' + marker })
+      server.notify('configWarning', { threadId, summary: 'Another safe warning' })
+      await vi.waitFor(() =>
+        expect(JSON.stringify(target.entries()).includes('Another safe warning')).toBe(true),
+      )
+      expect.soft(leaked).toBe(false)
+      expect(JSON.stringify([logs, target.thread()]).includes(marker)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('waits for mandatory tool isolation before opening a managed thread', async () => {
     const { server, connection } = await connect()
     const read = Promise.withResolvers<void>()

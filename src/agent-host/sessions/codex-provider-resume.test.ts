@@ -778,7 +778,7 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     })
   })
 
-  it.each(['automatic', 'explicit', 'off', 'moved'])(
+  it.each(['automatic', 'explicit', 'off', 'moved', 'closed', 'command'])(
     'keeps %s speed scoped on a relay switch',
     async (pick) => {
       const server = new FakeAppServer()
@@ -831,22 +831,38 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
         await h.sessions.setConfigOption(id, 'fast-mode', false)
       }
       if (pick === 'explicit') await h.sessions.setConfigOption(id, 'fast-mode', true)
+      if (pick === 'command') {
+        await h.sessions.prompt(id, [{ type: 'text', text: '/fast off' }])
+        await vi.waitFor(async () => {
+          const { session } = await h.sessions.open(id)
+          expect(session.status).toBe('ready')
+          expect(session.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+        })
+      }
       await h.sessions.close(id)
+      if (pick === 'closed') await h.sessions.setConfigOption(id, 'fast-mode', false)
       if (pick === 'moved') address = 'https://other.example/v1'
-      const automaticOff = pick === 'off' || pick === 'moved'
-      expect(await prompt(id, 2)).toBe(automaticOff ? 'default' : 'priority')
+      const disabled = pick === 'off' || pick === 'closed' || pick === 'command'
+      expect(await prompt(id, 2)).toBe(disabled || pick === 'moved' ? 'default' : 'priority')
+      if (disabled) {
+        expect(server.sent('thread/resume').at(-1)?.serviceTier).toBe('default')
+        address = h.providerB.endpoints.responses
+      }
       await h.sessions.setProvider(
         id,
         { providerId: h.providerB.id, model: 'gpt-5-b', protocol: 'responses' },
         true,
       )
       expect(await prompt(id, 3)).toBe(pick === 'explicit' ? 'priority' : 'default')
+      if (disabled) expect(server.sent('thread/start').at(-1)?.serviceTier).toBe('default')
       await h.sessions.close(id)
       expect(await prompt(id, 4)).toBe(pick === 'explicit' ? 'priority' : 'default')
-      if (pick === 'off') {
+      if (disabled) {
+        address = h.providerA.endpoints.responses
         const fresh = await create()
-        expect(server.sent('thread/start').at(-1)?.serviceTier).toBe('default')
-        expect(await prompt(fresh.id, 5)).toBe('default')
+        const expected = pick === 'command' ? 'priority' : 'default'
+        expect(server.sent('thread/start').at(-1)?.serviceTier).toBe(expected)
+        expect(await prompt(fresh.id, 5)).toBe(expected)
       }
     },
   )
