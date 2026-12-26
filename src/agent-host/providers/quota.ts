@@ -21,6 +21,7 @@ import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
+import { readProviderEndpoint } from './read-endpoint'
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
   const target = name.toLowerCase()
@@ -136,12 +137,12 @@ export async function readProviderQuotas(
   const startedAt = Date.now()
 
   try {
-    const response = await fetchFn(safeUrl.href, {
-      method: 'GET',
+    const response = await readProviderEndpoint(
+      fetchFn,
+      safeUrl.href,
       headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(EXTERNAL_QUOTA_LIMITS.readDeadlineMs),
-    })
+      AbortSignal.timeout(EXTERNAL_QUOTA_LIMITS.readDeadlineMs),
+    )
     const latencyMs = Math.max(0, Date.now() - startedAt)
     if (!response.ok) {
       void response.body?.cancel()

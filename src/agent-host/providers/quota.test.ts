@@ -251,6 +251,23 @@ describe('readProviderQuotas and probeProviderQuota', () => {
     }
   })
 
+  it('reads quotas after removing one trailing slash with the same query', async () => {
+    const provider = makeProvider({
+      quotaSpec: { mode: 'kettu-v1', url: `${baseUrl}/usage/?unit=usd` },
+    })
+    const calls: string[] = []
+    const result = await readProviderQuotas(provider, 'test-key', async (input, init) => {
+      calls.push(String(input))
+      if (calls.length === 1) {
+        return new Response(null, { status: 308, headers: { location: '/usage?unit=usd' } })
+      }
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key')
+      return Response.json({ version: 1, cards: [{ id: 'one', title: 'One', state: 'error' }] })
+    })
+    expect(calls).toEqual([`${baseUrl}/usage/?unit=usd`, `${baseUrl}/usage?unit=usd`])
+    expect(result?.ok).toBe(true)
+  })
+
   it('probes quota endpoint during provider connection test', async () => {
     const okProbe = await probeProviderQuota(
       {

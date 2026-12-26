@@ -17,6 +17,7 @@ import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
+import { readProviderEndpoint } from './read-endpoint'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
@@ -91,12 +92,12 @@ async function fetchBalanceJson(
   fetchFn: Fetch,
   timeout: number | AbortSignal,
 ): Promise<JsonFetchResult> {
-  const response = await fetchFn(url, {
-    method: 'GET',
+  const response = await readProviderEndpoint(
+    fetchFn,
+    url,
     headers,
-    redirect: 'error',
-    signal: typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout,
-  })
+    typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout,
+  )
   if (!response.ok) {
     void response.body?.cancel()
     return {
