@@ -147,6 +147,20 @@ export interface YuyuPersonalAgentCopy {
   // System Share sheet
   shareSheetTitle: string;
   shareCancel: string;
+  shareNewSession: string;
+  shareEdit: string;
+  sharePickHost: string;
+  shareChooseOther: string;
+  shareNoProjects: string;
+  shareProjectsFailed: string;
+  shareHostOffline: string;
+  shareMissingProject: string;
+  shareRetry: string;
+  shareResume: string;
+  shareDiscard: string;
+  shareImportFailed: string;
+  shareExtraFiles: string;
+  shareOpening: string;
   shareTargetLabel: string;
   shareHintPersonal: string;
   shareHintSpecialist: string;
@@ -355,6 +369,20 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
 
   shareSheetTitle: '交给鱼鱼 Code',
   shareCancel: '取消',
+  shareNewSession: '新会话',
+  shareEdit: '去编辑草稿',
+  sharePickHost: '选择电脑和项目',
+  shareChooseOther: '返回选择其他去向',
+  shareNoProjects: '这台电脑上没有可用项目。',
+  shareProjectsFailed: '无法读取项目，请重试或换一台电脑。',
+  shareHostOffline: '这台电脑已离线。连接后重试，或选择其他电脑。',
+  shareMissingProject: '项目已不可用，请重新选择。',
+  shareRetry: '重试',
+  shareResume: '继续编辑分享',
+  shareDiscard: '丢弃这次分享',
+  shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
+  shareExtraFiles: '请先在原电脑的草稿中移除后来添加的附件，再换电脑。',
+  shareOpening: '正在准备草稿…',
   shareTargetLabel: '交给',
   shareHintPersonal: '它会挑对口的 Bot 去做，做完通知你',
   shareHintSpecialist: '直接交给这个常驻 Bot 处理，做完通知你',
@@ -563,6 +591,20 @@ const EN_COPY: YuyuPersonalAgentCopy = {
 
   shareSheetTitle: 'Hand to Yuyu Code',
   shareCancel: 'Cancel',
+  shareNewSession: 'New session',
+  shareEdit: 'Edit draft',
+  sharePickHost: 'Choose a computer and project',
+  shareChooseOther: 'Choose another destination',
+  shareNoProjects: 'No available projects on this computer.',
+  shareProjectsFailed: 'Couldn’t load projects. Try again or choose another computer.',
+  shareHostOffline: 'This computer is offline. Reconnect and retry or choose another computer.',
+  shareMissingProject: 'This project is unavailable. Choose another.',
+  shareRetry: 'Retry',
+  shareResume: 'Resume share',
+  shareDiscard: 'Discard share',
+  shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
+  shareExtraFiles: 'Remove any files added in the editor on the original computer before switching.',
+  shareOpening: 'Preparing draft…',
   shareTargetLabel: 'Hand to',
   shareHintPersonal: 'Routes to the right Bot and notifies you when done',
   shareHintSpecialist: 'Sends directly to this Bot and notifies you when done',

@@ -152,7 +152,7 @@ const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CAN
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note, ...pdfs(1)]));
-  assert.deepEqual(labels(page), ['', CANCEL, 'My Assistant', 'Writer', DRAFT, HAND]);
+  assert.deepEqual(labels(page), ['', CANCEL, copy.shareNewSession, 'My Assistant', 'Writer', DRAFT, HAND]);
   all(page, 'TextInput')[0].onChange[0]('Use the old template');
   await press(page, HAND);
   assert.deepEqual(ends, ['handed_over', 'h1/bot-assist']);
@@ -243,7 +243,7 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
     mac.store.sessions = ['s-8', 's-9'].map((id, index) =>
       ({ id: `h1/${id}`, hostId: 'h1', hostName: 'Mac', title: id, updatedAt: index, origin: 'user' }));
     const session = sharing(mac, shared([note]));
-    assert.deepEqual(labels(session.page), ['', CANCEL, 's-9 Mac check', 's-8 Mac', DRAFT]);
+    assert.deepEqual(labels(session.page), ['', CANCEL, copy.shareNewSession, 's-9 Mac check', 's-8 Mac', DRAFT]);
     await press(session.page, 's-8 Mac');
     await press(session.page, DRAFT);
     assert.deepEqual(session.ends, ['drafted', 'h1/s-8']);
@@ -251,7 +251,7 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
   }
 
   const empty = paired({ bots: [], personal: null });
-  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL]);
+  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL, copy.shareNewSession]);
   empty.store.hosts = [];
   const unpaired = sharing(empty, shared([note]));
   await press(unpaired.page, copy.sharePairComputerAction);

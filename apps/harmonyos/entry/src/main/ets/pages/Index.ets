@@ -376,6 +376,7 @@ interface NavRoute {
   marketQuery?: string;
   marketplaceAddress?: string;
   initialPrompt?: string;
+  shareId?: string;
   teamId?: string;
   teamPage?: TeamPageKind;
   /** The project, or the skill or prompt. */
@@ -1016,6 +1017,7 @@ struct Index {
     projectPath?: string | null,
     workflowId?: string,
     initialPrompt?: string,
+    shareId?: string,
   ): void {
     if (this.store.hosts.length === 0) {
       this.store.openPairingSheet();
@@ -1029,6 +1031,7 @@ struct Index {
       noProject: projectPath === null,
       workflowId,
       initialPrompt,
+      shareId,
     });
   }
 
@@ -2247,6 +2250,9 @@ struct Index {
       this.inboxOwner = owner;
       this.restoredInbox = false;
       this.shareIntake.reset();
+      if (this.navStack.some((r: NavRoute): boolean => !!r.shareId)) {
+        this.navStack = this.navStack.filter((r: NavRoute): boolean => !r.shareId);
+      }
     }
     if (!owner || this.security.locked || securityLock.isLocked || this.isGated()) return;
     const raw = this.pendingSystemShare;
@@ -2268,9 +2274,14 @@ struct Index {
     return pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
   }
 
-  private resumeShare(id: string): void {
+  private resumeShare(id: string, hostId?: string, path?: string): void {
     const item = this.savedShare(id);
     if (!item || this.security.locked || securityLock.isLocked || this.isGated()) return;
+    if (hostId !== undefined) {
+      if (this.topRoute()?.shareId !== id || !savePendingShare({ owner: item.owner, payload: item.payload,
+        note: item.note, newSession: true, hostId, projectPath: path ?? '' })) return;
+      this.popRoute();
+    }
     this.shareIntake.arrived({ seq: nextShareSequence(), owner: item.owner, loading: false, payload: item.payload });
   }
 
@@ -2278,7 +2289,7 @@ struct Index {
     if (id !== (this.shareView.payload?.id ?? '')) return;
     if (!this.shareIntake.close(ending)) return;
     if (id && (ending === 'handed_over' || ending === 'drafted' || ending === 'discarded')) {
-      removePendingShare(id, ending !== 'handed_over');
+      if (removePendingShare(id, ending !== 'handed_over') && ending === 'discarded') this.store.discardSharedDraft(id);
     }
   }
 
@@ -2773,6 +2784,9 @@ struct Index {
         initialNoProject: route.noProject === true,
         initialWorkflowId: route.workflowId ?? '',
         initialPrompt: route.initialPrompt ?? '',
+        shareId: route.shareId ?? '',
+        inbox: this.security.locked || this.isGated() ? [] : pendingShares(),
+        onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
         onBack: (): void => { this.popRoute(); },
         onCreated: (id: string): void => {
           // Replace the create route with the newly created session on the stack.
@@ -3757,8 +3771,7 @@ struct Index {
           .height('100%');
         }
 
-        // System Share intake bottom sheet (#408 Personal Agent). It stays under the app lock, so that
-        // locking the app ends no upload and loses no note.
+        // A private copy survives dismissal and locking. Never send from a restore.
         if (this.shareView.open && !this.isGated() && !this.security.locked) {
           SystemShareSheet({
             store: this.store,
@@ -3773,6 +3786,12 @@ struct Index {
               item.payload.id === this.shareView.payload?.id && savePendingShare(item),
             onClose: (ending: ShareEnding, id: string): void => this.closeShare(ending, id),
             onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
+            onNewSession: (host: string, path: string, id: string): void => {
+              if (this.security.locked || securityLock.isLocked || this.isGated() || this.shareView.payload?.id !== id ||
+                !this.store.shareTarget(id, host, path) || !this.store.isHostConnected(host)) return;
+              this.closeShare('editing', id);
+              this.openNewSession(host, path, undefined, undefined, id);
+            },
             onPairComputer: (): void => {
               this.store.openPairingSheet();
             },

@@ -137,3 +137,221 @@ test('saved shares survive closing, replacement and late copies, even during a h
   assert.deepEqual(seen.removed, []);
   assert.equal(seen.view.open, false);
 });
+
+import * as kit from '../main/ets/index.ts';
+import { load, open } from './ets-page.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+
+const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
+  ...load('theme/HomeNewSessionStrings.ets') };
+const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
+const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
+const tick = () => new Promise(setImmediate);
+const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
+
+function computers(records = [photo], disk = new Map()) {
+  const lock = { isLocked: false, lockCount: 0 };
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, records);
+  const record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
+  const state = { record, owner: 'first', lock, routes: [], writes: [], projects: [{ name: 'Same', path: '/p' }] };
+  const app = openApp(disk, {
+    securityLock: lock, shareOwner: () => state.owner,
+    pendingShares: () => state.owner === record.owner ? [state.record] : [],
+    removePendingShare: (id) => { state.removed = id; return true; },
+  });
+  const { store } = app;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  store.connections.set('h2', { carriesBytes: true });
+  const first = store.clients.get('h1');
+  for (const id of ['h1', 'h2']) {
+    store.clients.set(id, {
+      wire: first.wire,
+      async call(req, bytes, guard) {
+        if (req.method === 'projects.list') return { projects: state.projects };
+        if (req.method === 'attachments.held') return { heldAttachments: req.params.ids };
+        if (guard && !guard()) throw new Error('stale');
+        state.writes.push([id, req.method, req.params]);
+        if (req.method === 'sessions.create') return { summary: { id: 'created' } };
+        if (req.method === 'attachments.add') await state.upload?.(guard);
+        return first.call(req, bytes);
+      },
+    });
+  }
+  Object.assign(store, {
+    availableAgents: async () => [{ id: 'pi' }], refreshWorkflows() {}, refreshHostModelProviders() {},
+    refreshAgentOptions() {}, refreshPluginRefs() {}, projectWorkflow: () => 'wrong',
+    resolveProviderForStart() {},
+  });
+  const sheet = open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload, saved: () => state.record,
+    save: (next) => { state.record = next; return true; },
+    onNewSession: (...args) => state.routes.push(args),
+  });
+  const editor = () => open(NewSessionPage, {
+    store, hosts: store.hosts, strings: { language: 'en' },
+    shareId: record.payload.id, initialHostId: state.record.hostId, initialProjectPath: state.record.projectPath,
+    loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
+    onResumeShare: (...args) => { state.reselect = args; },
+    hasNoModelSources: () => false, effectiveConfig: () => [], providerArgForStart() {},
+    defaultAgentIdFor: () => 'pi', onCreated: (id) => { state.created = id; },
+  });
+  return Object.assign(state, { store, sheet, disk, editor });
+}
+
+async function choose(app, hostId = 'h2') {
+  await app.sheet.loadProjects(hostId);
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+}
+
+test('a late project list cannot redirect a photo, and only Send creates a session', async () => {
+  const disk = new Map([['new-session', { text: 'keep me', held: [], options: { workflowId: 'old' } }]]);
+  const app = computers([photo], disk);
+  const { sheet, store } = app;
+  const list = store.listProjects.bind(store);
+  const late = Promise.withResolvers();
+  store.listProjects = (id) => id === 'h1' ? late.promise : list(id);
+  const waiting = sheet.loadProjects('h1');
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/p');
+  late.resolve([{ name: 'Same', path: '/old' }]);
+  await waiting;
+  assert.equal(sheet.canSaveDraft(), true);
+  assert.deepEqual(app.writes, []);
+  await sheet.submitSaveDraft();
+  assert.deepEqual(app.routes, [['h2', '/p', 'share-one']]);
+  assert.deepEqual(app.writes.map(([id, method]) => [id, method]), [['h2', 'attachments.add']]);
+  const page = app.editor();
+  await tick();
+  assert.equal(page.prompt, '');
+  assert.equal(page.modeTab, 'session');
+  assert.equal(page.tiles().length, 1);
+  store.setDraft(page.draftId(), 'edited');
+  page.aboutToDisappear();
+  await tick();
+  const again = computers([photo], disk);
+  await choose(again);
+  const reopened = again.editor();
+  await tick();
+  assert.equal(reopened.prompt, 'edited');
+  assert.deepEqual(again.writes, []);
+  await Promise.all([reopened.start(), reopened.start()]);
+  assert.equal(again.created, 'h2/created');
+  assert.equal(again.removed, 'share-one');
+  assert.deepEqual(again.writes.map(([id, method, req]) => [id, method, req.projectPath]), [['h2', 'sessions.create', '/p']]);
+  assert.equal(again.writes[0][2].prompt.length, 2);
+  assert.equal(disk.get('new-session').text, 'keep me');
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {
+  for (const stop of ['account', 'lock', 'disconnect']) {
+    const app = computers([photo, { uri: 'file:///staged/b.jpg' }]);
+    let count = 0;
+    app.upload = (guard) => {
+      if (++count !== 2) return;
+      if (stop === 'account') app.owner = 'second';
+      if (stop === 'lock') { app.lock.isLocked = true; app.lock.lockCount++; }
+      if (stop === 'disconnect') app.store.hosts[1].signal = 'offline';
+      assert.equal(guard(), false);
+      if (stop === 'disconnect') throw new Error('offline');
+    };
+    await choose(app);
+    assert.equal(count, 2);
+    assert.deepEqual(app.routes, []);
+    assert.equal(app.disk.size, 0);
+    assert.equal(app.removed, undefined);
+    assert.deepEqual(app.store.offlineBotShares, []);
+  }
+});
+
+test('empty, missing, unavailable or failed project lists do not fall back, and text needs no upload', async () => {
+  const app = computers([{ content: 'hello' }]);
+  const { store, sheet } = app;
+  const list = store.listProjects.bind(store);
+  store.connections.get('h2').carriesBytes = false;
+  app.projects = [{ missing: true, path: '/p' }, { archivedAt: 1, path: '/old' }];
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.equal(sheet.projectStatus, 'empty');
+  store.listProjects = async () => { throw new Error('denied'); };
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.projectStatus, 'error');
+  store.hosts[1].signal = 'offline';
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.projectStatus, 'offline');
+  store.listProjects = list;
+  store.hosts[1].signal = 'connected';
+  app.projects = [{ path: '/p', name: 'Same' }];
+  await choose(app);
+  assert.equal(app.routes.length, 1);
+  app.projects = [{ path: '/different', name: 'Same' }];
+  const page = app.editor();
+  await tick();
+  await page.start();
+  assert.ok(app.reselect);
+  assert.deepEqual(app.writes, []);
+  const old = computers();
+  old.store.connections.get('h2').carriesBytes = false;
+  await choose(old);
+  assert.equal(old.sheet.draftState(), 'unsupported');
+  assert.deepEqual(old.writes, []);
+});
+
+test('moving the edited share rechecks the host, uploads only retained originals and never sends', async () => {
+  const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+  await choose(app, 'h1');
+  const page = app.editor();
+  await tick();
+  const key = page.draftId();
+  app.store.setDraft(key, 'bring the edit');
+  app.store.removeAttachment(key, page.tiles()[0].key);
+  await page.chooseHost('h2', true);
+  assert.deepEqual(app.reselect, ['share-one', 'h2', '']);
+  page.aboutToDisappear();
+  await tick();
+  await app.sheet.loadProjects('h2');
+  assert.equal(app.sheet.canSaveDraft(), false);
+  assert.equal(app.writes.filter((w) => w[0] === 'h2').length, 0);
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  const moved = app.disk.get(key);
+  assert.equal(moved.text, 'bring the edit');
+  assert.equal(moved.attachmentHost, 'h2');
+  assert.deepEqual(moved.attachments.map((r) => [r.id, r.name]), [['up-3', 'b.jpg']]);
+  assert.deepEqual(app.writes.filter((w) => w[0] === 'h2').map((w) => w[1]), ['attachments.add']);
+});
+
+test('a failed draft write can retry without uploading the same share again', async () => {
+  const app = computers([photo, { content: 'keep' }]);
+  const storage = app.store.draftStorage;
+  const write = storage.write.bind(storage);
+  storage.write = async () => { throw new Error('full'); };
+  await choose(app);
+  assert.deepEqual(app.routes, []);
+  assert.equal(app.sheet.submitError, personalAgentCopy('en').shareNotStored);
+  storage.write = write;
+  await app.sheet.submitSaveDraft();
+  assert.equal(app.routes.length, 1);
+  assert.equal(app.disk.get(app.store.newDraftKey('share-one')).text, 'keep');
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.removed, undefined);
+});
+
+test('an unavailable or replaced target cannot upload, and an empty share cannot continue', async () => {
+  const app = computers();
+  const { sheet } = app;
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/p');
+  app.projects = [];
+  await sheet.submitSaveDraft();
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.deepEqual(app.writes, []);
+  sheet.onPayloadChanged();
+  sheet.payload = null;
+  sheet.onPayloadChanged();
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.equal(kit.normalizeIncomingShareRecords('none', 1, []), null);
+});
