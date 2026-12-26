@@ -182,6 +182,8 @@ export struct SshConfigImportSheet {
       if (this.model.phase === 'offline') {
         Text(providersThemesStrings(this.lang).offlineHint)
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink2)
+      } else if (this.model.skipped.length > 0) {
+        this.Results()
       } else if (this.model.phase === 'failed' || this.model.phase === 'refreshFailed') {
         Text(this.failureText())
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink2)
@@ -193,8 +195,6 @@ export struct SshConfigImportSheet {
       } else if (this.model.phase !== 'ready') {
         Text(this.model.busy() ? sshImportText(this.lang).importing : providersThemesStrings(this.lang).loading)
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink2)
-      } else if (this.model.skipped.length > 0) {
-        this.Results()
       } else {
         this.Picks()
       }

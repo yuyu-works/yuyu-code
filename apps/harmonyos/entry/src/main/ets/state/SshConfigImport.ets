@@ -50,10 +50,11 @@ export class SshConfigImport {
   dismiss(): void {
     // Once submitted, keep the write and its receipt alive until the vault is refreshed.
     if (this.phase === 'sending' || this.phase === 'refreshing' || this.phase === 'refreshFailed') return;
+    this.skipped = [];
+    if (this.phase === 'loading') return;
     this.sequence++;
     this.uncertain = false;
     this.selected = [];
-    this.skipped = [];
     this.candidates = [];
     this.nonAsciiHosts = [];
     this.receipt = null;

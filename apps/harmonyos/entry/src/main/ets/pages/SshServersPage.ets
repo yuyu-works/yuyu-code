@@ -997,7 +997,10 @@ export struct SshServersPage {
                   .backgroundColor(this.palette.primaryBg).enabled(!this.loading)
                   .onClick(() => {
                     this.importOpen = true;
-                    if (this.importer.phase === 'idle') void this.importer.load(this.rpc());
+                    const phase = this.importer.phase;
+                    if (phase === 'idle' || phase === 'ready' || phase === 'failed') {
+                      void this.importer.load(this.rpc());
+                    }
                   })
               }
 
