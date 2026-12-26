@@ -218,6 +218,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
   /// Lays its pages out this wide instead of at the screen's width, for Desktop view.
   var desktopWidth: Int?
+  /// A print job may read relative resources, but only from the requested version.
+  var exportVersion: Int?
   /// The mark each HTML file was last served with, which its elements carry with their offsets.
   private(set) var marks: [String: String] = [:]
   /// Answers a page's `kettu.use` through the computer that keeps the artifact; off for thumbnails
@@ -524,7 +526,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 
   private func answer(_ components: URLComponents) async throws -> Answer {
     let query = components.queryItems ?? []
-    if components.percentEncodedPath == Self.thumbnailPath {
+    if exportVersion == nil, components.percentEncodedPath == Self.thumbnailPath {
       guard let raw = query.first(where: { $0.name == "v" })?.value, let version = Int(raw), version > 0 else {
         return .missing
       }
@@ -533,7 +535,9 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     guard let served = ArtifactPaths.served(percentEncodedPath: components.percentEncodedPath, query: query) else {
       return .missing
     }
+    guard exportVersion == nil || exportVersion == served.version else { return .missing }
     let content = try await content(served.version)
+    guard exportVersion == nil || content.version == served.version else { return .missing }
     // A typed version's page is its viewer, which this app draws itself.
     guard content.type == nil, content.has(served.path) else { return .missing }
     guard ArtifactPaths.isHTML(served.path) else {
@@ -626,6 +630,7 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   private let origin: String
   /// The address the view was told to load.
   var home: URL?
+  var printing = false
   var onBlocked: ((URL) -> Void)?
   var onLoaded: (() -> Void)?
   var onStopped: (() -> Void)?
@@ -652,7 +657,7 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     let allowed: Bool
     if let frame = action.targetFrame, frame.isMainFrame {
       // Another file of the artifact, as a link between its pages opens, stays on its origin.
-      allowed = url.scheme == ArtifactWeb.scheme && url.host == origin
+      allowed = url.scheme == ArtifactWeb.scheme && url.host == origin && (!printing || url == home)
     } else if action.targetFrame != nil {
       allowed =
         ["about", "data", "blob"].contains(url.scheme ?? "") || (url.scheme == ArtifactWeb.scheme && url.host == origin)
@@ -667,6 +672,13 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
     decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
   ) {
+    if printing, response.isForMainFrame,
+      response.response.url != home || (response.response as? HTTPURLResponse)?.statusCode != 200
+        || response.response.mimeType != "text/html"
+    {
+      onFailed?()
+      return decisionHandler(.cancel)
+    }
     // Nothing downloads to the device.
     decisionHandler(response.canShowMIMEType ? .allow : .cancel)
   }

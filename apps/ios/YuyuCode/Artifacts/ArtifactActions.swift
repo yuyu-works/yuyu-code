@@ -226,35 +226,9 @@ struct ArtifactPDF: Transferable {
 
   /// The page in a locked-down web view inside the window, under the app's views, then printed.
   @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
-    // One with no page to print would come out as an empty sheet.
-    guard try await !handler.content(version).isUnknown,
-      let configuration = await ArtifactWeb.configuration(handler),
-      let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+    guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }
-    let guardian = ArtifactWebGuard(origin: handler.origin)
-    let view = ArtifactWeb.webView(configuration, guard: guardian)
-    view.frame = CGRect(x: 0, y: 0, width: 820, height: 1160)
-    view.isUserInteractionEnabled = false
-    // Behind the app's own views, so it draws unseen; a snapshot keeps a lowered alpha.
-    window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
-    let url = handler.url(version: version)
-    guardian.home = url
-    let loaded = AsyncStream<Void> { continuation in
-      guardian.onLoaded = { continuation.yield() }
-      guardian.onStopped = { continuation.finish() }
-    }
-    view.load(URLRequest(url: url))
-    // A page whose CDN never answers is printed with what it drew by then.
-    await withTaskGroup(of: Void.self) { group in
-      group.addTask { for await _ in loaded { return } }
-      group.addTask { try? await Task.sleep(for: .seconds(8)) }
-      await group.next()
-      group.cancelAll()
-    }
-    try? await Task.sleep(for: .milliseconds(500))
-    return try await view.pdf()
+    return try await document(in: window) { _ in }.data
   }
 }
 

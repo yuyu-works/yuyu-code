@@ -158,12 +158,22 @@ extension HostClient {
   /// A typed version printed by its viewer, as PDF bytes, as documents, slides, and sheets export
   /// to PDF. Only a desktop app prints: a daemon throws `unavailable`.
   public func printArtifactPdf(_ id: String, version: Int) async throws -> Data {
+    try await checkedArtifactPDF(id, version: version, hostId: nil).data
+  }
+
+  /// The print RPC has no proxy or session parameters. Never substitute a local artifact for a remote one.
+  @concurrent public func checkedArtifactPDF(_ id: String, version: Int, hostId: String?) async throws -> ArtifactPDFDocument {
+    guard hostId?.isEmpty != false else {
+      throw HostRequestError(
+        code: "unavailable",
+        message: "PDF export is only available on the computer that created this artifact.")
+    }
     let result = try await channel.request("artifacts.printPdf", ["id": .string(id), "version": .int(version)])
-    if let pdf = result.bytesValue { return pdf }
-    guard let pdf = result.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
+    try Task.checkCancellation()
+    guard let pdf = result.bytesValue ?? result.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
       throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
     }
-    return pdf
+    return try await ArtifactPDFDocument.check(pdf)
   }
 
   /// A typed version converted on the host to one of its non-PDF formats: "docx" or "md" for a
@@ -210,12 +220,7 @@ extension HostClient {
     }
     switch route {
     case .hostPrintPdf:
-      if let hostId, !hostId.isEmpty {
-        throw HostRequestError(
-          code: "unavailable",
-          message: "PDF export is only available on the computer that created this artifact.")
-      }
-      let pdf = try await printArtifactPdf(id, version: version)
+      let pdf = try await checkedArtifactPDF(id, version: version, hostId: hostId).data
       return ArtifactExportedFile(title: title, data: pdf, fileExtension: format.fileExtension)
     case .hostExport:
       let result = try await exportArtifact(
