@@ -466,8 +466,15 @@ export class HostFsService {
         }
         await checkVersion(info.size)
 
-        const backupTooLarge = () =>
-          invalidParams(`File is too large to save in place (limit ${limit} bytes): ${target}`)
+        const inPlace = {
+          backupTooLarge: () =>
+            invalidParams(`File is too large to save in place (limit ${limit} bytes): ${target}`),
+          rollbackFailed: () =>
+            new HostError(
+              'internal',
+              `Could not restore the original. File may be incomplete: ${target}`,
+            ),
+        }
 
         // Replacing the inode would detach other names or change ownership.
         const posix = this.deps.platform !== 'win32'
@@ -475,13 +482,13 @@ export class HostFsService {
           info.nlink !== 1 ||
           (posix && (info.uid !== process.geteuid?.() || info.gid !== process.getegid?.()))
         ) {
-          return writeInPlace(this.deps, real, bytes, limit, { backupTooLarge })
+          return writeInPlace(this.deps, real, bytes, limit, inPlace)
         }
 
         // A writable directory alone must not let a save overwrite a read-only file.
         await access(real, fsConstants.W_OK)
         return replaceFile(this.deps, real, bytes, info.mode, limit, {
-          backupTooLarge,
+          ...inPlace,
           fallbackOnTempDenied: true,
           preserveOwner: posix ? info : undefined,
           check: async () => {

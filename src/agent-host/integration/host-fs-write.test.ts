@@ -296,4 +296,34 @@ describe('Host file saves', () => {
     expect(await fs.readFile(file, 'utf8')).toBe('short')
     expect(rename).toHaveBeenCalledOnce()
   })
+
+  it.each(['restored', 'write failed', 'sync failed'])(
+    'reports an interrupted in-place save according to rollback status (%s)',
+    async (outcome) => {
+      const { service, file, alias } = await setup()
+      await fs.writeFile(file, 'original')
+      await fs.link(file, alias)
+      vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+        const handle = await fs.open(at, flags)
+        const sync = vi.spyOn(handle, 'sync')
+        sync.mockImplementationOnce(async () => {
+          if (outcome === 'write failed')
+            vi.spyOn(handle, 'write').mockRejectedValueOnce(errno('EIO'))
+          if (outcome === 'sync failed') sync.mockRejectedValueOnce(errno('EIO'))
+          throw errno('EACCES')
+        })
+        return handle
+      })
+      const save = service.write(file, 'cut', null)
+      if (outcome === 'restored') {
+        await expect(save).rejects.toMatchObject({ code: 'forbidden' })
+      } else {
+        await expect(save).rejects.toMatchObject({
+          code: 'internal',
+          message: expect.stringMatching(/file may be incomplete/i),
+        })
+      }
+      expect(await fs.readFile(alias, 'utf8')).toBe(outcome === 'write failed' ? 'cut' : 'original')
+    },
+  )
 })

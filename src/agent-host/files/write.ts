@@ -216,6 +216,8 @@ export interface InPlaceHandle {
 interface InPlaceOptions {
   /** Refuse to modify a file unless all its bytes can be restored. */
   backupTooLarge?: () => Error
+  /** Report a failed restore separately from the error that triggered it. */
+  rollbackFailed?: () => Error
 }
 
 interface InPlaceBackup {
@@ -318,6 +320,7 @@ async function readInPlaceBackup(
 async function rollbackInPlace(
   handle: Pick<InPlaceHandle, 'stat' | 'write' | 'truncate' | 'sync'>,
   backup: InPlaceBackup,
+  verifySize: boolean,
 ): Promise<void> {
   try {
     let needsFinalTruncate = backup.complete
@@ -338,14 +341,17 @@ async function rollbackInPlace(
       await handle.truncate(backup.bytes.byteLength)
     }
   } finally {
-    await handle.sync().catch(() => {})
+    await handle.sync()
+  }
+  if (verifySize && backup.complete && (await handle.stat()).size !== backup.bytes.length) {
+    throw new Error('Restored file size mismatch')
   }
 }
 
 /**
  * Overwrites an already-open file handle in place without pre-truncating: snapshots original bytes,
  * writes the full payload, trims any old tail only after all bytes land, syncs, verifies the synced
- * size on disk, and rolls back on failure without masking the original error.
+ * size on disk, and rolls back on failure. By default the original error takes precedence.
  */
 export async function writeHandleInPlace(
   handle: InPlaceHandle,
@@ -371,7 +377,11 @@ export async function writeHandleInPlace(
     return { version: versionOf(bytes), size: synced.size }
   } catch (error) {
     if (backup.complete || !truncated) {
-      await rollbackInPlace(handle, backup).catch(() => {})
+      try {
+        await rollbackInPlace(handle, backup, !!options.rollbackFailed)
+      } catch {
+        if (options.rollbackFailed) throw options.rollbackFailed()
+      }
     }
     throw error
   }
