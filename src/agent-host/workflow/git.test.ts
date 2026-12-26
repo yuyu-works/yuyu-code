@@ -99,3 +99,25 @@ describe('createTaskGit uncommitted() porcelain=v1 -z parsing (#8310)', () => {
     await expect(git.uncommitted('/not-a-repo')).rejects.toThrow('git status')
   })
 })
+
+it('reads the task checkout on legacy Git and passes cancellation to both attempts', async () => {
+  const { signal } = new AbortController()
+  const oid = 'a'.repeat(40)
+  const calls: string[][] = []
+  const git = createTaskGit(async (_file, args, options) => {
+    expect(options.signal).toBe(signal)
+    calls.push([...args])
+    if (args.includes('-z')) {
+      return { ...ok(''), code: 129, stderr: "error: unknown switch 'z'" }
+    }
+    return ok(`worktree /wt/task\nHEAD ${oid}\nbranch refs/heads/task\n\n`)
+  })
+  await expect(git.checkedOut('/repo', '/wt/task', { signal })).resolves.toEqual({
+    oid,
+    branch: 'task',
+  })
+  expect(calls).toEqual([
+    ['worktree', 'list', '--porcelain', '-z'],
+    ['worktree', 'list', '--porcelain'],
+  ])
+})

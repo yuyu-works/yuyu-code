@@ -1040,6 +1040,7 @@
       "both": "Uncommitted changes in {{changes}} and unpushed commits in {{commits}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
       "unknown": "Could not check {{path}} for unsaved work. Check the folder, then delete the worktree on a computer running the latest version of Kettu."
     },
+    "gitTooOldToRemove": "Git on this computer is too old. Removing worktrees requires Git 2.31 or later.",
     "changedSinceInspected": "The worktree changed since it was inspected",
     "commitsOnNoBranch": "{{path}} has commits that are on no branch. Create a branch for them before removing the worktree",
     "stoppedMidway": "{{path}} is in the middle of a rebase or bisect. Finish or abort it there, then retry",
@@ -2028,6 +2029,7 @@
     "heldUnapproved": "{{name}} is not as its source wrote it, so it waits for the user to approve it",
     "editedChoose": "You may have edited {{name}}, so the Marketplace version was not put in its place. Open the workflow to choose which one to use.",
     "invalid": "The workflow has problems to fix first",
+    "pinsWriteFailed": "Could not save step assignments. Check that the workflow library is readable and writable.",
     "noSuchStep": "The workflow has no such step for an agent",
     "notGithub": "Give the address of a file on GitHub",
     "notFromGithub": "Only a workflow added from GitHub can be updated",
@@ -3046,6 +3048,8 @@
       "startAsk": "Start “{{title}}”"
     },
     "webhook": {
+      "storageFull": "Webhook queue storage is full. Try again later.",
+      "conversationFull": "This conversation’s queue is full",
       "notTaken": "This address takes no calls right now.",
       "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",

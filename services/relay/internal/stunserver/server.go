@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
+
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/udprelay"
 )
 
 const (
@@ -23,6 +25,7 @@ type Server struct {
 	conn   *net.UDPConn
 	done   chan struct{}
 	recent recentEndpoints
+	udp    *udprelay.Forwarder
 }
 
 // Load returns the number of distinct endpoints answered in the last minute
@@ -36,6 +39,11 @@ func (s *Server) Load() (connections, port int) {
 
 // Start leaves the socket closed unless an operator supplied a listen address.
 func Start(listen string, logf func(string, ...any)) (*Server, error) {
+	return StartWithUDP(listen, logf, nil)
+}
+
+// StartWithUDP shares the Binding listener with an optional desktop forwarder.
+func StartWithUDP(listen string, logf func(string, ...any), udp *udprelay.Forwarder) (*Server, error) {
 	if listen == "" {
 		return nil, nil
 	}
@@ -47,7 +55,10 @@ func Start(listen string, logf func(string, ...any)) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{conn: conn, done: make(chan struct{})}
+	s := &Server{conn: conn, done: make(chan struct{}), udp: udp}
+	if udp != nil {
+		udp.SetConn(conn)
+	}
 	logf("STUN listening on UDP")
 	go s.serve(logf)
 	return s, nil
@@ -62,16 +73,26 @@ func (s *Server) Close() {
 
 func (s *Server) serve(logf func(string, ...any)) {
 	defer close(s.done)
+	if s.udp != nil {
+		defer s.udp.SetConn(nil)
+	}
 	var received, answered uint64
 	var limit limiter
 	// Read one extra byte so a truncated datagram cannot pass as a complete request.
-	var buf [maxPacket + 1]byte
+	size := maxPacket
+	if s.udp != nil {
+		size = udprelay.MaxPacket
+	}
+	buf := make([]byte, size+1)
 	for {
-		n, from, err := s.conn.ReadFromUDPAddrPort(buf[:])
+		n, from, err := s.conn.ReadFromUDPAddrPort(buf)
 		if errors.Is(err, net.ErrClosed) {
 			break
 		}
 		if err != nil {
+			continue
+		}
+		if s.udp != nil && s.udp.Handle(buf[:n], from) {
 			continue
 		}
 		received++

@@ -252,6 +252,7 @@
     "pick_step_agents": "Pick step agents",
     "find_settings": "Find settings",
     "open_settings": "Open settings",
+    "assign_workflow_steps": "Assign workflow steps",
     "change_settings": "Change settings",
     "list_routines": "List routines",
     "create_routine": "Create routine",
@@ -3278,6 +3279,8 @@
     "expired": "No longer waiting"
   },
   "settingsChange": {
+    "workflowSteps_one": "Change the assignment for {{count}} workflow step",
+    "workflowSteps_other": "Change assignments for {{count}} workflow steps",
     "title_one": "Change {{count}} setting",
     "title_other": "Change {{count}} settings",
     "whoMac": "{{agent}} wants to change Kettu’s settings on this Mac",

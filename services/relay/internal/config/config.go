@@ -54,6 +54,8 @@ type Config struct {
 	Listen string
 	// STUNListen is the optional UDP address for Binding requests.
 	STUNListen string
+	// RDUDP enables desktop forwarding only in node mode.
+	RDUDP bool
 	// HTTPListen serves ACME's http-01 challenges and the redirect to https in Domain mode; ""
 	// for none.
 	HTTPListen string
@@ -122,6 +124,15 @@ func FromEnv() (Config, error) { return Parse(os.Getenv) }
 // Parse reads the settings through getenv.
 func Parse(getenv func(string) string) (Config, error) {
 	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
+	switch get("KETTU_RELAY_RD_UDP") {
+	case "", "off":
+	case "on":
+		if get("KETTU_RELAY_STUN_LISTEN") == "" {
+			return Config{}, errors.New("KETTU_RELAY_RD_UDP requires KETTU_RELAY_STUN_LISTEN")
+		}
+	default:
+		return Config{}, errors.New("KETTU_RELAY_RD_UDP is on or off")
+	}
 	if get("KETTU_RELAY_NODE") != "" {
 		return parseNode(get)
 	}

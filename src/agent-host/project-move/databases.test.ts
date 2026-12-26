@@ -147,7 +147,7 @@ describe('the databases of a project that gets another folder', () => {
     const ids = saved.map(({ id }) => id)
     const rows = after.run({ name: 'requests', params: { ids } })
     after.close()
-    expect(rows.map((row) => JSON.parse(row) as unknown)).toEqual([
+    expect(rows.map((row) => JSON.parse(row.json) as unknown)).toEqual([
       { ...saved[0], projectPath: '/b/new' },
       { ...saved[1], projectPath: '/b/new/web', authorizedRoots: ['/b/new'] },
       saved[2],

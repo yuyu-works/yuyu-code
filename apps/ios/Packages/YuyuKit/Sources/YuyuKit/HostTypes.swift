@@ -949,6 +949,12 @@ extension AgentStatus {
 }
 
 extension [AgentStatus] {
+  public func inAgentOrder(_ order: [String]) -> [AgentStatus] {
+    guard !order.isEmpty else { return self }
+    let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: Swift.min)
+    return sorted { (rank[$0.id] ?? .max) < (rank[$1.id] ?? .max) }
+  }
+
   /// The agents pages show, as the desktop's do: the owner's own, without the ones turned off.
   public var listedAgents: [AgentStatus] { filter(\.isListed) }
 

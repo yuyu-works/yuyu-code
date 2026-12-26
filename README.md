@@ -66,6 +66,8 @@ macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.a
 
 为每个自动步骤指定 Agent 和电脑，让一台电脑复查改动，另一台已配对的电脑跑测试。每台电脑使用独立的项目目录，请先确认跑测试的电脑上已有待测版本。启用人工审阅后，工作流会在指定步骤停下来，等你批准或退回。
 
+把分工表发给助理，就能一次为多个工作流的步骤固定智能体、模型和推理强度，也能恢复自动选择。不合适可以整批撤销。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workflow-dark.webp">
   <img src="./assets/readme/workflow-light.webp" alt="跨电脑工作流在审阅点暂停，流程图标出当前步骤，右侧可以退回或批准。" width="100%">

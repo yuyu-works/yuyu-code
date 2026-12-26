@@ -110,6 +110,7 @@ type world struct {
 	dir        string
 	port       int
 	stunListen string
+	rdUDP      bool
 	log        *logs
 	ahead      *atomic.Int64
 	timing     Timing
@@ -166,8 +167,8 @@ func (w *world) start() (n *Node, stop func() error) {
 		w.port = freePort(w.t)
 	}
 	n, err := New(Options{
-		STUNListen: w.stunListen,
-		Account:    w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
+		STUNListen: w.stunListen, RDUDP: w.rdUDP,
+		Account: w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
 		Version: w.version, Logf: w.log.logf, Timing: w.timing, Updates: w.updates,
 		Now: func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 	})

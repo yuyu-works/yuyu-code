@@ -39,6 +39,16 @@ func (r *Relay) SetLimits(l Limits) {
 	r.limits = l
 }
 
+// chargeUDP leaves ordinary transfers to wait for the time a desktop
+// datagram uses, even when the line already has a queue.
+func (r *Relay) chargeUDP(n int, now time.Time) {
+	if r.inOrder.Load() {
+		r.line.reserveWithin(n, now, -1)
+		return
+	}
+	r.rate.charge(n, now)
+}
+
 // waitTurn holds a message back until the rate lets it through; false when the socket died first.
 func (r *Relay) waitTurn(s *socket, n int) bool {
 	if r.inOrder.Load() {
