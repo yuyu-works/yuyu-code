@@ -4,6 +4,7 @@
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  installedToolSource,
   itemText,
   mergeCommunityLocales,
   type CommunityItem,
@@ -18,8 +19,6 @@ import {
   installedText,
   pluginFiles,
   pluginSource,
-  serverSource,
-  skillSource,
   themeFiles,
   themeSource,
   workflowFiles,
@@ -114,8 +113,8 @@ export function useInstalledListings(enabled = true): void {
   const wanted =
     enabled && !catalogOff
       ? [
-          ...kept.mcp.map(serverSource),
-          ...kept.skills.map(skillSource),
+          ...kept.mcp.map(installedToolSource),
+          ...kept.skills.map(installedToolSource),
           ...(plugins ?? []).map(pluginSource),
           ...entries.map(workflowSource),
           ...themes.map(themeSource),

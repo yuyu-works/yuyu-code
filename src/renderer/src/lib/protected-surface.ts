@@ -488,6 +488,23 @@ export function queryProtectedEntryControl(
   return null
 }
 
+// Finds a matching control inside protected surfaces anchored in `container`, skipping inert or suppressed subtrees.
+export function queryProtectedControlInContainer(
+  container: HTMLElement | null,
+  controlSelector: string,
+): HTMLElement | null {
+  if (!container) return null
+  for (const surface of registeredSurfaces) {
+    const anchor = surface.placeholder
+    if (!anchor || !container.contains(anchor)) continue
+    if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
+    for (const found of surface.shadowRoot.querySelectorAll<HTMLElement>(controlSelector)) {
+      if (!found.closest('[inert]')) return found
+    }
+  }
+  return null
+}
+
 /** The thread entry an element belongs to, also from inside its protected surface. */
 export function entryIdAt(target: Element): string | null {
   const root = target.getRootNode()

@@ -296,7 +296,7 @@ const ZH: YuyuInstanceCopy = {
   serverVerifyCertAction: '核对证书',
   serverRemoveAction: '移除这台服务器…',
   serverRemoveDialogTitle: '移除{server}？',
-  serverRemoveDialogMessage: '这台手机会忘掉它的证书、登录和团队密钥。以后要用，得重新添加、登录，再核准一次。',
+  serverRemoveDialogMessage: '这台手机会清除该服务器的证书、登录和团队密钥。移除当前服务器时，本机会向它请求从该服务器上的所有团队中注销。重新加入可能需要团队恢复码。',
   serverRemoveConfirm: '移除',
   serverCancel: '取消',
   serverCertCheckedPrefix: '证书：已核对 · {date}',
@@ -546,7 +546,7 @@ const EN: YuyuInstanceCopy = {
   serverVerifyCertAction: 'Check certificate',
   serverRemoveAction: 'Remove this server…',
   serverRemoveDialogTitle: 'Remove {server}?',
-  serverRemoveDialogMessage: 'This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.',
+  serverRemoveDialogMessage: 'This phone clears the server’s certificate, sign-in and team keys. Removing the current server requests that this phone be revoked from every team on that server. You may need a team recovery code to rejoin.',
   serverRemoveConfirm: 'Remove',
   serverCancel: 'Cancel',
   serverCertCheckedPrefix: 'Certificate: Checked · {date}',
@@ -777,6 +777,18 @@ function isAsciiWordCharCode(code: number): boolean {
     (code >= 0x61 && code <= 0x7a);
 }
 
+/** Puts a space between Chinese and what is filled in next to it, where that begins or ends in Latin letters. */
+export function spacedBetween(before: string, value: string, after: string): string {
+  if (value.length === 0) {
+    return value;
+  }
+  const isPaddedBefore = before.length > 0 && isCjkCharCode(before.charCodeAt(before.length - 1)) &&
+    isAsciiWordCharCode(value.charCodeAt(0));
+  const isPaddedAfter = after.length > 0 && isCjkCharCode(after.charCodeAt(0)) &&
+    isAsciiWordCharCode(value.charCodeAt(value.length - 1));
+  return `${isPaddedBefore ? ' ' : ''}${value}${isPaddedAfter ? ' ' : ''}`;
+}
+
 export function formatInstanceTemplate(template: string, key: string, value: string): string {
   const token = `{${key}}`;
   const idx = template.indexOf(token);
@@ -785,23 +797,7 @@ export function formatInstanceTemplate(template: string, key: string, value: str
   }
   const before = template.slice(0, idx);
   const after = template.slice(idx + token.length);
-  let padBefore = '';
-  let padAfter = '';
-  if (before.length > 0 && value.length > 0) {
-    const prevCode = before.charCodeAt(before.length - 1);
-    const valStart = value.charCodeAt(0);
-    if (isCjkCharCode(prevCode) && isAsciiWordCharCode(valStart)) {
-      padBefore = ' ';
-    }
-  }
-  if (after.length > 0 && value.length > 0) {
-    const valEnd = value.charCodeAt(value.length - 1);
-    const nextCode = after.charCodeAt(0);
-    if (isAsciiWordCharCode(valEnd) && isCjkCharCode(nextCode)) {
-      padAfter = ' ';
-    }
-  }
-  return `${before}${padBefore}${value}${padAfter}${after}`;
+  return `${before}${spacedBetween(before, value, after)}${after}`;
 }
 
 /** Formats a relative "last connected" label such as "2 小时前" / "2 hr ago". */

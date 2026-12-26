@@ -69,6 +69,13 @@ function rowsOf(line: string, style: Style): number {
   return rows
 }
 
+const TITLE: Style = { width: 320, rows: 1, ascii: PLAIN.ascii, other: PLAIN.other }
+
+/** Whether a single-line request title fits on the card without truncation. */
+export function fitsTitle(title: string): boolean {
+  return !/[\r\n]/.test(title) && rowsOf(title, TITLE) <= TITLE.rows
+}
+
 /** Whether the card draws all of these lines. */
 export function fitsCard(lines: readonly string[], code: boolean): boolean {
   const style = code ? CODE : PLAIN

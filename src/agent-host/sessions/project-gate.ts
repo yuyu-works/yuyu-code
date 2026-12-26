@@ -33,7 +33,6 @@ import {
   type FolderDeclared,
   type FolderNotice,
   type FolderServer,
-  type FolderSettings,
 } from '../project-settings'
 import type { GateAction, GateDecision } from '../permission-gates'
 import type { SessionRecord } from '../storage'
@@ -185,12 +184,7 @@ export class ProjectGate {
       }
       this.setProjectConfigSkipped(
         live,
-        buildProjectConfigSkipped(
-          folder,
-          plan.skippedServers,
-          plan.skippedSettings,
-          live.skippedClaudeHooks,
-        ),
+        buildProjectConfigSkipped(folder, plan, live.skippedClaudeHooks),
       )
     }
     return { servers: plan.servers, trusted: plan.trusted, declared: declared.harnessServers }
@@ -819,8 +813,7 @@ export class ProjectGate {
       harness === 'claude-code' &&
       (live?.skippedClaudeHooks === true ||
         (!live?.connection && hooks?.hasSkipped(folder, 'claude-code') === true))
-    let skippedServers: FolderServer[] = []
-    let skippedSettings: FolderSettings | null = null
+    let plan: ReturnType<typeof folderHandOff> | null = null
     if (this.host.deps.folderDeclared && answers) {
       try {
         const declared = await this.host.deps.folderDeclared(cwd, record.agentId)
@@ -829,18 +822,12 @@ export class ProjectGate {
             ? hooks.allowed(folder, declared.settings.digest, declared.settings.harness)
             : null
         answers.migrateLegacy(folder, declared.servers)
-        const plan = folderHandOff(
-          declared,
-          (server) => answers.allowed(folder, server),
-          settingsAllowed,
-        )
-        skippedServers = plan.skippedServers
-        skippedSettings = plan.skippedSettings
+        plan = folderHandOff(declared, (server) => answers.allowed(folder, server), settingsAllowed)
       } catch {
         // Ignore transient folder scan errors when computing the non-blocking banner hint.
       }
     }
-    return buildProjectConfigSkipped(folder, skippedServers, skippedSettings, claudeHooksSkipped)
+    return buildProjectConfigSkipped(folder, plan, claudeHooksSkipped)
   }
 
   private async refreshFolderSkippedState(folder: string): Promise<void> {

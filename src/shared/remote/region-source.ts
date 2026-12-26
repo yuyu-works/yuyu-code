@@ -5,7 +5,7 @@
 // remote host, the web client and their tests; the caller brings the network.
 
 import { PRO_RELAY } from '@shared/yuyu/features'
-import { PathTimes } from './paths'
+import { PathTimes, roundTrips, WAIT_WEIGHT, WAITS_LEAST } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
@@ -560,9 +560,14 @@ export async function timeRegion(
   }
 }
 
+/** The pause between the round trips that tell how many of them a region holds up. */
+const WAITS_GAP_MS = 200
+
 export interface RegionTimesOptions {
   /** One `GET /v1/ping` on the region, through its pin when it has one; rejects when it fails. */
   ping(region: RelayRegion, url: string): Promise<void>
+  /** Whether to time enough round trips to each region to tell how many it holds up. */
+  waits?: boolean
   /** Whether measuring may happen now: in the foreground. */
   active?(): boolean
   /** A region was timed, or could not be. */
@@ -578,6 +583,10 @@ export interface RegionTimesOptions {
 /** This device's leg to each region: the last round trip timed, by origin. */
 export class RegionTimes {
   private readonly times = new Map<string, { rtt: number | null; at: number }>()
+  /** What is usual of many round trips in a row, and how much longer one takes on average. */
+  private readonly waits = new Map<string, { usual: number; extra: number }>()
+  /** When those may be timed again; never while they are. */
+  private readonly waitsDue = new Map<string, number>()
   /** 记录正在进行中的测速批次，避免重复探测并让手动重测等待刚启动的新清单探测完成。 */
   private readonly inflight = new Map<string, Promise<void>>()
   private readonly now: () => number
@@ -590,6 +599,17 @@ export class RegionTimes {
     return this.times.get(region.url)?.rtt ?? null
   }
 
+  /**
+   * How long somebody waits for a round trip to a region, for choosing one: with what it is held
+   * up on average, as where packets are lost. `live` is a round trip known otherwise.
+   */
+  wait(region: { url: string }, live: number | null = null): number | null {
+    const known = this.waits.get(region.url)
+    const rtt = this.rtt(region)
+    const usual = live ?? (rtt === null ? null : (known?.usual ?? rtt))
+    return usual === null ? null : Math.round(usual + (known?.extra ?? 0) * WAIT_WEIGHT)
+  }
+
   /** Whether the last try to time a region failed, unlike one never tried. */
   failed(region: { url: string }): boolean {
     return this.times.get(region.url)?.rtt === null
@@ -597,10 +617,16 @@ export class RegionTimes {
 
   /**
    * Times the regions not timed within the last few hours, those that failed after a few minutes,
-   * or all of them with `all`, as for a new list; skipped while in the background.
+   * or all of them with `all`, as for a new list; skipped while in the background. How many round
+   * trips they hold up is found out after that, which nobody waits for.
    */
   async measure(regions: readonly RelayRegion[], all = false): Promise<void> {
     if (this.options.active && !this.options.active()) return
+    await this.timeOnce(regions, all)
+    if (this.options.waits) void this.timeWaits(regions)
+  }
+
+  private async timeOnce(regions: readonly RelayRegion[], all: boolean): Promise<void> {
     const waiting: Promise<void>[] = []
     const due: RelayRegion[] = []
     const seen = new Set<string>()
@@ -647,6 +673,46 @@ export class RegionTimes {
       done()
     }
     if (waiting.length > 0) await Promise.all(waiting)
+  }
+
+  private async timeWaits(regions: readonly RelayRegion[]): Promise<void> {
+    const due = regions.filter(
+      (region) => this.rtt(region) !== null && (this.waitsDue.get(region.url) ?? 0) <= this.now(),
+    )
+    for (const { url } of due) this.waitsDue.set(url, Infinity)
+    const every = this.options.everyMs ?? MEASURE_EVERY_MS
+    let next = 0
+    let changed = false
+    const worker = async (): Promise<void> => {
+      while (next < due.length) {
+        const region = due[next++]!
+        const before = this.wait(region)
+        const known = await this.manyOf(region)
+        if (known) this.waits.set(region.url, known)
+        this.waitsDue.set(region.url, this.now() + (known ? every : MEASURE_RETRY_MS))
+        if (this.wait(region) !== before) changed = true
+      }
+    }
+    const workers = Math.min(due.length, this.options.concurrency ?? 4)
+    await Promise.all(Array.from({ length: workers }, worker))
+    if (changed) this.options.changed()
+  }
+
+  /** Times round trips to a region one after the other; null when one fails. */
+  private async manyOf(region: RelayRegion): Promise<{ usual: number; extra: number } | null> {
+    const took: number[] = []
+    for (let i = 0; i < WAITS_LEAST; i++) {
+      await new Promise<void>((resolve) => void setTimeout(resolve, WAITS_GAP_MS))
+      if (this.options.active && !this.options.active()) return null
+      const start = this.now()
+      try {
+        await this.options.ping(region, `${region.url}${pingPath()}`)
+      } catch {
+        return null
+      }
+      took.push(this.now() - start)
+    }
+    return roundTrips(took)
   }
 
   /** Whether a region was timed within the last few hours, or failed within the last minutes. */
@@ -798,7 +864,7 @@ export class DeviceRegions {
     const now = this.now()
     const ranked = rankRegions(
       this.withLatestPenalty(regions),
-      (region) => this.options.times.rtt(region),
+      (region) => this.options.times.wait(region),
       { failures: (region) => this.pathTimes.recentFailureCount(region.url) },
     )
     const drained = (region: RelayRegion): boolean => (this.drained.get(region.url) ?? 0) > now
@@ -832,7 +898,7 @@ export class DeviceRegions {
     const now = this.now()
     const ranked = rankRegions(
       this.withLatestPenalty(regions),
-      (region) => this.options.times.rtt(region),
+      (region) => this.options.times.wait(region),
       {
         preferBulk: true,
         failures: (region) => this.pathTimes.recentFailureCount(region.url),
@@ -926,13 +992,13 @@ export class DeviceRegions {
       .filter((region) => times.rtt(region) !== null || times.failed(region))
       .map((region) => ({
         id: region.id,
-        rtt: spared && cooling(region) ? null : times.rtt(region),
+        rtt: spared && cooling(region) ? null : times.wait(region),
       }))
   }
 
   private preferredOf(list: RegionList | null): string[] {
     if (!list) return []
-    const fastest = fastestRegions(list, (region) => this.options.times.rtt(region), {
+    const fastest = fastestRegions(list, (region) => this.options.times.wait(region), {
       pinned: this.options.pinned,
       isCoolingDown: (region) => this.pathTimes.isRepeatedFailureCoolingDown(region.url),
     })

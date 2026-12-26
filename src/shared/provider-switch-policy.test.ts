@@ -177,6 +177,24 @@ describe('resolveEffectiveProvider', () => {
     model: 'deepseek-v4.1-flash-1017',
   }
 
+  it('keeps the provider model ID when the staged notice uses a display name', () => {
+    expect(
+      resolveEffectiveProvider({
+        optimistic: undefined,
+        pendingProvider: null,
+        localSwitch: {
+          target: { kind: 'provider', ...queued },
+          targetProviderName: 'DeepSeek',
+          targetModel: 'DeepSeek Flash',
+          mode: 'handoff',
+          previousTarget: { kind: 'provider', ...base },
+          previousModelValue: base.model,
+        },
+        sessionProvider: base,
+      }),
+    ).toEqual(queued)
+  })
+
   it('按 optimistic > pendingProvider > localSwitch > sessionProvider 优先级展示，且支持预约切回官方（null）不穿透', () => {
     // 预约切换至第三方服务商
     expect(

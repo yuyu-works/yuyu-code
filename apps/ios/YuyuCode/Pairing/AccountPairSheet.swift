@@ -164,14 +164,12 @@ struct AccountPairSheet: View {
     self.pairing = pairing
     defer { Task { await pairing.cancel() } }
     for await next in pairing.steps(review: review) {
-      guard !Task.isCancelled, review.current else { return }
-      step = next
-      switch next {
+      guard !Task.isCancelled, review.current, let accepted = app.acceptPairingStep(next, review: review) else {
+        return
+      }
+      step = accepted
+      switch accepted {
       case .added(let known):
-        guard (try? review.accept(known, store: app.knownHosts)) == true else {
-          review.cancel()
-          return
-        }
         finished = true
         app.added(known)
         putAway()
@@ -216,6 +214,7 @@ struct AccountPairingAlert {
   var title: Text {
     let model = UIDevice.current.model
     return switch failure {
+    case .storage: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
     case .rejected: Text("\(name) did not add this \(model).")
     case .void: Text("\(name) did not add this \(model).")
     case .otherAccount: Text("\(name) belongs to another Kettu account")
@@ -226,6 +225,9 @@ struct AccountPairingAlert {
   var message: Text {
     let model = UIDevice.current.model
     return switch failure {
+    case .storage:
+      Text(
+        "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
     case .rejected: Text("Its owner chose Don't add.")
     case .void: Text("The request ended before \(name) added this \(model): it expired or was closed there.")
     case .signedOut: Text("Sign in to your Kettu account to pair with \(name).")

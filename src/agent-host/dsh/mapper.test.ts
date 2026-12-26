@@ -64,10 +64,16 @@ function run(
   return { thread, entries: threadEntries(thread), effects, unknown, mapper }
 }
 
-const assistant = (id: string, content: unknown[], usage?: unknown) =>
+const assistant = (id: string, content: unknown[], usage?: unknown, stream?: unknown) =>
   [
     'assistant/message',
-    { turn: 1, step: 1, message: { id, role: 'assistant', content }, ...(usage ? { usage } : {}) },
+    {
+      turn: 1,
+      step: 1,
+      message: { id, role: 'assistant', content },
+      ...(usage ? { usage } : {}),
+      ...(stream !== undefined ? { stream } : {}),
+    },
   ] as [string, unknown]
 
 const call = (callId: string, name: string, args: unknown) =>
@@ -118,9 +124,215 @@ describe('dsh output speed', () => {
       session: { tokens: 800, ms: 8_000, requests: 2, approx: 0 },
     })
   })
+
+  it('reads firstTokenMs from the compact stream while keeping totals and rate unchanged', () => {
+    const usage = { inputTokens: 1_000, outputTokens: 371, reasoningTokens: 0 }
+    const stream = [
+      { type: 'chunk', time: 6_500, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+      { type: 'text-chunks', time0: 7_500, index: 0, dt: [500, 100], texts: ['', 'Hello', '!'] },
+    ]
+    const plain = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [...assistant('a', [{ type: 'text', text: 'Hello!' }], usage), 10_900],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    const withStream = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [...assistant('a', [{ type: 'text', text: 'Hello!' }], usage, stream), 10_900],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(withStream.thread.session.speed).toEqual({
+      ...plain.thread.session.speed,
+      last: {
+        ...plain.thread.session.speed!.last,
+        firstTokenMs: 7_000,
+        streamedTokens: 371,
+      },
+      firstToken: { ms: 7_000, requests: 1 },
+    })
+  })
+
+  it('counts reasoning first and sets hidden thinking from stream presence', () => {
+    const { thread: streamedThought } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [
+          ...assistant(
+            'r1',
+            [
+              { type: 'reasoning', text: 'Thinking.' },
+              { type: 'text', text: 'Answer.' },
+            ],
+            { inputTokens: 1_000, outputTokens: 400, reasoningTokens: 120 },
+            [
+              {
+                type: 'reasoning-chunks',
+                time0: 2_400,
+                index: 0,
+                dt: [50],
+                texts: ['Think', 'ing.'],
+              },
+              { type: 'text-chunks', time0: 4_200, index: 1, dt: [], texts: ['Answer.'] },
+            ],
+          ),
+          6_000,
+        ],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(streamedThought.session.speed?.last).toEqual({
+      tokens: 400,
+      ms: 5_000,
+      approx: false,
+      firstTokenMs: 1_400,
+      streamedTokens: 400,
+    })
+
+    // Usage counts reasoning that never appeared in the stream: subtract it from streamedTokens.
+    const { thread: hiddenThought } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [
+          ...assistant(
+            'r2',
+            [{ type: 'text', text: 'Answer.' }],
+            { inputTokens: 1_000, outputTokens: 300, reasoningTokens: 100 },
+            [{ type: 'text-chunks', time0: 3_000, index: 0, dt: [], texts: ['Answer.'] }],
+          ),
+          5_000,
+        ],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(hiddenThought.session.speed?.last).toEqual({
+      tokens: 300,
+      ms: 4_000,
+      approx: false,
+      firstTokenMs: 2_000,
+      streamedTokens: 200,
+    })
+
+    // Without reasoning in stream or usage, hidden thinking is unknown so streamedTokens is absent.
+    const { thread: unknownThought } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [
+          ...assistant(
+            'r3',
+            [{ type: 'text', text: 'Answer.' }],
+            { inputTokens: 1_000, outputTokens: 300 },
+            [{ type: 'text-chunks', time0: 3_000, index: 0, dt: [], texts: ['Answer.'] }],
+          ),
+          5_000,
+        ],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(unknownThought.session.speed?.last).toEqual({
+      tokens: 300,
+      ms: 4_000,
+      approx: false,
+      firstTokenMs: 2_000,
+    })
+    expect(unknownThought.session.speed?.firstToken).toEqual({ ms: 2_000, requests: 1 })
+  })
+
+  it('reads tool-call runs and raw token-delta chunks', () => {
+    const { thread: toolCall } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [
+          ...assistant(
+            't1',
+            [{ type: 'tool-call', id: 'c1', name: 'read', arguments: '{}' }],
+            { inputTokens: 500, outputTokens: 120, reasoningTokens: 0 },
+            [
+              {
+                type: 'tool-call-chunks',
+                time0: 2_200,
+                index: 0,
+                dt: [],
+                id: 'c1',
+                name: 'read',
+                args: [''],
+              },
+            ],
+          ),
+          4_000,
+        ],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(toolCall.session.speed?.last.firstTokenMs).toBe(1_200)
+
+    const { thread: rawChunk } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [
+          ...assistant(
+            't2',
+            [{ type: 'text', text: 'ok' }],
+            { inputTokens: 500, outputTokens: 120, reasoningTokens: 0 },
+            [{ type: 'chunk', time: 2_600, chunk: { type: 'text-delta', index: 0, text: 'ok' } }],
+          ),
+          4_000,
+        ],
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(rawChunk.session.speed?.last.firstTokenMs).toBe(1_600)
+  })
+
+  it('keeps firstTokenMs null when stream is missing, malformed or out of bounds', () => {
+    const cases: unknown[] = [
+      undefined,
+      'not-an-array',
+      [{ type: 'text-chunks', time0: '2000', dt: [], texts: ['hi'] }],
+      [{ type: 'text-chunks', time0: Number.NaN, dt: [], texts: ['hi'] }],
+      [{ type: 'text-chunks', time0: 2_000, dt: ['bad'], texts: ['', 'hi'] }],
+      [{ type: 'text-chunks', time0: 500, dt: [], texts: ['too early'] }],
+      [{ type: 'text-chunks', time0: 6_000, dt: [], texts: ['too late'] }],
+    ]
+    for (const stream of cases) {
+      const { thread } = run(
+        [
+          ['turn/start', { turn: 1 }, 1_000],
+          [
+            ...assistant(
+              'bad',
+              [{ type: 'text', text: 'hi' }],
+              { inputTokens: 1_000, outputTokens: 200, reasoningTokens: 0 },
+              stream,
+            ),
+            5_000,
+          ],
+        ],
+        { turnStartedAt: 1_000 },
+      )
+      expect(thread.session.speed?.last).toEqual({
+        tokens: 200,
+        ms: 4_000,
+        approx: false,
+        firstTokenMs: null,
+      })
+      expect(thread.session.speed?.firstToken).toBeUndefined()
+    }
+  })
 })
 
 describe('dsh mapper', () => {
+  it('keeps extra shell arguments for approval', () => {
+    const args = { command: 'ls', workdir: '/other', env: { MODE: 'test' } }
+    expect(toolFacts('bash', args, CWD)).toMatchObject({
+      rawInput: 'ls',
+      commandInput: JSON.stringify(args),
+    })
+  })
+
   it('shows a committed message as its thought and its reply', () => {
     const { entries } = run([
       assistant('m1', [

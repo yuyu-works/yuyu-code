@@ -1,18 +1,18 @@
-import { decodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
 import { decodeFeedback, WHOLE, type Feedback } from './feedback'
 import {
   blockStart,
+  encodePing,
   encodeShard,
   HEADER,
   layout,
   MAX_FRAME,
   MTU,
   newer,
-  PING,
   validTime,
 } from './packet'
 import { parityShard } from './parity'
-import { MediaRate } from './rate'
+import { decodePicture } from './picture'
+import { MediaRate, type MediaLimits } from './rate'
 
 const MAX_HISTORY = 90
 const MAX_BYTES = 12 * 1024 * 1024
@@ -37,6 +37,7 @@ interface Pending {
   frame: Frame
   block: number
   index: number
+  repeat?: boolean
 }
 
 export interface MediaIO {
@@ -60,25 +61,38 @@ export class MediaSender {
   private keySent = -Infinity
   private heard: number
   private silent = false
-  private pingAt = -Infinity
+  private pictured = -Infinity
+  private lastSent: number
+  private announce = false
+  private keySeq = 0
   private ticked: number
   private budget = 0
+  private filled = 0
 
   constructor(io: MediaIO & { random: () => number }) {
     this.io = io
-    this.heard = this.ticked = io.now()
+    this.lastSent = this.heard = this.ticked = io.now()
     this.rate = new MediaRate(this.ticked)
     this.sequence = (io.random() * 2 ** 32) >>> 0
+  }
+
+  setLimits(limits: MediaLimits): void {
+    this.rate.setLimits(limits)
+  }
+
+  get lastReceived(): number | null {
+    return this.lastReport === undefined ? null : this.heard
+  }
+
+  get queuedMs(): number {
+    return ((this.queue.length + this.retries.length) * MTU * 1000) / this.rate.bytesPerSecond
   }
 
   // Consult before encoding. Dropping a delta after encoding would break
   // the next frame's reference chain.
   get target() {
-    const waiting = (this.queue.length + this.retries.length) * MTU
     return {
-      ready:
-        !this.silent &&
-        (this.keyWanted ? this.keySent !== Infinity : waiting <= this.rate.bytesPerSecond * 0.06),
+      ready: !this.silent && (this.keyWanted ? this.keySent !== Infinity : this.queuedMs <= 60),
       key: this.keyWanted,
       bps: this.rate.bps,
       fps: this.rate.fps,
@@ -96,46 +110,44 @@ export class MediaSender {
   enqueue(bytes: Uint8Array, captured: number): boolean {
     if (this.silent || !validTime(captured) || captured > this.io.now() || bytes.length > MAX_FRAME)
       return false
-    const video = decodeRemoteDesktopVideoFrame(bytes)
+    const video = decodePicture(bytes)?.frame
     if (!video) return false
-    const key = video.kind === 'key' || video.kind === 'jpeg'
-    if (!key && !this.target.ready) {
+    const key = video.kind === 'key'
+    // Capture can be a couple of frames ahead of a pause command.
+    if (!key && this.queuedMs >= 250) {
       this.keyWanted = true
       return false
     }
     if (!key && this.keyWanted) return false
     if (key) {
-      if (this.keySent === Infinity) return false
+      if (this.keySent === Infinity && !newer(video.seq, this.keySeq)) return false
+      this.keySeq = video.seq
       this.clear()
       this.keyWanted = false
       this.keySent = Infinity
     }
     this.frame = (this.frame + 1) >>> 0
+    this.announce = true
     const id = this.frame
     if (key) this.keyFrame = id
     const { count, size, blocks } = layout(bytes.length)
     const padded = new Uint8Array(size * count)
     padded.set(bytes)
-    const probeBytes = this.rate.probeBytes
     const frame: Frame = {
       id,
       captured,
       key,
-      probe: probeBytes > 0,
+      probe: this.rate.probing,
       bytes: bytes.length,
       blocks: [],
     }
-    const wanted = key ? 0 : probeBytes / (HEADER + size)
     for (let b = 0; b < blocks; b++) {
       const start = blockStart(count, blocks, b)
       const k = blockStart(count, blocks, b + 1) - start
       const data = Array.from({ length: k }, (_, i) =>
         padded.subarray((start + i) * size, (start + i + 1) * size),
       )
-      // Only probes can exceed the normal 80% repair budget. Padding the
-      // probe with extra parity keeps the encoded picture size unchanged.
-      const extra = Math.ceil((wanted * k) / count) - k
-      const parity = Math.min(127, Math.max(this.rate.protection.count(k, this.rate.spare), extra))
+      const parity = this.rate.protection.count(k, this.rate.spare)
       frame.blocks.push({ data, parity, sent: 0, requested: new Map(), reported: false })
       for (let index = 0; index < k + parity; index++) this.queue.push({ frame, block: b, index })
     }
@@ -146,7 +158,25 @@ export class MediaSender {
       this.history.delete(old)
       this.retained -= entry.bytes
     }
+    this.pictured = this.io.now()
     return true
+  }
+
+  // The window can be hidden or the desktop still for hours. Probe only for a while after a picture.
+  get probing(): boolean {
+    return !this.silent && this.rate.probing && this.io.now() - this.pictured < 3000
+  }
+
+  // Repeat data shards with fresh packet numbers so even a still desktop can probe.
+  private filler(now: number): Pending | undefined {
+    if (!this.probing || !this.rate.hungry(now)) return
+    let frame: Frame | undefined
+    for (const sent of this.history.values()) if (!frame || sent.bytes > frame.bytes) frame = sent
+    if (!frame) return
+    const at = this.filled++
+    const block = at % frame.blocks.length
+    const index = Math.floor(at / frame.blocks.length) % frame.blocks[block].data.length
+    return { frame, block, index }
   }
 
   tick(): void {
@@ -157,27 +187,36 @@ export class MediaSender {
       this.silent = true
       this.clear()
     }
-    if (this.silent) {
-      if (now - this.pingAt >= 100) {
-        this.pingAt = now
-        this.io.send(Uint8Array.of(PING))
-      }
-      return
+    const idle = !this.queue.length && !this.retries.length
+    if (idle && now - this.lastSent >= (this.announce ? 40 : 250)) {
+      this.lastSent = now
+      const last = this.announce ? this.history.get(this.frame) : undefined
+      this.announce = false
+      // Nothing follows the last picture to reveal its loss. Repeat a small one.
+      if (last && last.blocks.length === 1 && last.blocks[0].data.length <= 4)
+        last.blocks[0].data.forEach((_, index) =>
+          this.retries.push({ frame: last, block: 0, index, repeat: true }),
+        )
+      else this.io.send(encodePing(this.frame))
     }
+    if (this.silent) return
     this.rate.tick(now)
     const pace = this.rate.bytesPerSecond
-    this.budget = Math.min(this.budget + (pace * elapsed) / 1000, Math.max(3 * MTU, pace * 0.008))
+    // Allow a full coarse timer tick without increasing bursts on fast timers.
+    const burst = elapsed > 8 ? pace * 0.02 : pace * 0.008
+    this.budget = Math.min(this.budget + (pace * elapsed) / 1000, Math.max(3 * MTU, burst))
     while (this.budget > 0) {
       const retry = this.retries.shift()
-      const next = retry ?? this.queue.shift()
+      const original = retry ? undefined : this.queue.shift()
+      const next = retry ?? original ?? this.filler(now)
       if (!next) {
         this.budget = Math.min(this.budget, 3 * MTU)
         return
       }
       const { frame, block, index } = next
       const group = frame.blocks[block]
-      if (!retry) group.sent++
-      else group.requested.set(index, now)
+      if (original) group.sent++
+      else if (retry && !retry.repeat) group.requested.set(index, now)
       const payload = group.data[index] ?? parityShard(group.data, index)
       this.sequence = (this.sequence + 1) >>> 0
       const packet = encodeShard({
@@ -189,7 +228,7 @@ export class MediaSender {
         segment: this.rate.segment,
         sent: now,
         rtt: this.rate.rtt,
-        resent: !!retry,
+        resent: !original,
         block,
         blocks: frame.blocks.length,
         index,
@@ -199,13 +238,15 @@ export class MediaSender {
       })
       if (
         frame.key &&
-        !retry &&
+        original &&
         block === frame.blocks.length - 1 &&
         index === group.data.length + group.parity - 1
       )
         this.keySent = now
       this.budget -= packet.length
-      this.rate.sent(packet.length, !!retry)
+      this.rate.sent(packet.length, !!retry && !retry.repeat)
+      // Filler must not postpone the final picture's repeat or announcement.
+      if (original || retry) this.lastSent = now
       this.io.send(packet)
     }
   }

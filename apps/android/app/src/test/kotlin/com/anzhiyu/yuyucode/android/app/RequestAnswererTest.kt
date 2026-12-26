@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -54,6 +58,7 @@ import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -103,6 +108,281 @@ class RequestAnswererTest {
         changed = { _, answers -> changed += answers },
         gone = { gone += it },
     )
+
+    @Test
+    fun batchKeepsFileDetailsAndSessionDecisionsOnTheirCards() = runBlocking {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val item = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.EDIT,
+            rawInput = """{"changes":["a.ts","b.ts"]}""",
+            locations = listOf(ToolEntry.Location("a.ts")),
+        ))
+        val session = PendingPermission.Option(KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS)
+        val sessionOnly = request.copy(permission = permission.copy(options = listOf(session)))
+        val targets = listOf(item, sessionOnly).map { BatchPermissionTarget(it.id, "s", it, answerer(channel)) }
+        val result = executeBatchPermissionAnswers(targets, allow = true, verifyBatchAllow = { true })
+        assertTrue(result.dispatchedIds.isEmpty())
+        assertTrue(channel.recorded.isEmpty())
+    }
+
+    @Test
+    fun batchRechecksEachPermissionBeforeDispatch() = runBlocking {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val current = mutableMapOf<String, ThreadRequest.Permission>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> error("Already verified") },
+            computerName = { "Test" },
+            currentRequest = { session, _ -> current[session] },
+        )
+        val targets = listOf("changed", "gone", "progress").map { id ->
+            current[id] = request
+            BatchPermissionTarget(id, id, request, answers)
+        }
+        var checks = 0
+        val result = executeBatchPermissionAnswers(targets, allow = true, verifyBatchAllow = {
+            checks++
+            current["changed"] = request.copy(tool = request.tool.copy(rawInput = """{"path":"other"}"""))
+            current.remove("gone")
+            current["progress"] = request.copy(tool = request.tool.copy(
+                status = ToolEntry.Status.IN_PROGRESS, content = listOf(ToolContent.Markdown("Running")),
+            ))
+            true
+        })
+        assertEquals(1, checks)
+        assertEquals(listOf("progress"), result.dispatchedIds)
+        assertEquals(1, channel.recorded.size)
+        assertFalse(answers.of("changed").hides(request))
+        assertFalse(answers.of("gone").hides(request))
+        assertTrue(answers.of("progress").hides(request))
+    }
+
+    @Test
+    fun memberOptionsRecheckTheOriginalCardAfterVerification() {
+        val progress = request.copy(tool = request.tool.copy(content = listOf(ToolContent.Markdown("Reading"))))
+        val changed = request.copy(tool = request.tool.copy(rawInput = """{"path":"docs/b"}"""))
+        for (current in listOf(changed, null, progress)) {
+            val gate = CompletableDeferred<Boolean>()
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                computerName = { "Test" },
+                currentRequest = { _, _ -> current },
+            )
+            assertTrue(answers.answerPermissionOption(
+                "member", permission.requestId, options.first().id, allows = true, request = request,
+            ))
+            gate.complete(true)
+            assertEquals(if (current == progress) 1 else 0, channel.recorded.size)
+            assertEquals(current == progress, answers.of("member").hides(request))
+        }
+    }
+
+    @Test
+    fun botChangeVerifiesTheDisplayedSshTarget() {
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val entry = BotChangeEntry(
+            id = "change", action = BotChangeEntry.Action.CREATE,
+            bot = BotChangeEntry.CardFields(name = "Helper", grants = listOf(grant)),
+        )
+        val change = ThreadRequest.BotChange(entry)
+        val server = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        val original = HostUiState(id = "home", name = "Home", sshServers = listOf(server))
+        val shown = mapOf("sshTargets" to entry.sshTargets(original.id, original.sshServers))
+        val changed = listOf(
+            original.copy(id = "other"),
+            original.copy(sshServers = emptyList()),
+            original.copy(sshServers = listOf(server.copy(id = "two"))),
+            original.copy(sshServers = listOf(server.copy(alias = "New name"))),
+            original.copy(sshServers = listOf(server.copy(username = "admin"))),
+            original.copy(sshServers = listOf(server.copy(host = "second.example"))),
+            original.copy(sshServers = listOf(server.copy(port = 2222))),
+            original,
+        )
+        for (next in changed) {
+            val gate = CompletableDeferred<Boolean>()
+            var host = original
+            val channel = FixtureChannel().respondOk("bots.answerChange")
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                computerName = { "Test" },
+                currentRequest = { _, _ -> change },
+                currentHost = { host },
+            )
+            assertTrue(answers.answer("s", change, "confirm", shown))
+            host = next
+            gate.complete(true)
+            assertEquals(if (next == original) 1 else 0, channel.recorded.size)
+            assertEquals(next == original, answers.of("s").hides(change))
+        }
+    }
+
+    @Test
+    fun sessionOptionFromNotificationStillNeedsVerification() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        var checks = 0
+        val host = HostModel(
+            knownHost = KnownHost(name = "Test", publicKey = ByteArray(32) { 1 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+            mayChooseFullAccessOverride = { checks++; false },
+        )
+        try {
+            channel.clearRecorded()
+            host.answerFromNotification("s", "req", KETTU_ALLOW_SESSION_OPTION_ID, allow = true)
+            assertEquals(1, checks)
+            assertEquals(emptyList<String>(), channel.recorded.map { it.method })
+            assertTrue(host.answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "t",
+                request = request,
+                decision = "allow_always",
+                payload = mapOf("optionId" to KETTU_ALLOW_SESSION_OPTION_ID),
+            ))
+            assertEquals(2, checks)
+            assertEquals(emptyList<String>(), channel.recorded.map { it.method })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun verifiedAnswerRequiresTheSameDestination() {
+        val gate = CompletableDeferred<Boolean>()
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val session = PendingPermission.Option(KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS)
+        val pending = permission.copy(options = options + session)
+        fun move(to: String) = request.copy(
+            permission = pending,
+            tool = request.tool.copy(permission = pending, toolKind = ToolEntry.Kind.MOVE, rawInput = """{"to":"$to"}"""),
+        )
+        var current = move("docs")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        fun tap() = answers.answer("s", current, "allow_always", mapOf("optionId" to session.id))
+
+        assertTrue(tap())
+        assertTrue(answers.isSending("s", pending.requestId))
+        current = move("archive")
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(current))
+        assertFalse(answers.isSending("s", pending.requestId))
+        assertTrue(tap())
+        assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun verifiedFallbackRechecksChoicesAndDiffsButIgnoresProgress() {
+        val diff = ToolContent.Diff(path = "file", newText = "one")
+        val initial = request.copy(tool = request.tool.copy(content = listOf(diff)))
+        val progress = initial.copy(tool = initial.tool.copy(
+            status = ToolEntry.Status.IN_PROGRESS, content = listOf(diff, ToolContent.Markdown("Running")),
+        ))
+        val changed = listOf(
+            initial.copy(permission = permission.copy(options = options.take(1))),
+            initial.copy(tool = initial.tool.copy(content = listOf(diff.copy(newText = "two")))),
+            null,
+            progress,
+        )
+        for (next in changed) {
+            var current: ThreadRequest? = progress
+            val gate = CompletableDeferred<Boolean>()
+            val fallback = FixtureChannel().respondOk("permissions.respond")
+            val primary = FixtureChannel().handle("permissions.respond") {
+                current = next
+                throw HostRpcException("restricted", "restricted")
+            }
+            val answers = RequestAnswerer(
+                client = HostClient(primary),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                currentRequest = { sid, key ->
+                    assertEquals("chat", sid)
+                    assertEquals(permission.requestId, key)
+                    current
+                },
+                computerName = { "Test" },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "chat", targetSessionId = "work", request = initial, decision = "allow_once",
+                fallbackClient = HostClient(fallback), fallbackSessionId = "chat",
+            ))
+            gate.complete(true)
+            assertEquals(1, primary.recorded.size)
+            assertEquals(if (next == progress) 1 else 0, fallback.recorded.size)
+            assertEquals(next == progress, answers.of("chat").hides(initial))
+            assertFalse(answers.isSending("chat", permission.requestId))
+        }
+    }
+
+    @Test
+    fun sessionOptionChecksFullAccessOnce() = runBlocking {
+        for (template in listOf("permission.allowSessionDescription", "permission.allowSessionMode")) {
+            val opt = PendingPermission.Option(
+                KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS,
+                nameTemplate = HostMessage("permission.allowSession"), descriptionTemplate = HostMessage(template),
+            )
+            val perm = permission.copy(options = options + opt)
+            val regular = request.copy(permission = perm)
+            val bot = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(id = "work", permission = perm))
+            for (approval in listOf(false, true)) for (full in listOf(false, true)) {
+                for (item in listOf(regular, bot)) {
+                    val channel = FixtureChannel().respondOk("permissions.respond")
+                    val prompts = mutableListOf<String>()
+                    var accept = false
+                    val answers = RequestAnswerer(
+                        client = HostClient(channel),
+                        scope = scope,
+                        mayAuthorize = { allow, grantsFull ->
+                            authorizeApprovalGate(allow, grantsFull, approval, full, verify = {
+                                prompts += it
+                                accept
+                            })
+                        },
+                        computerName = { "Test" },
+                    )
+                    val expected = when {
+                        full -> ApprovalGate.FULL_ACCESS
+                        approval -> ApprovalGate.ALLOW
+                        else -> ApprovalGate.NONE
+                    }
+                    val payload = mapOf("optionId" to opt.id)
+                    assertTrue(answers.answer("s", item, "allow_always", payload))
+                    assertEquals(listOfNotNull(approvalGatePromptTitle(expected)), prompts)
+                    if (expected != ApprovalGate.NONE) {
+                        assertTrue(channel.recorded.isEmpty())
+                        assertFalse(answers.of("s").hides(item))
+                        accept = true
+                        prompts.clear()
+                        assertTrue(answers.answer("s", item, "allow_always"))
+                        assertEquals(1, prompts.size)
+                    }
+                    assertEquals(opt.id, channel.recorded.single().params["optionId"]!!.jsonPrimitive.content)
+                    prompts.clear()
+                    accept = true
+                    answers.answer("other", item, "allow_once")
+                    assertEquals(if (approval) 1 else 0, prompts.size)
+                    assertEquals("allow-once", channel.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+                    prompts.clear()
+                    answers.answer("third", item, "reject_once")
+                    assertTrue(prompts.isEmpty())
+                    assertEquals("reject-once", channel.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+                }
+            }
+        }
+    }
 
     @Test
     fun `an answer hides its request at once and sends the request's own option`() = runBlocking {
@@ -524,15 +804,6 @@ class RequestAnswererTest {
         val channelA = FixtureChannel().respondOk("permissions.respond")
         val channelB = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
         var perItemMayAllowCalls = 0
-        val answererA = answerer(channelA, mayAllow = {
-            perItemMayAllowCalls += 1
-            true
-        })
-        val answererB = answerer(channelB, mayAllow = {
-            perItemMayAllowCalls += 1
-            true
-        })
-
         val permA = ThreadRequest.Permission(
             tool = ToolEntry(id = "t-a", title = "Edit A", toolKind = ToolEntry.Kind.EDIT),
             permission = PendingPermission(requestId = "req-a", options = options),
@@ -541,6 +812,15 @@ class RequestAnswererTest {
             tool = ToolEntry(id = "t-b", title = "Edit B", toolKind = ToolEntry.Kind.EDIT),
             permission = PendingPermission(requestId = "req-b", options = options),
         )
+        fun batchAnswerer(channel: FixtureChannel, card: ThreadRequest.Permission) = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> perItemMayAllowCalls++; true },
+            currentRequest = { _, _ -> card },
+            computerName = { "Test" },
+        )
+        val answererA = batchAnswerer(channelA, permA)
+        val answererB = batchAnswerer(channelB, permB)
         val targets = listOf(
             BatchPermissionTarget("e-a", "s-a", permA, answererA),
             BatchPermissionTarget("e-b", "s-b", permB, answererB),
@@ -1109,6 +1389,7 @@ class RequestAnswererTest {
                 )
             },
             computerName = { "Studio" },
+            currentRequest = { _, id -> request.takeIf { it.answerKey == id } },
         )
 
         val fullReq = ThreadRequest.BotTargetAccess(

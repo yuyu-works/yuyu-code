@@ -1,11 +1,15 @@
-// Windows NSIS silent-update handoff marker and stale running-marker suppression.
+// Update handoff marker and stale running-marker suppression.
 // Kept Electron-free so startup/exit logic can be verified directly in fast unit tests.
 
-import { execFile as nodeExecFile } from 'node:child_process'
+import { execFile as nodeExecFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, posix } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { APP_ID } from '@shared/yuyu/brand'
 import { compareVersions } from './update-state'
 
 const execFileAsync = promisify(nodeExecFile)
@@ -13,7 +17,7 @@ const execFileAsync = promisify(nodeExecFile)
 export const UPDATE_HANDOFF_FILE = 'update-handoff.json'
 export const UPDATED_ARG = '--updated'
 
-/** Maximum age (10 minutes) for a Windows update handoff marker to suppress a stale exit alert. */
+/** Maximum age (10 minutes) for an update handoff marker. */
 export const UPDATE_HANDOFF_TTL_MS = 10 * 60 * 1000
 
 /** Shorter window (2 minutes) while actively guarding against relaunching the prior binary. */
@@ -32,8 +36,9 @@ export interface UpdateHandoffMarker {
   installerPid: number | null
   /** Basename of the Windows NSIS installer executable (e.g. `Kettu-0.1.76-x64-setup.exe`). */
   installerName: string | null
-  /** True when the installer was started with `--force-run` and will launch the new version. */
+  /** True when the installer was asked to launch the new version. */
   relaunchAfterInstall: boolean
+  macRelaunch?: { bundle: string; deferred: boolean }
 }
 
 export type StaleRunningMarkerReason =
@@ -49,11 +54,11 @@ export interface StaleMarkerCheckOptions {
 }
 
 export type PriorVersionRelaunchDecision =
-  | { action: 'continue'; clearHandoff: boolean }
+  | { action: 'continue'; clearHandoff: boolean; missedUpdate?: string }
   | {
       action: 'defer-exit'
       toVersion: string
-      reason: 'installer-pid-alive' | 'installer-image-running'
+      reason: 'installer-pid-alive' | 'installer-image-running' | 'shipit-running'
     }
 
 export type WindowsImageRunningProbe = (imageName: string) => Promise<boolean | null>
@@ -106,6 +111,7 @@ export function parseUpdateHandoff(raw: string): UpdateHandoffMarker | null {
     ? record.installerName
     : null
   const relaunchAfterInstall = record.relaunchAfterInstall === true
+  const mac = record.macRelaunch
   return {
     fromVersion: record.fromVersion.trim(),
     toVersion: record.toVersion.trim(),
@@ -113,6 +119,14 @@ export function parseUpdateHandoff(raw: string): UpdateHandoffMarker | null {
     installerPid,
     installerName,
     relaunchAfterInstall,
+    ...(mac &&
+    typeof mac === 'object' &&
+    'bundle' in mac &&
+    typeof mac.bundle === 'string' &&
+    'deferred' in mac &&
+    typeof mac.deferred === 'boolean'
+      ? { macRelaunch: { bundle: mac.bundle, deferred: mac.deferred } }
+      : {}),
   }
 }
 
@@ -271,13 +285,101 @@ export function shouldSuppressStaleRunningMarker(options: StaleMarkerCheckOption
   return { suppress: false, reason: null }
 }
 
-/**
- * Checks whether a Windows relaunch of the prior version should exit cleanly because an NSIS
- * update to a newer version is actively in progress.
- *
- * Only defers startup when the installer process is positively confirmed alive so a cancelled or
- * failed installer never blocks the user from reopening Kettu.
- */
+export function macAppBundle(exe: string): string | null {
+  const bundle = posix.resolve(exe, '..', '..', '..')
+  return bundle.endsWith('.app') && posix.dirname(exe) === posix.join(bundle, 'Contents', 'MacOS')
+    ? bundle
+    : null
+}
+
+/** ShipIt also runs while waiting for a normal quit and as a launcher. Neither should block startup. */
+export async function isShipItRunning(
+  bundle: string,
+  probe?: {
+    home: string
+    readState(path: string): Promise<string>
+    commands(): Promise<string>
+  },
+): Promise<number | null> {
+  const label = `${APP_ID}.ShipIt`
+  const statePath = posix.join(
+    probe?.home ?? homedir(),
+    'Library',
+    'Caches',
+    label,
+    'ShipItState.plist',
+  )
+  // Despite the extension, SQRLShipItRequest serializes the request as JSON.
+  const raw = probe ? await probe.readState(statePath) : await readFile(statePath, 'utf8')
+  const state = JSON.parse(raw) as Record<string, unknown>
+  if (
+    state.bundleIdentifier !== APP_ID ||
+    state.launchAfterInstallation !== true ||
+    typeof state.targetBundleURL !== 'string' ||
+    posix.resolve(fileURLToPath(state.targetBundleURL, { windows: false })) !== bundle
+  ) {
+    return null
+  }
+
+  const commands = probe
+    ? await probe.commands()
+    : (
+        await execFileAsync('/bin/ps', ['-axww', '-o', 'pid=', '-o', 'command='], {
+          timeout: 500,
+          maxBuffer: 8 * 1024 * 1024,
+        })
+      ).stdout
+  const framework = posix.join(bundle, 'Contents', 'Frameworks', 'Squirrel.framework')
+  const suffix = `/Resources/ShipIt ${label} ${statePath}`
+  for (const line of commands.split('\n')) {
+    const match = /^(\d+)\s+(.+)$/.exec(line.trim())
+    if (!match) continue
+    const pid = Number(match[1])
+    const command = match[2]
+    if (
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      command &&
+      command.startsWith(framework + '/') &&
+      command.endsWith(suffix) &&
+      /^(?:\/Versions\/[^/]+)?$/.test(command.slice(framework.length, -suffix.length))
+    ) {
+      return pid
+    }
+  }
+  return null
+}
+
+// ShipIt can see this instance and cancel without launching anything. Wait for both
+// processes so Launch Services cannot send the reopen to the instance that is quitting.
+const MAC_REOPEN_SCRIPT = `
+deadline=$(( $(/bin/date +%s) + 120 ))
+while /bin/ps -p "$1,$2" >/dev/null 2>&1 && [ "$(/bin/date +%s)" -lt "$deadline" ]; do
+  /bin/sleep 0.2
+done
+/usr/bin/grep -Fq "$6" "$5" || exit 0
+exec "$3" "$4"
+`
+
+export async function startMacReopen(
+  shipItPid: number,
+  bundle: string,
+  receipt: { path: string; startedAt: number; shell?: string; open?: string; appPid?: number },
+): Promise<void> {
+  const { shell = '/bin/sh', open = '/usr/bin/open', appPid = process.pid } = receipt
+  // writeUpdateHandoff writes compact JSON. An intervening launch consumes this receipt.
+  const stamp = `"startedAt":${receipt.startedAt},`
+  const args = [String(shipItPid), String(appPid), open, bundle, receipt.path, stamp]
+  const child = spawn(shell, ['-c', MAC_REOPEN_SCRIPT, 'reopen', ...args], {
+    detached: true,
+    stdio: 'ignore',
+  })
+  // once rejects on an asynchronous spawn error (e.g. ENOENT).
+  await once(child, 'spawn')
+  child.unref()
+}
+
+/** Only defer when the installer for this app is positively confirmed alive. */
 export async function evaluatePriorVersionRelaunchGuard(options: {
   platform: NodeJS.Platform
   currentVersion: string
@@ -285,8 +387,52 @@ export async function evaluatePriorVersionRelaunchGuard(options: {
   now?: number
   isPidAlive?: (pid: number) => boolean
   isImageRunning?: WindowsImageRunningProbe
+  userDataDir?: string
+  macBundle?: string | null
+  isShipItRunning?: (bundle: string) => Promise<number | null>
+  startMacReopen?: typeof startMacReopen
 }): Promise<PriorVersionRelaunchDecision> {
   const { platform, currentVersion, handoff } = options
+  if (platform === 'darwin' && handoff?.macRelaunch) {
+    const { macRelaunch, fromVersion, toVersion, startedAt } = handoff
+    const age = (options.now ?? Date.now()) - startedAt
+    const targetCmp = compareVersions(currentVersion, toVersion)
+    if (targetCmp >= 0) {
+      return { action: 'continue', clearHandoff: false }
+    }
+    if (
+      !handoff.relaunchAfterInstall ||
+      macRelaunch.bundle !== options.macBundle ||
+      fromVersion !== currentVersion ||
+      !Number.isFinite(targetCmp) ||
+      age < 0 ||
+      age > UPDATE_HANDOFF_TTL_MS
+    ) {
+      return { action: 'continue', clearHandoff: true }
+    }
+
+    if (!macRelaunch.deferred && age <= ACTIVE_INSTALL_GUARD_WINDOW_MS && options.userDataDir) {
+      try {
+        const pid = await (options.isShipItRunning ?? isShipItRunning)(macRelaunch.bundle)
+        if (pid !== null) {
+          // The single-instance lock is held. Leave the receipt for a failed install, but never
+          // exit a second time, even if ShipIt is stuck or launches the old copy itself.
+          await writeUpdateHandoff(options.userDataDir, {
+            ...handoff,
+            macRelaunch: { ...macRelaunch, deferred: true },
+          })
+          await (options.startMacReopen ?? startMacReopen)(pid, macRelaunch.bundle, {
+            path: updateHandoffPath(options.userDataDir),
+            startedAt,
+          })
+          return { action: 'defer-exit', toVersion, reason: 'shipit-running' }
+        }
+      } catch {
+        // If the probe, receipt write or helper launch fails, keep this instance open.
+      }
+    }
+    return { action: 'continue', clearHandoff: true, missedUpdate: toVersion }
+  }
   if (platform !== 'win32' || !handoff) {
     return { action: 'continue', clearHandoff: false }
   }

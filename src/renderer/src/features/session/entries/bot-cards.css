@@ -308,13 +308,21 @@ button.ks-botrow:focus-visible {
 }
 .ks-botdl__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
+  gap: calc(4px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
   margin-top: 3px;
-  overflow: hidden;
   font-size: var(--text-small);
   color: var(--text-tertiary);
-  white-space: nowrap;
+}
+.ks-botdl__meta .ks-botchip {
+  max-width: 100%;
+  height: auto;
+  min-height: calc(20px * var(--ui-scale));
+  padding: 2px 6px;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ks-botdl__diff {
   font-family: var(--font-mono, ui-monospace);
@@ -379,13 +387,14 @@ button.ks-botrow:focus-visible {
   row-gap: calc(6px * var(--spacing-scale));
   font-size: var(--text-small);
   color: var(--text-secondary);
-  white-space: nowrap;
 }
 .ks-botdl__step {
   display: inline-flex;
   max-width: 100%;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ks-botdl__step svg {
   flex: none;

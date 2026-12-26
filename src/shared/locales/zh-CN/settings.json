@@ -5271,6 +5271,22 @@
     }
   },
   "agentSettings": {
+    "workflow": {
+      "defaultModel": "默认模型",
+      "defaultEffort": "默认推理强度",
+      "auto": "自动",
+      "owner": "请在你自己发起的会话或与 Bot 的私聊中修改工作流步骤，并确保已启用工作流。",
+      "running": "正在跑的任务里，还没开始的步骤会用上新的选择。已经完成的步骤不变。",
+      "invalid": "{{label}} 无法分配。请检查工作流是否已批准并启用，以及步骤是否存在。",
+      "unavailable": "{{label}} 无法使用智能体 {{agent}}。请选择已安装并启用的智能体。",
+      "model": "{{label}} 无法使用「{{choice}}」，该智能体没有列出这个模型。",
+      "effort": "{{label}} 无法使用「{{choice}}」，该模型不支持这个推理强度。",
+      "review": "{{label}} 不能用同一个智能体和模型审查 {{step}}。",
+      "reviewModels": "{{label}} 和 {{step}} 由同一个智能体执行，请为这两步分别指定不同的模型。",
+      "remote": "{{label}} 在另一台电脑上跑，请到工作流页改。",
+      "override": "{{label}} 另有权限、电脑或项目设置。恢复自动会清除这些设置，请到工作流页处理。",
+      "stale": "{{label}} 的工作流或选择已更改，整批均未写入。"
+    },
     "on": "开",
     "off": "关",
     "system": "跟随系统",
@@ -5904,6 +5920,7 @@
         "keyUnlimitedShort": "不限额",
         "keyUnlimitedHint": "受账户余额限制",
         "keyUnlimitedTooltip": "此密钥未设独立限额，实际消费仍受账户余额限制",
+        "newApiQuotaHint": "在站点的令牌设置里打开「允许查询用户额度」，就能读到账户余额",
         "viewAccountBalance": "查账户余额",
         "openDashboard": "打开 {{name}}"
       },

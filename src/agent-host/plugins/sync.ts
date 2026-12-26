@@ -12,6 +12,7 @@ import {
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
+import { canonicalPluginId, stablePluginSyncId } from '@shared/plugin-sync-id'
 import { settingTravels } from '@shared/plugin-settings'
 import {
   checkSetting,
@@ -19,16 +20,17 @@ import {
   type PluginContents,
   type PluginSource,
 } from '@shared/plugins'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { computePackageAccessDigests, isNativeBinaryPackagePath } from './access'
 import { agreedAccessOf } from './agreed-access'
 import type { PluginPackage } from './package'
 import { ProgramNeeded } from './program-shelf'
+import { GithubDownloadError } from './published-package'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
-import { stablePluginSyncId } from './uninstalled'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -59,6 +61,7 @@ export interface PluginSyncResult {
   warning?: string
   /** It is not what the user agreed to elsewhere, so only the user can install it here. */
   byHand?: true
+  downloadFailed?: true
 }
 
 interface FetchedPlugin {
@@ -73,8 +76,8 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   packageDir(record: PluginRecord): string
   accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
-  idOf(source: PluginSource): string
-  fetch(source: PluginSource): Promise<Fetched>
+  idOf(source: PluginSource, file: PluginsFile): string
+  fetch(source: PluginSource, revision: string | null): Promise<Fetched>
   verifySync?(source: PluginSource, fetched: Fetched, item: HostSyncPluginItem): void
   /** Whether an update from one to the other waits for the user, whatever it changes. */
   reviews(source: PluginSource, before: PluginContents, after: PluginContents): boolean
@@ -143,15 +146,8 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       }
     }
     const file = await this.host.load()
-    const targetId = this.host.idOf(source)
-    let record =
-      file.plugins[targetId] ??
-      Object.values(file.plugins).find(
-        (candidate) =>
-          !candidate.development &&
-          candidate.source.kind !== 'local' &&
-          stablePluginSyncId(candidate.source) === item.id,
-      )
+    const targetId = this.host.idOf(source, file)
+    let record = file.plugins[targetId]
 
     if (record) {
       if (record.development || record.source.kind === 'local') {
@@ -165,14 +161,33 @@ export class PluginSync<Fetched extends FetchedPlugin> {
     }
 
     // 远端新增插件：通过既有下载与包安全检查管线拉取并安装
+    const refused = (error: unknown): PluginSyncResult => {
+      const warning = `Refused to install synced plugin ${item.id}: ${logText(error)}`
+      this.deps.log('warn', warning)
+      return { status: 'skipped', warning, byHand: true }
+    }
     let fetched: Fetched
     try {
-      fetched = await this.host.fetch(source)
-      this.host.verifySync?.(source, fetched, item)
+      fetched = await this.host.fetch(source, item.revision)
     } catch (error) {
+      const unavailable =
+        source.kind === 'github'
+          ? error instanceof GithubDownloadError
+          : error instanceof HostError && error.code === 'unavailable'
+      if (!unavailable) return refused(error)
       const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', message)
-      return { status: 'skipped', warning: message }
+      return {
+        status: 'skipped',
+        warning: message,
+        downloadFailed: true,
+        ...(source.kind === 'github' && { byHand: true }),
+      }
+    }
+    try {
+      this.host.verifySync?.(source, fetched, item)
+    } catch (error) {
+      return refused(error)
     }
 
     // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
@@ -235,7 +250,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       (candidate) =>
         !candidate.development &&
         candidate.source.kind !== 'local' &&
-        stablePluginSyncId(candidate.source) === stableId,
+        stablePluginSyncId(candidate.source) === canonicalPluginId(stableId),
     )
     if (!target) return { removed: false }
     try {

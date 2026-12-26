@@ -31,10 +31,18 @@ export function DeliveryMergeButton({
       }}
     >
       <TooltipTrigger
-        render={<Button className={cn('max-w-[min(100%,20rem)]', className)} {...props} />}
+        render={
+          <Button
+            className={cn(
+              'h-auto min-h-6.5 max-w-full py-1 text-left whitespace-normal',
+              className,
+            )}
+            {...props}
+          />
+        }
       >
         {icon}
-        <span ref={text} className="min-w-0 truncate">
+        <span ref={text} className="min-w-0 whitespace-normal wrap-anywhere">
           {label}
         </span>
         {children}

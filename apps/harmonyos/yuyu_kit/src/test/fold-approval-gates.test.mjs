@@ -7,7 +7,7 @@ import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts'
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { waiting } from './asking-store.mjs';
@@ -58,7 +58,7 @@ const parts = {
   HostCallError: class extends Error {},
   submitDecisionAnswer: async () => {},
   copyPlainText: () => {},
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '', askedQuestion: '', youSkipped: '', youAnswered: '' }),
+  personalAgentCopy,
   TurnDots: () => {},
   MarkdownText: () => {},
   BotSourceBadge: () => {},
@@ -87,6 +87,7 @@ for (const path of [
   'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/McpStrings.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',

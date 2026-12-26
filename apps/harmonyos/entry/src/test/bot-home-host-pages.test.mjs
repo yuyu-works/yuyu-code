@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as requestStore from '../main/ets/state/RequestStore.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
@@ -21,6 +22,7 @@ let drawnAvatars = [];
 
 const baseParts = {
   ...kit,
+  personalAgentCopy,
   PendingActionTracker,
   pendingErrorMessage,
   scaledFont: (size) => size,
@@ -36,6 +38,7 @@ const baseParts = {
 };
 for (const path of [
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/HomeNewSessionStrings.ets',
   'theme/RequestStrings.ets',
   'theme/Strings.ets',

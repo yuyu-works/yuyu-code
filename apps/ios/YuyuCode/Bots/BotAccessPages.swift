@@ -277,6 +277,7 @@ private struct BotPlaceAsk: View {
 
   private var icon: ImageResource {
     if entry.handoff != nil { return .bot }
+    if entry.unregisterProjectOnly { return .trash }
     if entry.registerProjectOnly { return .folderAdd }
     return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
   }
@@ -364,16 +365,18 @@ private struct BotPlaceAsk: View {
           }
           .buttonStyle(.secondary(.regular, fill: true))
           .disabled(disabled)
-          Button {
-            openChat()
-          } label: {
-            Label {
-              Text("Review in chat", tableName: "Yuyu")
-            } icon: {
-              Image(icon: .external)
+          if !entry.unregisterProjectOnly {
+            Button {
+              openChat()
+            } label: {
+              Label {
+                Text("Review in chat", tableName: "Yuyu")
+              } icon: {
+                Image(icon: .external)
+              }
             }
+            .buttonStyle(.secondary(.regular, fill: true))
           }
-          .buttonStyle(.secondary(.regular, fill: true))
         }
       }
     }
@@ -1015,7 +1018,11 @@ private struct BotAddServersDrawer: View {
     } label: {
       HStack(spacing: 12) {
         TwoLineLabel(
-          title: Text(verbatim: server.alias.isEmpty ? server.host : server.alias).foregroundStyle(Palette.ink),
+          title: Text(
+            verbatim: BotTargetAccessCopy.sshServerLabel(
+              name: server.name, alias: server.alias.isEmpty ? server.host : server.alias, endpoint: server.endpoint
+            )
+          ).foregroundStyle(Palette.ink),
           note: Text(
             verbatim: server.tier == .production
               ? "\(server.endpoint) · \(String(localized: "Production"))" : server.endpoint), icon: .server

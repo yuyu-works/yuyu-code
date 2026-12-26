@@ -105,6 +105,12 @@ class HostModelDefaultAgentSettingsTest {
                 ),
             )
 
+            assertTrue(initialState.agentOrder.isEmpty())
+            channel.emitSettingsChanged(
+                """{"general":{"defaultAgent":"antigravity"},"agentOrder":["codex~work","codex"]}""",
+            )
+            assertEquals(listOf("codex~work", "codex"), host.state.value.agentOrder)
+
             // Live settings.changed disabling antigravity forces a safe fallback.
             channel.emitSettingsChanged(
                 """

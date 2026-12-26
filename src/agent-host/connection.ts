@@ -109,6 +109,17 @@ export class UnsupportedQuestionError extends Error {
   }
 }
 
+/** Only the grant target may be used to remember a Bot approval. Never forward its raw input. */
+export function permissionToolIdentity(
+  request: PermissionRequest,
+  grant: PendingPermission['mcpTool'] | null,
+): Pick<PendingPermission, 'displayMcpTool' | 'mcpTool'> {
+  if (grant) return { mcpTool: { server: grant.server, tool: grant.tool } }
+  if (!request.mcpTool) return {}
+  const { server, tool } = request.mcpTool
+  return server.trim() && tool.trim() ? { displayMcpTool: { server, tool } } : {}
+}
+
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
 
@@ -1028,6 +1039,11 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * The mode a session goes to by itself, for an agent that takes some only between its turns, as
+   * Antigravity restarts for full access; null when it stays in the one it is in.
+   */
+  nextModeOf?(sessionId: string): string | null
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model

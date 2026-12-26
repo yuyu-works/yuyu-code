@@ -1,7 +1,7 @@
 // Plugins that come from another computer of the user's: their packages are downloaded anew here,
 // so what they may do is held against what the user agreed to there.
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -96,6 +96,121 @@ describe('what a synced plugin lets agents do', () => {
   ])('leaves one whose %s the other computer cannot tell to the user', async (_, files) => {
     const { item, second } = await between(files, true)
     expect(await second.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await second.list()).toEqual([])
+  })
+
+  async function legacyBranch() {
+    const { item, repos } = await between({})
+    const dir = path.join(root, 'legacy')
+    const old = pluginsOf(dir, repos)
+    const { id } = await old.install(REVIEW_KIT)
+    await old.plugins.setSetting(id, 'team', 'main')
+    await old.plugins.flush()
+    // Earlier versions gave every branch the repository's local id.
+    const file = path.join(dir, 'state', 'kettu-plugins.json')
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    const url = `${REVIEW_KIT}/tree/main`
+    saved.plugins[id].source.url = url
+    await writeFile(file, JSON.stringify(saved))
+
+    return { item, repos, id, url, dir }
+  }
+
+  it('reserves a branch folder for undo while another branch is installed', async () => {
+    const { repos, id, url, dir } = await legacyBranch()
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    await mkdir(plugins.dataDir(id), { recursive: true })
+    const notes = path.join(plugins.dataDir(id), 'notes.txt')
+    await writeFile(notes, 'saved')
+    await plugins.uninstall(id, { undoable: true })
+    const other = await current.install(REVIEW_KIT)
+    expect(other.id).not.toBe(id)
+    await expect(readFile(path.join(plugins.dataDir(other.id), 'notes.txt'))).rejects.toMatchObject(
+      {
+        code: 'ENOENT',
+      },
+    )
+    expect(await plugins.restore(id)).toMatchObject({
+      id,
+      source: { url },
+      values: { team: 'main' },
+    })
+    expect(await readFile(notes, 'utf8')).toBe('saved')
+  })
+
+  it('reuses the reserved id when the same branch is installed during undo', async () => {
+    const { repos, id, url, dir } = await legacyBranch()
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    const other = await current.install(REVIEW_KIT)
+    await mkdir(plugins.dataDir(other.id), { recursive: true })
+    const file = path.join(plugins.dataDir(other.id), 'notes.txt')
+    await writeFile(file, 'saved')
+    await plugins.uninstall(other.id, { undoable: true })
+    await plugins.uninstall(id)
+    const again = await current.install(REVIEW_KIT)
+    expect(again.id).toBe(other.id)
+    expect(plugins.restorable(other.id)).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('saved')
+    expect((await current.install(url)).id).toBe(id)
+  })
+
+  it('keeps a legacy branch id and checks a new source independently', async () => {
+    const { item, repos, id, url, dir } = await legacyBranch()
+    const current = pluginsOf(dir, repos)
+    const { plugins } = current
+    expect((await current.install(url)).id).toBe(id)
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit', DOES_MORE)
+    expect(await plugins.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await plugins.syncRemove(item.id)).toEqual({ removed: false })
+    expect(await plugins.list()).toMatchObject([{ id, values: { team: 'main' } }])
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+    expect(await plugins.syncUpsert(item)).toEqual({ status: 'installed' })
+    expect(await plugins.syncRemove(`github:${url}`)).toEqual({ removed: true })
+    expect(await plugins.syncUpsert(item)).toEqual({ status: 'updated' })
+    expect(await plugins.list()).toHaveLength(1)
+  })
+
+  it('requests the agreed GitHub commit and keeps the original source for updates', async () => {
+    const { repos, item } = await between({})
+    const fetch = repos.fetch
+    const requests: string[] = []
+    repos.fetch = async (input) => {
+      requests.push(new URL(String(input)).pathname)
+      return String(input).endsWith(`/${item.revision}`)
+        ? fetch(input)
+        : new Response(null, { status: 404 })
+    }
+    const { plugins } = pluginsOf(path.join(root, 'third'), repos)
+    const source = { kind: 'github' as const, url: `${REVIEW_KIT}/tree/main` }
+    const result = await plugins.syncUpsert({ ...item, source })
+    expect(requests).toEqual([`/example/review-kit/tar.gz/${item.revision}`])
+    expect(result.status).toBe('installed')
+    expect((await plugins.list())[0]).toMatchObject({ source, revision: item.revision })
+  })
+
+  it('leaves a downloaded but invalid archive to the user', async () => {
+    const { repos, item } = await between({})
+    repos.fetch = async () => new Response('not a tarball')
+    const { plugins } = pluginsOf(path.join(root, 'third'), repos)
+    const result = await plugins.syncUpsert(item)
+    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result.downloadFailed).toBeUndefined()
+    expect(result.warning).not.toMatch(/failed to download/i)
+    expect(await plugins.list()).toEqual([])
+  })
+
+  it('leaves an unavailable GitHub commit to the user without trying the branch', async () => {
+    const { repos, item, second } = await between({})
+    delete repos.files[REVIEW_KIT]
+    const before = repos.downloads
+    expect(await second.syncUpsert(item)).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      downloadFailed: true,
+    })
+    expect(repos.downloads).toBe(before + 1)
     expect(await second.list()).toEqual([])
   })
 

@@ -33,6 +33,7 @@ export type SshProbeErrorCode =
   | 'no_credential'
   | 'agent_unavailable'
   | 'host_key_untrusted'
+  | 'known_hosts_unreadable'
   | 'host_key_changed'
   | 'timeout'
   | 'dns_failed'
@@ -135,6 +136,11 @@ export interface SshExpectedHostKey {
   trustedFile?: string
 }
 
+interface SshJumpKeyIssue {
+  alias: string
+  reason: 'changed' | 'unverified'
+}
+
 /** Persisted summary of the last connectivity and host-key check for one server. */
 export interface SshServerCheckState {
   status: SshServerCheckStatus
@@ -142,6 +148,7 @@ export interface SshServerCheckState {
   latencyMs?: number
   /** Short cause for `unreachable` taken from ssh's output (e.g. `timed out`). */
   unreachableCause?: string
+  jumpKey?: SshJumpKeyIssue
   authReason?: SshAuthFailureReason
   /** Structured failure classification preserved across probe backends. */
   errorCode?: SshProbeErrorCode
@@ -347,6 +354,7 @@ export interface SshTestResult {
   remoteOs?: SshRemoteOsFamily
   remoteOsLabel?: string
   unreachableCause?: string
+  jumpKey?: SshJumpKeyIssue
   authReason?: SshAuthFailureReason
   /** Structured failure classification preserved across probe backends. */
   errorCode?: SshProbeErrorCode
@@ -1558,6 +1566,7 @@ export interface SshDraftProbeResult {
   remoteOs?: SshRemoteOsFamily
   remoteOsLabel?: string
   unreachableCause?: string
+  jumpKey?: SshJumpKeyIssue
   authReason?: SshAuthFailureReason
   errorCode?: SshProbeErrorCode
   error?: string

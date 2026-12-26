@@ -80,6 +80,7 @@ export interface SessionImportsHost {
   takeBackSubSessions(record: SessionRecord): void
   syncUpstreamArchive(items: readonly SessionRecord[], archive: boolean): Promise<void>
   removeThreads(sessionIds: string[]): void
+  keepSessionSent(record: SessionRecord): void
   refuseHeld(agentId: AgentId, acpSessionId: string, configDir: string | null): Promise<void>
 }
 
@@ -1039,6 +1040,7 @@ export class SessionImports {
       } catch (error) {
         throw agentError(error)
       }
+      if (existing) this.host.keepSessionSent(existing)
     } else if (claude) {
       await this.host.refuseHeld(targetAgentId, acpSessionId, configDir)
     }

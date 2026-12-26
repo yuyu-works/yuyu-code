@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { extractPendingAsk } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
@@ -42,7 +42,7 @@ const baseParts = {
   showsAskedAccess: () => false,
   submitDecisionAnswer: async () => {},
   interruptedWaitingWork: () => undefined,
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '' }),
+  personalAgentCopy,
   BotSourceBadge: () => {},
   BotAvatarView: () => {},
   TurnDots: () => {},
@@ -65,6 +65,7 @@ for (const path of [
   'theme/SessionStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',
   'components/RequestCardParts.ets',

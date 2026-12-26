@@ -1,6 +1,105 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Update on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到电脑上更新。"
+          }
+        }
+      }
+    },
+    "Default send-back limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认最多退回次数"
+          }
+        }
+      }
+    },
+    "This phone is not paired with that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没连上那台电脑。"
+          }
+        }
+      }
+    },
+    "Removed from the sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从侧边栏移除"
+          }
+        }
+      }
+    },
+    "Project removal declined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝移除项目"
+          }
+        }
+      }
+    },
+    "A terminal opens in a project’s folder, and %@ has no project to use.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端要开在项目文件夹里，%@ 上没有可用的项目。"
+          }
+        }
+      }
+    },
+    "The home folder is not a project, so this terminal started in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主目录不是项目，这个终端开在了 %@。"
+          }
+        }
+      }
+    },
+    "One task record couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
+    "%lld task records couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
     "%@ (Home)": {
       "extractionState": "manual",
       "localizations": {
@@ -426,6 +525,17 @@
         }
       }
     },
+    "%lld computers have to be paired again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台电脑要重新配对"
+          }
+        }
+      }
+    },
     "%lld devices": {
       "extractionState": "manual",
       "localizations": {
@@ -733,6 +843,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 台待核准"
+          }
+        }
+      }
+    },
+    "1 computer has to be paired again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 台电脑要重新配对"
           }
         }
       }
@@ -2466,6 +2587,17 @@
         }
       }
     },
+    "Clear the list": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空列表"
+          }
+        }
+      }
+    },
     "Close another viewing session for this account and try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -3403,6 +3535,17 @@
         }
       }
     },
+    "Damaged entries stay on this device until you pair again or remove them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "损坏的记录会留在这台设备上，直到你重新配对或移除。"
+          }
+        }
+      }
+    },
     "Decision: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -3565,6 +3708,160 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有核准你的新手机"
+          }
+        }
+      }
+    },
+    "Nothing was removed. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有移除任何记录，请重试。"
+          }
+        }
+      }
+    },
+    "Pair again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新配对"
+          }
+        }
+      }
+    },
+    "Remove the damaged entries?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除损坏的记录？"
+          }
+        }
+      }
+    },
+    "Start over with an empty list?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空列表，重新开始？"
+          }
+        }
+      }
+    },
+    "Start over…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开始…"
+          }
+        }
+      }
+    },
+    "The computers that are listed stay. To use a removed one, pair it as a new computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表里的电脑都会保留。要再用被移除的电脑，把它当作新电脑配对即可。"
+          }
+        }
+      }
+    },
+    "The copy could not be saved. You can start over once there is a copy.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副本没有存成。存好副本之后才能重新开始。"
+          }
+        }
+      }
+    },
+    "The file is damaged. Yuyu Code did not change it and saved a copy on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已损坏。鱼鱼 Code 没有改动它，并在这台设备上另存了一份。"
+          }
+        }
+      }
+    },
+    "The file is damaged. Yuyu Code did not change it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已损坏。鱼鱼 Code 没有改动它。"
+          }
+        }
+      }
+    },
+    "The list of paired computers can't be opened": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打不开已配对电脑的列表"
+          }
+        }
+      }
+    },
+    "The list of paired computers couldn't be read or updated. Check Computers, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取或更新配对列表。请前往“电脑”页查看详情，然后重试。"
+          }
+        }
+      }
+    },
+    "The pairing could not be stored on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对没能存到这台设备上。"
+          }
+        }
+      }
+    },
+    "This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。"
+          }
+        }
+      }
+    },
+    "Tried again just now, without success.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才又试了一次，还是不行。"
           }
         }
       }
@@ -6577,10 +6874,16 @@
     "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on %@.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 %@ 的设置中更改。"
+            "value": "智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在 %@ 的设置中更改。"
           }
         }
       }
@@ -6641,7 +6944,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
+            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }
@@ -7202,6 +7505,12 @@
     "Pause routines at": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold routines at"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -7251,10 +7560,16 @@
     "Paused · plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold · %@ of the plan limit used"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已暂停 · 套餐限额已用到 %@"
+            "value": "先停着 · 套餐额度用了 %@"
           }
         }
       }
@@ -7339,10 +7654,16 @@
     "Plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of the plan limit used · On hold"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "套餐限额已用到 %@"
+            "value": "套餐额度用了 %@，先停着"
           }
         }
       }
@@ -7350,10 +7671,16 @@
     "Plan use reached %@, paused until %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of the plan limit used · On hold until %@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "套餐限额已用到 %1$@，%2$@ 恢复"
+            "value": "套餐额度用了 %1$@，先停着，%2$@ 恢复"
           }
         }
       }
@@ -8272,10 +8599,16 @@
     "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent has used %@ of a plan limit.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routines run on your computers while Yuyu Code is open there. They go on hold once the agent has used %@ of a plan limit and resume when it resets."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐限额用到 %@ 时，定时任务会暂停。"
+            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐额度用到 %@ 时，定时任务会先停着，恢复后接着跑。"
           }
         }
       }
@@ -9037,10 +9370,16 @@
     "Skipped %lld times · Plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %lld times · %@ of the plan limit used"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已跳过 %1$lld 次 · 套餐限额已用到 %2$@"
+            "value": "已跳过 %1$lld 次 · 套餐额度用了 %2$@"
           }
         }
       }
@@ -10390,6 +10729,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "Failed (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没跑成"
+          }
+        }
+      }
+    },
+    "Failed %@ (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@没跑成"
+          }
+        }
+      }
+    },
+    "%lld failed (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次没跑成"
+          }
+        }
+      }
+    },
+    "Off (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关着"
           }
         }
       }
@@ -16032,6 +16439,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "这张卡已经处理过了。"
+          }
+        }
+      }
+    },
+    "Generation only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只算生成"
+          }
+        }
+      }
+    },
+    "Average first token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均等首 token"
+          }
+        }
+      }
+    },
+    "%@ s · %lld request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "%@ s · %lld requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
           }
         }
       }

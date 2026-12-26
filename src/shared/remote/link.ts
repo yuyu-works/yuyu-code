@@ -15,6 +15,7 @@ import { BYTES_PER_FRAME, readJson, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
+  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -38,11 +39,13 @@ import {
   type PeerSystem,
 } from './p2p'
 import {
+  AWAY_COMPARE_MS,
   CompareTimer,
   PathPings,
   PathTimes,
   PROBE_TIMEOUT_MS,
   rankPaths,
+  shouldCarry,
   shouldMove,
   type PathRef,
 } from './paths'
@@ -70,6 +73,7 @@ import {
 } from './protocol'
 import { AsideConnection } from './standby'
 import type { Transport } from './transport'
+import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
 
 /** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
@@ -83,6 +87,9 @@ const PROMOTE_TIMEOUT_MS = 5_000
 
 /** The longest wait between tries. */
 const MAX_RETRY_MS = 30_000
+
+/** How many routes a comparison finds out at most how much they carry. */
+const MAX_TRIALS = 2
 
 /** Deeper than any request or result nests, so nothing below it is looked at. */
 const MAX_DEPTH = 64
@@ -428,6 +435,7 @@ export class HostLink {
   /** Moving the session to another route, or taking it over on a connection kept aside. */
   private taking = false
   private comparing: Promise<boolean> | null = null
+  private readonly trial = new PathTrial()
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private readonly compares = new CompareTimer((again) => {
@@ -578,6 +586,7 @@ export class HostLink {
     // The welcome looks at it.
     if (this.connecting || this.taking) return
     if (this.session) {
+      this.trial.giveUp()
       this.compareSoon(0)
       return
     }
@@ -627,7 +636,11 @@ export class HostLink {
    * Tries at once, as when the page comes to the front or the network changed; connected, it
    * pings the host, so a connection that went is noticed soon, and compares the routes again.
    */
-  wake(): void {
+  wake(networkChanged = false): void {
+    if (networkChanged) {
+      this.times.networkChanged()
+      this.trial.giveUp()
+    }
     this.p2pBackoff.reset()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
@@ -652,6 +665,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
+    this.trial.over()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -916,6 +930,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
+    this.trial.over()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -958,15 +973,30 @@ export class HostLink {
       const ping = (): void => {
         void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
       }
-      const pings = new PathPings(this.times, route.key, ping, (since) => {
-        // Far slower than before: another route may do better now.
-        if (this.session === session && !this.stopped) this.compares.slow(since)
+      // Another route may do better now.
+      const slow = (since: number, risen: boolean): void => {
+        if (this.session !== session || this.stopped) return
+        if (risen) this.compares.worse(since)
+        else this.compares.slow(since)
+      }
+      const backlog = (): void => {
+        if (this.session === session && !this.stopped) this.compares.backlog()
+      }
+      const heldUp = (since: number): void => {
+        if (this.session !== session || this.stopped || !this.mayTry) return
+        if (this.times.question(route.key)) this.compares.worse(since)
+      }
+      const pings = new PathPings(this.times, route.key, ping, slow, {
+        relay: route.relay,
+        received: () => session.channel.received,
+        backlog,
+        heldUp,
       })
       session.pings = pings
       session.keepalive = new Keepalive({
         ...timings,
         ping: () => pings.ping(),
-        beat: ping,
+        beat: () => pings.beat(),
         earlyCompare: () => {
           if (this.session === session && !this.stopped) void this.compareEarly(session)
         },
@@ -1004,9 +1034,9 @@ export class HostLink {
     }
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
-    opened.channel.onPart(() => {
+    opened.channel.onPart((long) => {
       session.keepalive?.coming()
-      session.pings?.hold()
+      if (long) session.pings?.hold()
     })
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {
@@ -1038,6 +1068,7 @@ export class HostLink {
     session.keepalive?.stop()
     session.pings?.stop()
     if (this.session !== session) return
+    this.trial.over()
     this.session = null
     this.options.onRoute?.(null)
     this.acks.pause()
@@ -1068,18 +1099,34 @@ export class HostLink {
     this.retry(reason)
   }
 
-  /** Compares the routes after `delay`, once, however often it is asked meanwhile, the soonest. */
-  private compareSoon(delay: number): void {
-    if (!this.stopped) this.compares.soon(delay)
+  /** Whether the routes may be tried: the host answers that, and the user has not picked one. */
+  private get mayTry(): boolean {
+    const helps = this.session?.welcome.features.includes(PATH_TRIAL_FEATURE) === true
+    return helps && (this.options.preferredRelay?.() ?? null) === null
   }
 
-  /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
-    if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
+  /** Compares the routes after `delay`, once, however often it is asked meanwhile, the soonest. */
+  private compareSoon(delay: number): void {
+    if (this.stopped) return
+    if (delay === 0) this.trial.end()
+    this.compares.soon(delay)
+  }
+
+  /**
+   * One comparison at a time: one asked while another runs gets false, but for one that leaves a
+   * failing route, which follows the other's handshakes and waits for no trial.
+   */
+  private async compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (suspect && this.comparing && this.trial.skip()) await this.comparing
+    if (this.comparing || (earlySession && this.session !== earlySession)) return false
+    this.trial.begin(suspect)
+    const comparing = this.compareNow(failing, suspect, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; without a session the next welcome looks at it.
       if (this.asked && this.session) this.compareSoon(0)
+      const on = this.session?.route.key
+      if (on && this.times.awayFrom(on)) this.compareSoon(AWAY_COMPARE_MS)
     })
     this.comparing = comparing
     return comparing
@@ -1091,16 +1138,12 @@ export class HostLink {
 
   /**
    * Opens the other routes to a finished handshake each, for their round trips, and moves the
-   * session to the best when it is clearly better by composite score. Respects a manually
-   * selected relay route while keeping direct routes preferred over any relay. With `again`, opens
-   * only the routes left in doubt.
+   * session to the best when it is clearly better by composite score, or while more waits than the
+   * current route carries, to one that carries clearly more. Respects a manually selected relay
+   * route while keeping direct routes preferred over any relay. With `again`, opens only the routes
+   * left in doubt.
    */
-  private async compareNow(
-    failing: boolean,
-    earlySession: Session | undefined,
-    again: boolean,
-  ): Promise<boolean> {
-    const suspect = failing || earlySession !== undefined
+  private async compareNow(failing: boolean, suspect: boolean, again: boolean): Promise<boolean> {
     if (!suspect) await this.session?.pings?.checked()
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
@@ -1108,6 +1151,7 @@ export class HostLink {
     if (!suspect) this.asked = false
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
+    let backlogMs = suspect || again || preferred !== null ? 0 : (session.pings?.backlogMs ?? 0)
     const allOthers = this.routes().filter(
       ({ key }) => key !== session.route.key && (!again || this.times.inDoubt(key)),
     )
@@ -1118,8 +1162,15 @@ export class HostLink {
           : allOthers.filter((route) => !route.relay || route.key === preferred)
         : allOthers
     if (others.length === 0) return false
+    const times = this.mayTry && !suspect && backlogMs === 0
+    const same = times && this.times.inQuestion(session.route.key) ? session.route : null
     this.compares.started()
-    const probed = await Promise.all(others.map((route) => this.probe(route)))
+    const opening = Promise.all((same ? [...others, same] : others).map((one) => this.probe(one)))
+    const probed = await this.trial.handshakes(opening, (late) => {
+      for (const { opened } of late) opened?.channel.close()
+    })
+    if (!probed) return false
+    const beside = same ? probed.pop()!.opened?.channel : undefined
     const opened = probed.flatMap(({ opened, ...route }) => (opened ? [{ ...route, opened }] : []))
     for (const path of probed) {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
@@ -1130,9 +1181,22 @@ export class HostLink {
       relay: session.route.relay,
       ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
     }
+    const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
+    const own = beside ? { channel: beside, burst: session.pings?.countMore() } : null
+    let tried = true
+    // Without a trial it goes by the round trips alone, whatever waits at the host.
+    if (this.trial.skipped) backlogMs = 0
+    else if (this.mayTry && backlogMs > 0) {
+      const untried = paths.filter(({ key }) => this.times.mayTry(key))
+      const best = rankPaths(untried, this.times).slice(0, MAX_TRIALS)
+      tried = await this.trial.run((cut) => tryPaths(this.times, best, cut))
+    } else if (times) {
+      tried = await this.trial.run((cut) => timePaths(this.times, current, paths, own, cut))
+    }
+    beside?.close()
     const effectiveFailing =
-      failing || (earlySession === session && session.keepalive?.pingPending === true)
-    const moving = this.session === session && !this.taking && !this.stopped
+      failing || (this.trial.skipped && session.keepalive?.pingPending === true)
+    const moving = tried && this.session === session && !this.taking && !this.stopped
     let target: (LinkRoute & { opened: Opened }) | null = null
     if (moving) {
       if (!effectiveFailing && preferred !== null) {
@@ -1148,6 +1212,8 @@ export class HostLink {
           // Manual switch to a different reachable relay bypasses MOVE_RATIO so selection applies immediately.
           target = opened.find((path) => path.key === preferred) ?? null
         }
+      } else if (backlogMs > 0) {
+        target = shouldCarry(current, opened, this.times, backlogMs)
       } else {
         const ranked: PathRef[] = rankPaths([current, ...opened], this.times)
         // Off a failing or unresponsive route, the best of the others will do.
@@ -1160,13 +1226,16 @@ export class HostLink {
     for (const path of opened) {
       if (path === target) continue
       path.opened.channel.close()
-      if (moving && !again && this.times.doubt(path, target ?? current)) {
+      if (moving && !again && backlogMs === 0 && this.times.doubt(path, target ?? current)) {
         this.compares.again(this.options.compareAgainMs)
       }
     }
     if (!target) {
       if (moving) this.times.settled(current.key)
       return false
+    }
+    if (!effectiveFailing && preferred === null) {
+      this.times.moved(current.key, target.key, backlogMs > 0)
     }
     await this.move(target.opened, target)
     return true
@@ -1182,7 +1251,10 @@ export class HostLink {
     this.times.failed(key)
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
-      while (this.comparing) await this.comparing
+      while (this.comparing) {
+        this.trial.skip()
+        await this.comparing
+      }
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
     })()
@@ -1494,7 +1566,7 @@ export class HostLink {
         void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
         session.pings?.hold()
       }
-      if (own === 'pong') session.pings?.pong()
+      if (own === 'pong') session.pings?.pong(behindOf(value))
       if (own) return
     }
     const message = value as Record<string, unknown>
@@ -1578,7 +1650,13 @@ export class HostLink {
         return
       }
     }
-    for (const listener of this.messageListeners) listener(message)
+    for (const listener of this.messageListeners) {
+      try {
+        listener(message)
+      } catch (error) {
+        console.error('A channel message listener failed', error)
+      }
+    }
   }
 
   private receiveBytes(session: Session, stream: number, data: Uint8Array): void {

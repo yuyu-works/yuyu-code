@@ -358,6 +358,7 @@ export interface HostSettings {
   addedAgents: HostAddedAgent[];
   /** Agents turned off; undefined when the host did not say. */
   disabledAgents?: string[];
+  agentOrder?: string[];
   proxy: HostSettingsProxy;
   terminal: HostSettingsTerminal;
   git: HostSettingsGit;
@@ -450,8 +451,14 @@ export interface HostSettingsDiagnosticsPatch {
   verbose?: boolean;
 }
 
+export interface HostSettingsAgentPatch {
+  enabled?: boolean;
+  uninstalled?: boolean;
+}
+
 export interface HostSettingsPatch {
   general?: HostSettingsGeneralPatch;
+  agents?: Record<string, HostSettingsAgentPatch>;
   /** Replaces the host's whole list. */
   disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
@@ -839,6 +846,12 @@ export interface RichAgentStatus {
   kind: string;
   /** The user added it as an agent, and what it runs on is installed. */
   available: boolean;
+  /** False when the harness is known to the computer but its default agent was not added. */
+  registered?: boolean;
+  /** True when the harness was removed from Kettu. */
+  uninstalled?: boolean;
+  /** True when the agent is hidden from the New session menu. */
+  hidden?: boolean;
   /** What it runs on is on the computer, a program too old to run included. */
   installed: boolean;
   /** Its program is too old to run until the update on offer, `cli.latest`, is installed. */
@@ -1120,6 +1133,8 @@ export function groupPluginAllowances(
 }
 
 export interface PluginHeldUpdate {
+  updateToken?: string;
+  hasServerChanges?: boolean;
   version?: string;
   revision: string;
   script: boolean;
@@ -1148,6 +1163,16 @@ export interface InstalledYuyuPlugin {
   secretsSet: string[];
   scriptState?: string;
   activeMemoryLayers?: MemoryLayer[];
+}
+
+/** Updates that need the full desktop review cannot be applied by id alone. */
+export function pluginUpdateNeedsComputer(plugin: InstalledYuyuPlugin): boolean {
+  const held = plugin.held;
+  if (held === undefined) return false;
+  if (plugin.source.kind === 'github' || held.updateToken !== undefined ||
+    held.native === true || held.hasServerChanges === true || (held.allows?.length ?? 0) > 0) return true;
+  const permissions = plugin.contents.permissions.concat(held.permissions, held.declared ?? []);
+  return permissions.some((name: string): boolean => parsePluginPermission(name).risk === 'high');
 }
 
 export type PluginRisk = 'normal' | 'caution' | 'high';

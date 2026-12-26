@@ -230,6 +230,7 @@ private final class MouseWheelView: UIView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    stream.stopScrollGlide()
     guard link == nil, stream.canControl, let touch = touches.first else { return }
     let y = touch.location(in: self).y - bounds.midY
     // A finger on the slider takes hold of it. One beside it pulls the slider over.
@@ -255,8 +256,14 @@ private final class MouseWheelView: UIView {
     if window == nil { letGo() }
   }
 
-  override func accessibilityIncrement() { stream.sendTrackpadWheel(deltaX: 0, deltaY: -Self.step) }
-  override func accessibilityDecrement() { stream.sendTrackpadWheel(deltaX: 0, deltaY: Self.step) }
+  override func accessibilityIncrement() {
+    stream.stopScrollGlide()
+    stream.sendTrackpadWheel(deltaX: 0, deltaY: -Self.step)
+  }
+  override func accessibilityDecrement() {
+    stream.stopScrollGlide()
+    stream.sendTrackpadWheel(deltaX: 0, deltaY: Self.step)
+  }
 
   private func move(to y: CGFloat) {
     push = min(Self.travel, max(-Self.travel, y - grip))

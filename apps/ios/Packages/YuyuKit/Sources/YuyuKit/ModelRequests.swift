@@ -7,6 +7,9 @@ import Foundation
 /// How fast the model writes in a session, one reading per request of the main thread. A request
 /// whose output did not stream is timed from when it was sent, waiting included, and `approx`.
 public struct OutputSpeed: Codable, Hashable, Sendable {
+  public static let minTokens = 50
+  public static let minMs: Double = 500
+
   public struct Sample: Codable, Hashable, Sendable {
     /// Output tokens, thinking included.
     public var tokens: Int
@@ -14,12 +17,37 @@ public struct OutputSpeed: Codable, Hashable, Sendable {
     public var approx: Bool
     /// From when it was sent to its first output; nil when that is not known.
     public var firstTokenMs: Double?
+    /// Output tokens written from the first token on, excluding hidden thinking; nil when unknown.
+    public var streamedTokens: Int?
+
+    public init(
+      tokens: Int,
+      ms: Double,
+      approx: Bool = false,
+      firstTokenMs: Double? = nil,
+      streamedTokens: Int? = nil
+    ) {
+      self.tokens = tokens
+      self.ms = ms
+      self.approx = approx
+      self.firstTokenMs = firstTokenMs
+      self.streamedTokens = streamedTokens
+    }
+
+    /// Output speed from the first token on, in tokens a second; nil when streamed tokens or time
+    /// are missing, below the threshold, or slower than the overall rate with waiting included.
+    public var generationSpeed: Double? { OutputSpeed.generationSpeed(self) }
   }
 
   public struct Reading: Codable, Hashable, Sendable {
     /// Tokens per second.
     public var rate: Double
     public var approx: Bool
+
+    public init(rate: Double, approx: Bool = false) {
+      self.rate = rate
+      self.approx = approx
+    }
   }
 
   public struct Totals: Codable, Hashable, Sendable {
@@ -31,7 +59,29 @@ public struct OutputSpeed: Codable, Hashable, Sendable {
     /// For the turn: the session's `turnStartedAt` its readings count from.
     public var since: Double?
 
+    public init(tokens: Int, ms: Double, requests: Int, approx: Int = 0, since: Double? = nil) {
+      self.tokens = tokens
+      self.ms = ms
+      self.requests = requests
+      self.approx = approx
+      self.since = since
+    }
+
     public var rate: Double { ms > 0 ? Double(tokens) * 1000 / ms : 0 }
+  }
+
+  /// The session's waits for a first token across requests that streamed.
+  public struct FirstToken: Codable, Hashable, Sendable {
+    public var ms: Double
+    public var requests: Int
+
+    public init(ms: Double, requests: Int) {
+      self.ms = ms
+      self.requests = requests
+    }
+
+    /// Average wait for the first token in milliseconds; nil when no requests were timed.
+    public var averageMs: Double? { requests > 0 ? ms / Double(requests) : nil }
   }
 
   public var last: Sample
@@ -39,6 +89,35 @@ public struct OutputSpeed: Codable, Hashable, Sendable {
   public var recent: [Reading]
   public var turn: Totals
   public var session: Totals
+  /// The session's waits for a first token; nil until a request that streamed gives one.
+  public var firstToken: FirstToken?
+
+  public init(
+    last: Sample,
+    recent: [Reading] = [],
+    turn: Totals,
+    session: Totals,
+    firstToken: FirstToken? = nil
+  ) {
+    self.last = last
+    self.recent = recent
+    self.turn = turn
+    self.session = session
+    self.firstToken = firstToken
+  }
+
+  /// A request's speed from its first token on, matching `src/shared/output-speed.ts`'s
+  /// `generationSpeed`: returns nil when fewer than 50 tokens streamed, streaming lasted less than
+  /// 500 ms, or the rate is slower than with the first-token wait included.
+  public static func generationSpeed(_ sample: Sample) -> Double? {
+    guard let firstTokenMs = sample.firstTokenMs else { return nil }
+    let streamedMs = sample.ms - firstTokenMs
+    guard streamedMs >= minMs else { return nil }
+    guard let streamedTokens = sample.streamedTokens, streamedTokens >= minTokens else { return nil }
+    let rate = Double(streamedTokens) * 1000 / streamedMs
+    let overall = sample.ms > 0 ? Double(sample.tokens) * 1000 / sample.ms : 0
+    return rate < overall ? nil : rate
+  }
 }
 
 /// The main thread's latest request as the stream reported it, kept only while the session is open.

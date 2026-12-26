@@ -146,7 +146,7 @@ export function countInstalledOnComputer(input: InstalledCountInput): InstalledC
 }
 
 export interface InstalledTabsCountInput {
-  plugins: number
+  plugins: number | null
   nativePlugins: number
   mcp: number
   skills: number
@@ -156,13 +156,13 @@ export interface InstalledTabsCountInput {
 }
 
 export interface InstalledTabsCount {
-  plugins: number
+  plugins: number | undefined
   mcp: number
   skills: number
   workflows: number
   themes: number
   avatars: number
-  total: number
+  total: number | undefined
 }
 
 /**
@@ -170,7 +170,7 @@ export interface InstalledTabsCount {
  * (such as the default theme and built-in tools) never inflate the installed total.
  */
 export function countInstalledTabs(input: InstalledTabsCountInput): InstalledTabsCount {
-  const plugins = input.plugins + input.nativePlugins
+  const plugins = input.plugins === null ? undefined : input.plugins + input.nativePlugins
   const mcp = input.mcp
   const skills = input.skills
   const workflows = input.workflows
@@ -183,7 +183,8 @@ export function countInstalledTabs(input: InstalledTabsCountInput): InstalledTab
     workflows,
     themes,
     avatars,
-    total: plugins + mcp + skills + workflows + themes + avatars,
+    total:
+      plugins === undefined ? undefined : plugins + mcp + skills + workflows + themes + avatars,
   }
 }
 
@@ -220,11 +221,12 @@ export function otherInstalledTabs(
     currentTab === 'avatars'
       ? counts[currentTab]
       : null
-  if (currentCount === null || currentCount > 0 || counts.total === 0) return []
+  if (currentCount !== 0 || counts.total === 0) return []
   const result: OtherInstalledTabEntry[] = []
   for (const id of INSTALLED_COUNT_TAB_ORDER) {
     if (id === currentTab) continue
-    if (counts[id] > 0) result.push({ id, count: counts[id] })
+    const count = counts[id]
+    if (count !== undefined && count > 0) result.push({ id, count })
   }
   return result
 }

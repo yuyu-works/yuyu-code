@@ -84,7 +84,9 @@ extension OpenRequest {
           verbatim: PermissionOptionCopy.title(
             for: once, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects))
         out.append(
-          main(once.id, onceTitle, outlined: destroys, missing: missing) { answerer.permission(requestId, once) })
+          main(once.id, onceTitle, outlined: destroys, missing: missing) {
+            answerer.permission(requestId, once, reviewed: tool)
+          })
       }
       for option in options where option.id != deny?.id && option.id != once?.id {
         if destroys && option.kind.allows { continue }
@@ -105,7 +107,7 @@ extension OpenRequest {
             icon: option.id == kettuAllowBotMcpOptionId
               ? .bot : wide ? .checkDouble : option.kind.allows ? .check : .close,
             role: wide ? .more : .extra, allows: option.kind.allows, missing: option.kind.allows ? missing : nil
-          ) { answerer.permission(requestId, option) })
+          ) { answerer.permission(requestId, option, reviewed: tool) })
       }
       return out
     case .botWorkUnshownEdit(let e):
@@ -190,6 +192,9 @@ extension OpenRequest {
         decline("decline", Text("Don’t")) { answerer.botChange(e.id, decision: .decline) },
       ]
     case .botTargetAccess(let e):
+      if e.unregisterProjectOnly {
+        return [decline("decline", Text("Deny")) { answerer.botTargetAccess(e.id, decision: .decline) }]
+      }
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
       let level = drafts?.botTargetLevel(for: e) ?? e.requestedLevel
@@ -238,7 +243,7 @@ extension OpenRequest {
         alwaysAnswer(
           "perm",
           Text(
-            "Always let \(BotTargetAccessCopy.botNameLabel(e.botName)) use \(BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint))"
+            "Always let \(BotTargetAccessCopy.botNameLabel(e.botName)) use \(e.serverLabel)"
           )
         ) {
           answerer.botSshAccess(e.id, decision: .allowPermanent, level: e.level)
@@ -383,6 +388,7 @@ extension OpenRequest {
     case .mcpChange: .mcp
     case .extensionChange(let e): e.icon
     case .botChange: .bot
+    case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e): e.handoff != nil ? .bot : (e.requestedProjectPath == nil ? .computer : .folder)
     case .botSshAccess: .server
     case .sshAccess: .server
@@ -470,8 +476,8 @@ extension OpenRequest {
       if e.whole { return bold(String(localized: "This project’s own settings")) }
       return Text("Start \(bold(String(localized: "\(e.servers.count) MCP servers")))")
     case .mcpChange(let e):
-      if let server = e.server { return Text("Add \(bold(server.name)) on \(computer)") }
-      let titles = Set(e.items.map(\.title))
+      if let server = e.server { return Text("Add \(bold(VisibleText.singleLine(server.name))) on \(computer)") }
+      let titles = Set(e.items.map { VisibleText.singleLine($0.title) })
       let what = titles.count == 1 ? titles.first ?? "" : String(localized: "\(e.items.count) MCP server switches")
       return e.turnsOn ? Text("Turn on \(bold(what))") : Text("Turn off \(bold(what))")
     case .extensionChange(let e):
@@ -490,6 +496,7 @@ extension OpenRequest {
       case .roleEdit: return Text("Update role for \(bold(name))")
       }
     case .botTargetAccess(let e):
+      if e.unregisterProjectOnly { return Text(verbatim: BotTargetAccessCopy.removalTitle) }
       if let handoff = e.handoff {
         return Text("Hand this job to \(bold(BotTargetAccessCopy.handoffBotLabel(handoff)))", tableName: "Yuyu")
       }
@@ -499,11 +506,11 @@ extension OpenRequest {
       }
       return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) access to \(bold(target))")
     case .botSshAccess(let e):
-      let name = BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint)
+      let name = e.serverLabel
       return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) SSH access to \(bold(name))")
     case .sshAccess(let e):
       if e.targets.count == 1, let only = e.targets.first {
-        let name = VisibleText.marked(only.alias.isEmpty ? only.endpoint : only.alias)
+        let name = only.serverLabel
         return Text("SSH access to \(bold(name))")
       }
       return Text("SSH access to \(bold(String(localized: "\(e.targets.count) servers")))")
@@ -515,11 +522,12 @@ extension OpenRequest {
         ? Text("Canary failed on \(bold(alias))")
         : Text("Canary succeeded on \(bold(alias))")
     case .routineChange(let e):
+      let name = VisibleText.singleLine(e.routine.name)
       switch e.action {
-      case .create: return Text("Create routine \(bold(e.routine.name))")
-      case .update: return Text("Change routine \(bold(e.routine.name))")
-      case .delete: return Text("Delete routine \(bold(e.routine.name))")
-      case .run: return Text("Run routine \(bold(e.routine.name))")
+      case .create: return Text("Create routine \(bold(name))")
+      case .update: return Text("Change routine \(bold(name))")
+      case .delete: return Text("Delete routine \(bold(name))")
+      case .run: return Text("Run routine \(bold(name))")
       }
     case .projectHooks(let e):
       return Text("Run \(bold(String(localized: "\(e.hooks.count) project hooks")))")
@@ -561,14 +569,15 @@ extension OpenRequest {
     case .mcpAsk(let tool):
       switch tool.permission?.elicitation {
       case .form(let server, _, _), .url(let server, _, _):
-        return Text("\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
+        return Text("\(bold(VisibleText.singleLine(server))) asks for input")
       default: return Text(verbatim: tool.displayTitle)
       }
     case .publish(let e):
+      let name = VisibleText.singleLine(e.item.name)
       switch e.action {
-      case .unlist: return Text("Unlist \(bold(e.item.name))")
-      case .delete: return Text("Delete \(bold(e.item.name))")
-      case .publish, .other: return Text("Publish \(bold(e.item.name))")
+      case .unlist: return Text("Unlist \(bold(name))")
+      case .delete: return Text("Delete \(bold(name))")
+      case .publish, .other: return Text("Publish \(bold(name))")
       }
     case .report(let e):
       return Text("Send \(Text(verbatim: e.title).fontWeight(.semibold).foregroundStyle(Palette.ink)) to Kettu")

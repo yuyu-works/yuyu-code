@@ -27,7 +27,9 @@ import { readMcpConfig } from './marketplace/mcp-discovery'
 import { claudeProjectMcpPaths, projectMcpConfigPaths } from './marketplace/mcp-config-paths'
 import type { ConfiguredMcp } from './marketplace/mcp-config'
 
-const TARGET_CHARS = 300
+const TARGET_CHARS = 64 * 1024
+const COMPACT_TARGET_CHARS = 300
+const CARD_TARGET_BUDGET = 512 * 1024
 const MAX_FILE_BYTES = 1024 * 1024
 const MAX_LISTED = 200
 /** 对齐 OpenCode `SkillScan.scan` 的最大目录扫描深度。 */
@@ -65,8 +67,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function clip(text: string): string {
-  return text.length > TARGET_CHARS ? `${text.slice(0, TARGET_CHARS - 1)}…` : text
+/**
+ * Clips display targets for one folder card: entries keep up to 64 KiB until cumulative text
+ * exceeds 512 KiB, after which later entries clip at 300 chars with `\n…`.
+ */
+export function createTargetClipper(): (text: string) => string {
+  let used = 0
+  let overflowed = false
+  return (text: string): string => {
+    const full = text.length > TARGET_CHARS ? `${text.slice(0, TARGET_CHARS)}\n…` : text
+    if (!overflowed) {
+      const bytes = Buffer.byteLength(full, 'utf8')
+      if (used + bytes <= CARD_TARGET_BUDGET) {
+        used += bytes
+        return full
+      }
+      overflowed = true
+    }
+    return text.length > COMPACT_TARGET_CHARS ? `${text.slice(0, COMPACT_TARGET_CHARS)}\n…` : text
+  }
 }
 
 function sha(value: unknown): string {
@@ -106,7 +125,7 @@ export function namesDigest(spec: McpSpec): string {
   )
 }
 
-function targetOf(spec: McpSpec): string {
+function targetOf(spec: McpSpec, clip: (text: string) => string): string {
   return clip(spec.type === 'stdio' ? [spec.command, ...spec.args].join(' ') : spec.url)
 }
 
@@ -122,6 +141,7 @@ export async function folderServers(cwd: string, platform: Platform): Promise<Fo
   const others = projectMcpConfigPaths(root, platform).filter(
     (file) => p.basename(file.path) !== '.mcp.json',
   )
+  const clip = createTargetClipper()
   const byDigest = new Map<string, FolderServer>()
   const names = new Set<string>()
   const add = (configured: ConfiguredMcp, file: string): void => {
@@ -134,7 +154,7 @@ export async function folderServers(cwd: string, platform: Platform): Promise<Fo
     }
     byDigest.set(digest, {
       name: configured.name,
-      target: targetOf(configured.spec),
+      target: targetOf(configured.spec, clip),
       digest,
       namesDigest: namesDigest(configured.spec),
       spec: configured.spec,
@@ -628,6 +648,7 @@ export async function folderNotice(
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
   const roots = [...new Set([base, (await projectRoots(cwd, platform))[0] ?? base])]
+  const clip = createTargetClipper()
   const items: DeclaredItem[] = []
   const files: string[] = []
   const servers: DeclaredMcpServer[] = []
@@ -646,7 +667,7 @@ export async function folderNotice(
       const file = p.join(root, '.agents', 'mcp_config.json')
       const read = await readMcpConfig({ path: file, layout: 'standard', project: root })
       for (const server of read?.servers ?? []) {
-        servers.push({ name: server.name, target: targetOf(server.spec) })
+        servers.push({ name: server.name, target: targetOf(server.spec, clip) })
       }
       if ((read?.servers.length ?? 0) > 0) files.push(p.relative(base, file))
     }
@@ -691,12 +712,13 @@ export async function folderSettings(
 /**
  * Kiro CLI's trust in a folder: untrusted, it asks about every command with no lasting answer and
  * loads none of the folder's config. So it is asked about in every folder, with what trust would
- * load: the hooks, agents and settings under `.kiro` from the repository's root down to `cwd`. Its
- * MCP servers are answered for on their own.
+ * load: the hooks, agents, settings and steering docs under `.kiro` from the repository's root
+ * down to `cwd`. Its MCP servers are answered for on their own.
  */
 async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSettings> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
+  const clip = createTargetClipper()
   const items: DeclaredItem[] = []
   const files: string[] = []
   for (const root of await projectRoots(cwd, platform)) {
@@ -704,6 +726,7 @@ async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSett
       ['hooks', 'hook'],
       ['agents', 'setting'],
       ['settings', 'setting'],
+      ['steering', 'setting'],
     ] as const) {
       const from = p.join(root, '.kiro', folder)
       const servers = p.relative(base, p.join(root, '.kiro', 'settings', 'mcp.json'))
@@ -758,6 +781,7 @@ async function codexUnlisted(
   roots: readonly string[],
   base: string,
   platform: Platform,
+  clip: (text: string) => string,
 ): Promise<{ items: DeclaredItem[]; files: string[]; parts: unknown[] }> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const items: DeclaredItem[] = []
@@ -817,6 +841,7 @@ async function codexSettings(
 ): Promise<FolderSettings | null> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
+  const clip = createTargetClipper()
   const items: DeclaredItem[] = []
   const files: string[] = []
   const parts: unknown[] = []
@@ -842,7 +867,7 @@ async function codexSettings(
       const rest = Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'mcp_servers'))
       const keys = Object.keys(rest)
       if (!readable || keys.length > 0) files.push(p.relative(base, config) || config)
-      if (!readable) items.push({ kind: 'setting', target: p.relative(base, config) })
+      if (!readable) items.push({ kind: 'setting', target: clip(p.relative(base, config)) })
       for (const key of keys) {
         const value = rest[key]
         if (key === 'shell_environment_policy' && isRecord(value) && isRecord(value.set)) {
@@ -863,7 +888,7 @@ async function codexSettings(
   }
   if (items.length === 0) {
     if (instructions.length === 0) return null
-    const unlisted = await codexUnlisted(roots, base, platform)
+    const unlisted = await codexUnlisted(roots, base, platform, clip)
     if (unlisted.items.length === 0) {
       return {
         harness: 'codex',
@@ -926,6 +951,7 @@ function dotenvNames(text: string): string[] {
 async function qwenSettings(cwd: string, platform: Platform): Promise<FolderSettings | null> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
+  const clip = createTargetClipper()
   const items: DeclaredItem[] = []
   const files: string[] = []
   const parts: unknown[] = []
@@ -946,7 +972,8 @@ async function qwenSettings(cwd: string, platform: Platform): Promise<FolderSett
       const rest = Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'mcpServers'))
       if (Object.keys(rest).length > 0 || !isRecord(parsed)) {
         files.push(p.relative(base, config))
-        if (!isRecord(parsed)) items.push({ kind: 'setting', target: p.relative(base, config) })
+        if (!isRecord(parsed))
+          items.push({ kind: 'setting', target: clip(p.relative(base, config)) })
         for (const [key, value] of Object.entries(rest)) {
           if (key === 'env' && isRecord(value)) {
             for (const name of Object.keys(value)) items.push({ kind: 'env', target: clip(name) })
@@ -999,6 +1026,7 @@ async function openCodeSettings(
   const globalCompatRoots = home
     ? OPENCODE_COMPAT_SKILL_ROOTS.map((parts) => p.join(home, ...parts))
     : []
+  const clip = createTargetClipper()
   const items: DeclaredItem[] = []
   const files: string[] = []
   const parts: unknown[] = []
@@ -1041,8 +1069,8 @@ async function openCodeSettings(
       )
       if (Object.keys(rest).length === 0 && isRecord(parsed)) continue
       files.push(relative)
-      if (!isRecord(parsed)) items.push({ kind: 'setting', target: relative })
-      items.push(...openCodeItems(rest))
+      if (!isRecord(parsed)) items.push({ kind: 'setting', target: clip(relative) })
+      items.push(...openCodeItems(rest, clip))
       parts.push([relative, isRecord(parsed) ? rest : sha(text)])
     }
     for (const name of folders) {
@@ -1075,7 +1103,10 @@ async function openCodeSettings(
   return { harness, items, files: [...new Set(files)], digest: sha(parts) }
 }
 
-function openCodeItems(config: Record<string, unknown>): DeclaredItem[] {
+function openCodeItems(
+  config: Record<string, unknown>,
+  clip: (text: string) => string,
+): DeclaredItem[] {
   const items: DeclaredItem[] = []
   const strings = (value: unknown): string[] =>
     Array.isArray(value)
@@ -1104,10 +1135,12 @@ function openCodeItems(config: Record<string, unknown>): DeclaredItem[] {
           items.push(
             url
               ? { kind: 'provider', target: clip(url) }
-              : { kind: 'setting', target: `provider.${id}` },
+              : { kind: 'setting', target: clip(`provider.${id}`) },
           )
           if (isRecord(provider) && isRecord(provider.env)) {
-            for (const name of Object.keys(provider.env)) items.push({ kind: 'env', target: name })
+            for (const name of Object.keys(provider.env)) {
+              items.push({ kind: 'env', target: clip(name) })
+            }
           }
         }
         break
@@ -1177,6 +1210,7 @@ export function folderHandOff(
   askSettings: FolderSettings | null
   skippedServers: FolderServer[]
   skippedSettings: FolderSettings | null
+  kiroSkippedServers?: string[]
   servers: FolderServer[]
   trusted: boolean
   selfRun: string[]
@@ -1197,6 +1231,9 @@ export function folderHandOff(
     askSettings,
     skippedServers,
     skippedSettings,
+    ...(declared.settings?.harness === 'kiro' && settingsAllowed === true && !trusted
+      ? { kiroSkippedServers: own.filter((s) => skippedServers.includes(s)).map((s) => s.name) }
+      : {}),
     // A harness that loads the folder and cannot turn its servers off runs them itself.
     servers:
       trusted && !declared.turnsOff ? started.filter((server) => !own.includes(server)) : started,

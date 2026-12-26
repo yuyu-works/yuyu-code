@@ -3,7 +3,18 @@ import { BLOCK, MAX_RTT, MTU, PAYLOAD } from './packet'
 import { Protection } from './protection'
 
 const FLOOR = 150_000
-const CEILING = 8_000_000
+export interface MediaLimits {
+  bps: number
+  fps: number
+}
+
+// Changing fps changes parity overhead. Leave room for that change before stepping down.
+const STEPS = [
+  { fps: 60, bps: 8_000_000 },
+  { fps: 30, bps: 2_500_000 },
+  { fps: 24, bps: 1_200_000 },
+  { fps: 15, bps: 0 },
+]
 const USE = 0.9
 const PROBE_INTERVAL = 6
 
@@ -13,6 +24,7 @@ interface Segment {
   probe: boolean
   packets: number
   bytes: number
+  offered: number
 }
 
 interface Measurement {
@@ -26,7 +38,9 @@ export class MediaRate {
   bps = 2_500_000
   rtt = 0
   readonly protection = new Protection()
+  private limits: MediaLimits = { bps: 8_000_000, fps: 30 }
   private width = 3_250_000
+  private step = 24
   private resendShare = 0
   private starting = true
   private previousWidth = 0
@@ -48,12 +62,17 @@ export class MediaRate {
     this.current = this.open(1, now)
   }
 
+  setLimits(limits: MediaLimits): void {
+    this.limits = limits
+    this.retarget()
+  }
+
   get fps(): number {
-    return this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15
+    return Math.min(this.limits.fps, this.draining ? 30 : 60, this.step)
   }
 
   get spare(): boolean {
-    return this.bps >= CEILING * 0.95
+    return this.bps >= this.limits.bps * 0.95
   }
 
   get segment(): number {
@@ -61,12 +80,24 @@ export class MediaRate {
   }
 
   private get gain(): number {
-    if (!this.current.probe) return 1
+    if (!this.current.probe || this.spare || this.draining || this.cut) return 1
     return Math.max(1, Math.min(this.starting ? 1.8 : 1.25, this.maximum / this.width))
   }
 
-  get probeBytes(): number {
-    return this.gain > 1 ? (this.width * this.gain) / 8 / this.fps : 0
+  get probing(): boolean {
+    return this.gain > 1
+  }
+
+  hungry(now: number): boolean {
+    const gain = this.gain
+    if (gain <= 1) return false
+    const { start, bytes } = this.current
+    const latest = this.recent.at(-1)
+    if (latest && this.backedUp(latest.low)) return false
+    // Budget a full packet before filling. After startup leave an idle burst
+    // for the next picture instead.
+    const reserve = this.starting ? MTU : 3 * MTU
+    return (bytes + reserve) * 8000 < this.width * gain * (now - start)
   }
 
   get bytesPerSecond(): number {
@@ -79,19 +110,25 @@ export class MediaRate {
   }
 
   private get maximum(): number {
-    return (CEILING * this.overhead * 1.25) / USE
+    return (this.limits.bps * this.overhead * 1.25) / USE
   }
 
   private retarget(): void {
     this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
     const usable = this.width * (this.draining ? 0.7 : USE)
-    this.bps = Math.max(FLOOR, Math.min(CEILING, usable / this.overhead))
+    this.bps = Math.max(FLOOR, Math.min(this.limits.bps, usable / this.overhead))
+    const room = this.limits.bps * 0.95
+    this.step = STEPS.find(({ fps, bps }) => {
+      // A cap right at a step's threshold still lets the rate reach that step.
+      const needed = fps <= this.step ? bps * 0.75 : Math.min(bps, Math.max(room, bps * 0.95))
+      return this.bps >= needed
+    })!.fps
   }
 
   private open(serial: number, start: number): Segment {
     const probe = serial >= this.nextProbe && !this.draining && !this.spare
     if (probe) this.nextProbe = serial + (this.starting ? 2 : this.probeInterval)
-    const segment = { serial, start, probe, packets: 0, bytes: 0 }
+    const segment = { serial, start, probe, packets: 0, bytes: 0, offered: 0 }
     this.segments.set(serial & 0xffff, segment)
     this.segments.delete((serial - 50) & 0xffff)
     return segment
@@ -100,7 +137,11 @@ export class MediaRate {
   tick(now: number): void {
     if (now > this.recoverUntil) this.previousWidth = 0
     const duration = this.current.probe ? 200 : Math.max(200, this.rtt)
-    if (now - this.current.start >= duration) this.current = this.open(this.current.serial + 1, now)
+    const elapsed = now - this.current.start
+    if (elapsed < duration) return
+    // Count what actually left the sender, including packets a full queue dropped.
+    this.current.offered = (this.current.bytes * 8000) / elapsed
+    this.current = this.open(this.current.serial + 1, now)
   }
 
   sent(bytes: number, resent: boolean): void {
@@ -129,8 +170,19 @@ export class MediaRate {
     return low - this.baseline.reduce((best, s) => Math.min(best, s.low), low)
   }
 
+  private backedUp(low: number): boolean {
+    return this.queue(low) > this.normal + Math.max(20, 3 * this.variation)
+  }
+
   private delivered(bytes: number, duration: number): number {
     return (bytes * 8000) / duration / (1 - this.protection.loss)
+  }
+
+  // Wi-Fi goes quiet for about 100 ms now and then and delivers the backlog in
+  // a burst. A narrower path spreads the packets out instead.
+  private span(s: Sample): number {
+    const spread = s.last - s.first
+    return spread - (s.idle * s.count > 4 * spread ? s.idle : 0)
   }
 
   private drain(now: number, delivered: number): void {
@@ -155,7 +207,11 @@ export class MediaRate {
       const sample = now - report.echo - report.held
       if (sample > 0 && sample <= MAX_RTT) this.rtt += (sample - this.rtt) * (this.rtt ? 0.1 : 1)
     }
-    if (report.delay !== null) this.recent.push({ at: now, low: report.delay })
+    if (report.delay !== null) {
+      // Until the first full segment, compare with the first report.
+      if (!this.baseline.length) this.baseline.push({ at: now, low: report.delay })
+      this.recent.push({ at: now, low: report.delay })
+    }
     this.recent = this.recent.filter((s) => now - s.at <= 150).slice(-2)
     const samples: { local: Segment; remote: Sample }[] = []
     for (const remote of report.samples) {
@@ -179,7 +235,7 @@ export class MediaRate {
     // A growing queue and a stretched packet train together can signal a
     // sudden capacity drop before the first full segment has been reported.
     const tail = latest.remote
-    const span = tail.last - tail.first
+    const span = this.span(tail)
     const offered = tail.lastSent - tail.firstSent
     const carried = span > 0 ? this.delivered(tail.bytes, span) : 0
     const severe = offered < span * 0.4 && carried < this.width * 0.45
@@ -190,14 +246,16 @@ export class MediaRate {
       offered >= 0 &&
       offered < span * 0.75 &&
       this.recent.length >= checks &&
-      this.recent
-        .slice(-checks)
-        .every((s) => this.queue(s.low) > this.normal + Math.max(20, 3 * this.variation)) &&
+      this.recent.slice(-checks).every((s) => this.backedUp(s.low)) &&
       carried < this.width * 0.75
     ) {
       this.drain(now, carried)
       this.retarget()
     }
+    // On a still desktop there may be no later packet to mark the end of
+    // this probe. A closed segment with every packet accounted for is final.
+    if (latest.local.probe && latest.local !== this.current && tail.count === latest.local.packets)
+      samples.push(latest)
     for (const { local, remote } of samples) {
       this.judged = local.serial
       if (local.packets >= 5 && remote.last - remote.first >= 50) this.evaluate(local, remote, now)
@@ -248,7 +306,11 @@ export class MediaRate {
     this.baseline = this.baseline.filter((s) => now - s.at <= 10_000)
     this.baseline.push({ at: now, low: sample.delay })
     const queue = this.queue(sample.delay)
-    const full = queue > this.normal + Math.max(40, 3 * this.variation)
+    // The queue of a segment caught in such a silence is gone by the time the
+    // backlog has arrived. A narrower path still has it in the latest report.
+    const newest = this.recent.at(-1)
+    const gone = !!newest && this.queue(newest.low) < this.normal + Math.max(10, this.variation)
+    const full = !gone && queue > this.normal + Math.max(40, 3 * this.variation)
     const delivered = this.delivered(sample.bytes, sample.last - sample.first)
     this.observeLoss(local, sample, full)
     if (full && this.draining && now - this.draining.at > Math.max(1000, 4 * this.rtt)) {
@@ -265,20 +327,28 @@ export class MediaRate {
         this.variation += (Math.abs(queue - this.normal) - this.variation) * 0.05
       }
       if (local.probe && !this.draining && !this.cut) {
-        if (delivered > this.width * 1.1) {
+        const span = this.span(sample)
+        const carried = this.starting
+          ? Math.min(local.offered, span > 0 ? this.delivered(sample.bytes, span) : local.offered)
+          : delivered
+        if (carried > this.width * 1.1) {
           this.probeInterval = PROBE_INTERVAL
           this.nextProbe = Math.min(
             this.nextProbe,
             this.current.serial + (this.width < this.previousWidth ? 1 : 2),
           )
-        } else {
+        } else if (local.offered > this.width * 1.1) {
+          // A probe that never went out any faster says nothing about the path.
           this.starting = false
-          this.probeInterval = Math.min(40, this.probeInterval * 2)
+          // Keep trying at the normal interval while recovering a recent rate.
+          if (this.width >= this.previousWidth) {
+            this.probeInterval = Math.min(40, this.probeInterval * 2)
+          }
           this.nextProbe = Math.max(this.nextProbe, local.serial + this.probeInterval)
         }
         this.width = Math.max(
           this.width,
-          Math.min(delivered, this.width * (this.starting ? 1.8 : 1.25)),
+          Math.min(carried, this.width * (this.starting ? 1.8 : 1.25)),
         )
       }
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { decodeFeedback, encodeFeedback, type Feedback, WHOLE } from './feedback'
-import { decodeShard, encodeShard, encodeMove, MouseMoves, MTU, type Shard } from './packet'
+import { decodeShard, encodeShard, encodeSide, MTU, type Shard } from './packet'
 import { parityShard, repair } from './parity'
 
 const shard: Shard = {
@@ -35,6 +35,7 @@ const feedback: Feedback = {
       last: 3,
       firstSent: 20,
       lastSent: 23,
+      idle: 2,
       delay: -20,
     },
   ],
@@ -99,6 +100,7 @@ describe('media datagrams', () => {
       { bytes: 2300 },
       { first: 4 },
       { lastSent: NaN },
+      { idle: 4 },
       { delay: Infinity },
     ]) {
       const samples = [{ ...feedback.samples[0], ...patch }]
@@ -106,20 +108,13 @@ describe('media datagrams', () => {
     }
   })
 
-  it('accepts only the latest absolute mouse position across wrap and packet loss', () => {
-    const moves = new MouseMoves()
-    expect(moves.receive(encodeMove(0xfffffffe, 0, 1))).toBeTruthy()
-    expect(moves.receive(encodeMove(0, 0.5, 0.25))).toEqual({ kind: 'mouseMove', x: 0.5, y: 0.25 })
-    for (const invalid of [
-      encodeMove(0xffffffff, 1, 0),
-      encodeMove(0, 1, 0),
-      encodeMove(1, -1, 1),
-      encodeMove(1, 0, NaN),
-      encodeShard(shard),
-      new Uint8Array(12),
-    ])
-      expect(moves.receive(invalid)).toBeNull()
-    expect(moves.receive(encodeMove(1, 1, 0))).toBeTruthy()
+  it('frames opaque side data with just tag 4 and rejects a byte over the MTU', () => {
+    const bytes = new Uint8Array(MTU + 1).fill(255).subarray(2)
+    const packet = encodeSide(bytes)!
+    expect(packet.length).toBe(MTU)
+    expect(packet[0]).toBe(4)
+    expect(packet.subarray(1)).toEqual(bytes)
+    expect(encodeSide(new Uint8Array(MTU))).toBeNull()
   })
 })
 

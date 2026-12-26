@@ -1140,6 +1140,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     // Plan mode still requires a confirmation card.
     await sessions.setConfigOption(ownerMain, 'mode', 'plan')
+    expect(sessions.ownerConfigTurn(ownerMain)).toBe(true)
     expect(sessions.directConfigAccess(ownerMain)).toBe(false)
     expect(sessions.isSessionFullAccess(ownerMain)).toBe(false)
 
@@ -1151,6 +1152,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.directConfigAccess(userSession)).toBe(true)
     await sessions.setConfigOption(userSession, 'mode', 'plan')
+    expect(sessions.ownerConfigTurn(userSession)).toBe(true)
     expect(sessions.directConfigAccess(userSession)).toBe(false)
     await sessions.setConfigOption(userSession, 'mode', 'auto')
     expect(sessions.directConfigAccess(userSession)).toBe(true)
@@ -1162,6 +1164,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       startedBy: userSession,
     })
+    expect(sessions.ownerConfigTurn(childSession)).toBe(false)
     expect(sessions.directConfigAccess(childSession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(childSession)).toBe(true)
 
@@ -1170,6 +1173,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       parentId: userSession,
     })
+    expect(sessions.ownerConfigTurn(manualSubsession)).toBe(false)
     expect(sessions.directConfigAccess(manualSubsession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(manualSubsession)).toBe(true)
 
@@ -1178,6 +1182,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       remoteStartedBy: { hostId: 'host-remote', hostName: 'Remote Mac', sessionId: 'remote-p1' },
     })
+    expect(sessions.ownerConfigTurn(remoteDerivedSession)).toBe(false)
     expect(sessions.directConfigAccess(remoteDerivedSession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(remoteDerivedSession)).toBe(true)
     expect(sessions.isSubOrDerivedSession(userSession)).toBe(false)
@@ -1193,6 +1198,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
     expect(sessions.sshSessionMode(channelMain).unattended).toBe(true)
+    expect(sessions.ownerConfigTurn(channelMain)).toBe(false)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
     expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
@@ -1251,6 +1257,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
     })
     expect(sessions.isOwnerDirectBotMain(workId)).toBe(false)
+    expect(sessions.ownerConfigTurn(workId)).toBe(false)
     expect(sessions.directConfigAccess(workId)).toBe(false)
 
     // Codex read-only mode also blocks direct config writes.

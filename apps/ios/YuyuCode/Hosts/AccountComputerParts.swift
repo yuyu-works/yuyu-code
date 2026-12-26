@@ -171,11 +171,7 @@ final class GroupPairingModel {
           for await step in pairing.steps(review: review) {
             guard let self, let app = self.app else { return }
             let transcript = await pairing.transcript
-            guard !Task.isCancelled, review.current else { return }
-            if case .added(let known) = step,
-              (try? review.accept(known, store: app.knownHosts)) != true
-            {
-              review.cancel()
+            guard !Task.isCancelled, review.current, let step = app.acceptPairingStep(step, review: review) else {
               return
             }
             self.update(id) {

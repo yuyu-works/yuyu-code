@@ -11,7 +11,9 @@ import {
   type Ping,
   type Pong,
 } from './keepalive'
+import { LOAD_BYTES } from './paths'
 import type { StandbyPromote } from './protocol'
+import { PaddedPings } from './trial'
 
 export interface AsideOptions {
   timings?: KeepaliveTimings
@@ -26,7 +28,10 @@ export interface AsideOptions {
 export class AsideConnection<V = unknown> {
   private standing = false
   private done = false
-  private pingedAt: number | null = null
+  /** When each ping went that has no answer yet, and what the connection had brought by then. */
+  private readonly pinged: { at: number; from: number }[] = []
+  /** The pings a trial of this path asks for its answers with. */
+  readonly pings: PaddedPings
   private readonly keepalive: Keepalive
 
   constructor(
@@ -35,10 +40,11 @@ export class AsideConnection<V = unknown> {
     readonly via: V,
     private readonly options: AsideOptions = {},
   ) {
+    this.pings = new PaddedPings(channel)
     this.keepalive = new Keepalive({
       ...(options.timings ?? DEVICE_KEEPALIVE),
       ping: () => {
-        this.pingedAt = Date.now()
+        this.pinged.push({ at: Date.now(), from: this.channel.received })
         this.send({ type: 'ping' } satisfies Ping)
       },
       silent: () => {
@@ -85,8 +91,12 @@ export class AsideConnection<V = unknown> {
     const own = keepaliveMessage(value)
     if (own === 'ping') return this.send({ type: 'pong' } satisfies Pong)
     if (own === 'pong') {
-      if (this.pingedAt !== null) this.options.rtt?.(Date.now() - this.pingedAt)
-      this.pingedAt = null
+      if (this.pings.receive(value)) return
+      const ping = this.pinged.shift()
+      // Behind a trial, or what the session a move took away had left on the way, it says nothing.
+      if (ping && this.channel.received - ping.from < LOAD_BYTES) {
+        this.options.rtt?.(Date.now() - ping.at)
+      }
       return
     }
     // What the session sent before the host made this the standby is the new connection's now.

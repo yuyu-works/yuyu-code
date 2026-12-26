@@ -31,6 +31,15 @@ class RemoteDesktopPrefsTest {
     )
 
     @Test
+    fun `latency is on until hidden and stays hidden on the next start`() {
+        val saved = HashMap<String, Any?>()
+        val prefs = RemoteDesktopPrefs(settings(saved), tablet = false)
+        assertTrue(prefs.showsLatency)
+        prefs.showsLatency = false
+        assertFalse(RemoteDesktopPrefs(settings(saved), tablet = true).showsLatency)
+    }
+
+    @Test
     fun `touch mode has no mouse until one asks for its keys, and pointer mode always has one`() {
         for (tablet in listOf(false, true)) {
             val saved = HashMap<String, Any?>()

@@ -416,6 +416,7 @@ data class ManagedSshServer(
     val tier: Tier = Tier.STANDARD,
     val note: String = "",
     val deletedAt: Double? = null,
+    val name: String? = null,
 ) {
     @Serializable(with = ManagedSshTierSerializer::class)
     enum class Tier(val rawValue: String) {
@@ -2022,6 +2023,7 @@ data class BotSshAccessEntry(
     val outcome: BotSshAccessOutcome? = null,
     val device: FromDevice? = null,
     val after: String? = null,
+    val name: String? = null,
 ) {
     @Serializable(with = CurrentAccessSerializer::class)
     enum class CurrentAccess(val rawValue: String) {

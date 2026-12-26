@@ -486,7 +486,7 @@ interface BotsStore {
     expected?: WorktreeInspection,
   ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
-  moveHome(botId: string, hostId: string): Promise<void>
+  moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
   archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
@@ -1036,7 +1036,8 @@ export function normalizeBotView(raw: BotView): BotView {
 // `bot.changed` events queued before it, and a list is read a while before it comes. Such a state
 // gives everything but its chats. Its host's clock tells which is newer, unless the order does: a
 // host sends its events in order and that of a change before its answer, so once that event is here
-// later ones are newer whatever their times, as with a clock set back. So is a list asked for since.
+// later ones are newer whatever their times, as with a clock set back. A list requested after the
+// answer can also overtake queued events, so it cannot tell us that they have caught up.
 
 /** Where the shown chats of a Bot come from. */
 interface ChatsSource {
@@ -1098,7 +1099,7 @@ function pushedBot(bot: BotView): BotView {
 
 function listedBot(bot: BotView, askedAt: number): BotView {
   const shown = chatsSources.get(bot.id)
-  if (!shown || shown.seq <= askedAt) return takeChats(bot, false)
+  if (!shown || shown.seq <= askedAt) return takeChats(bot, shown?.ahead ?? false)
   if (hasOlderChats(bot, shown.bot)) return withChatsOf(bot, shown.bot)
   return takeChats(bot, shown.ahead)
 }
@@ -1781,9 +1782,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
-  async moveHome(botId, hostId) {
+  async moveHome(botId, hostId, skipUnread) {
     const home = get().homes[botId] ?? botHost(botId)
-    await hostAt(home, 'bots.moveHome', { botId, hostId })
+    await hostAt(home, 'bots.moveHome', { botId, hostId, ...(skipUnread ? { skipUnread } : {}) })
     await get().load(home)
   },
 

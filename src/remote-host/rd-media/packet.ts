@@ -10,9 +10,10 @@ export const BLOCK = 48
 export const MAX_FRAME = REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES + REMOTE_DESKTOP_VIDEO_HEADER_BYTES
 export const MAX_BLOCKS = Math.ceil(MAX_FRAME / PAYLOAD / BLOCK)
 export const MAX_RTT = 10_000
+// Five bytes: the ping tag followed by the latest picture's uint32 serial in network order.
 export const PING = 3
 const VIDEO = 1
-const MOVE = 4
+export const SIDE = 4
 
 // Only compare serials within half a cycle. Zero is a valid serial after wrap.
 export function newer(a: number, b: number): boolean {
@@ -112,30 +113,23 @@ export function decodeShard(packet: Uint8Array): Shard | null {
   }
 }
 
-export function encodeMove(sequence: number, x: number, y: number): Uint8Array {
-  const packet = new Uint8Array(13)
-  packet[0] = MOVE
-  const view = new DataView(packet.buffer)
-  view.setUint32(1, sequence)
-  view.setFloat32(5, x)
-  view.setFloat32(9, y)
+/** Tells the receiver which picture was the last, in case every packet of it was lost. */
+export function encodePing(frame: number): Uint8Array {
+  const packet = new Uint8Array(5)
+  packet[0] = PING
+  new DataView(packet.buffer).setUint32(1, frame)
   return packet
 }
 
-// Only absolute positions supersede earlier input. Relative motion and
-// button, wheel and keyboard events still require ordered, reliable delivery.
-export class MouseMoves {
-  private last?: number
+export function decodePing(packet: Uint8Array): number | null {
+  if (packet.length !== 5 || packet[0] !== PING) return null
+  return new DataView(packet.buffer, packet.byteOffset, packet.length).getUint32(1)
+}
 
-  receive(packet: Uint8Array): { kind: 'mouseMove'; x: number; y: number } | null {
-    if (packet.length !== 13 || packet[0] !== MOVE) return null
-    const view = new DataView(packet.buffer, packet.byteOffset, packet.length)
-    const sequence = view.getUint32(1)
-    if (this.last !== undefined && !newer(sequence, this.last)) return null
-    const x = view.getFloat32(5)
-    const y = view.getFloat32(9)
-    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return null
-    this.last = sequence
-    return { kind: 'mouseMove', x, y }
-  }
+export function encodeSide(data: Uint8Array): Uint8Array | null {
+  if (data.length >= MTU) return null
+  const packet = new Uint8Array(1 + data.length)
+  packet[0] = SIDE
+  packet.set(data, 1)
+  return packet
 }
