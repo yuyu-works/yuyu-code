@@ -853,3 +853,77 @@ test('Allow verification stops if the request, option, answer or connection chan
     assert.deepEqual(app.calls, []);
   }
 });
+
+function sessionApproval(confirmAllow, confirmFullAccess, description) {
+  const prompts = [];
+  const auth = { outcome: 'success' };
+  const app = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: confirmAllow } }) },
+    securityLock: {
+      snapshot: () => ({ confirmFullAccess }),
+      verifySensitiveAction: async (title) => { prompts.push(title); return auth.outcome; },
+    },
+  });
+  const id = 'h1/s';
+  const permission = { requestId: 'p', options: [
+    { optionId: 'once', kind: 'allow_once' },
+    { optionId: kit.KETTU_ALLOW_SESSION_OPTION_ID, kind: 'allow_always', description },
+    { optionId: 'deny', kind: 'reject_once' },
+  ] };
+  app.store.installThread(id, { sessionId: id, status: 'ready', entries: [{ id: 'e', kind: 'permission', permission }] });
+  const answer = (optionId) => app.store.resolvePermission(id, 'p', optionId);
+  return { ...app, id, prompts, auth, permission, answer };
+}
+
+for (const confirmAllow of [false, true]) {
+  for (const confirmFull of [false, true]) {
+    test('session approval verifies once when required, Allow=' + confirmAllow + ', Full access=' + confirmFull, async () => {
+      for (const description of ['Use Full access', 'Remember for this session']) {
+        const app = sessionApproval(confirmAllow, confirmFull, description);
+        await app.answer(kit.KETTU_ALLOW_SESSION_OPTION_ID);
+        assert.equal(app.prompts.length, Number(confirmAllow || confirmFull));
+        app.prompts.length = 0;
+        await app.answer('once');
+        assert.equal(app.prompts.length, Number(confirmAllow));
+        await app.answer('deny');
+        assert.equal(app.prompts.length, Number(confirmAllow));
+        assert.deepEqual(app.calls.map((call) => call.params.optionId), [kit.KETTU_ALLOW_SESSION_OPTION_ID, 'once', 'deny']);
+      }
+    });
+  }
+}
+
+test('session approval waits for successful verification in overview and Bot conversations', async () => {
+  for (const outcome of ['canceled', 'timeout']) {
+    const app = sessionApproval(false, true);
+    app.auth.outcome = outcome;
+    const result = await app.store.resolvePermissionOutcome(app.id, 'p', kit.KETTU_ALLOW_SESSION_OPTION_ID);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.verificationFailed, true);
+    const ask = {
+      kind: 'permission', requestId: 'p', fullSessionId: app.id, permission: app.permission,
+      approveOptionId: kit.KETTU_ALLOW_SESSION_OPTION_ID,
+    };
+    app.store.botPendingAsks[app.id] = ask;
+    await assert.rejects(app.store.answerPendingBotAsk(ask, true));
+    assert.equal(app.store.botPendingAsks[app.id], ask);
+    assert.equal(app.prompts.length, 2);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('a verified session approval still requires the original pending option', async () => {
+  for (const change of [
+    (permission) => { permission.options.splice(1, 1); },
+    (permission) => { permission.resolvedOptionId = 'deny'; },
+  ]) {
+    const app = sessionApproval(false, true);
+    const answer = app.answer(kit.KETTU_ALLOW_SESSION_OPTION_ID);
+    change(app.permission);
+    await assert.rejects(answer);
+    assert.deepEqual(app.calls, []);
+  }
+});

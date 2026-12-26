@@ -65,6 +65,7 @@ import {
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   ConfigChoice,
+  KETTU_ALLOW_SESSION_OPTION_ID,
   picksFullAccess,
   permissionToVerify,
   PermissionRequest,
@@ -7164,16 +7165,21 @@ export class AppStore implements BotGrantLabelStore {
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
-    if (notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+    const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
+    const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
+    if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
       const permission = this.permissionForAnswer(sessionId, requestId);
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
-      // Option IDs are arbitrary. Only a known refusal can skip verification.
-      if (kind !== 'reject_once' && kind !== 'reject_always' && kind !== 'deny' && kind !== 'reject' && kind !== 'cancelled') {
-        const copy = yuyuSecurityText(this.effectiveAppLanguage());
+      const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
+        kind === 'reject' || kind === 'cancelled';
+      if (sessionAllow || !refusal) {
+        const language = this.effectiveAppLanguage();
+        const copy = yuyuSecurityText(language);
+        const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
         const client = this.target(sessionId)?.client;
         const before = permissionToVerify(permission, optionId);
         if (client === undefined || before === undefined ||
-          await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' ||
+          await securityLock.verifySensitiveAction(prompt) !== 'success' ||
           this.target(sessionId)?.client !== client ||
           permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
