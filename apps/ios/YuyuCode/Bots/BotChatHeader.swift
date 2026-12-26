@@ -344,7 +344,10 @@ struct BotNavTrailingActions: View {
   let context: BotChatHeaderContext
 
   var body: some View {
-    PopButton(items: context.chats) {
+    PopButton(itemsOnOpen: {
+      let list = BotChatList(context.bot, on: context.host, recentFirst: true)
+      return { context.chats(list) }
+    }) {
       Image(icon: .chat)
         .overlay(alignment: .topTrailing) {
           if context.hasNewElsewhere {

@@ -777,13 +777,13 @@ export async function remoteBotWorkDelivery(params: {
  * comes from and its level gets nothing: its plain queue would run the text as the user's own.
  */
 export async function sendRemoteBotSession(params: {
-  call: BotSendRemoteCall
+  call: BotSendRemoteCall | Extract<BotRemoteCall, { kind: 'check_send' }>
   hosts: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, hosts, callHost } = params
   const { requestId } = call
-  if (call.again && requestId !== undefined) {
+  if (call.kind === 'check_send' || (call.again && requestId !== undefined)) {
     const unsure = (): BotRemoteAnswer => ({
       ok: false,
       code: 'unsure',
@@ -795,7 +795,9 @@ export async function sendRemoteBotSession(params: {
         scope: call.sessionId,
         requestId,
       })) as { sent: boolean }
-      if (sent) return { ok: true, data: { delivered: 'queued', arrived: true } }
+      if (sent === true) return { ok: true, data: { delivered: 'queued', arrived: true } }
+      if (sent !== false) return unsure()
+      if (call.kind === 'check_send') return { ok: true, data: { arrived: false } }
     } catch (error) {
       if (!isUnknownRemoteMethod(error)) throw error
       return unsure()
@@ -1455,6 +1457,7 @@ export async function handleBotRemoteCall(params: {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await checkRemoteBotFolder({ call, host: targetHost, callHost })
       }
+      case 'check_send':
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
       case 'stop_session':
