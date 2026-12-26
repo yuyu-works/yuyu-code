@@ -1,6 +1,7 @@
 // Pure logic for the Usage page's plan-quota view: window pace, row tone and status,
 // model-group grouping, account card sorting, and summary tile aggregation.
 
+import type { PlanAttention } from './plan-subscriptions'
 import type { LimitsErrorAction, PlanLimit } from './agent-host'
 import {
   isResourcePackWindowKind,
@@ -20,12 +21,22 @@ export const PACE_PROJECT_FROM = 0.05
 /** Minimum elapsed share of a window before drawing the time-gone marker on its bar. */
 export const TIME_GONE_MIN = 0.03
 
-export type QuotaSortMode = 'risk' | 'reset' | 'name' | 'custom'
+export type QuotaSortMode = 'risk' | 'reset' | 'name' | 'expiry' | 'custom'
 
-export const QUOTA_SORT_MODES: readonly QuotaSortMode[] = ['risk', 'reset', 'name', 'custom']
+export const QUOTA_SORT_MODES: readonly QuotaSortMode[] = [
+  'risk',
+  'reset',
+  'name',
+  'expiry',
+  'custom',
+]
 
-export function isQuotaSortMode(value: unknown): value is QuotaSortMode {
-  return typeof value === 'string' && QUOTA_SORT_MODES.includes(value as QuotaSortMode)
+export function isQuotaSortMode(value: unknown, subscriptions = true): value is QuotaSortMode {
+  return (
+    (subscriptions || value !== 'expiry') &&
+    typeof value === 'string' &&
+    QUOTA_SORT_MODES.includes(value as QuotaSortMode)
+  )
 }
 
 export type QuotaWindowTone = 'idle' | 'ok' | 'warn' | 'bad'
@@ -363,6 +374,8 @@ export interface QuotaCardMetricWindow {
 }
 
 export interface SortableQuotaCard {
+  attention?: PlanAttention
+  expiresOn?: string
   key: string
   name: string
   tier: string | null
@@ -478,9 +491,16 @@ function compareByRisk(
   }
 }
 
+const ACTION_ORDER = { stopped: 0, login: 1, soon: 2 }
+
+function actionRank(card: SortableQuotaCard): number {
+  return card.attention ? ACTION_ORDER[card.attention] : 3
+}
+
 /**
  * Sorts quota account cards by the chosen mode:
- * - `risk`: used-up (uncovered, then covered), then soonest to run out, then highest used %, then empty/loading;
+ * - `risk`: accounts needing action, then used-up (uncovered, then covered), then soonest to run out, then highest used %, then empty/loading;
+ * - `expiry`: host calendar day first, missing days last;
  * - `reset`: soonest future window reset first, cards without upcoming resets last;
  * - `name`: case-insensitive account name, then plan tier;
  * - `custom`: saved card key order, with unplaced cards appended in `risk` order.
@@ -499,7 +519,19 @@ export function sortQuotaCards<T extends SortableQuotaCard>(
   }))
 
   if (mode === 'risk') {
-    entries.sort(compareByRisk)
+    entries.sort((a, b) => actionRank(a.card) - actionRank(b.card) || compareByRisk(a, b))
+    return entries.map((e) => e.card)
+  }
+
+  if (mode === 'expiry') {
+    entries.sort((a, b) => {
+      const left = a.card.expiresOn
+      const right = b.card.expiresOn
+      return (
+        (left && right ? left.localeCompare(right) : Number(!left) - Number(!right)) ||
+        compareByRisk(a, b)
+      )
+    })
     return entries.map((e) => e.card)
   }
 
@@ -533,6 +565,7 @@ export function sortQuotaCards<T extends SortableQuotaCard>(
 }
 
 export type QuotaTileSummary =
+  | { kind: 'attention'; count: number; stopped: number; login: number; soon: number }
   | { kind: 'none' }
   | { kind: 'loading'; count: number }
   | {
@@ -559,6 +592,12 @@ export function summarizeQuotaCards(
   now: number,
 ): QuotaTileSummary {
   if (cards.length === 0) return { kind: 'none' }
+  const counts = { stopped: 0, login: 0, soon: 0 }
+  for (const card of cards) {
+    if (card.attention) counts[card.attention]++
+  }
+  const count = counts.stopped + counts.login + counts.soon
+  if (count) return { kind: 'attention', count, ...counts }
   if (cards.every((c) => c.state === 'reading' && c.windows.length === 0)) {
     return { kind: 'loading', count: cards.length }
   }

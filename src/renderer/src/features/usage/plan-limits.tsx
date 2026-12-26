@@ -264,8 +264,26 @@ export function QuotaSummaryTile({
       </span>
     )
   } else {
-    const resetShort = summary.nextResetAt ? planResetShort(summary.nextResetAt, now) : null
-    if (summary.kind === 'reached') {
+    const resetShort =
+      summary.kind !== 'attention' && summary.nextResetAt
+        ? planResetShort(summary.nextResetAt, now)
+        : null
+    if (summary.kind === 'attention') {
+      num = (
+        <>
+          <span data-tone={summary.stopped ? 'bad' : 'warn'}>{summary.count}</span>
+          <em>{t('subscription.attention', { count: summary.count })}</em>
+        </>
+      )
+      foot = (
+        <Trans
+          t={t}
+          i18nKey="subscription.counts"
+          values={{ ...summary }}
+          components={{ b: <b /> }}
+        />
+      )
+    } else if (summary.kind === 'reached') {
       num = (
         <>
           <span data-tone="bad">{summary.reachedCount}</span>
