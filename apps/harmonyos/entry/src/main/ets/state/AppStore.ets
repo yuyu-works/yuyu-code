@@ -710,7 +710,7 @@ import {
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostSessions } from './HostSessions';
-import type { HostFilesView } from './HostFilesState';
+import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
@@ -1582,6 +1582,8 @@ export class AppStore implements BotGrantLabelStore {
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
   hostFilesView?: HostFilesView;
+  fileDrafts?: FileDrafts;
+  fileDraftRevision: number = 0;
   private demoHosts: Set<string> = new Set();
   private demoResponders: Map<string, DemoHostResponder> = new Map();
   private usageFeed: UsageFeed | null = null;
@@ -9511,7 +9513,16 @@ export class AppStore implements BotGrantLabelStore {
     if (this.foreground) void this.refreshDevices();
   }
 
+  refreshFileDraftOwner(): void {
+    if (this.fileDrafts === undefined) return;
+    const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
+    if (!this.fileDrafts.select(currentHostStorageScope(), account ?? '')) return;
+    this.hostFilesView = undefined;
+    this.fileDraftRevision++;
+  }
+
   accountChanged(): void {
+    this.refreshFileDraftOwner();
     // Before the comparison below, which cannot tell a sign-in still being read from none.
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
@@ -9599,6 +9610,7 @@ export class AppStore implements BotGrantLabelStore {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): void {
+    this.refreshFileDraftOwner();
     const switchingToPrivate = currentHostStorageScope() !== 'official';
     if (switchingToPrivate && this.hosts.length > 0) {
       this.personalHosts = this.hosts.slice();
@@ -13052,6 +13064,7 @@ export class AppStore implements BotGrantLabelStore {
       return;
     }
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
+    this.fileDrafts?.forgetHost(hostId);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -14527,8 +14540,14 @@ export class AppStore implements BotGrantLabelStore {
     await this.requestHost(hostId, 'files.create', buildFilesCreateParams(projectPath, path, kind));
   }
 
-  async filesRename(hostId: string, projectPath: string, from: string, to: string): Promise<void> {
+  async filesRename(hostId: string, projectPath: string, from: string, to: string,
+    confirm?: ConfirmDrafts): Promise<boolean> {
+    const change = this.fileDrafts?.scope(hostId, projectPath).change([from]);
+    if (change !== undefined && change.items.length > 0 &&
+        (!confirm || !await confirm(change.items) || !change.current())) return false;
     await this.requestHost(hostId, 'files.rename', buildFilesRenameParams(projectPath, from, to));
+    change?.finish();
+    return true;
   }
 
   async filesCopy(hostId: string, projectPath: string, paths: string[], folder: string): Promise<string[]> {
@@ -14536,8 +14555,14 @@ export class AppStore implements BotGrantLabelStore {
     return parseFilesCopyResult(raw);
   }
 
-  async filesDelete(hostId: string, projectPath: string, paths: string[], permanently: boolean = false): Promise<void> {
+  async filesDelete(hostId: string, projectPath: string, paths: string[], permanently: boolean = false,
+    confirm?: ConfirmDrafts): Promise<boolean> {
+    const change = this.fileDrafts?.scope(hostId, projectPath).change(paths);
+    if (change !== undefined && change.items.length > 0 &&
+        (!confirm || !await confirm(change.items) || !change.current())) return false;
     await this.requestHost(hostId, 'files.delete', buildFilesDeleteParams(projectPath, paths, permanently));
+    change?.finish();
+    return true;
   }
 
   // ============================================================================
