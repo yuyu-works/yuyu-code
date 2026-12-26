@@ -67,7 +67,8 @@ export struct PluginInstallTargets {
               .fontSize(scaledFont(14, this.textSizeIndex))
               .fontColor(this.palette.ink);
             if (index === 0 && this.replaces && target.status !== 'done') {
-              Text(this.ms().installSheetPluginReplaces.replace('{version}', this.replaces))
+              Text(target.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', target.installedVersion)
+                : marketControls(this.language).replacePlugin)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(this.palette.att);
             }
@@ -87,7 +88,7 @@ export struct PluginInstallTargets {
               if (checked !== target.selected) this.onToggle(target.id);
             });
         }.width('100%');
-      }, (target: PluginTarget): string => JSON.stringify([target.id, target.selected, target.status, target.name]));
+      }, (target: PluginTarget): string => JSON.stringify([target.id, target.selected, target.status, target.name, target.installedVersion]));
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')

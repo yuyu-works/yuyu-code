@@ -1,0 +1,194 @@
+import { moveHomeBotOrder } from '../../../../../../yuyu_kit/src/main/ets/model/ProjectSessionOrder';
+import type { UsageFilterOption } from '../../components/UsageFilterState';
+import { usageDayTotals, usageFigures } from '../../components/UsageStats';
+import { showUsageReading, usageNeverCounted } from '../../state/UsageFeed';
+import type { UsageLimitsPhase } from '../../state/UsageLimitsFeed';
+import { usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLength,
+  usageLimitsTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
+import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards, UsageLimitsFullest,
+  UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
+import type { UsageHost, UsagePage, UsageState } from '../../state/UsageTypes';
+
+export type UsagePhase = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
+export type QuotaSort = 'risk' | 'reset' | 'name' | 'custom';
+
+export interface UsageRecordActions {
+  hostId: string;
+  logs: boolean;
+  clear: boolean;
+}
+
+export interface UsageFocus {
+  account: string;
+  places: UsageLimitsPlace[];
+  window: UsageLimitsWindow | null;
+}
+
+export interface UsageInput {
+  hosts: UsageHost[];
+  usage: UsageState | null;
+  limits: UsageLimitsCards;
+  phase: UsageLimitsPhase;
+  busy: boolean;
+  failedHosts: string[];
+  limitHosts: UsageLimitsHost[];
+  actions: UsageRecordActions[];
+}
+
+export interface UsageIssue {
+  name: string;
+  phase: UsagePhase;
+  readAt: number | null;
+}
+
+export interface UsageRecordRow extends UsageRecordActions {
+  name: string;
+}
+
+export interface UsageBoard {
+  stats: UsagePhase;
+  quota: UsagePhase;
+  accounts: UsageLimitsCard[];
+  balances: UsageLimitsCard[];
+  external: UsageExternalCard[];
+  unreported: UsageLimitsAgent[];
+  fullest: UsageLimitsFullest | null;
+  issues: UsageIssue[];
+  records: UsageRecordRow[];
+  page: UsagePage | null;
+  hosts: UsageFilterOption[];
+  agents: UsageFilterOption[];
+  names: Map<string, string>;
+  today: number;
+  month: number;
+  usedDays: number[];
+  never: boolean;
+  online: boolean;
+}
+
+export function emptyUsageBoard(): UsageBoard {
+  return { stats: 'reading', quota: 'reading', accounts: [], balances: [], external: [], unreported: [],
+    fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], names: new Map<string, string>(),
+    today: 0, month: 0, usedDays: [], never: false, online: false };
+}
+
+// Account identity, the chosen reading and its places all come from the limits feed.
+export function usageBoard(input: UsageInput, hostId: string, agent: string, now: number): UsageBoard {
+  const board = emptyUsageBoard();
+  board.hosts = input.hosts.map((host: UsageHost): UsageFilterOption =>
+    ({ id: host.id, name: host.name, online: host.online, value: '' }));
+  const hosts = input.hosts.filter(host => !hostId || host.id === hostId);
+  const ids = hosts.map(host => host.id);
+  board.online = hosts.some(host => host.online);
+  if (!board.online) {
+    board.quota = 'offline';
+    board.stats = 'offline';
+  }
+  const state = input.usage;
+  // A host pick can arrive a frame before the feed publishes the new selection.
+  if (state === null || state.hosts.length !== ids.length || state.hosts.some(host => !ids.includes(host.id))) {
+    return board;
+  }
+  board.accounts = input.limits.cards.filter(card => !usageLimitsBalanceOnly(card));
+  board.balances = input.limits.cards.filter(usageLimitsBalanceOnly);
+  board.external = input.limits.external ?? [];
+  board.unreported = input.limits.unreported;
+  board.fullest = usageLimitsFullest(board.accounts, now);
+  const cards = input.limits.cards;
+  if (cards.some(card => card.state === 'ready') || board.external.some(card => card.state === 'ready')) {
+    board.quota = 'ready';
+  } else if (board.online) {
+    if (input.phase === 'failed' || cards.some(card => card.state === 'failed') ||
+      board.external.some(card => card.state === 'error' || card.state === 'stale')) {
+      board.quota = 'failed';
+    } else if (input.busy || cards.some(card => card.state === 'reading') ||
+      board.external.some(card => card.state === 'reading')) {
+      board.quota = 'reading';
+    } else if (cards.length || board.external.length || board.unreported.length) {
+      board.quota = 'ready';
+    } else if (input.phase === 'empty' || input.phase === 'unreported') {
+      board.quota = 'empty';
+    }
+  }
+  for (const host of state.hosts) {
+    const failed = host.error !== null || host.status?.unavailable === true;
+    if (!host.online || failed || state.late.includes(host.id) || host.readAt === null) {
+      board.issues.push({ name: host.name, phase: !host.online ? 'offline' : failed ? 'failed' : 'reading',
+        readAt: host.readAt });
+    }
+    const actions = input.actions.find(item => item.hostId === host.id);
+    if (!host.online || !actions || !host.status || host.status.unavailable) continue;
+    const clear = actions.clear && host.status.recordSince !== null;
+    if (actions.logs || clear) board.records.push({ hostId: host.id, name: host.name, logs: actions.logs, clear });
+  }
+  const page = state.page;
+  if (state.error !== null || board.issues.some(item => item.phase === 'failed')) board.stats = 'failed';
+  if (!page || page.hostIds?.some(id => !ids.includes(id))) return board;
+  board.page = page;
+  for (const host of input.limitHosts) {
+    if (!(page.hostIds ?? ids).includes(host.id)) continue;
+    for (const item of host.agents) if (!board.names.has(item.id)) board.names.set(item.id, item.name);
+  }
+  board.agents = page.summary.agents.map((id: string): UsageFilterOption =>
+    ({ id, name: board.names.get(id) ?? id, value: '' }));
+  const days = usageDayTotals(page.summary.days, page.starts);
+  board.today = usageFigures(days, page.calendar.range({ kind: 'days', days: 1 }, page.today, null)).tokens;
+  board.month = usageFigures(days, page.calendar.range({ kind: 'days', days: 30 }, page.today, null)).tokens;
+  board.usedDays = days.filter(day => day.agents.size > 0).map(day => day.day);
+  board.never = usageNeverCounted(page, agent);
+  const selected = agent ? usageDayTotals(page.summary.days, page.starts, agent) : days;
+  if (usageFigures(selected, page.range).tokens > 0) board.stats = 'ready';
+  else if (board.stats !== 'failed' && board.online && !state.loading && !showUsageReading(state, agent) &&
+    !board.issues.some(item => item.phase === 'reading')) board.stats = 'empty';
+  return board;
+}
+
+// Pass the actual limit to the owner. Rounding its bounds to local days changes the answer.
+export function planWindows(card: UsageLimitsCard, now: number): UsageLimitsWindow[] {
+  return usageLimitsWindows(card.limits, now).map(item => item.limit).filter(limit =>
+    (limit.resetsAt ?? 0) > now && usageLimitsLength(limit.window) !== null);
+}
+
+export function focusFor(card: UsageLimitsCard, window: UsageLimitsWindow | null): UsageFocus {
+  return { account: card.key, places: card.places.slice(), window };
+}
+
+interface RankedAccount {
+  card: UsageLimitsCard;
+  name: string;
+  reached: boolean;
+  percent: number;
+  reset: number;
+  position: number;
+}
+
+export function orderedQuota(cards: UsageLimitsCard[], sort: QuotaSort, ids: Map<string, string>,
+  saved: string, now: number): UsageLimitsCard[] {
+  const order = saved.split('\n');
+  const entries = cards.map((card: UsageLimitsCard): RankedAccount => {
+    const tight = usageLimitsTightest(card.limits, now);
+    const position = order.indexOf(ids.get(card.key) ?? '-');
+    let reset = Infinity;
+    for (const limit of card.limits) {
+      if (limit.resetsAt && limit.resetsAt > now) reset = Math.min(limit.resetsAt, reset);
+    }
+    return { card, name: usageLimitsHeading(card, cards), reached: tight?.reached ?? false,
+      percent: tight?.percent ?? (card.state === 'failed' ? -1 : -2), reset,
+      position: position < 0 ? Infinity : position };
+  });
+  entries.sort((a, b) => {
+    if (sort === 'custom' && a.position !== b.position) return a.position - b.position;
+    if (sort === 'reset' && a.reset !== b.reset) return a.reset - b.reset;
+    if (sort === 'name') return a.name.localeCompare(b.name) || (a.card.tier ?? '').localeCompare(b.card.tier ?? '');
+    return Number(b.reached) - Number(a.reached) || b.percent - a.percent ||
+      (a.reset === b.reset ? 0 : a.reset - b.reset) || a.name.localeCompare(b.name);
+  });
+  return entries.map(entry => entry.card);
+}
+
+export function moveQuota(cards: UsageLimitsCard[], ids: Map<string, string>, saved: string,
+  from: number, to: number): string {
+  const visible = cards.map(card => ids.get(card.key) ?? '');
+  if (!visible[from] || !visible[to] || visible.includes('')) return saved;
+  return moveHomeBotOrder(visible[from], visible[to], visible, saved) ?? saved;
+}

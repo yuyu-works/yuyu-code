@@ -44,6 +44,8 @@ export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: Yuy
       return strings.secErrBusy;
     case 'pinExpired':
       return strings.secErrPinExpired;
+    case 'saveFailed':
+      return yuyuSecurityText(strings.language).saveFailed;
     case 'error':
       return strings.secErrGeneric;
     default:
@@ -204,6 +206,22 @@ export struct SecuritySettings {
   }
 
   build() {
+    if (this.security.readFailed) {
+      Column({ space: 12 }) {
+        Text(yuyuSecurityText(this.strings.language).lockReadFailed)
+          .fontSize(scaledFont(15, this.store.textSizeIndex))
+          .fontColor(this.palette.ink);
+        Button(this.strings.retry)
+          .onClick((): void => { securityLock.retrySettings(); });
+      }
+      .width('100%');
+    } else {
+      this.Settings();
+    }
+  }
+
+  @Builder
+  private Settings() {
     Column({ space: 20 }) {
       // Primary App Lock toggle card.
       Column() {
@@ -385,11 +403,18 @@ export struct SecuritySettings {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: this.security.hideInRecents })
-              .selectedColor(this.palette.switchOn)
-              .onChange((on: boolean) => {
-                securityLock.setHideInRecents(on);
-              });
+            ForEach([this.security.rev], (_rev: number) => {
+              Toggle({ type: ToggleType.Switch, isOn: this.security.hideInRecents })
+                .selectedColor(this.palette.switchOn)
+                .enabled(!this.busy)
+                .onChange((on: boolean) => {
+                  this.busy = true;
+                  void securityLock.setHideInRecents(on).then((outcome: AuthAttemptOutcome): void => {
+                    this.busy = false;
+                    this.toast(securityOutcomeMessage(outcome, this.strings));
+                  });
+                });
+            }, (rev: number): string => `recents:${rev}`);
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 });

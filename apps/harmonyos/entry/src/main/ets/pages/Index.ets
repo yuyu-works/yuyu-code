@@ -64,7 +64,7 @@ import type {
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY, accountSession, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession, signInAccount } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
 import { InstanceGatePage } from './InstanceGatePage';
 import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
@@ -175,6 +175,7 @@ import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
 import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
 import { LaunchSplash } from '../components/LaunchSplash';
@@ -212,6 +213,7 @@ import { HostRolesPage } from './HostRolesPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
@@ -339,7 +341,7 @@ interface SharedSessionDestination {
   sessionId: string;
 }
 
-interface NavRoute {
+interface NavRoute extends ReportRoute {
   roleDraft?: SessionRoleDraft;
   id: number;
   kind: NavRouteKind;
@@ -780,6 +782,11 @@ struct Index {
 
   private pushRoute(route: NavRoute): void {
     this.navStack = this.navStack.concat([route]);
+  }
+
+  private reportRoute(id: number): ReportRoute | undefined {
+    return this.navStack.find((route: NavRoute): boolean => route.id === id &&
+      (route.kind === 'host_report' || (route.kind === 'settings' && this.settingsSubPage === 'report')));
   }
 
   private replaceRoutes(routes: NavRoute[]): void {
@@ -2026,7 +2033,17 @@ struct Index {
 
   syncHostAccount(): void {
     if (this.editCard && !sessionCardFeed.belongsTo(this.editCard.owner)) this.closeCardEditor();
+    for (const route of this.navStack) {
+      const owner = route.reportDraft?.owner;
+      if (owner && (owner.generation !== accountSession.sessionGeneration || owner.scope !== accountScopeKey())) {
+        route.reportDraft = undefined;
+      }
+    }
+    const draftRevision = this.store.newDraftRevision;
     this.store.accountChanged();
+    if (draftRevision !== this.store.newDraftRevision) {
+      this.navStack = this.navStack.filter((route: NavRoute): boolean => route.kind !== 'create' || !!route.shareId);
+    }
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
@@ -2039,8 +2056,16 @@ struct Index {
     this.store.onSystemLanguageChanged();
   }
 
+  private lockReadWarningShown: boolean = false;
+
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    if (this.security.locked || !this.security.readFailed) {
+      this.lockReadWarningShown = false;
+    } else if (!this.lockReadWarningShown) {
+      this.lockReadWarningShown = true;
+      this.store.showToast(yuyuSecurityText(this.strings().language).lockReadFailed, '', undefined, 'alert');
+    }
     this.store.onSessionCardChange?.();
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
@@ -2339,11 +2364,15 @@ struct Index {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
     this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
-    if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null ||
-      instanceStore.activePolicy().isPrivateInstance)) return;
+    if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null)) return;
     if ((link?.kind === 'marketplace' || link?.fromShortcut || link?.cardOwner !== undefined) &&
       (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
+    if (link?.fromShortcut && instanceStore.activePolicy().isPrivateInstance) {
+      this.pendingDeepLink = '';
+      this.store.showToast(yuyuInstanceCopy(this.strings().language).shortcutOfficialOnly);
+      return;
+    }
     if (link?.cardOwner !== undefined) {
       const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
         this.strings().language);
@@ -3089,6 +3118,7 @@ struct Index {
       });
     } else if (route.kind === 'host_report') {
       HostReportPage({
+        reportRoute: (): ReportRoute | undefined => this.reportRoute(route.id),
         store: this.store,
         hostId: route.hostId ?? '',
         recordedFrom: route.recordedFrom ?? 0,
@@ -3522,6 +3552,7 @@ struct Index {
       });
     } else if (route.kind === 'settings') {
       SettingsPage({
+        reportRoute: (): ReportRoute | undefined => this.reportRoute(route.id),
         isDark: this.isDark(),
         store: this.store,
         palette: this.palette(),

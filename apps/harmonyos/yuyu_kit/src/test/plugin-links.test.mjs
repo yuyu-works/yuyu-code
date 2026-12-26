@@ -7,7 +7,7 @@ import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { controls, load, open, textOn } from './ets-page.mjs';
+import { controls, load, open, textNodes, textOn } from './ets-page.mjs';
 
 const url = 'https://Docs.example.org:443/task/42/?q=secret#notes';
 const pattern = 'https://docs.example.org/task/{id}';
@@ -148,6 +148,17 @@ function pluginPage(store) {
   return { confirmations, copies, page, message, parts };
 }
 
+test('plugin links beyond the computer limit stay ordinary links', () => {
+  const { store, calls } = linkedApp();
+  store.pluginRefsByHost = { h1: [source('one')] };
+  const { message, confirmations } = pluginPage(store);
+  const limit = url.padEnd(2048, 'x');
+  assert.equal(protocol.matchPluginLink([source('one')], limit)?.url, limit);
+  message.handleLinkTap({ url: limit + 'x' });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(confirmations, [limit + 'x']);
+});
+
 test('only a tap reads a card on its own computer and only Open asks to leave the app', async () => {
   const { store, calls, answers } = linkedApp();
   store.pluginRefsByHost = { h1: [source('one')], h2: [source('two')] };
@@ -176,6 +187,10 @@ test('only a tap reads a card on its own computer and only Open asks to leave th
     badges: [{ text: 'Done' }], fields: [{ label: 'Owner', value: 'Jo' }] } });
   await drain();
   assert.match(textOn(sheet()), /<b>Plain<\/b>.*Done.*Note.*Body.*Owner.*Jo/);
+  const labels = textNodes(sheet());
+  for (const label of ['one', '<b>Plain</b>', 'Note']) {
+    assert.equal(labels.find(node => node.text === label)?.set.maxLines?.[0], 2, label);
+  }
   controls(sheet()).find(c => c.label === 'Open in browser').press();
   assert.deepEqual(confirmations, [url, url]);
   message.handleLinkTap({ url: 'https://other.example.org' });

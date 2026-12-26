@@ -7,7 +7,7 @@ import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, NEW_SESSION_DRAFT: 'new-session', attachmentsReady, ATTACHMENT_COUNT: 10,
+  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10,
 });
 
 function workflowPage() {
@@ -36,15 +36,32 @@ test('a workflow receipt only clears its own version of the draft', async () => 
     const { page, store, key, requests, finish } = workflowPage();
     const start = page.start();
     assert.equal(requests[0]?.method, 'tasks.start');
-    if (edit === 'another page') page.visible = false;
-    if (edit !== 'unchanged') store.setDraft(key, 'later');
-    if (edit === 'typed again') store.setDraft(key, 'first');
+    if (edit === 'another page') {
+      page.visible = false;
+      store.setDraft(key, 'later');
+    } else if (edit !== 'unchanged') {
+      page.editPrompt('later');
+      if (edit === 'typed again') page.editPrompt('first');
+    }
     finish();
     await start;
     assert.equal(page.failed, false);
     assert.equal(store.draftText(key), edit === 'unchanged' ? '' : edit === 'typed again' ? 'first' : 'later', edit);
     store.flushDraft(key);
   }
+});
+
+test('a workflow receipt stays with the account that started it', async () => {
+  const { page, store, key, finish } = workflowPage();
+  const start = page.start();
+  store.signedInAccount = 'other';
+  store.selectNewSessionDraft();
+  assert.notEqual(store.newSessionDraftId, key);
+  store.setDraft(store.newSessionDraftId, 'first');
+  finish();
+  await start;
+  assert.equal(store.draftText(key), '');
+  assert.equal(store.newSessionText(), 'first');
 });
 
 test('a workflow requires a current project and leaves existing attachments for the user to remove', async () => {
