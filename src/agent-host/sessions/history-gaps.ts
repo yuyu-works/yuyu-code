@@ -19,7 +19,9 @@ function clean(entry: ThreadEntry): ThreadEntry[] {
     const end = '</earlier_conversation>'
     const at = text.lastIndexOf(end)
     const body = /^\s*<earlier_conversation>/.test(text)
-      ? at < 0 ? '' : withoutAhead(text.slice(at + end.length).trimStart())
+      ? at < 0
+        ? ''
+        : withoutAhead(text.slice(at + end.length).trimStart())
       : text
     return body.trim() ? [{ ...part, text: body }] : []
   })
@@ -28,9 +30,11 @@ function clean(entry: ThreadEntry): ThreadEntry[] {
 
 function messageKey(entry: ThreadEntry): string | null {
   if (entry.kind === 'user' && !entry.shown) {
-    const text = originText(entry.content.map((part) =>
-      part.type === 'text' && part.command ? { ...part, text: part.command.sent } : part,
-    ))
+    const text = originText(
+      entry.content.map((part) =>
+        part.type === 'text' && part.command ? { ...part, text: part.command.sent } : part,
+      ),
+    )
     return text ? 'user:' + text : null
   }
   if (entry.kind === 'agent' || entry.kind === 'thought') return entry.kind + ':' + entry.markdown
@@ -75,18 +79,19 @@ function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pa
     }
     if (remote === undefined) continue
     const other = replay[remote]
-    if (!other || other.kind !== entry.kind || (key && ref(other) && ref(other) !== key)) throw mismatch()
+    if (!other || other.kind !== entry.kind || (key && ref(other) && ref(other) !== key))
+      throw mismatch()
     if (local < start) {
       previous = Math.max(previous, remote)
       continue
     }
     if (remote <= previous) throw mismatch()
-    if (!pairs.length) pairs.push({local: start - 1, remote: previous})
-    pairs.push({local, remote})
+    if (!pairs.length) pairs.push({ local: start - 1, remote: previous })
+    pairs.push({ local, remote })
     previous = remote
   }
   if (!pairs.length) throw mismatch()
-  pairs.push({local: saved.length, remote: replay.length})
+  pairs.push({ local: saved.length, remote: replay.length })
   return pairs
 }
 
@@ -101,7 +106,10 @@ function texts(entries: ThreadEntry[], from: number, to: number): Map<string, nu
 
 /** Only insert before a known match, after any local cards belonging to the preceding entry. */
 export function fillHistory(
-  saved: ThreadEntry[], native: ThreadEntry[], start: number, origins: readonly StoredOrigin[],
+  saved: ThreadEntry[],
+  native: ThreadEntry[],
+  start: number,
+  origins: readonly StoredOrigin[],
 ): ThreadEntry[] {
   const replay = sanitizeEntries(native).flatMap(clean)
   const pairs = anchors(saved, replay, start)
@@ -149,6 +157,9 @@ export function fillHistory(
 export function preservesHistory(saved: ThreadEntry[], entries: ThreadEntry[]): boolean {
   const ids = new Set(saved.map((entry) => entry.id))
   const original = entries.filter((entry) => ids.has(entry.id))
-  return new Set(entries.map((entry) => entry.id)).size === entries.length &&
-    original.length === saved.length && original.every((entry, i) => entry === saved[i])
+  return (
+    new Set(entries.map((entry) => entry.id)).size === entries.length &&
+    original.length === saved.length &&
+    original.every((entry, i) => entry === saved[i])
+  )
 }

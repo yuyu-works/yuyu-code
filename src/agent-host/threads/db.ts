@@ -2327,18 +2327,24 @@ export class ThreadDb {
    * - 小线程（总 UTF-8 字节 < 16KB）：直接解析返回对象；
    * - 大线程（>= 16KB）：返回独立独占分片 `entryChunks`，供 worker 以 Transferable 零拷贝传回宿主侧逐片解析。
    */
-  loadEncoded(sessionId: string, chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES, strict = false): EncodedLoad | null {
+  loadEncoded(
+    sessionId: string,
+    chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES,
+    strict = false,
+  ): EncodedLoad | null {
     const read = (sql: Statements): EncodedLoad | null => {
       const head = this.headOf(sql, sessionId)
       if (!head && (!strict || !sql.thread.get(sessionId))) return null
-      const result = head && this.encodeRows(
-        sql,
-        sessionId,
-        head,
-        sql.range.iterate(sessionId, 0, END),
-        chunkTargetBytes,
-        strict,
-      )
+      const result =
+        head &&
+        this.encodeRows(
+          sql,
+          sessionId,
+          head,
+          sql.range.iterate(sessionId, 0, END),
+          chunkTargetBytes,
+          strict,
+        )
       if (!result && strict) throw new ThreadDbError('Unreadable thread history', 'corrupt')
       return result
     }
@@ -2659,7 +2665,11 @@ export class ThreadDb {
         const conflict = () => new ThreadDbError('History changed during reread', 'conflict')
         let saved: Set<string> | undefined
         if (change.insertOnly) {
-          if (prior?.agent_id !== change.head.agentId || prior.acp_session_id !== change.head.acpSessionId) throw conflict()
+          if (
+            prior?.agent_id !== change.head.agentId ||
+            prior.acp_session_id !== change.head.acpSessionId
+          )
+            throw conflict()
           saved = makeHistoryGaps(db, sessionId, change, conflict)
         }
         const priorUpdatedAt = prior ? Number(prior.updated_at) : null

@@ -1751,19 +1751,29 @@ describe('the thread database', () => {
     const additions = [user('missing'), agent('answer')]
     const entries = [...saved.map(({ entry }) => entry)]
     entries.splice(4, 0, ...additions)
-    const change = { head, insertOnly: true, entries: entries.map((entry, pos) => ({ pos, entry })) }
+    const change = {
+      head,
+      insertOnly: true,
+      entries: entries.map((entry, pos) => ({ pos, entry })),
+    }
     db.write('s1', change)
     expect(rows().filter((row) => !ids(additions).includes(String(row.entry_id)))).toEqual(before)
     expect(db.load('s1')?.entries).toEqual(change.entries)
     const after = rows()
-    const title = () => raw.prepare('SELECT pos FROM outline_titles WHERE title = ?').get('Saved title')?.pos
+    const title = () =>
+      raw.prepare('SELECT pos FROM outline_titles WHERE title = ?').get('Saved title')?.pos
     expect(title()).toBe(6)
     const hash = 'ab'.repeat(32)
-    raw.exec("CREATE TRIGGER full BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'disk full'); END")
-    expect(() => db.write('s1', {
-      ...change, entries: [user('new'), ...entries].map((entry, pos) => ({ entry, pos })),
-      blobs: [{ hash, mime: 'image/png', data: new Uint8Array([1, 2]) }],
-    })).toThrow()
+    raw.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    expect(() =>
+      db.write('s1', {
+        ...change,
+        entries: [user('new'), ...entries].map((entry, pos) => ({ entry, pos })),
+        blobs: [{ hash, mime: 'image/png', data: new Uint8Array([1, 2]) }],
+      }),
+    ).toThrow()
     expect(db.blob('s1', hash)).toBeNull()
     expect(title()).toBe(6)
     expect(rows()).toStrictEqual(after)

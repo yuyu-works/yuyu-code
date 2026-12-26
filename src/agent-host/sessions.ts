@@ -11225,7 +11225,7 @@ export class SessionManager {
         `Session ${live.id} holds only part of its thread; storing it again from position ${live.cutAt}`,
       )
     }
-    const { change, prepared, setAsidePrepared } = prepareCheckpoint(live, this.deps, replace, final)
+    const { change, prepared, aside } = prepareCheckpoint(live, this.deps, replace, final)
     const write = ++live.writes
     live.inFlightWrites++
     live.checkpointPending = false
@@ -11248,8 +11248,8 @@ export class SessionManager {
           if (prepared.downgrades.size > 0) {
             downgradeLiveEntryImages(live.thread.byId, prepared.downgrades)
           }
-          if (setAsidePrepared && setAsidePrepared.downgrades.size > 0 && live.setAside) {
-            downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
+          if (aside && aside.downgrades.size > 0 && live.setAside) {
+            downgradeSetAsideImages(live.setAside, aside.downgrades)
           }
         }
         drainPending()

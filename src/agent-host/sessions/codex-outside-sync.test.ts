@@ -451,7 +451,8 @@ describe('manual history reload', () => {
 
   function replay(entries: ThreadEntry[]): NonNullable<FakeCodexHooks['onRead']> {
     return async (target) => {
-      for (const entry of entries) target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      for (const entry of entries)
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
     }
   }
 
@@ -471,10 +472,13 @@ describe('manual history reload', () => {
   it.each(['codex', 'claude-code', 'pi'] as const)(
     'fills %s gaps around the second identical prompt without moving its card',
     async (agentId) => {
-      const ref = (i: number) => agentId === 'codex' ? 'turn-' + i : 'u' + i
+      const ref = (i: number) => (agentId === 'codex' ? 'turn-' + i : 'u' + i)
       const saved: ThreadEntry[] = [
         {
-          kind: 'user', id: 'local', agentRef: ref(2), approval: true,
+          kind: 'user',
+          id: 'local',
+          agentRef: ref(2),
+          approval: true,
           content: [
             { type: 'text', text: 'Continue' },
             { type: 'ref', ref: { kind: 'link', name: 'notes', uri: 'file:///notes' } },
@@ -501,16 +505,34 @@ describe('manual history reload', () => {
   it('does not import a previous segment after switching back to an agent', async () => {
     const saved: ThreadEntry[] = [
       prompt('local-old', 'old', 'First'),
-      { kind: 'takeover', id: 'switch-1', agentId: 'codex', turns: 1, omitted: 0, carried: '', after: 'local-old' },
+      {
+        kind: 'takeover',
+        id: 'switch-1',
+        agentId: 'codex',
+        turns: 1,
+        omitted: 0,
+        carried: '',
+        after: 'local-old',
+      },
       ...makeTurnEntries(1, 'Other', 'Agent'),
-      { kind: 'takeover', id: 'switch-2', agentId: 'claude-code', turns: 2, omitted: 0, carried: '', after: 'a-1' },
+      {
+        kind: 'takeover',
+        id: 'switch-2',
+        agentId: 'claude-code',
+        turns: 2,
+        omitted: 0,
+        carried: '',
+        after: 'a-1',
+      },
       prompt('local-new', 'new', 'Last'),
     ]
     const check = original(saved)
     const missing = makeTurnEntries(3, 'More', 'Three')
-    const { sessions, threads, id } = await cached('claude-code', saved, replay([
-      prompt('m:old', 'old', 'First'), prompt('m:new', 'new', 'Last'), ...missing,
-    ]))
+    const { sessions, threads, id } = await cached(
+      'claude-code',
+      saved,
+      replay([prompt('m:old', 'old', 'First'), prompt('m:new', 'new', 'Last'), ...missing]),
+    )
     await sessions.rereadHistory(id)
     const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
@@ -520,12 +542,20 @@ describe('manual history reload', () => {
   it('does not insert a plan again when replay allocates a fresh local id', async () => {
     const saved: ThreadEntry[] = [
       prompt('e:1', 'turn'),
-      { kind: 'plan', id: 'e:2', items: [{ content: 'Keep', status: 'completed', priority: 'medium' }] },
+      {
+        kind: 'plan',
+        id: 'e:2',
+        items: [{ content: 'Keep', status: 'completed', priority: 'medium' }],
+      },
       makeTurnEntries(1, '', 'Done')[1]!,
     ]
     const check = original(saved)
     const { sessions, id, threads } = await cached('codex', saved, async (target) => {
-      await replay([prompt('m:u1', 'turn'), { kind: 'plan', id: target.context().nextId(), items: [] }, saved[2]!])(target)
+      await replay([
+        prompt('m:u1', 'turn'),
+        { kind: 'plan', id: target.context().nextId(), items: [] },
+        saved[2]!,
+      ])(target)
     })
     const write = vi.spyOn(threads.store, 'write')
     const filled = await sessions.rereadHistory(id)
@@ -547,9 +577,15 @@ describe('manual history reload', () => {
 
   it('keeps local tool results, plans, thoughts and notices while cleaning new messages', async () => {
     const tool: ThreadEntry = {
-      kind: 'tool', id: 'tool', status: 'completed', title: 'Read', toolKind: 'read',
-      permission: null, permissionResult: { optionId: 'yes', kind: 'allow_once' },
-      content: [{ type: 'markdown', markdown: 'Saved' }], locations: [],
+      kind: 'tool',
+      id: 'tool',
+      status: 'completed',
+      title: 'Read',
+      toolKind: 'read',
+      permission: null,
+      permissionResult: { optionId: 'yes', kind: 'allow_once' },
+      content: [{ type: 'markdown', markdown: 'Saved' }],
+      locations: [],
     }
     const saved: ThreadEntry[] = [
       prompt('start', 'first', '/check'),
@@ -580,9 +616,11 @@ describe('manual history reload', () => {
     ]
     const check = original(saved)
     const last = prompt('end', 'c', 'Yes')
-    const { sessions, id, threads } = await cached('codex', saved, replay([
-      saved[0]!, prompt('one', '1'), prompt('two', '2'), saved[2]!, last,
-    ]))
+    const { sessions, id, threads } = await cached(
+      'codex',
+      saved,
+      replay([saved[0]!, prompt('one', '1'), prompt('two', '2'), saved[2]!, last]),
+    )
     threads.store.origins = async () => [{ text: 'Yes', origin: { approval: true } }]
     await sessions.rereadHistory(id)
     const stored = threads.stored.get(id)!.entries.map(({ entry }) => entry)
@@ -593,8 +631,12 @@ describe('manual history reload', () => {
   it.each(['unrelated', 'reordered', 'unknown tails'])('refuses %s history', async (fault) => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
-    const native = fault === 'unrelated' ? makeTurnEntries(2, 'First', 'One')
-      : fault === 'reordered' ? [...saved].reverse() : [...saved, ...makeTurnEntries(2, 'More', 'Two')]
+    const native =
+      fault === 'unrelated'
+        ? makeTurnEntries(2, 'First', 'One')
+        : fault === 'reordered'
+          ? [...saved].reverse()
+          : [...saved, ...makeTurnEntries(2, 'More', 'Two')]
     const { sessions, outside, threads, id } = await cached('codex', saved, replay(native))
     if (fault === 'unknown tails') outside.tail = async () => null
     const write = vi.spyOn(threads.store, 'write')
@@ -625,17 +667,35 @@ describe('manual history reload', () => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
     const image: ThreadEntry = {
-      kind: 'user', id: 'm:image',
-      content: [{ type: 'ref', ref: { kind: 'attachment', attachment: {
-        id: 'image', name: 'Image', type: 'image', sent: 'image', uri: null, size: 3, mimeType: 'image/png',
-      } } }],
+      kind: 'user',
+      id: 'm:image',
+      content: [
+        {
+          type: 'ref',
+          ref: {
+            kind: 'attachment',
+            attachment: {
+              id: 'image',
+              name: 'Image',
+              type: 'image',
+              sent: 'image',
+              uri: null,
+              size: 3,
+              mimeType: 'image/png',
+            },
+          },
+        },
+      ],
     }
     const { sessions, threads, id } = await cached('codex', saved, async (target) => {
       await replay(saved)(target)
       target.apply({
         patches: [{ op: 'entry.add', entry: image }],
         effects: ['u-1', 'm:image'].map((entryId) => ({
-          kind: 'replayImage', entryId, attachmentId: 'image', mimeType: 'image/png',
+          kind: 'replayImage',
+          entryId,
+          attachmentId: 'image',
+          mimeType: 'image/png',
           data: entryId === 'u-1' ? 'BAUG' : 'AQID',
         })),
       })
@@ -673,7 +733,9 @@ describe('manual history reload', () => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
     const { sessions, threads, file, outside, id } = await cached(
-      'codex', saved, replay([...saved, ...makeTurnEntries(2, 'More', 'Two')]),
+      'codex',
+      saved,
+      replay([...saved, ...makeTurnEntries(2, 'More', 'Two')]),
     )
     const before = await sessions.open(id)
     const write = vi.spyOn(threads.store, 'write').mockRejectedValueOnce(new Error('ENOSPC'))
@@ -693,13 +755,19 @@ describe('manual history reload', () => {
   it('preserves the exact saved subsequence in 300 truncated replays', async () => {
     let seed = 1196
     const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
-    const full = Array.from({ length: 12 }, (_, i) => makeTurnEntries(i, 'Continue', 'A' + i)).flat()
+    const full = Array.from({ length: 12 }, (_, i) =>
+      makeTurnEntries(i, 'Continue', 'A' + i),
+    ).flat()
     let native: ThreadEntry[] = []
     const { connection } = createFakeCodexConnection({ getEntries: () => native })
     const runtime = { connection, init: { capabilities: { loadSession: true } } }
     const deps = {
-      agents: { ensureReady: async () => runtime, runtime: () => runtime,
-        runningConfig: () => null, environmentConfig: () => null },
+      agents: {
+        ensureReady: async () => runtime,
+        runtime: () => runtime,
+        runningConfig: () => null,
+        environmentConfig: () => null,
+      },
       threads: {},
       outside: { holder: async () => null, tail: async () => ({ uuid: 'tail' }) },
     } as unknown as Parameters<typeof rereadHistory>[1]['deps']
@@ -716,13 +784,19 @@ describe('manual history reload', () => {
         saved: true,
       } as unknown as Live
       let result = entries
-      const run = rereadHistory(live, {
-        deps, idle: () => true, commit: async (merged) => {
-          result = merged
-          filled++
-          return true
+      const run = rereadHistory(
+        live,
+        {
+          deps,
+          idle: () => true,
+          commit: async (merged) => {
+            result = merged
+            filled++
+            return true
+          },
         },
-      }, [])
+        [],
+      )
       if (native.some((entry) => entries.includes(entry))) await run
       else await expect(run).rejects.toMatchObject({ code: 'unavailable' })
       check(result)

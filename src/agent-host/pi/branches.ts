@@ -50,16 +50,24 @@ export function parsePiSessionJsonl(text: string, strict = false): PiEntriesSnap
     }
     const record = parsed as Record<string, unknown>
     if (record.type === 'session') continue
-    if (!record.type || typeof record.type !== 'string' || typeof record.id !== 'string' || !record.id) {
+    if (
+      !record.type ||
+      typeof record.type !== 'string' ||
+      typeof record.id !== 'string' ||
+      !record.id
+    ) {
       malformed()
       continue
     }
     if (strict) {
       if (
         seen.has(record.id) ||
-        (record.parentId !== null && (typeof record.parentId !== 'string' || !seen.has(record.parentId))) ||
-        (record.type === 'message' && (!record.message || typeof record.message !== 'object' || !('role' in record.message)))
-      ) malformed()
+        (record.parentId !== null &&
+          (typeof record.parentId !== 'string' || !seen.has(record.parentId))) ||
+        (record.type === 'message' &&
+          (!record.message || typeof record.message !== 'object' || !('role' in record.message)))
+      )
+        malformed()
       seen.add(record.id)
     }
     const parentId =
@@ -71,7 +79,10 @@ export function parsePiSessionJsonl(text: string, strict = false): PiEntriesSnap
 }
 
 /** Reads and parses a Pi session JSONL file on disk. */
-export async function readPiSessionEntries(file: string, strict = false): Promise<PiEntriesSnapshot> {
+export async function readPiSessionEntries(
+  file: string,
+  strict = false,
+): Promise<PiEntriesSnapshot> {
   const text = await readFile(file, 'utf8')
   return parsePiSessionJsonl(text, strict)
 }

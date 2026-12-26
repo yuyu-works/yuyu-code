@@ -111,15 +111,18 @@ export async function rereadHistory(
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
     })
     const tail = await inspect()
-    if (!before || !tail || before.uuid !== tail.uuid || before.updatedAt !== tail.updatedAt) throw held()
+    if (!before || !tail || before.uuid !== tail.uuid || before.updatedAt !== tail.updatedAt)
+      throw held()
     check()
     if (connection.isClosed || agents.runtime(agentId)?.connection !== connection) throw busy()
     const native = threadEntries(thread)
-    if (!native.some((entry) => entry.kind === 'user' || entry.kind === 'agent')) throw unavailable()
+    if (!native.some((entry) => entry.kind === 'user' || entry.kind === 'agent'))
+      throw unavailable()
     const saved = threadEntries(live.thread)
     const start = carriedBoundaryIndex(live.thread, live.record) + 1
     const entries = fillHistory(saved, native, start, origins)
-    if (!preservesHistory(saved, entries)) throw new HostError('unavailable', t('session.reloadUnchanged'))
+    if (!preservesHistory(saved, entries))
+      throw new HostError('unavailable', t('session.reloadUnchanged'))
     if (saved.length === entries.length) return false
     if (!(await host.commit(entries, images))) {
       throw new HostError('unavailable', t('session.reloadSaveFailed'))

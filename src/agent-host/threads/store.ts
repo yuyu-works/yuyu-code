@@ -107,7 +107,11 @@ export interface ThreadStoreOptions {
   onRecovered?: () => void
 }
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; strict?: boolean }
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  strict?: boolean
+}
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type Request = WithoutId<ThreadRequest>
@@ -471,7 +475,8 @@ export class ThreadStore {
     const id = this.nextId++
     const promise = new Promise<T>((resolve, reject) => {
       slot.pending.set(id, {
-        resolve: resolve as (value: unknown) => void, reject,
+        resolve: resolve as (value: unknown) => void,
+        reject,
         strict: request.op === 'load' && request.strict === true,
       })
     })

@@ -445,7 +445,9 @@ export function SessionMenuItems({
             onClick={() => {
               if (pageIsKept(id)) return
               void hostAt(hostId, 'sessions.rereadHistory', { sessionId: id })
-                .then((filled) => toast(t(filled === false ? 'row.historyComplete' : 'row.historyReloaded')))
+                .then((filled) =>
+                  toast(t(filled === false ? 'row.historyComplete' : 'row.historyReloaded')),
+                )
                 .catch((error: unknown) => toast(errorMessage(error)))
             }}
           >
