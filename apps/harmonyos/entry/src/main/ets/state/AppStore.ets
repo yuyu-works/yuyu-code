@@ -5811,7 +5811,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  cancelOfflineBotShare(shareId: string): boolean {
+  cancelOfflineBotShare(shareId: string): Promise<boolean> {
     return this.botShareQueue().cancel(shareId);
   }
 

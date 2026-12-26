@@ -226,7 +226,7 @@ test('a share being sent cannot be cancelled, and a cancelled one never comes ba
   await queue.add(share('a'));
   const sending = queue.flush('h1');
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(queue.cancel('a'), false);
+  assert.equal(await queue.cancel('a'), false);
   assert.deepEqual(p.discarded, []);
 
   // Its computer is removed while it is out: the failure that follows must not bring it back.
@@ -239,12 +239,98 @@ test('a share being sent cannot be cancelled, and a cancelled one never comes ba
 
   p.online.clear();
   await queue.add(share('b'));
-  assert.equal(queue.cancel('b'), true);
+  assert.equal(await queue.cancel('b'), true);
   p.online.add('h1');
   p.deliver = async (item) => { p.sent.push(item.id); };
   await queue.flush('h1');
   assert.deepEqual(p.sent, []);
 });
+
+test('earlier queue writes cannot accept another share before its own save', async () => {
+  const p = phone();
+  const save = p.io.save;
+  let writes = 0;
+  p.io.save = async items => {
+    if (++writes === 2) throw new Error('Disk full');
+    await save(items);
+  };
+  const queue = new BotShareQueue(p.io);
+  await Promise.all([queue.add(share('a')), assert.rejects(queue.add(share('b')))]);
+  assert.deepEqual(p.shown.map(item => item.id), ['a']);
+  assert.deepEqual(p.disk.map(item => item.id), ['a']);
+});
+
+test('an uncertain receipt cannot be retried while removal is pending', async () => {
+  const p = phone();
+  const queue = new BotShareQueue(p.io);
+  await queue.add(share('a', { status: 'failed', failure: { kind: 'uncertain' } }));
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const save = p.io.save;
+  p.io.save = async () => {
+    entered.resolve();
+    await finish.promise;
+    throw new Error('Disk full');
+  };
+  const cancelling = queue.cancel('a');
+  await entered.promise;
+  const retry = queue.retry('a');
+  finish.resolve();
+  assert.equal(await cancelling, false);
+  await retry;
+  assert.deepEqual(p.sent, []);
+  assert.equal(p.shown[0].failure.kind, 'uncertain');
+  p.io.save = save;
+  assert.equal(await queue.cancel('a'), true);
+  assert.deepEqual(p.disk, []);
+});
+
+for (const fail of [false, true]) {
+  test('cancellation keeps its files and blocks dispatch until disk ' + (fail ? 'fails' : 'confirms'), async () => {
+    const p = phone();
+    const queue = new BotShareQueue(p.io);
+    await queue.add(share('a'));
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const save = p.io.save;
+    let writes = 0;
+    p.io.save = async items => {
+      if (++writes === 1) {
+        entered.resolve();
+        await finish.promise;
+        if (fail) throw new Error('Disk full');
+      }
+      await save(items);
+    };
+    let result;
+    const cancelling = Promise.resolve(queue.cancel('a')).then(value => { result = value; });
+    await entered.promise;
+    await queue.flush('h1');
+    await queue.retry('a');
+    const during = [result, p.shown.map(item => item.id), [...p.discarded], [...p.sent]];
+    const adding = queue.add(share('b', { hostId: 'h2' }));
+    finish.resolve();
+    await Promise.all([cancelling, adding]);
+    assert.deepEqual(during, [undefined, ['a'], [], []]);
+    assert.equal(result, !fail);
+    if (fail) {
+      assert.deepEqual(p.shown.map(item => item.id), ['a', 'b']);
+      assert.deepEqual(p.discarded, []);
+      assert.equal(p.shown[0].failure?.kind, 'cancel_failed');
+      await queue.flush('h1');
+      assert.deepEqual(p.sent, []);
+      assert.equal(await queue.cancel('a'), true);
+    }
+    assert.deepEqual(p.disk.map(item => item.id), ['b']);
+    assert.equal(p.discarded.filter(uri => uri === 'file://share/a.png').length, 1);
+    const restarted = new BotShareQueue(p.io);
+    restarted.load(p.disk);
+    p.online.add('h2');
+    await restarted.flush('h1');
+    await restarted.flush('h2');
+    assert.deepEqual(p.sent, ['b']);
+  });
+}
 
 test('shares for one computer go out one at a time, in the order they were shared', async () => {
   const p = phone();

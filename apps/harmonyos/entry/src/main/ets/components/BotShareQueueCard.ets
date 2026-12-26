@@ -125,7 +125,7 @@ export struct BotShareQueueCard {
             this.Action(
               item.status === 'failed' ? this.copy().shareQueueRemove : this.copy().shareQueueCancel,
               false,
-              (): void => { this.store.cancelOfflineBotShare(item.id); },
+              (): void => { void this.store.cancelOfflineBotShare(item.id); },
             );
           }
           .width('100%');

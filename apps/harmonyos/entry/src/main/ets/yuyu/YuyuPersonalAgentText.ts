@@ -217,6 +217,7 @@ export interface YuyuPersonalAgentCopy {
   shareAttachmentUncertainHint: string;
   shareQueueNotSent: string;
   shareQueueCancel: string;
+  shareCancelFailed: string;
   shareQueueRemove: string;
   shareQueueRetry: string;
   shareQueueSendNow: string;
@@ -451,6 +452,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertainHint: '文件还在这台设备上，不会自动重传。请先在电脑上核实，再决定是否重发。',
   shareQueueNotSent: '没交给 {name}',
   shareQueueCancel: '取消',
+  shareCancelFailed: '没能保存取消操作。请再试一次移除这条分享。',
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
@@ -686,6 +688,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertainHint: 'The files are still on this device and won’t upload again automatically. Check the computer before deciding whether to resend.',
   shareQueueNotSent: 'Couldn’t hand this to {name}',
   shareQueueCancel: 'Cancel',
+  shareCancelFailed: 'The cancellation could not be saved. Try removing this share again.',
   shareQueueRemove: 'Remove',
   shareQueueRetry: 'Send again',
   shareQueueSendNow: 'Send now',
@@ -733,6 +736,7 @@ export function shareFailureReason(item: QueuedBotShare, botName: string, langua
   if (failure?.kind === 'uncertain') return c.shareQueueUncertainHint;
   if (failure?.kind === 'file_missing') return c.shareFileMissing;
   if (failure?.kind === 'not_saved') return c.shareNotStored;
+  if (failure?.kind === 'cancel_failed') return c.shareCancelFailed;
   if (failure?.code === 'unsupported' && item.fileUris.length > 0) return c.shareUploadUnsupported;
   return botActionErrorText(
     failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language,

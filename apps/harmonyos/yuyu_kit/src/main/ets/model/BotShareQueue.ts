@@ -14,7 +14,8 @@ export type QueuedBotShareStatus = 'waiting_host' | 'sending' | 'failed';
  * An upload can be uncertain before the message itself leaves. `refused` was answered
  * with an error, `file_missing` lost a file on this device, `not_saved` could not be written down.
  */
-export type ShareFailureKind = 'uncertain' | 'attachment_uncertain' | 'refused' | 'file_missing' | 'not_saved';
+export type ShareFailureKind = 'uncertain' | 'attachment_uncertain' | 'refused' | 'file_missing' | 'not_saved' |
+  'cancel_failed';
 
 export interface ShareFailure {
   kind: ShareFailureKind;
@@ -151,6 +152,8 @@ export class BotShareQueue {
   private readonly io: BotShareQueueIo;
   private readonly running: Set<string> = new Set();
   private readonly adding: Set<string> = new Set();
+  private readonly cancelling: Set<QueuedBotShare> = new Set();
+  private writeTail: Promise<void> = Promise.resolve();
   private readonly again: Set<string> = new Set();
   private lastAccount: string = '';
 
@@ -172,7 +175,7 @@ export class BotShareQueue {
     this.adding.add(item.id);
     this.set(this.items.concat([item]));
     try {
-      await this.io.save(this.items);
+      await this.save();
     } catch (error) {
       this.remove([item]);
       throw error as Error;
@@ -183,17 +186,30 @@ export class BotShareQueue {
   }
 
   /** Removes a share the user no longer wants; one being sent is out of reach. */
-  cancel(id: string): boolean {
+  async cancel(id: string): Promise<boolean> {
     const item = this.find(id);
-    if (item === undefined || item.status === 'sending') return false;
-    this.discard([item]);
-    return true;
+    if (item === undefined || item.status === 'sending' || this.cancelling.has(item) || this.adding.has(id)) return false;
+    this.cancelling.add(item);
+    try {
+      await this.save(item);
+      return true;
+    } catch {
+      // Keep any earlier uncertain receipt. A waiting share now needs an explicit action.
+      if (this.find(id) === item && item.status === 'waiting_host') {
+        this.replace(withStatus(item, 'failed', { kind: 'cancel_failed' }));
+        void this.trySave();
+      }
+      return false;
+    } finally {
+      this.cancelling.delete(item);
+    }
   }
 
   /** Sends a stopped share again, because the user asked for it. */
   async retry(id: string): Promise<void> {
     const item = this.find(id);
-    if (item === undefined || item.status !== 'failed' || this.io.canProcess?.() === false) return;
+    if (item === undefined || item.status !== 'failed' || this.cancelling.has(item) ||
+      this.io.canProcess?.() === false) return;
     this.replace(withStatus(item, 'waiting_host'));
     await this.trySave();
     await this.flush(item.hostId);
@@ -251,7 +267,7 @@ export class BotShareQueue {
 
   private nextFor(hostId: string): QueuedBotShare | undefined {
     const next = this.items.find((item: QueuedBotShare): boolean =>
-      item.hostId === hostId && item.status === 'waiting_host' && this.ofThisAccount(item));
+      item.hostId === hostId && item.status === 'waiting_host' && !this.cancelling.has(item) && this.ofThisAccount(item));
     return next && !this.adding.has(next.id) ? next : undefined;
   }
 
@@ -266,7 +282,7 @@ export class BotShareQueue {
   private async send(item: QueuedBotShare): Promise<boolean> {
     if (this.io.botGone(item.hostId, item.botId)) {
       const orphans = this.items.filter((other: QueuedBotShare): boolean =>
-        other.hostId === item.hostId && other.botId === item.botId);
+        other.hostId === item.hostId && other.botId === item.botId && !this.cancelling.has(other));
       this.discard(orphans);
       this.io.dropped(orphans);
       return true;
@@ -275,7 +291,7 @@ export class BotShareQueue {
     this.replace(sending);
     const current = (): boolean => this.find(item.id) === sending;
     try {
-      await this.io.save(this.items);
+      await this.save();
     } catch {
       if (current()) this.stop(withStatus(item, 'failed', { kind: 'not_saved' }));
       return true;
@@ -340,10 +356,25 @@ export class BotShareQueue {
     this.io.changed(items);
   }
 
+  /** Exclude later additions and removals confirmed by an earlier write. */
+  private save(removing?: QueuedBotShare): Promise<void> {
+    const ids = new Set<string>(this.items.map((item: QueuedBotShare): string => item.id));
+    const written = this.writeTail.then(async (): Promise<void> => {
+      const next = this.items.filter(item => item !== removing && ids.has(item.id));
+      await this.io.save(next);
+      if (removing && this.find(removing.id) === removing) {
+        this.remove([removing]);
+        this.io.discardFiles(removing.fileUris);
+      }
+    });
+    this.writeTail = written.catch((): void => {});
+    return written;
+  }
+
   /** A record that could not be updated still says `sending` or waiting, which `load` handles. */
   private async trySave(): Promise<void> {
     try {
-      await this.io.save(this.items);
+      await this.save();
     } catch {
       // The list in memory stays the truth for this run.
     }
