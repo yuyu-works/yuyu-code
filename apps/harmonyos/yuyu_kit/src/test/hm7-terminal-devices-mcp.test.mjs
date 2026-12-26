@@ -115,6 +115,20 @@ test('Vt100Emulator handles ANSI SGR, cursor movement, alt screen, DECCKM, scrol
   assert.equal(lock.locked, false);
 });
 
+test('terminal line operations move at most one screen at a time', () => {
+  const emu = new Vt100Emulator(20, 8);
+  emu.feed('one\r\ntwo\x1b[99S');
+  assert.equal(emu.scrollbackLength, emu.rows);
+  assert.equal(emu.plainLines()[0], '');
+
+  emu.feed('\x1b[Hfirst\r\nsecond\x1b[1S');
+  assert.equal(emu.scrollbackLength, emu.rows + 1);
+  assert.equal(emu.plainLines()[0], 'second');
+  emu.feed('\x1b[99T');
+  assert.equal(emu.scrollbackLength, emu.rows + 1);
+  assert.ok(emu.plainLines().every(line => !line));
+});
+
 test('Vt100Emulator.resize keeps newest lines and prompt on shrink, restores from scrollback on grow, and handles alt screen', () => {
   const rowText = (cells) => cells.map((c) => c.ch).join('').replace(/\s+$/, '');
   const emu = new Vt100Emulator(40, 27);

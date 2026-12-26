@@ -350,7 +350,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 });
 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
-Object.assign(parts, load('theme/GitFilesStrings.ets', parts));
+Object.assign(parts, load('theme/GitFilesStrings.ets', parts), await import('../main/ets/yuyu/YuyuHostText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
 async function computerSettings(light) {
@@ -821,6 +821,7 @@ test('permission switches disclose the same access and password handling as the 
     const file = new URL(`../../../../../src/shared/locales/${language}/settings.json`, import.meta.url);
     const { general } = JSON.parse(readFileSync(file, 'utf8'));
     page.strings = { language };
+    assert.match(textOn(page), language === 'zh-CN' ? /不会再次询问/ : /without asking again/);
     for (const field of ['agentPasswords', 'strictPermissions']) {
       assert.equal(page.switchNote(field), general[field].description);
     }

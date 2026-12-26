@@ -17,6 +17,8 @@ import {
   isBotRequestInterrupted,
   isDestructivePermission,
   isPlanApproval,
+  isSessionRunning,
+  sessionNeedsAnswer,
   permissionArrivedWhole,
   permissionDiffs,
   permissionEditContentMissing,
@@ -616,4 +618,28 @@ export function allDiscoveredBotTargets(
   }
 
   return result;
+}
+
+/** Keep each list's recency order within the main, active and remaining groups. */
+export function prioritizeBotChats(
+  chats: BotChat[],
+  sessionFor: (chat: BotChat) => SessionSummary | undefined,
+  defaultId?: string,
+): BotChat[] {
+  const main: BotChat[] = [];
+  const active: BotChat[] = [];
+  const other: BotChat[] = [];
+  for (const chat of chats) {
+    if (chat.id === defaultId) {
+      main.push(chat);
+      continue;
+    }
+    const session = sessionFor(chat);
+    if (session !== undefined && (isSessionRunning(session) || sessionNeedsAnswer(session))) {
+      active.push(chat);
+    } else {
+      other.push(chat);
+    }
+  }
+  return main.concat(active, other);
 }
