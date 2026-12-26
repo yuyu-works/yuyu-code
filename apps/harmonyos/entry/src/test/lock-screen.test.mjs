@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
+import { COMPACT_HEIGHT_MAX_VP } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, offered, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { openTeam } from './team-pages.mjs';
 import * as model from '../main/ets/state/SecurityLockModel.ts';
@@ -82,6 +83,7 @@ async function application(enabled = true, waitForContent = async () => {}, dela
   const strings = { language: 'en', secPromptUnlock: 'Unlock', secLockedTitle: 'Locked' };
   const stored = { get security() { return lock.snapshot(); } };
   Object.assign(parts, {
+    COMPACT_HEIGHT_MAX_VP,
     stringsFor: () => strings, resolveProtectedPalette: () => ({}), scaledFont: (n) => n,
     systemTabletStrings: () => ({ lockTapBiometric: 'Verify' }),
   });

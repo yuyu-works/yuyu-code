@@ -6,6 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
   cancelModeSwitchText,
   modePendingBannerText,
@@ -858,6 +859,7 @@ function sessionApproval(confirmAllow, confirmFullAccess, description) {
   const prompts = [];
   const auth = { outcome: 'success' };
   const app = openApp(new Map(), {
+    isSessionPending, pendingAskReadKey,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
     swarmMemberInfoOf: () => undefined,
