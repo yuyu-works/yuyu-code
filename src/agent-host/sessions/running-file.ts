@@ -66,6 +66,8 @@ export interface RunningSessionsFile {
   /** True only when written during `SessionManager.shutdown()`, distinguishing restart from crash. */
   gracefulShutdown: boolean
   sessions: RunningSessionSnapshot[]
+  /** First messages still waiting for an index write, separate from interrupted turns. */
+  worktreeFirsts?: SessionRecord[]
 }
 
 const RUNNING_SESSIONS_VERSION = 1
@@ -166,11 +168,17 @@ export function parseRunningSessionsFile(
       })
     }
   }
+  const saved = Array.isArray(data.worktreeFirsts)
+    ? parseSessionsFile({ sessions: data.worktreeFirsts })
+    : null
   return {
     version: 1,
     updatedAt,
     gracefulShutdown,
     sessions: [...byId.values()],
+    ...(saved && typeof saved !== 'string' && saved.sessions.length
+      ? { worktreeFirsts: saved.sessions }
+      : {}),
   }
 }
 
