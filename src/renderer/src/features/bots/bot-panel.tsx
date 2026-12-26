@@ -42,6 +42,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { i18n } from '@renderer/lib/i18n'
 import { useShallow } from 'zustand/react/shallow'
 import {
   botDeliveryMerged,
@@ -56,6 +57,7 @@ import {
   resolveBotPanelStatus,
   resolveBotTasksEmptyState,
 } from '@shared/bot-sidebar-state'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
@@ -123,6 +125,7 @@ import {
 } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
@@ -982,7 +985,12 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   }
   return {
     busy,
-    restart: (request) => act(request.id, () => retryPending(request.id)),
+    restart: (request) => {
+      const routineId = interruptedRoutineId(request)
+      act(request.id, () =>
+        routineId ? useRoutinesStore.getState().runNow(routineId) : retryPending(request.id),
+      )
+    },
     cancel: (request) => act(request.id, () => cancelRequest(request.id)),
     cleanup: (items, onDone) => {
       const ids = items.map((item) => item.id)
@@ -1165,9 +1173,12 @@ function TaskGroups({
         </div>
       )}
 
-      {isIdle && notDoneCount > 0 && today.length === 0 && (
-        <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
-      )}
+      {isIdle &&
+        notDoneCount > 0 &&
+        today.length === 0 &&
+        !lists.notDone.some(interruptedRoutineId) && (
+          <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
+        )}
 
       {needsYouTotal > 0 && (
         <div className="kbp-grp-v" data-bot-needs-you="">
@@ -1473,6 +1484,11 @@ function formatNotDoneSummary(requests: readonly BotRequest[], t: T): string | n
     .join(' · ')
 }
 
+function retryText(request: BotRequest, t: T): string {
+  if (interruptedRoutineId(request)) return i18n.t('routines:tip.runAgain')
+  return request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')
+}
+
 function NotDoneRow({
   request,
   now,
@@ -1489,7 +1505,8 @@ function NotDoneRow({
   const { t } = useTranslation('bots')
   const busy =
     actions.busy === request.id || actions.busy === 'archive-all' || actions.busy === 'cleanup-all'
-  const metaText = notDoneMetaLine(request, t)
+  const interrupted = interruptedRoutineId(request)
+  const metaText = interrupted ? i18n.t('routines:run.interrupted') : notDoneMetaLine(request, t)
   const canRetry =
     !offline &&
     (request.status === 'failed' ||
@@ -1519,9 +1536,7 @@ function NotDoneRow({
         }
       }}
     >
-      <span className="kbp-row__mk">
-        <NotDoneDot status={request.status} />
-      </span>
+      <span className="kbp-row__mk">{!interrupted && <NotDoneDot status={request.status} />}</span>
       <span className="kbp-row__main">
         <span className="kbp-row__top">
           <span className="kbp-row__title" title={request.title}>
@@ -1548,7 +1563,7 @@ function NotDoneRow({
             disabled={busy}
             onClick={() => actions.restart(request)}
           >
-            {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
+            {retryText(request, t)}
           </Button>
         )}
         {canDismiss && (
@@ -1610,7 +1625,10 @@ function NotDoneDock({
         : request.status === 'expired'
           ? t('tasks.expired')
           : (botErrorOneLine(request) ?? t('tasks.failed'))
-    const sub = `${t('tasks.groups.notDone')} · ${reason}`
+    const interrupted = interruptedRoutineId(request)
+    const sub = interrupted
+      ? i18n.t('routines:run.interrupted')
+      : `${t('tasks.groups.notDone')} · ${reason}`
 
     return (
       <div className="kbp-dock" data-single="true">
@@ -1630,7 +1648,7 @@ function NotDoneDock({
             }
           }}
         >
-          <NotDoneDot status={request.status} />
+          {!interrupted && <NotDoneDot status={request.status} />}
           <span className="kbp-dock__single-copy">
             <span className="kbp-dock__single-title" title={request.title}>
               {request.title}
@@ -1652,7 +1670,7 @@ function NotDoneDock({
                 disabled={busy}
                 onClick={() => actions.restart(request)}
               >
-                {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
+                {retryText(request, t)}
               </Button>
             )}
             {canDismiss && (
@@ -1677,15 +1695,25 @@ function NotDoneDock({
   const archivable = requests.filter(canArchiveBotRequest)
   const busyAll = actions.busy === 'archive-all'
   const lead = dockLeadStatus(requests)
-  const summary = formatNotDoneSummary(requests, t)
+  const others = requests.filter((r) => !interruptedRoutineId(r))
+  const interrupted = requests.length - others.length
+  const title = [
+    others.length ? t('tasks.notDoneCount', { count: others.length }) : null,
+    interrupted
+      ? t('tasks.reasonBucket', { label: i18n.t('routines:run.interrupted'), count: interrupted })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const summary = formatNotDoneSummary(others, t)
 
   return (
     <div className="kbp-dock">
       <div className="kbp-dock__sheet" aria-hidden={!open} inert={!open || undefined}>
         <div className="kbp-dock__sheet-head">
           <span className="kbp-dock__sheet-title">
-            <NotDoneDot status={lead} />
-            <strong>{t('tasks.groups.notDone')}</strong>
+            {!interrupted && <NotDoneDot status={lead} />}
+            <strong>{interrupted ? t('panel.tasks') : t('tasks.groups.notDone')}</strong>
             <em>{requests.length}</em>
           </span>
           <span className="kbp-dock__sheet-tools">
@@ -1734,8 +1762,8 @@ function NotDoneDock({
           aria-expanded={open}
           onClick={() => onOpenChange(!open)}
         >
-          <NotDoneDot status={lead} />
-          <strong>{t('tasks.notDoneCount', { count: requests.length })}</strong>
+          {!interrupted && <NotDoneDot status={lead} />}
+          <strong>{title}</strong>
           {summary && (
             <span className="kbp-dock__bar-hint" title={summary}>
               {summary}
@@ -2471,6 +2499,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   let hint = ''
   let code = ''
 
+  if (interruptedRoutineId(request)) return null
   if (interruptedWaiting) {
     const held = isHeldInLine(request)
     tone = 'warn'
@@ -2565,6 +2594,7 @@ function TaskDetail({
   const confirmCleanup = confirmKey === currentConfirmKey
 
   const status = request.status
+  const interrupted = interruptedRoutineId(request)
   const ended = BOT_TERMINAL_STATUSES.has(status)
   const live = status === 'running' || status === 'received'
   const released = isReleasedRequest(request)
@@ -2608,6 +2638,9 @@ function TaskDetail({
     stateText = t('tasks.state.running', {
       time: minutesSince(request.startedAt ?? request.createdAt, now, t),
     })
+  } else if (interrupted) {
+    stateTone = 'muted'
+    stateText = i18n.t('routines:run.interrupted')
   } else if (interruptedWaiting && !held) {
     stateTone = 'warn'
     stateText = t('tasks.interrupted')
@@ -2948,7 +2981,11 @@ function TaskDetail({
         </>
       )
     } else if (status === 'failed' || status === 'expired' || status === 'cancelled' || released) {
-      const retryLabel = released || sessionLost ? t('tasks.restart') : t('tasks.retry')
+      const retryLabel = interrupted
+        ? i18n.t('routines:tip.runAgain')
+        : released || sessionLost
+          ? t('tasks.restart')
+          : t('tasks.retry')
       bottomBar = (
         <>
           <Button

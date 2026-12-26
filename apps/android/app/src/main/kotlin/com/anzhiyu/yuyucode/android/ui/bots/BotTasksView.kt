@@ -92,6 +92,7 @@ import com.anzhiyu.yuyucode.kit.model.endTimestampMs
 import com.anzhiyu.yuyucode.kit.model.groupDoneByChat
 import com.anzhiyu.yuyucode.kit.model.groupDoneByDay
 import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.notDoneBuckets
 import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
@@ -903,7 +904,7 @@ private fun BotTaskRequestRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                BotTaskStatusIcon(req.status, req.awaitsDeliveryAction)
+                if (req.interruptedRoutineId == null) BotTaskStatusIcon(req.status, req.awaitsDeliveryAction)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = req.title.ifBlank { YuyuStrings.t("Bot task") },
@@ -923,6 +924,7 @@ private fun BotTaskRequestRow(
                     }
                     val interrupted = req.isInterruptedWaiting
                     val detailLine = when {
+                        req.interruptedRoutineId != null -> YuyuStrings.t("Interrupted")
                         interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
                         !req.failureLine.isNullOrBlank() -> req.failureLine!!
@@ -934,6 +936,7 @@ private fun BotTaskRequestRow(
                             text = detailLine,
                             style = YuyuType.tag,
                             color = when {
+                                req.interruptedRoutineId != null -> colors.ink2
                                 interrupted -> colors.att
                                 !req.failureLine.isNullOrBlank() -> colors.dangerStrong
                                 else -> colors.ink2
@@ -980,6 +983,7 @@ private fun BotNotDoneFloatingDock(
     val colors = Palette.colors
     if (items.size == 1) {
         val single = items.first()
+        val interrupted = single.interruptedRoutineId != null
         Surface(
             modifier = modifier
                 .fillMaxWidth()
@@ -1000,7 +1004,7 @@ private fun BotNotDoneFloatingDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.XCircle, size = 16.dp, tint = colors.dangerStrong)
+                    if (!interrupted) YuyuIconView(icon = YuyuIcon.XCircle, size = 16.dp, tint = colors.dangerStrong)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
                             text = single.title.ifBlank { YuyuStrings.t("Task did not finish") },
@@ -1009,11 +1013,11 @@ private fun BotNotDoneFloatingDock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val reason = single.failureLine ?: BotV2Labels.requestStatusLabel(single.status)
+                        val reason = if (interrupted) YuyuStrings.t("Interrupted") else single.failureLine ?: BotV2Labels.requestStatusLabel(single.status)
                         Text(
                             text = reason,
                             style = YuyuType.tag,
-                            color = colors.dangerStrong,
+                            color = if (interrupted) colors.ink2 else colors.dangerStrong,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1021,7 +1025,7 @@ private fun BotNotDoneFloatingDock(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     YuyuButton(
-                        text = YuyuStrings.t("Retry"),
+                        text = YuyuStrings.t(if (interrupted) "Run again" else "Retry"),
                         icon = YuyuIcon.Refresh,
                         style = YuyuButtonStyle.Primary,
                         compact = true,
@@ -1145,7 +1149,7 @@ private fun BotNotDoneSheet(
                             {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     YuyuButton(
-                                        text = YuyuStrings.t("Retry"),
+                                        text = YuyuStrings.t(if (req.interruptedRoutineId != null) "Run again" else "Retry"),
                                         icon = YuyuIcon.Refresh,
                                         style = YuyuButtonStyle.Primary,
                                         compact = true,
@@ -1546,14 +1550,14 @@ fun BotTaskDetailScreen(
                         ) {
                             BotMiniTag(
                                 text = BotV2Labels.requestStatusLabel(req.status, req),
-                                fg = when (req.status) {
+                                fg = if (req.interruptedRoutineId != null) colors.ink2 else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.att
                                     BotRequestStatus.Running -> colors.fox
                                     BotRequestStatus.Delivered -> colors.success
                                     BotRequestStatus.Failed, BotRequestStatus.ApprovalTimeout -> colors.dangerStrong
                                     else -> colors.ink2
                                 },
-                                bg = when (req.status) {
+                                bg = if (req.interruptedRoutineId != null) colors.subtle else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.attTint
                                     BotRequestStatus.Running -> colors.controlTint
                                     BotRequestStatus.Delivered -> colors.successTint
@@ -1590,7 +1594,7 @@ fun BotTaskDetailScreen(
             }
 
             // Error card with copy button
-            val errorText = req.failureText
+            val errorText = if (req.interruptedRoutineId == null) req.failureText else null
             if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(
@@ -1804,7 +1808,7 @@ fun BotTaskDetailScreen(
                 }
                 if (isOnline && (req.status == BotRequestStatus.Failed || req.status == BotRequestStatus.WaitingHost || req.status == BotRequestStatus.ApprovalTimeout)) {
                     YuyuButton(
-                        text = YuyuStrings.t("Retry"),
+                        text = YuyuStrings.t(if (req.interruptedRoutineId != null) "Run again" else "Retry"),
                         icon = YuyuIcon.Refresh,
                         style = YuyuButtonStyle.Subtle,
                         compact = true,

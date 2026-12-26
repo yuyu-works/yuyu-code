@@ -564,18 +564,19 @@ struct BotTasksView: View {
       Button {
         if let one { onNavigate(.task(one.id)) } else { showNotDone = true }
       } label: {
-        let worst = BotNotDoneStatusStyle.worst(items)
+        let others = items.filter { $0.interruptedRoutineId == nil }
+        let worst = BotNotDoneStatusStyle.worst(others)
+        let count = others.count == items.count ? Text("\(items.count) not done") : Text("\(items.count) items")
         let badgeText =
-          one.map { BotV2Labels.requestStatusLabel($0.status, of: $0).text }
-          ?? BotV2Labels.requestStatusLabel(worst, of: nil).text
+          others.isEmpty ? String(localized: "Interrupted") : BotV2Labels.requestStatusLabel(worst, of: one).text
         HStack(spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-              (one.map { Text(verbatim: $0.shownTitle) } ?? Text("\(items.count) not done"))
+              (one.map { Text(verbatim: $0.shownTitle) } ?? count)
                 .font(Typography.scaled(14.5, .semibold, relativeTo: .subheadline))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1)
-              Pill(Text(verbatim: badgeText), tone: BotNotDoneStatusStyle.tone(worst))
+              Pill(Text(verbatim: badgeText), tone: others.isEmpty ? .neutral : BotNotDoneStatusStyle.tone(worst))
             }
             Text(verbatim: one.map(BotV2Labels.notDoneSingleSubtitle) ?? BotV2Labels.notDoneDockSummary(items) ?? "")
               .font(Typography.scaled(12.5, relativeTo: .caption))
@@ -588,9 +589,11 @@ struct BotTasksView: View {
       }
       .buttonStyle(.plain)
       if let one, retries {
-        Button("Try again") { Task { await host.retryPendingBotRequest(one.id) } }
-          .buttonStyle(.primary(.small, pill: true))
-          .disabled(!online)
+        Button(one.interruptedRoutineId == nil ? String(localized: "Try again") : String(localized: "Run again")) {
+          Task { await host.retryPendingBotRequest(one.id) }
+        }
+        .buttonStyle(.primary(.small, pill: true))
+        .disabled(!online)
       } else if one == nil {
         Button("View") { showNotDone = true }.buttonStyle(.quiet(.small, pill: true))
       }
@@ -854,7 +857,7 @@ struct BotNotDoneListRow: View {
     let timeText = BotV2Labels.shortRowTime(request.releasedAt ?? request.endTimestampMs)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onSelect) {
-        let effectiveStatus: BotRequestStatus = away ? .cancelled : request.status
+        let effectiveStatus: BotRequestStatus = away && request.interruptedRoutineId == nil ? .cancelled : request.status
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(verbatim: request.shownTitle)
@@ -864,7 +867,7 @@ struct BotNotDoneListRow: View {
             Spacer(minLength: 4)
             Pill(
               Text(verbatim: BotV2Labels.requestStatusLabel(effectiveStatus, of: request).text),
-              tone: BotNotDoneStatusStyle.tone(effectiveStatus))
+              tone: request.interruptedRoutineId == nil ? BotNotDoneStatusStyle.tone(effectiveStatus) : .neutral)
             Text(verbatim: timeText)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
@@ -1037,6 +1040,9 @@ struct BotTaskDetailView: View {
           } label: {
             if interrupted {
               Label("Resume", image: .play)
+                .frame(maxWidth: .infinity)
+            } else if req.interruptedRoutineId != nil {
+              Label("Run again", image: .refresh)
                 .frame(maxWidth: .infinity)
             } else {
               Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
@@ -1371,7 +1377,7 @@ private struct BotTaskErrorCard: View {
   }
 
   var body: some View {
-    if !bodyText.isEmpty {
+    if request.interruptedRoutineId == nil && !bodyText.isEmpty {
       VStack(alignment: .leading, spacing: 7) {
         HStack(spacing: 6) {
           Pill(Text(verbatim: headerLabel), tone: isTimeout ? .warn : .bad)

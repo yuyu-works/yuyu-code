@@ -553,7 +553,11 @@ export class BotRoutineRuns {
         req.status = 'cancelled'
       } else {
         req.status = 'failed'
-        setWorkErrorTemplate(req, run.error?.message ?? `Routine ${run.status}`)
+        setWorkErrorTemplate(
+          req,
+          run.error?.message ?? `Routine ${run.status}`,
+          run.status === 'interrupted' ? 'bot_routine_interrupted' : undefined,
+        )
         req.summary = run.output ?? null
       }
       req.endedAt = run.endedAt ?? this.host.now()

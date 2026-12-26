@@ -3280,6 +3280,61 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     await new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  it('does not mark a Bot as failed when a routine was interrupted by restart', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    const bot = await manager.create({ name: 'Notes', handle: 'notes', agentId: 'claude-code' })
+    const routine = makeRoutineStub('r-000000000001', 'Notes')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run: makeRunStub('restart', routine.id),
+      sessionId: 'session-restart',
+      projectPath: '/Users/dev/app',
+      scope: routine.scope,
+      agentId: routine.agentId,
+    })
+    await h.disposeAll()
+    const restarted = h.makeManager()
+    await restarted.load()
+    expect((await restarted.get(bot.id)).workFailed).toBe(false)
+  })
+
+  it('keeps the same interruption code on restart and on a routine end notification', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    const bot = await manager.create({ name: 'Notes', handle: 'notes', agentId: 'claude-code' })
+    const routine = makeRoutineStub('r-000000000001', 'Notes')
+    for (const id of ['restart', 'interrupted', 'failed', 'timed_out', 'cancelled'] as const) {
+      const run = { ...makeRunStub(id, routine.id), sessionId: `session-${id}` }
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine,
+        run,
+        sessionId: run.sessionId,
+        projectPath: '/Users/dev/app',
+        scope: routine.scope,
+        agentId: routine.agentId,
+      })
+      if (id !== 'restart') {
+        await manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status: id, endedAt: 2 })
+      }
+    }
+    await h.disposeAll()
+    const restarted = h.makeManager()
+    await restarted.load()
+    const work = await restarted.workOf(bot.id)
+    const byRun = (id: string) => work.find((request) => request.source.runId === id)
+    for (const id of ['restart', 'interrupted']) {
+      expect(byRun(id)?.status, id).toBe('failed')
+      expect(byRun(id)?.errorCode, id).toBe('bot_routine_interrupted')
+    }
+    for (const id of ['failed', 'timed_out', 'cancelled']) {
+      expect(byRun(id)?.status).toBe(id === 'cancelled' ? 'cancelled' : 'failed')
+      expect(byRun(id)?.errorCode).toBeUndefined()
+    }
+  })
+
   it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {
     let clock = 1_700_000_000_000
     const livePolicies = new Map<string, RoutineReportPolicy>()

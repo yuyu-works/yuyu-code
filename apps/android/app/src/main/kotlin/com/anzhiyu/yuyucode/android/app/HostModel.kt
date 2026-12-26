@@ -157,6 +157,7 @@ import com.anzhiyu.yuyucode.kit.model.browserTabs
 import com.anzhiyu.yuyucode.kit.client.readBotAvatar
 import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
+import com.anzhiyu.yuyucode.kit.client.runNow
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
 import com.anzhiyu.yuyucode.kit.client.setBotOrder
@@ -213,6 +214,7 @@ import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -4965,6 +4967,11 @@ class HostModel(
         if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
+                val routineId = _state.value.botRequests.firstOrNull { it.id == requestId }?.interruptedRoutineId
+                if (routineId != null) {
+                    client.runNow(routineId)
+                    return@runCatching
+                }
                 val updated = client.retryPendingBotRequest(requestId)
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()

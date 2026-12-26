@@ -18,6 +18,7 @@ export type BotNotDoneCategory =
   | 'api'
   | 'timeout'
   | 'expired'
+  | 'interrupted'
   | 'failed';
 
 export const BOT_NOT_DONE_CATEGORIES: BotNotDoneCategory[] = [
@@ -27,6 +28,7 @@ export const BOT_NOT_DONE_CATEGORIES: BotNotDoneCategory[] = [
   'api',
   'timeout',
   'expired',
+  'interrupted',
   'failed',
 ];
 
@@ -159,8 +161,15 @@ export function botRequestOneLineError(req: BotRequest): string | undefined {
   return flat.length > 0 ? flat : undefined;
 }
 
+export function interruptedRoutineId(req: BotRequest | undefined): string | undefined {
+  if (req?.status !== 'failed' || req.source.kind !== 'routine' ||
+    req.errorMessage?.key !== 'bot_routine_interrupted') return undefined;
+  return req.source.routineId || undefined;
+}
+
 /** Classifies a not-done request into a short failure reason bucket for dock summaries. */
 export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory {
+  if (interruptedRoutineId(req)) return 'interrupted';
   if (req.status === 'approval_timeout') return 'timeout';
   if (req.status === 'expired') return 'expired';
   const text = botRequestOneLineError(req);
