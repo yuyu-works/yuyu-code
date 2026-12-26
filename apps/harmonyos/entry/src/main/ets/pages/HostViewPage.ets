@@ -312,10 +312,10 @@ export struct HostViewPage {
   }
 
   @Builder
-  private ManageRow(icon: string, label: string, dest: HostManageDestination, badge: string = '', tint: string = '') {
+  private ManageRow(icon: string, label: string | (() => string), dest: HostManageDestination, badge: string = '', tint: string = '') {
     Row({ space: 12 }) {
       YuyuIcon({ icon, iconSize: 18, tint: tint.length > 0 ? tint : this.palette.ink2 });
-      Text(label)
+      Text(typeof label === 'string' ? label : label())
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
@@ -954,7 +954,7 @@ export struct HostViewPage {
 
               Column() {
                 if (this.showFiles) {
-                  this.ManageRow('folder', hostFilesCopy(this.strings.language).hostManageFiles, 'files');
+                  this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
                   Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 }
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');

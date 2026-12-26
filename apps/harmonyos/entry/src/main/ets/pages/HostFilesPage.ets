@@ -169,7 +169,7 @@ export struct HostFilesPage {
       }
       if (action === 'preview') await openLocalDeliverable(context, sink.file);
       else if (action === 'share') {
-        if (!await shareLocalDeliverables(context, [sink.file])) this.localError = 'failed';
+        if (!await shareLocalDeliverables(context, [sink.file])) throw new Error('failed');
       } else {
         try {
           await saveLocalDeliverables(context, [sink.file]);

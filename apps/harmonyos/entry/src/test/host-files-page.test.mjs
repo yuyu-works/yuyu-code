@@ -85,6 +85,23 @@ test('a 5000 item listing draws one window and updates the menu, breadcrumbs and
   page.aboutToDisappear();
 });
 
+test('a late share failure stays out of the next folder', async () => {
+  const shared = Promise.withResolvers();
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    openHostDownload: async () => ({ file: {} }), shareLocalDeliverables: () => shared.promise,
+  });
+  const entry = { name: 'notes' };
+  const page = new HostFilesPage.struct();
+  page.getUIContext = () => ({ getHostContext: () => ({}) });
+  page.files = { entries: [entry], download: async () => true };
+  const saving = page.download(entry, 'share');
+  await settle();
+  page.files.entries = [];
+  shared.resolve(false);
+  await saving;
+  assert.equal(page.localError, '');
+});
+
 test('local download checks the size on disk and removes a failed temporary file', async () => {
   const ops = [];
   const fileIo = {

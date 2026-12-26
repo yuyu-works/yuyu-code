@@ -193,4 +193,8 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   findIconSheet()[2].onDisappear();
   assert.equal(page.showIconPicker, false);
   assert.equal(page.iconPickerProject, null);
+
+  assert.ok(textOn(page).includes('Files'));
+  page.strings = { language: 'zh-CN' };
+  assert.ok(textOn(page).includes('文件'));
 });
