@@ -1818,8 +1818,12 @@ export struct BotTasksView {
     .height('100%');
   }
 
+  private dockInfo(): BotNotDoneInfo {
+    return botNotDoneInfo(this.sections().notDone, this.lang);
+  }
+
   @Builder
-  private NotDoneBottomDock(dock: BotNotDoneInfo) {
+  private NotDoneBottomDock() {
     if (this.sections().notDone.length === 1) {
       Column() {
         Column({ space: 8 }) {
@@ -1897,7 +1901,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: dock.warning ? this.palette.dangerBorder : this.palette.line })
+        .border({ width: 0.75, color: this.dockInfo().warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 });
       }
       .width('100%')
@@ -1905,16 +1909,16 @@ export struct BotTasksView {
     } else if (this.sections().notDone.length > 1) {
       Column() {
         Row({ space: 9 }) {
-          if (dock.warning) {
+          if (this.dockInfo().warning) {
             YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
           }
           Column({ space: 1 }) {
-            Text(dock.title)
+            Text(this.dockInfo().title)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            if (dock.summary.length > 0) {
-              Text(dock.summary)
+            if (this.dockInfo().summary.length > 0) {
+              Text(this.dockInfo().summary)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1)
@@ -1934,7 +1938,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: dock.warning ? this.palette.dangerBorder : this.palette.line })
+        .border({ width: 0.75, color: this.dockInfo().warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 })
         .onClick((): void => { this.notDoneSheetOpen = true; });
       }
@@ -2214,7 +2218,7 @@ export struct BotTasksView {
       .edgeEffect(EdgeEffect.Spring);
 
       // Floating Liquid Glass Not-Done bottom dock
-      this.NotDoneBottomDock(botNotDoneInfo(this.sections().notDone, this.lang));
+      this.NotDoneBottomDock();
 
       if (this.inspectingRequest !== null) {
         BotTaskDetailSheet({

@@ -5,7 +5,7 @@ import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
@@ -54,7 +54,7 @@ const parts = {
   HostCallError: class extends Error {},
   submitDecisionAnswer: async () => {},
   copyPlainText: () => {},
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '', askedQuestion: '', youSkipped: '', youAnswered: '' }),
+  personalAgentCopy,
   TurnDots: () => {},
   MarkdownText: () => {},
   BotSourceBadge: () => {},
@@ -85,6 +85,7 @@ for (const path of [
   'theme/SessionStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/McpStrings.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',

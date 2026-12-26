@@ -16,7 +16,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { personalAgentCopy } from './YuyuPersonalAgentText';
 
 export function botRunAgainText(lang: AppLanguage): string {
-  return lang === 'zh-CN' ? '再跑一次' : 'Run again';
+  return lang === 'zh-CN' ? '再运行' : 'Run again';
 }
 
 export function botNotDoneMetaLine(req: BotRequest, lang: AppLanguage): string {
