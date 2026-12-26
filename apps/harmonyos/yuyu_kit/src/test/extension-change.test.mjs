@@ -1478,3 +1478,23 @@ test('Item 7: ExtensionChangeDock prioritizes MCP commands, permissions, and hos
   assert.match(dockSection, /\.scrollBar\(BarState\.On\)/);
   assert.doesNotMatch(dockSection, /\.scrollBar\(BarState\.Off\)/);
 });
+
+test('only completed changes with a restore array can be undone, without retaining snapshots', () => {
+  const restore = [{ from: 'private snapshot' }];
+  const done = { kind: 'done' };
+  const parse = overrides => parseExtensionChangeEntry(validInstallWire({}, { outcome: done, ...overrides }));
+  for (const value of [undefined, null, {}, true, [], 'bad']) {
+    assert.equal(parse({ restore: value, undoable: true }).canUndo, false);
+  }
+  const completed = parse({ restore });
+  assert.equal(completed.canUndo, true);
+  assert.equal(JSON.stringify(completed).includes('private snapshot'), false);
+  for (const outcome of [null, { kind: 'done', undone: true }, { kind: 'done', stale: true },
+    ...['failed', 'declined', 'expired', 'ended', 'applying'].map(kind => ({ kind }))]) {
+    assert.equal(parse({ restore, outcome }).canUndo, false);
+  }
+  assert.equal(parse({ restore, outcome: { kind: 'done', undone: 'false' } }), undefined);
+  assert.equal(parse({ restore, action: 'switch', install: null, items: [
+    { kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true },
+  ] }).canUndo, true);
+});

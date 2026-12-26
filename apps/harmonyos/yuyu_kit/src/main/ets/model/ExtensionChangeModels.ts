@@ -73,6 +73,7 @@ export interface ExtensionChangeEntry {
   items: ExtensionSwitchItem[];
   expiresAt: number;
   outcome?: ExtensionChangeOutcome;
+  canUndo: boolean;
   device?: FromDevice;
 }
 
@@ -508,6 +509,8 @@ export function parseExtensionChangeEntry(raw: unknown): ExtensionChangeEntry | 
     items,
     expiresAt,
     outcome,
+    canUndo: Array.isArray(obj.restore) && obj.restore.length > 0 &&
+      outcome?.kind === 'done' && outcome.undone !== true && outcome.stale !== true,
     device,
   };
 }
