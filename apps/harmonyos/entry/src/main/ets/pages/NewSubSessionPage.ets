@@ -280,6 +280,14 @@ export struct NewSubSessionPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
         NewSessionComposer({
           parent: this.parent(), text: this.prompt, items: this.items, canAttach: this.canAttach(),
+          draftHost: this.hostId(), draftOwner: this.parentId,
+          readUnsupported: this.store.draftImageUnsupported[this.hostId()] === true,
+          readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> => {
+            const draft = this.draft;
+            if (!draft) return Promise.resolve(undefined);
+            return this.store.readDraftImage(this.parentId, host, id,
+              (): boolean => this.visible && draft === this.draft && open(), draft);
+          },
           returnToSend: this.store.returnToSend,
           enabledState: this.canStart(), starting: this.starting, host: this.host(),
           project: this.store.projectFor(this.hostId(), this.parent()?.projectPath ?? ''),

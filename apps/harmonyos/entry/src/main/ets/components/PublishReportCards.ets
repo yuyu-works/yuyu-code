@@ -1,6 +1,7 @@
 // Problem Report & Marketplace Publish cards and settled lines,
 // ported from Kettu for iOS ProblemReportCard.swift & PublishCard.swift.
 
+import { backSteps } from '../state/BackSteps';
 import { visibleInlineText, isNewMarketListing, isNewMarketVersion, isValidPublisherHandle } from '@yuyu/kit';
 import type {
   MarketPublishAdds,
@@ -304,6 +305,7 @@ export struct ProblemReportCard {
       .borderRadius(16)
       .border({ width: 1, color: this.palette.attRing })
       .bindSheet($$this.editOpen, this.EditReportSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,

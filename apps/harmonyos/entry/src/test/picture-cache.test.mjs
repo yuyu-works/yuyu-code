@@ -602,16 +602,127 @@ test('only an old message without a thumbnail says that its picture is loading',
   assert.ok(textOn(row).includes('Loading image'));
 });
 
+function coldStart(root, id, { server = 'official', io = files, disk } = {}) {
+  const accountSession = { state: id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' } };
+  const { store } = openApp(disk, { accountSession, currentHostStorageScope: () => server, relayRegions: { accountChanged() {} } });
+  const pictures = new PictureStore(join(root, 'pictures'), io);
+  store.deviceCache = { pictures };
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.connections.get('h1').accountChanged = () => {};
+  store.closePairingSheet = store.refreshDevices = () => {};
+  store.accountChanged();
+  return { store, pictures, accountSession };
+}
+
+async function saveOriginal(root) {
+  const { pictures } = coldStart(root, 'first');
+  const cache = pictures.of('h1');
+  cache.keepAttached(picture(1), 'image/png', 'kept', cache.clearingRevision);
+  assert.equal(await cache.attached('kept'), urlOf(picture(1)));
+}
+
+test('two cold starts with the same owner keep offline session and draft pictures', async t => {
+  const root = await place(t);
+  await saveOriginal(root);
+  const { store, pictures } = coldStart(root, 'first');
+  store.clients.clear();
+  assert.equal(await store.fetchSessionBlobUrl('h1/s1', hashOf(picture(1))), urlOf(picture(1)));
+  assert.equal(await pictures.of('h1').attached('kept'), urlOf(picture(1)));
+});
+
+test('a changed sign-in, expired login or different server while closed clears pictures before reading', async t => {
+  for (const [id, server] of [['second', 'official'], [undefined, 'official'], ['first', 'other']]) {
+    const root = await place(t);
+    await saveOriginal(root);
+    const { pictures } = coldStart(root, id, { server });
+    assert.equal(await pictures.of('h1').attached('kept'), undefined);
+    assert.equal(await pictures.size(), 0);
+  }
+});
+
+test('an unmarked legacy cache belongs to the first owner and stores only its digest', async t => {
+  const root = await place(t);
+  const legacy = await start(root, { h1: computer() });
+  const record = await legacy.send('h1', 's1', picture(1));
+  await legacy.drain();
+  const { pictures } = coldStart(root, 'first');
+  assert.equal(await pictures.of('h1').attached(record.id), urlOf(picture(1)));
+  const digest = hashOf(Buffer.from(JSON.stringify(['official', 'first'])));
+  assert.equal(await readFile(join(root, 'pictures.owner'), 'utf8'), digest);
+  assert.equal(await coldStart(root, 'second').pictures.of('h1').attached(record.id), undefined);
+});
+
+test('a failed owner cleanup blocks old pictures and retries on the next cold start', async t => {
+  const root = await place(t);
+  await saveOriginal(root);
+  let attempts = 0;
+  const io = { ...files, remove: async () => { attempts++; throw new Error('busy'); } };
+  const failed = coldStart(root, 'second', { io });
+  assert.equal(await failed.pictures.of('h1').attached('kept'), undefined);
+  assert.ok(attempts > 0);
+  assert.ok(await failed.pictures.size() > 0);
+  const retry = coldStart(root, 'second');
+  assert.equal(await retry.pictures.of('h1').attached('kept'), undefined);
+  assert.equal(await retry.pictures.size(), 0);
+});
+
+test('signing out or switching accounts clears offline draft originals and rejects pending reads', async t => {
+  for (const next of [undefined, 'second']) {
+    const attachments = ['kept', 'pending'].map(id => ({ id, name: id, type: 'image', mimeType: 'image/png' }));
+    const draft = { text: 'still here', held: [], attachmentHost: 'h1', attachments };
+    const disk = new Map([['new-session', draft]]);
+    const root = await place(t);
+    const { store, pictures, accountSession } = coldStart(root, 'first', { disk });
+    store.attachmentBox('new-session', 'h1');
+    const read = id => store.readDraftImage('new-session', 'h1', id, () => true);
+    const reply = seed => ({ draftImage: { bytes: picture(seed), dataUrl: urlOf(picture(seed)), mimeType: 'image/png' } });
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    store.clients.get('h1').call = async request => {
+      if (request.params.id === 'kept') return reply(1);
+      started.resolve();
+      return pending.promise;
+    };
+    assert.equal(await read('kept'), urlOf(picture(1)));
+    store.accountChanged();
+    assert.equal(await pictures.of('h1').attached('kept'), urlOf(picture(1)));
+    const late = read('pending');
+    await started.promise;
+    accountSession.state = next ? { status: 'signedIn', reading: { account: { id: next } } } : { status: 'signedOut' };
+    store.accountChanged();
+    pending.resolve(reply(2));
+    assert.equal(await late, undefined);
+    store.clients.clear();
+    assert.equal(await read('kept'), undefined, 'previous original is still available offline');
+    assert.equal(await read('pending'), undefined);
+    assert.equal(await pictures.size(), 0);
+    assert.equal(store.newSessionText(), draft.text);
+    assert.deepEqual(store.loadDraft('new-session').attachments, attachments);
+    const cache = pictures.of('h1');
+    cache.keepAttached(picture(3), 'image/png', 'next', cache.clearingRevision);
+    assert.equal(await coldStart(root, next).pictures.of('h1').attached('next'), urlOf(picture(3)));
+  }
+});
+
 test('a restored draft opens the original this phone kept', async (t) => {
   const root = await place(t);
   const mac = computer();
-  let app = await start(root, { h1: mac });
+  const hosts = { h2: computer(), h1: mac };
+  let app = await start(root, hosts);
+  const other = await app.attach('h2', picture(2));
   const record = await app.attach('h1', picture(1));
-  app = await start(root, { h1: mac });
+  assert.equal(record.id, other.id);
+  app = await start(root, hosts);
+  app.pictures.of('h2');
+  app.store.activeSessionId = 'h1/s1';
+  app.store.attachmentDrafts.set('h1/s1', { hostId: 'h1', items: [{ record }] });
   const item = draftTileToMediaItem({ key: record.id, name: record.name, record, thumb: THUMB });
 
   const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', { deviceCache: () => app.store.deviceCache });
-  const viewer = open(MediaViewerSheet, { items: [item], initialSourceKey: item.sourceKey });
+  const viewer = open(MediaViewerSheet, {
+    hostId: 'h1', items: [item], initialSourceKey: item.sourceKey,
+    readDraftImage: (host, id, valid) => app.store.readDraftImage('h1/s1', host, id, valid),
+  });
   assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, THUMB);
   await app.drain();
   assert.deepEqual([viewer.slotStateOf(item.sourceKey).status, viewer.slotStateOf(item.sourceKey).dataUrl],
@@ -638,4 +749,70 @@ test('waiting on the cache queue stays reliable when disk writes and removals ar
   mac.sessions = ['s2'];
   await app.sessionsNow('h1');
   assert.deepEqual(await app.stored(), [hashOf(picture(9))]);
+});
+
+test('preview checks the local file, reads only the selected original and retains a thumbnail on refusal', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', { deviceCache: () => undefined });
+  const reads = [];
+  const item = id => draftTileToMediaItem({ key: id, name: id, localUri: 'file://' + id, thumb: THUMB,
+    record: { id, type: 'image', name: id } });
+  const items = ['local', 'expired', 'refused'].map(item);
+  const viewer = new MediaViewerSheet.struct();
+  Object.assign(viewer, {
+    hostId: 'h1', items, alive: true, currentSourceKey: items[0].sourceKey,
+    localImageReadable: async uri => uri === 'file://local',
+    readDraftImage: async (host, id) => {
+      reads.push([host, id]);
+      if (id === 'refused') throw new Error('denied');
+      return urlOf(picture(1));
+    },
+  });
+  await viewer.loadActiveAndNeighbors();
+  assert.equal(viewer.slotStateOf(items[0].sourceKey).dataUrl, 'file://local');
+  assert.deepEqual(reads, []);
+  await viewer.loadSlot(items[1]);
+  assert.equal(viewer.slotStateOf(items[1].sourceKey).dataUrl, urlOf(picture(1)));
+  await viewer.loadSlot(items[2]);
+  assert.equal(viewer.slotStateOf(items[2].sourceKey).dataUrl, THUMB);
+  assert.deepEqual(reads, [['h1', 'expired'], ['h1', 'refused']]);
+});
+
+test('a failed original without a thumbnail is retryable, and closing the viewer discards its late reply', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets', {
+    deviceCache: () => undefined, yuyuMediaPreviewStrings: () => ({ draftImageUnavailable: 'Unavailable' }),
+  });
+  const item = { sourceKey: 'draft:1', mediaKind: 'image', attachmentId: 'att-1' };
+  const viewer = new MediaViewerSheet.struct();
+  Object.assign(viewer, { hostId: 'h1', items: [item], alive: true, readDraftImage: async () => undefined });
+  await viewer.loadSlot(item);
+  assert.deepEqual(viewer.slotStateOf(item.sourceKey), { status: 'error', errorText: 'Unavailable', retryable: true });
+  viewer.readDraftImage = async () => urlOf(picture(6));
+  await viewer.loadSlot(item, true);
+  assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, urlOf(picture(6)));
+  viewer.readDraftImage = async () => { viewer.aboutToDisappear(); return urlOf(picture(7)); };
+  await viewer.loadSlot(item, true);
+  assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, undefined);
+});
+
+test('an upload finishing during the local check can use the new record without waiting on the expired URI', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets');
+  const viewer = new MediaViewerSheet.struct();
+  const tile = { key: 'inflight', name: 'local', localUri: 'file://expired' };
+  const pending = draftTileToMediaItem(tile);
+  let finish;
+  let reads = 0;
+  Object.assign(viewer, {
+    hostId: 'h1', items: [pending], alive: true, currentSourceKey: pending.sourceKey,
+    localImageReadable: () => new Promise(resolve => { finish = resolve; }),
+    readDraftImage: async () => { reads++; return urlOf(picture(1)); },
+  });
+  const first = viewer.loadSlot(pending);
+  viewer.items = [draftTileToMediaItem({ ...tile, record: { type: 'image', name: 'local', id: 'ready' } })];
+  viewer.localImageReadable = async () => false;
+  viewer.onItemsChanged();
+  finish(false);
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.equal(viewer.slotStateOf(pending.sourceKey).status, 'ready');
 });

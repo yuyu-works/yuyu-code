@@ -245,6 +245,7 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { marketLinkNotice } from '../yuyu/YuyuMarketText';
@@ -255,7 +256,7 @@ import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 
 type NavRouteKind =
   | 'project'
@@ -300,6 +301,7 @@ type NavRouteKind =
   | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
+  | 'host_agent_limits'
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
@@ -705,7 +707,7 @@ struct Index {
     this.openSessionWorkbenchTarget({ kind: 'swarm' });
   }
 
-  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands'): void {
+  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands' | 'addFiles'): void {
     this.sessionActionSeq += 1;
     this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
   }
@@ -1776,7 +1778,13 @@ struct Index {
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
-      notificationController.handleHostSoundEvent(ev.type, ev.raw);
+      if (this.store.allowsHostSound(hostId, ev)) {
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+          choices: this.store.hostNotificationsByHost[hostId]?.choices,
+          language: this.strings().language,
+        } : undefined);
+      }
     });
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
@@ -2350,6 +2358,10 @@ struct Index {
       return;
     }
     if (link.kind === 'usage') {
+      if (SUBSCRIPTION_DATES && link.hostId && link.agentId && this.store.hostById(link.hostId)) {
+        this.openHostAgentDetail(link.hostId, link.agentId);
+        return;
+      }
       if (link.hostId !== undefined && link.hostId.length > 0) {
         this.switchToUsageForHost(link.hostId);
       } else {
@@ -2498,7 +2510,7 @@ struct Index {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('sideChat');
       },
       onAddFiles: (): void => {
-        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'files' });
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('addFiles');
       },
       onOpenAttachMenu: (): void => {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('commands');
@@ -2907,6 +2919,9 @@ struct Index {
       });
     } else if (route.kind === 'host_agent_detail') {
       HostAgentDetailPage({
+        onOpenLimits: (hostId: string, agentId: string): void =>
+          this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_limits', hostId, agentId }),
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         store: this.store,
         hostId: route.hostId ?? '',
         agentId: route.agentId ?? '',
@@ -2914,6 +2929,14 @@ struct Index {
         isDark: this.isDark(),
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_agent_limits') {
+      UsageTabView({
+        store: this.store, palette: this.palette(), strings: this.strings(),
+        originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({
@@ -3475,9 +3498,22 @@ struct Index {
     }
   }
 
+  private coversVoiceInput(): boolean {
+    const layout = this.layoutMetrics();
+    return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
+      this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
+      this.store.requestSheetOpen || this.store.pairing.active || this.store.pairingReviews.length > 0 ||
+      this.store.newlyPairedHostId.length > 0 ||
+      (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) ||
+      (!layout.isSplit && this.phoneWorkbenchOpen && this.store.activeSessionId !== null) ||
+      (layout.isSplit && !layout.canDockSidebar && (this.sidebarOpenCompact ||
+        (this.workbenchOpen && this.canOpenWorkbenchInSplit())));
+  }
+
   build() {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.isGated()) {
           InstanceGatePage({

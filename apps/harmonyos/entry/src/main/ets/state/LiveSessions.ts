@@ -51,7 +51,7 @@ import {
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
+  safeReportText, sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -119,7 +119,7 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
-import { validSubscriptionDay } from './UsageSubscriptions';
+import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
@@ -131,7 +131,7 @@ import {
 } from './ArtifactsProtocol';
 import type { ArtifactProxyScope } from './ArtifactsProtocol';
 import {
-  buildMediaReadParams, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
+  buildMediaReadParams, decodeFlexibleBase64, mediaBytesToDataUrl, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
   parseGitThreadEntry, parseMediaFileMeta, parseMediaReadResult,
 } from './MediaProtocol';
 import type { MediaReadResult } from './MediaProtocol';
@@ -144,6 +144,7 @@ import type { AutoCompactSettings } from './SessionInfoModel';
 import { parseForwardsChangedEvent, parseHostFsRoots, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+import type { FileCommand } from './ComposerInput';
 import { withSessionChanges } from './SessionUpdates';
 
 export type { AttachmentRecord } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -532,6 +533,8 @@ export interface LiveSessionUpdate {
   agentChanged?: LiveAgentStatus;
   detectedPrograms?: string[];
   agentStartOptions?: AgentStartOptions[];
+  agentOptionChanged?: AgentStartOptions;
+  fileCommands?: FileCommand[];
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
   fullRoutines?: Routine[];
@@ -669,6 +672,7 @@ export interface LiveSessionUpdate {
   forwardsStatus?: UserForwardsStatus;
   inboxStatus?: HostInboxStatus;
   // HM-6 wire protocol upgrades & Host Admin Suite
+  draftImage?: { mimeType: string; bytes: Uint8Array; dataUrl: string };
   sessionBlob?: { hash: string; mimeType: string; dataUrl: string };
   hydratedEntry?: ThreadEntry;
   // HM-7 media & generic live host events
@@ -678,6 +682,7 @@ export interface LiveSessionUpdate {
   hostSettings?: HostSettings;
   diagnosticsStatus?: HostDiagnosticsStatus;
   diagnosticsStopResult?: DiagnosticsStopRecordingResult;
+  reportDraft?: string;
   deviceReport?: DeviceReport;
   submittedHostReport?: SubmittedReport;
   computerUseStatus?: ComputerUseStatus;
@@ -743,6 +748,7 @@ export interface SessionRequestsResult {
 interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
+  agentEvents?: Map<string, WireObject>;
   removed: boolean;
   /** The last summary its session sent since the request, which the content in the answer can predate. */
   summary?: WireObject;
@@ -1475,6 +1481,16 @@ function contentText(value: unknown): string {
     if (part.type === 'markdown') return text(part.markdown);
     return '';
   }).filter((part: string): boolean => part.length > 0).join('\n');
+}
+
+function matchesImageType(bytes: Uint8Array, mime: string): boolean {
+  if (bytes.length < 12) return false;
+  if (mime === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  let header = '';
+  for (let i = 0; i < 12; i++) header += String.fromCharCode(bytes[i]);
+  if (mime === 'image/png') return header.startsWith('\x89PNG\r\n\x1a\n');
+  if (mime === 'image/gif') return header.startsWith('GIF87a') || header.startsWith('GIF89a');
+  return mime === 'image/webp' && header.startsWith('RIFF') && header.endsWith('WEBP');
 }
 
 function attachmentRecord(value: unknown): AttachmentRecord {
@@ -2510,6 +2526,8 @@ export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
   private nextId: number = 1;
+  private settingsThrough: number = 0;
+  private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
   private setupFailures: Map<string, number> = new Map();
@@ -2528,7 +2546,10 @@ export class LiveSessions {
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  constructor(hostId: string, hostName: string) {
+  private readonly subscriptionDates: boolean;
+
+  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
+    this.subscriptionDates = subscriptionDates;
     this.hostId = hostId;
     this.hostName = hostName;
   }
@@ -2681,6 +2702,13 @@ export class LiveSessions {
   }
 
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
+  readAttachment(id: string): LiveSessionRequest {
+    return this.request('attachments.read', { id: identifier(id) });
+  }
+  listCommands(): LiveSessionRequest { return this.request('commands.list', null); }
+  refreshModels(sessionId: string): LiveSessionRequest {
+    return this.request('sessions.refreshModels', { sessionId: identifier(sessionId) });
+  }
   listAgentOptions(): LiveSessionRequest { return this.request('agents.options'); }
   detectedPrograms(): LiveSessionRequest { return this.request('agents.detectedPrograms'); }
   installAgent(agentId: string, method?: string): LiveSessionRequest {
@@ -3207,6 +3235,9 @@ export class LiveSessions {
   }
   setMemoryEnabled(enabled: boolean): LiveSessionRequest {
     return this.request('memory.setEnabled', { enabled });
+  }
+  setBotMemoryEnabled(enabled: boolean): LiveSessionRequest {
+    return this.request('memory.setBotEnabled', { enabled });
   }
   setMemoryProviders(config: MemoryProvidersConfig): LiveSessionRequest {
     return this.request('memory.setProviders', encodeMemoryProvidersConfig(config));
@@ -4417,6 +4448,13 @@ export class LiveSessions {
 
   lightAgents(): LiveSessionRequest { return this.request('agents.lightAgents', null); }
 
+  draftReport(language: string, error: string = ''): LiveSessionRequest {
+    const screened = safeReportText(error).slice(0, 4000);
+    return this.request('agents.draftReport', {
+      language, origin: null, sessionId: null, agentId: null, error: screened.length > 0 ? screened : null,
+    });
+  }
+
   buildHostReport(description: string, range: ReportRange, extra: ReportExtra, context?: ReportContext): LiveSessionRequest {
     const ctx: WireObject | null = context === undefined ? null : {
       sessionId: context.sessionId ?? null,
@@ -4651,6 +4689,16 @@ export class LiveSessions {
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
+        // A later snapshot or a settings event already describes the computer. Settle the
+        // original call without republishing its older state (including the raw result).
+        if (request.method === 'settings.get' || request.method === 'settings.update') {
+          if (id <= this.settingsThrough) return { ack: { requestId: id, method: request.method } };
+          this.settingsThrough = id;
+        }
+        if (request.method === 'notifications.get' || request.method === 'notifications.set') {
+          if (id <= this.notificationsThrough) return { ack: { requestId: id, method: request.method } };
+          this.notificationsThrough = id;
+        }
         const refusal = resultFailure(request.method, raw.result);
         if (refusal !== undefined) {
           refusal.requestId = id;
@@ -4695,10 +4743,21 @@ export class LiveSessions {
           ? { installedPlugins: list, pluginsChanged: true, hostEvent }
           : { pluginsChanged: true, hostEvent };
       }
+      if (event.type === 'agent.options') {
+        const option = parseAgentStartOptions([event.options])[0];
+        return option !== undefined ? { agentOptionChanged: option } : {};
+      }
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
         if (rich === undefined) return {};
+        if (this.subscriptionDates) {
+          for (const read of this.pending.values()) {
+            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+            if (!read.agentEvents) read.agentEvents = new Map();
+            read.agentEvents.set(rich.id, object(raw));
+          }
+        }
         return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
       if (event.type === 'agents.signInLink') {
@@ -4713,7 +4772,7 @@ export class LiveSessions {
         return { hostEnvironment: parseHostEnvironment(event.environment ?? event) };
       }
       if (event.type === 'memory.changed') {
-        return { memoryChanged: true };
+        return { memoryChanged: true, hostEvent: wireEvent(event) };
       }
       if (event.type === 'providers.changed') {
         return { providersChanged: true, hostEvent: wireEvent(event) };
@@ -4744,6 +4803,7 @@ export class LiveSessions {
           : {};
       }
       if (event.type === 'settings.changed') {
+        this.settingsThrough = this.nextId - 1;
         const rawSettings = event.settings ?? event;
         const settingsObj = optionalObject(rawSettings);
         const cloud = optionalObject(settingsObj?.cloud);
@@ -5063,6 +5123,26 @@ export class LiveSessions {
     if (request.method === 'agents.install') {
       return {};
     }
+    if (request.method === 'commands.list') {
+      const fileCommands: FileCommand[] = [];
+      for (const item of array(object(result).commands)) {
+        const entry = optionalObject(item);
+        const origin = optionalObject(entry?.origin);
+        const name = text(entry?.name);
+        const description = text(entry?.description);
+        if (!name || /[\s/:#]/.test(name)) continue;
+        if (origin?.kind === 'user') {
+          fileCommands.push({ name, description, qualifier: 'user' });
+        } else if (origin?.kind === 'plugin') {
+          const pluginId = text(origin.id);
+          const qualifier = text(origin.name);
+          if (pluginId && qualifier && !/[\s/:#]/.test(pluginId + qualifier)) {
+            fileCommands.push({ name, description, qualifier, pluginId });
+          }
+        }
+      }
+      return { fileCommands };
+    }
     if (request.method === 'agents.options') {
       return { agentStartOptions: parseAgentStartOptions(result) };
     }
@@ -5087,7 +5167,7 @@ export class LiveSessions {
       const cloud = optionalObject(raw?.cloud);
       const general = optionalObject(raw?.general);
       const update: LiveSessionUpdate = {
-        cloudEnabled: cloud?.enabled !== false,
+        cloudEnabled: typeof cloud?.enabled === 'boolean' ? cloud.enabled : undefined,
         hostSettings: parseHostSettings(result),
       };
       if (general !== undefined && typeof general.promptSuggestions === 'boolean') {
@@ -5289,6 +5369,10 @@ export class LiveSessions {
     if (request.method === 'browser.tabs') {
       return { browserTabs: parseSessionBrowserTabs(result) };
     }
+    if (request.method === 'agents.draftReport') {
+      const raw = optionalObject(result);
+      return { reportDraft: safeReportText(text(raw?.draft)) };
+    }
     if (request.method === 'host.report') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.ref)) {
@@ -5361,7 +5445,8 @@ export class LiveSessions {
       return {};
     }
     if (request.method === 'workflows.list') {
-      return { workflows: parseWorkflowList(result, this.hostId) };
+      const workflows = parseWorkflowList(result, this.hostId);
+      return Array.isArray(result) && workflows.length === result.length ? { workflows } : {};
     }
     if (request.method === 'workflows.read') {
       const workflowFile = parseWorkflowFile(result, this.hostId);
@@ -5688,6 +5773,18 @@ export class LiveSessions {
     if (request.method === 'artifacts.comments') {
       return { artifactComments: parseArtifactCommentThreads(result) };
     }
+    if (request.method === 'attachments.read') {
+      const raw = object(result);
+      const mimeType = text(raw.mimeType);
+      const encoded = text(raw.bytes);
+      const limit = 20 * 1024 * 1024;
+      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mimeType) ||
+        !encoded || encoded.length > Math.ceil(limit / 3) * 4 ||
+        (encoded.includes('=') && (encoded.length % 4 !== 0 || encoded.indexOf('=') < encoded.length - 2))) return {};
+      const bytes = decodeFlexibleBase64(encoded);
+      if (bytes === null || bytes.length > limit || !matchesImageType(bytes, mimeType)) return {};
+      return { draftImage: { mimeType, bytes, dataUrl: mediaBytesToDataUrl(encoded, mimeType) } };
+    }
     if (request.method === 'attachments.add') return { attachment: attachmentRecord(result) };
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {
@@ -5757,7 +5854,20 @@ export class LiveSessions {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
-      for (const value of array(result)) {
+      // A list can predate a stop, sign-in change or recovery already shown on the agent page.
+      const rows = pending.agentEvents ? array(result).slice() : array(result);
+      const events = pending.agentEvents;
+      if (events) {
+        for (let i = 0; i < rows.length; i++) {
+          const id = text(object(rows[i]).id);
+          if (events.has(id)) {
+            rows[i] = events.get(id);
+            events.delete(id);
+          }
+        }
+        for (const status of events.values()) rows.push(status);
+      }
+      for (const value of rows) {
         const agent = object(value);
         const status = parseLiveAgentStatus(agent);
         allAgents.push(status);
@@ -5786,7 +5896,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }

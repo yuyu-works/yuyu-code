@@ -92,6 +92,16 @@ test('Overview top tabs shrink and ellipsize labels while keeping the badge whol
   assert.deepEqual(badgeText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '0']);
 });
 
+test('sheets beside an active composer stop voice capture before opening', () => {
+  const hosts = new Set([
+    'components/WorktreeSetupCard.ets', 'components/HomeBotsStrip.ets',
+    'pages/SurfacesPage.ets', 'pages/DeviceViewerPage.ets', 'pages/BrowserLivePage.ets',
+  ]);
+  const sheets = sheetsIn().filter(({ file }) => hosts.has(file));
+  const missing = sheets.filter(({ options }) => !/onWillAppear:\s*\(\): void => backSteps\.notifyCover\(\)/.test(options));
+  assert.deepEqual(missing.map(({ file, content }) => file + ':' + content), []);
+});
+
 test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerProject only after closing', () => {
   const sheet = sheetsIn().find(({ file, content }) => file === 'pages/HostViewPage.ets' && content === 'IconPickerModal');
   assert.ok(sheet, 'IconPickerModal bindSheet must exist');

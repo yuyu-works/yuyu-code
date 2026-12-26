@@ -4,6 +4,7 @@
 //   Duplicate & Cut/Copy/Paste (`files.copy` / `files.rename`), and Two-Stage Trash -> Permanent Delete (`files.delete`)
 // - Mention in conversation, Copy path / Copy relative path, Open in terminal, and rich LocalFilePreviewSheet.
 
+import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFileTreeRows,
@@ -773,17 +774,25 @@ export struct FilesPage {
         }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
       }
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE, showClose: false,
       });
       Column().width(0).height(0).bindSheet($$this.previewOpen, this.FilePreviewBuilder, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE, showClose: false,
         onWillDismiss: (action: DismissSheetAction): void => {
           if (this.editorExit.cancel !== undefined) this.editorExit.cancel();
           else action.dismiss();
         },
       });
-      Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, { height: SheetSize.MEDIUM, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.deleteConfirmOpen, this.DeleteConfirmSheet, { height: SheetSize.MEDIUM, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.MEDIUM, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.deleteConfirmOpen, this.DeleteConfirmSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.MEDIUM, showClose: false,
+      });
     }
     .width('100%').height('100%');
   }

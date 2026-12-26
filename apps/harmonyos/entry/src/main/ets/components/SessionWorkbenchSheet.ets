@@ -6,6 +6,7 @@
 //   BrowserLivePage, ComputerLiveView, SwarmPanelPage, PluginPanelPage, Board/Requests/Artifacts, Sub-sessions).
 // - SessionWorkbenchSheet: phone modal Workbench sheet ready for Integration to present from SessionDetailPage or ProjectPage.
 
+import { backSteps } from '../state/BackSteps';
 import {
   changesTileText,
   directSubagentsOf,
@@ -726,7 +727,10 @@ export struct SessionWorkbenchGrid {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk)
-    .bindSheet($$this.addPanelOpen, this.AddPanelSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+    .bindSheet($$this.addPanelOpen, this.AddPanelSheetBuilder, {
+      onWillAppear: (): void => backSteps.notifyCover(),
+      height: SheetSize.LARGE, showClose: false,
+    });
   }
 }
 

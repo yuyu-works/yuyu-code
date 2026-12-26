@@ -330,13 +330,7 @@ test('DemoHostResponder serves MemoryOverview, memory.query, memory.get, memory.
 });
 
 
-test('HostMemoryPage provider picker labels ready options as Available instead of Enabled', () => {
-  const palette = {
-    desk: '#fafafa', card: '#ffffff', subtle: '#f5f5f5', ink: '#111111', ink2: '#444444', ink3: '#777777',
-    line: '#cccccc', lineSubtle: '#dddddd', control: '#2563eb', controlTint: '#eff6ff',
-    ok: '#15803d', successTint: '#ecfdf5', warning: '#b45309', warningTint: '#fef3c7',
-    dangerStrong: '#aa0000', dangerTint: '#ffeeee',
-  };
+function memoryPage() {
   const baseParts = {
     ...kit,
     yuyuUiCopy,
@@ -355,7 +349,17 @@ test('HostMemoryPage provider picker labels ready options as Available instead o
   Object.assign(baseParts, load('theme/HostAdminStrings.ets', baseParts));
   Object.assign(baseParts, load('theme/ProvidersThemesStrings.ets', baseParts));
   Object.assign(baseParts, load('components/MemoryProviderParts.ets', baseParts));
-  const { HostMemoryPage } = load('pages/HostMemoryPage.ets', baseParts);
+  return load('pages/HostMemoryPage.ets', baseParts).HostMemoryPage;
+}
+
+test('HostMemoryPage provider picker labels ready options as Available instead of Enabled', () => {
+  const palette = {
+    desk: '#fafafa', card: '#ffffff', subtle: '#f5f5f5', ink: '#111111', ink2: '#444444', ink3: '#777777',
+    line: '#cccccc', lineSubtle: '#dddddd', control: '#2563eb', controlTint: '#eff6ff',
+    ok: '#15803d', successTint: '#ecfdf5', warning: '#b45309', warningTint: '#fef3c7',
+    dangerStrong: '#aa0000', dangerTint: '#ffeeee',
+  };
+  const HostMemoryPage = memoryPage();
 
   const overview = {
     enabled: true,
@@ -399,6 +403,9 @@ test('HostMemoryPage provider picker labels ready options as Available instead o
     const store = {
       textSizeIndex: 2,
       reduceMotion: true,
+      onHostConnectionChange: () => () => {},
+      hostSwitchStatus: () => '',
+      onHostEvent: () => () => {},
       isHostConnected: () => true,
       hostById: () => ({ id: 'mac', name: 'Mac' }),
       botsForHost: () => [],
@@ -424,4 +431,118 @@ test('HostMemoryPage provider picker labels ready options as Available instead o
     assert.ok(shown.includes(setupLabel), `${lang}: needs_setup option should keep "${setupLabel}"`);
     page.aboutToDisappear?.();
   }
+});
+
+test('Bot memory is optional and changes independently from main memory', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  assert.equal(parseMemoryOverview({ enabled: true }).botEnabled, undefined);
+  assert.equal(parseMemoryOverview({ enabled: true, botEnabled: false }).botEnabled, false);
+  const req = wire.setBotMemoryEnabled(true);
+  assert.equal(req.method, 'memory.setBotEnabled');
+  assert.deepEqual(req.params, { enabled: true });
+  assert.equal(wire.setMemoryEnabled(false).method, 'memory.setEnabled');
+  assert.equal(wire.receive({ type: 'memory.changed' }).memoryChanged, true);
+});
+
+test('memory events supersede slow reads without replacing the editor or retrying a lost Bot write', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  const calls = [];
+  let held;
+  const state = { enabled: true, botEnabled: false, global: [], projects: [] };
+  const client = new HostSessions('h1', 'Mac', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    calls.push({ method, params });
+    if (method === 'memory.setBotEnabled') {
+      state.botEnabled = params.enabled;
+      throw new Error('Request cancelled');
+    }
+    if (method === 'memory.setEnabled') state.enabled = params.enabled;
+    const result = method === 'memory.overview' ? structuredClone(state) : [];
+    if (held && method === 'memory.overview') await held.promise;
+    client.receive({ id, type: 'response', result });
+  }, change => store.receiveUpdate('h1', change));
+  store.clients.set('h1', client);
+  const { HostMemoryPage } = load('pages/HostMemoryPage.ets', { ...kit, yuyuUiCopy });
+  const page = open(HostMemoryPage, { store, hostId: 'h1', strings: { language: 'en' } });
+  const tick = () => new Promise(setImmediate);
+  await tick();
+  const draft = { body: 'not saved' };
+  page.editingEntry = draft;
+  await page.toggleEnabled(true, true);
+  assert.equal(page.overview.enabled, true);
+  assert.equal(page.overview.botEnabled, true);
+  await page.toggleEnabled(false);
+  assert.equal(page.overview.botEnabled, true);
+  assert.equal(page.overview.enabled, false);
+  const slow = held = Promise.withResolvers();
+  client.receive({ type: 'memory.changed' });
+  await tick();
+  held = undefined;
+  state.botEnabled = false;
+  client.receive({ type: 'memory.changed' });
+  await tick();
+  slow.resolve();
+  await tick();
+  assert.equal(page.overview.botEnabled, false);
+  assert.equal(page.editingEntry, draft);
+  assert.deepEqual(calls.filter(r => !['memory.overview', 'memory.list'].includes(r.method)), [
+    { method: 'memory.setBotEnabled', params: { enabled: true } },
+    { method: 'memory.setEnabled', params: { enabled: false } },
+  ]);
+  page.aboutToDisappear();
+  const n = calls.length;
+  client.receive({ type: 'memory.changed' });
+  assert.equal(calls.length, n);
+});
+
+test('a Bot memory write interrupted after delivery stays pending across disconnect and incomplete overviews', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  const state = { enabled: true, botEnabled: false, global: [], projects: [] };
+  const writes = [];
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'memory.setBotEnabled' || method === 'memory.setEnabled') {
+      writes.push(method);
+      if (method === 'memory.setBotEnabled') state.botEnabled = params.enabled;
+      else state.enabled = params.enabled;
+      store.hosts[0].signal = 'offline';
+      store.notifyHostConnectionChanged('h1');
+      if (method === 'memory.setEnabled') {
+        store.hosts[0].signal = 'connected';
+        store.notifyHostConnectionChanged('h1');
+        await new Promise(setImmediate);
+      }
+      throw new Error('host_restarted');
+    }
+    client.receive({ id, type: 'response', result: method === 'memory.overview' ? structuredClone(state) : [] });
+  }, change => store.receiveUpdate('h1', change));
+  store.clients.set('h1', client);
+  const page = open(memoryPage(), { store, hostId: 'h1', palette: {}, strings: { language: 'en' } });
+  await new Promise(setImmediate);
+  await page.toggleEnabled(true, true);
+  assert.match(textOn(page), /check.*reconnect/i);
+  assert.match(textOn(page), /Bot memory/);
+  store.hosts[0].signal = 'connected';
+  delete state.botEnabled;
+  store.notifyHostConnectionChanged('h1');
+  await new Promise(setImmediate);
+  assert.match(store.hostSwitchStatus('h1', 'memory'), /check/i);
+  await page.toggleEnabled(false);
+  assert.equal(state.enabled, true);
+  state.botEnabled = true;
+  // Another screen reads its own overview. This page still only has its stale copy.
+  await store.memoryOverview('h1');
+  assert.match(page.checking(), /check/i);
+  await page.reloadAll(false);
+  assert.equal(page.overview.botEnabled, true);
+  assert.equal(store.hostSwitchStatus('h1', 'memory'), '');
+  await page.toggleEnabled(false);
+  assert.equal(page.checking(), '', 'a reconnect before the rejection still gets a fresh overview');
+  assert.equal(page.overview.enabled, false);
+  assert.deepEqual(writes, ['memory.setBotEnabled', 'memory.setEnabled']);
+  page.aboutToDisappear();
 });

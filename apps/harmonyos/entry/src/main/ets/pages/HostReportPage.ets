@@ -1,14 +1,13 @@
-// Host Problem Report Page (1:1 port of Kettu/Hosts/ReportPage.swift, iOS PR #90):
-// - Carries optional RecordedSpan from "Stop and report"
-// - Time range selector (Last hour / Today / Last 2 days / Recorded span)
-// - Extras checkboxes (titles / messages / verbose / dumps)
-// - Builds bundle via host.report, previews file list & size
-// - Honors host.cloudEnabled: submits via host.submitReport when cloud is enabled,
-//   or keeps local bundle only when cloud is disabled.
-
+import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { formatDiskBytes } from '@yuyu/kit';
+import {
+  ACCOUNT_ORIGIN, AccountError, formatDiskBytes, isOutboundUrlAllowed, makePhoneReport, OFFICIAL_INSTANCE_ID,
+  REPORT_MAX_SHOTS, REPORT_PATH, safeReportText, sameReportOwner, validReportId,
+} from '@yuyu/kit';
 import type {
+  AccountViewState,
+  PhoneReport,
+  ReportOwner,
   DeviceReport,
   DeviceReportFile,
   HostSummary,
@@ -20,10 +19,15 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
-import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { accountScopeKey, accountSession, ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { instanceStore, INSTANCE_STATE_KEY } from '../state/InstanceStore';
+import type { InstanceViewSnapshot } from '../state/InstanceStore';
+import { getAppVersionName } from '../state/AppVersion';
+import { maskReportShot, pickReportShots, savePhoneReport } from '../state/PhoneReportFiles';
+import type { ReportShot } from '../state/PhoneReportFiles';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
-import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { formatReportSubmitError, phoneReportWords } from '../yuyu/YuyuReportText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -31,7 +35,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import type { PhoneReportWords } from '../yuyu/YuyuReportText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
@@ -59,48 +63,230 @@ export struct HostReportPage {
   @State errorText: string = '';
   @State selectedHostId: string = '';
 
+  @State phone: PhoneReport | null = null;
+  @State includeLog: boolean = true;
+  @State includeComputer: boolean = false;
+  @State shots: ReportShot[] = [];
+  @State checking: number = -1;
+  @State processing: boolean = false;
+  @State saved: boolean = false;
+  @State candidate: string = '';
+  @State draftError: string = '';
+  @State drafting: boolean = false;
+  @State computerReceipt: string = '';
+  @State checkFeedback: boolean = false;
+  @State closed: boolean = false;
+  @StorageProp(ACCOUNT_STATE_KEY) @Watch('checkOwner') accountState: AccountViewState | undefined = undefined;
+  @StorageProp(INSTANCE_STATE_KEY) @Watch('checkOwner') instanceState: InstanceViewSnapshot | undefined = undefined;
+  private owner: ReportOwner = { scope: '', generation: -1 };
+  private revision: number = 0;
+  private draftRevision: number = 0;
+  private approved: ReportShot[] = [];
+  private imageHeight: number = 0;
+
   aboutToAppear(): void {
-    if (this.hasRecordedSpan()) {
-      this.rangeKind = 'span';
-    }
+    this.owner = this.currentOwner();
+    if (this.hasRecordedSpan()) this.rangeKind = 'span';
     if (this.hostId.length > 0) {
-      this.selectedHostId = this.hostId;
-    } else if (this.store.hosts.length > 0) {
-      for (let i = 0; i < this.store.hosts.length; i++) {
-        if (this.store.isHostConnected(this.store.hosts[i].id)) {
-          this.selectedHostId = this.store.hosts[i].id;
-          break;
-        }
+      if (this.store.isHostConnected(this.hostId)) {
+        this.selectedHostId = this.hostId;
+        this.includeComputer = this.mayContactHost();
       }
-      if (this.selectedHostId.length === 0) {
-        this.selectedHostId = this.store.hosts[0].id;
-      }
+    } else {
+      this.selectedHostId = this.onlineHosts()[0]?.id ?? '';
     }
   }
 
-  private effectiveHostId(): string {
-    return this.hostId.length > 0 ? this.hostId : this.selectedHostId;
+  aboutToDisappear(): void {
+    this.discard();
   }
 
-  private copyDiagnosticSummary(): void {
-    const host = this.effectiveHostId().length > 0 ? this.store.hostById(this.effectiveHostId()) : undefined;
-    const lines: string[] = [
-      'Yuyu Code HarmonyOS Problem Report',
-      `Description: ${this.description.trim()}`,
-      `Range: ${this.rangeKind}`,
-      host !== undefined ? `Computer: ${host.name} (${host.platform} v${host.version})` : 'Computer: none',
-    ];
-    this.copyText(lines.join('\n'));
+  private discard(): void {
+    this.closed = true;
+    this.invalidate();
+    this.checkFeedback = false;
+    this.draftRevision++;
+    this.description = '';
+    this.draftError = '';
+    this.candidate = '';
+    this.shots = [];
+    this.approved = [];
+    this.checking = -1;
+    this.submitted = null;
+  }
+
+  private currentOwner(): ReportOwner {
+    return { scope: accountScopeKey(), generation: accountSession.sessionGeneration };
+  }
+
+  private checkOwner(): void {
+    if (!this.closed && !sameReportOwner(this.owner, this.currentOwner())) this.discard();
+  }
+
+  private current(): boolean {
+    this.checkOwner();
+    return !this.closed;
+  }
+
+  private words(): PhoneReportWords {
+    return phoneReportWords(this.strings.language);
+  }
+
+  private onlineHosts(): HostSummary[] {
+    return this.store.hosts.filter((h: HostSummary): boolean => this.store.isHostConnected(h.id));
+  }
+
+  private hostName(): string {
+    return safeReportText(this.store.hostById(this.selectedHostId)?.name ?? '');
+  }
+
+  private selectHost(id: string): void {
+    if (this.busy() || !this.current() || this.selectedHostId === id) return;
+    this.invalidate();
+    this.selectedHostId = id;
+    this.includeComputer = false;
+    this.draftError = '';
+    this.candidate = '';
+    this.draftRevision++;
+    this.drafting = false;
   }
 
   private hasRecordedSpan(): boolean {
     return this.recordedFrom > 0 && this.recordedTo > this.recordedFrom;
   }
 
+  private permitted(): boolean {
+    if (this.instanceState !== undefined && (!this.instanceState.initialized || this.instanceState.gate !== '' ||
+      this.instanceState.activeId !== OFFICIAL_INSTANCE_ID)) return false;
+    if (this.closed || !sameReportOwner(this.owner, this.currentOwner()) ||
+      instanceStore.activeScopeKey() !== this.owner.scope || this.owner.scope !== OFFICIAL_INSTANCE_ID) return false;
+    const policy = instanceStore.activePolicy();
+    if (policy.mode !== 'hosted' || policy.instanceId !== OFFICIAL_INSTANCE_ID ||
+      policy.origin !== ACCOUNT_ORIGIN || policy.isPrivateInstance || policy.policyBlocked || policy.onboardingPending ||
+      !policy.allowCloudSync || !policy.allowPublicSharing || !policy.allowOfficialAccount ||
+      !isOutboundUrlAllowed(policy.origin + REPORT_PATH, 'account_api', policy).allowed) return false;
+    // A summary defaults to enabled. Only an explicit setting can authorize a report,
+    // and switching to phone-only must not bypass another computer's cloud prohibition.
+    return this.store.hosts.every((h: HostSummary): boolean =>
+      this.store.cloudEnabledByHost[h.id] === true && h.cloudEnabled !== false);
+  }
+
+  private mayContactHost(): boolean {
+    return this.permitted() && this.selectedHostId.length > 0 && this.store.isHostConnected(this.selectedHostId);
+  }
+
   private cloudEnabled(): boolean {
-    const id = this.effectiveHostId();
-    if (id.length === 0) return false;
-    return this.store.cloudEnabledByHost[id] !== false;
+    return this.permitted() && accountSession.state.status === 'signedIn' &&
+      (this.accountState === undefined || this.accountState.status === 'signedIn') &&
+      (!this.includeComputer || (this.computerReceipt.length > 0
+        ? this.store.hostById(this.selectedHostId) !== undefined : this.mayContactHost()));
+  }
+
+  private busy(): boolean {
+    return this.building || this.sending || this.processing;
+  }
+
+  private invalidate(): void {
+    this.computerReceipt = '';
+    this.invalidatePhone();
+  }
+
+  private invalidatePhone(): void {
+    this.revision++;
+    this.phone = null;
+    if (this.computerReceipt.length === 0) this.builtReport = null;
+    this.errorText = '';
+    this.saved = false;
+  }
+
+  private async draft(): Promise<void> {
+    if (!this.current() || this.drafting || this.busy() || !this.mayContactHost()) return;
+    const request = ++this.draftRevision;
+    const id = this.selectedHostId;
+    const allowed = (): boolean => this.current() && this.draftRevision === request &&
+      this.selectedHostId === id && this.mayContactHost();
+    this.candidate = '';
+    this.errorText = '';
+    this.drafting = true;
+    try {
+      const reply = await this.store.draftHostProblemReport(id, this.strings.language, this.draftError, allowed);
+      if (allowed()) this.candidate = safeReportText(reply);
+    } catch {
+      // A refusal, timeout or older computer leaves the editor untouched.
+    } finally {
+      if (this.current() && request === this.draftRevision) {
+        this.drafting = false;
+        if (this.candidate.length === 0) this.errorText = this.words().noDraft;
+      }
+    }
+  }
+
+  private adoptDraft(): void {
+    if (this.busy() || !this.current() || !this.mayContactHost() || this.candidate.length === 0) return;
+    this.description = this.description.trim().length > 0 ? this.description + '\n\n' + this.candidate : this.candidate;
+    this.candidate = '';
+    this.invalidate();
+  }
+
+  private async addShots(): Promise<void> {
+    if (this.busy() || !this.current() || this.shots.length >= REPORT_MAX_SHOTS) return;
+    this.processing = true;
+    this.errorText = '';
+    try {
+      const shots = await pickReportShots(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        REPORT_MAX_SHOTS - this.shots.length, (): boolean => this.current());
+      if (!this.current() || shots.length === 0) return;
+      this.invalidatePhone();
+      this.checking = this.shots.length;
+      this.shots = this.shots.concat(shots);
+    } catch {
+      if (this.current()) this.errorText = this.words().photoFailed;
+    } finally {
+      this.processing = false;
+    }
+  }
+
+  private reviewShot(index: number): void {
+    if (this.busy() || !this.current()) return;
+    this.checking = index;
+  }
+
+  private async maskShot(stripe: number): Promise<void> {
+    if (this.busy() || !this.current() || this.checking < 0) return;
+    const index = this.checking;
+    this.invalidatePhone();
+    this.processing = true;
+    this.approved = this.approved.filter((item: ReportShot): boolean => item !== this.shots[index]);
+    try {
+      const shot = await maskReportShot(this.shots[index], stripe);
+      if (this.current()) this.shots = this.shots.map((old: ReportShot, i: number): ReportShot => i === index ? shot : old);
+    } catch {
+      if (this.current()) {
+        this.dropShot(index);
+        this.errorText = this.words().maskFailed;
+      }
+    } finally {
+      this.processing = false;
+    }
+  }
+
+  private confirmShot(): void {
+    if (this.busy() || !this.current() || this.checking < 0) return;
+    const shot = this.shots[this.checking];
+    if (!this.approved.includes(shot)) this.approved.push(shot);
+    this.checking = this.shots.findIndex((s: ReportShot): boolean => !this.approved.includes(s));
+  }
+
+  private removeShot(index: number): void {
+    if (this.busy() || !this.current()) return;
+    this.invalidatePhone();
+    this.dropShot(index);
+  }
+
+  private dropShot(index: number): void {
+    this.approved = this.approved.filter((item: ReportShot): boolean => item !== this.shots[index]);
+    this.shots = this.shots.filter((_item: ReportShot, i: number): boolean => i !== index);
+    this.checking = this.shots.findIndex((s: ReportShot): boolean => !this.approved.includes(s));
   }
 
   private selectedRange(): ReportRange {
@@ -121,44 +307,109 @@ export struct HostReportPage {
   }
 
   private async buildBundle(): Promise<void> {
-    if (this.building || this.description.trim().length === 0) return;
-    const targetId = this.effectiveHostId();
-    if (targetId.length === 0) {
-      this.copyDiagnosticSummary();
+    if (this.busy() || !this.current() || this.description.trim().length === 0) return;
+    if (this.shots.some((s: ReportShot): boolean => !this.approved.includes(s))) {
+      this.errorText = this.words().review;
       return;
     }
+    this.invalidatePhone();
     this.building = true;
-    this.errorText = '';
-    this.builtReport = null;
+    const revision = this.revision;
+    const id = this.selectedHostId;
+    const current = (): boolean => this.current() && this.revision === revision && this.selectedHostId === id;
+    const allowed = (): boolean => current() && this.includeComputer && this.mayContactHost();
     try {
-      this.builtReport = await this.store.buildHostProblemReport(
-        targetId,
-        this.description.trim(),
-        this.selectedRange(),
-        this.selectedExtras(),
-      );
+      const range = this.selectedRange();
+      const log = this.includeLog ? this.store.phoneReportLog.text(this.owner, range) : '';
+      const phone = makePhoneReport(this.description, log, this.shots.map((shot: ReportShot): Uint8Array => shot.bytes));
+      if (this.includeComputer && this.computerReceipt.length === 0) {
+        if (phone.description.length > 9979) {
+          this.errorText = this.words().tooLong;
+          return;
+        }
+        if (!allowed()) throw new Error('offline');
+        const host = await this.store.buildHostProblemReport(id, phone.description, range, this.selectedExtras(), undefined, allowed);
+        if (!allowed() || !host.ref || host.ref.length > 100) throw new Error('offline');
+        this.builtReport = host;
+      }
+      if (current()) this.phone = phone;
     } catch (err) {
-      this.errorText = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).reportBuildFailed);
+      if (current()) {
+        this.errorText = err instanceof Error && err.message === 'report_too_large' ? this.words().tooLong :
+          this.includeComputer ? this.words().hostFailed : yuyuUiCopy(this.strings.language).reportBuildFailed;
+      }
     } finally {
       this.building = false;
     }
   }
 
+  private async saveBundle(): Promise<void> {
+    if (this.busy() || !this.current() || this.phone === null) return;
+    const revision = this.revision;
+    const current = (): boolean => this.current() && revision === this.revision;
+    this.processing = true;
+    this.saved = false;
+    this.errorText = '';
+    try {
+      const saved = await savePhoneReport(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        this.phone.bytes, current);
+      if (current()) this.saved = saved;
+    } catch {
+      if (current()) this.errorText = this.words().saveFailed;
+    } finally {
+      this.processing = false;
+    }
+  }
+
   private async submitBundle(): Promise<void> {
-    if (this.sending || this.builtReport === null || this.builtReport.ref === undefined) return;
-    if (!this.cloudEnabled()) return;
+    if (this.busy() || !this.current() || this.checkFeedback || !this.cloudEnabled() ||
+      this.phone === null || this.submitted !== null) return;
+    const phone = this.phone;
+    const id = this.selectedHostId;
+    const revision = this.revision;
+    const current = (): boolean => this.current() && revision === this.revision && id === this.selectedHostId;
+    const allowed = (): boolean => current() && this.cloudEnabled();
     this.sending = true;
     this.errorText = '';
     try {
-      this.submitted = await this.store.submitHostProblemReport(this.effectiveHostId(), this.builtReport.ref);
+      if (this.includeComputer && this.computerReceipt.length === 0) {
+        const ref = this.builtReport?.ref;
+        if (!ref || !allowed()) return;
+        const sent = await this.store.submitHostProblemReport(id, ref, allowed);
+        if (!current()) return;
+        if (!validReportId(sent.id)) throw new Error('invalid_request');
+        this.computerReceipt = sent.id;
+      }
+      if (!allowed()) return;
+      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed);
+      if (!current()) return;
+      if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
+      this.submitted = { id: receipt };
+      this.draftRevision++;
+      this.drafting = false;
+      this.description = '';
+      this.draftError = '';
+      this.candidate = '';
+      this.phone = null;
+      this.builtReport = null;
+      this.shots = [];
+      this.approved = [];
+      this.checking = -1;
     } catch (err) {
-      this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
+      if (current()) {
+        if (err instanceof AccountError && err.code === 'report_unconfirmed') {
+          this.checkFeedback = true;
+        } else {
+          this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
+        }
+      }
     } finally {
       this.sending = false;
     }
   }
 
   private copyText(val: string): void {
+    if (!this.current() || !validReportId(val)) return;
     try {
       const board = pasteboard.getSystemPasteboard();
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, val);
@@ -171,8 +422,8 @@ export struct HostReportPage {
   }
 
   @Builder
-  private RangePill(kind: ReportRangeKind, label: string) {
-    Button(label)
+  private RangePill(kind: ReportRangeKind, label: () => string) {
+    Button(label())
       .height(30)
       .padding({ left: 10, right: 10 })
       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -182,26 +433,166 @@ export struct HostReportPage {
       .borderRadius(15)
       .onClick((): void => {
         this.rangeKind = kind;
-        this.builtReport = null;
+        this.invalidate();
       });
   }
 
   @Builder
-  private ExtraToggle(label: string, value: boolean, onChange: (next: boolean) => void) {
+  private ExtraToggle(label: () => string, value: () => boolean, onChange: (next: boolean) => void,
+    phoneOnly: boolean = false) {
     Row() {
-      Text(label)
+      Text(label())
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
-      Toggle({ type: ToggleType.Switch, isOn: value })
+      Toggle({ type: ToggleType.Switch, isOn: value() })
         .selectedColor(this.palette.switchOn)
         .onChange((isOn: boolean): void => {
           onChange(isOn);
-          this.builtReport = null;
+          if (phoneOnly) this.invalidatePhone();
+          else this.invalidate();
         });
     }
     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
     .width('100%');
+  }
+
+  @Builder
+  private Photos() {
+    Column({ space: 8 }) {
+      Text(this.words().shots + ' ' + this.shots.length.toString() + ' / 4')
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink)
+      Text(this.words().inspect)
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+      ForEach(this.shots, (shot: ReportShot, index: number) => {
+        Row({ space: 10 }) {
+          Image(this.shots[index].preview).width(64).height(64).objectFit(ImageFit.Contain).borderRadius(8)
+            .onClick((): void => this.reviewShot(index))
+          Text(formatDiskBytes(this.shots[index].bytes.length)).layoutWeight(1)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+          Button(this.words().remove)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.subtle)
+            .onClick((): void => this.removeShot(index))
+        }.width('100%')
+      }, (_shot: ReportShot, index: number): string => index.toString())
+      if (this.checking >= 0 && this.checking < this.shots.length) {
+        Text(this.words().cover).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+        Image(this.shots[this.checking].preview)
+          .width('100%').aspectRatio(this.shots[this.checking].width / this.shots[this.checking].height)
+          .objectFit(ImageFit.Fill)
+          .onAreaChange((_old: Area, next: Area): void => { this.imageHeight = Number(next.height); })
+          .onClick((event: ClickEvent): void => {
+            if (this.imageHeight > 0) void this.maskShot(event.y / this.imageHeight);
+          })
+        Button(this.words().checked).width('100%').height(42).borderRadius(12)
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint)
+          .onClick((): void => this.confirmShot())
+      }
+      if (this.shots.length < REPORT_MAX_SHOTS) {
+        Button(this.words().add).width('100%').height(42).borderRadius(12)
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint)
+          .onClick((): void => { void this.addShots(); })
+      }
+    }
+    .width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(14)
+    .backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
+  }
+
+  @Builder
+  private DraftControls() {
+    Column({ space: 8 }) {
+      Text(this.words().agent.replace('{host}', this.hostName()))
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+      TextArea({ text: this.draftError, placeholder: this.words().error })
+        .height(72).backgroundColor(this.palette.card).borderRadius(14).padding(12)
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+        .border({ width: 0.5, color: this.palette.line }).enabled(!this.drafting)
+        .onChange((value: string): void => { this.draftError = value; this.candidate = ''; })
+      Button(this.drafting ? hostAdminStrings(this.strings.language).loading :
+        this.words().draft.replace('{host}', this.hostName()))
+        .width('100%').height(42).borderRadius(12).enabled(!this.drafting)
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+        .backgroundColor(this.palette.controlTint).onClick((): void => { void this.draft(); })
+      if (this.candidate.length > 0) {
+        Text(this.candidate).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+        Row({ space: 8 }) {
+          Button(this.words().use).fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .onClick((): void => this.adoptDraft())
+          Button(this.words().dismiss).fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.candidate = ''; })
+        }
+      }
+      this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.hostName()), (): boolean => this.includeComputer,
+        (v: boolean): void => { this.includeComputer = v; });
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private Preview() {
+    if (this.phone !== null) {
+      Column({ space: 10 }) {
+        Text(this.words().phone + ' · ' + formatDiskBytes(this.phone.bytes.length))
+          .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink)
+        Text(this.phone.description)
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+        ForEach(this.phone.files, (file: DeviceReportFile) => {
+          Text(file.name + ' · ' + formatDiskBytes(file.size))
+            .fontSize(scaledFont(12, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
+        }, (file: DeviceReportFile): string => file.name + '-' + file.size.toString())
+        if (this.includeLog) {
+          Text(this.phone.log.length > 0 ? this.phone.log : this.words().logUnavailable)
+            .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+        }
+        if (this.builtReport !== null) {
+          Divider().color(this.palette.lineSubtle)
+          Text(this.words().computer + ' · ' + this.hostName() + ' · ' + formatDiskBytes(this.builtReport.size))
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+          ForEach(this.builtReport.files, (file: DeviceReportFile) => {
+            Row({ space: 6 }) {
+              Text(safeReportText(file.name)).layoutWeight(1).maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
+              Text(formatDiskBytes(file.size)).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+            }.width('100%')
+          }, (_file: DeviceReportFile, i: number): string => i.toString())
+          if (this.computerReceipt.length > 0) {
+            Text(this.words().receipt + ' · ' + this.computerReceipt)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+            if (!this.checkFeedback) {
+              Text(this.words().partial).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            }
+          }
+        }
+        Button(this.words().save).width('100%').height(44).borderRadius(12)
+          .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).enabled(!this.busy())
+          .onClick((): void => { void this.saveBundle(); })
+        if (this.saved) {
+          Text(this.words().saved).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+        }
+        if (this.checkFeedback) {
+          Text(this.words().uncertain).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
+          Button(this.words().feedbackChecked).width('100%').height(44).borderRadius(12)
+            .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).enabled(!this.busy())
+            .onClick((): void => { this.checkFeedback = false; })
+        } else if (this.cloudEnabled()) {
+          Text(this.words().destination).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+          Button(this.computerReceipt.length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
+            .width('100%').height(44).borderRadius(12)
+            .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
+            .fontColor('#FFFFFF').backgroundColor(this.palette.control).enabled(!this.busy())
+            .onClick((): void => { void this.submitBundle(); })
+        }
+      }
+      .alignItems(HorizontalAlign.Start).padding(14).borderRadius(14)
+      .backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line }).width('100%')
+    }
   }
 
   build() {
@@ -212,12 +603,14 @@ export struct HostReportPage {
         palette: this.palette,
         isDark: this.isDark,
         textStep: this.store.textSizeIndex,
-        onBack: (): void => this.onBack(),
+        onBack: (): void => { this.discard(); this.onBack(); },
       });
 
       Scroll() {
         Column({ space: 16 }) {
-          if (this.submitted !== null) {
+          if (this.closed) {
+            Text(this.words().changed).fontColor(this.palette.ink)
+          } else if (this.submitted !== null) {
             // Submitted confirmation card
             Column({ space: 12 }) {
               YuyuIcon({ icon: 'check-circle', iconSize: 36, tint: this.palette.success });
@@ -235,8 +628,12 @@ export struct HostReportPage {
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
               .borderRadius(10)
               .backgroundColor(this.palette.controlTint)
-              .onClick((): void => this.copyText(this.submitted!.id));
+              .onClick((): void => this.copyText(this.submitted?.id ?? ''));
 
+              if (this.computerReceipt.length > 0) {
+                Text(this.words().receipt + ' · ' + this.computerReceipt)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+              }
               Button(hostAdminStrings(this.strings.language).done)
                 .width('100%').height(44).borderRadius(14)
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
@@ -253,7 +650,7 @@ export struct HostReportPage {
             if (!this.cloudEnabled()) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.warning });
-                Text(hostAdminStrings(this.strings.language).reportCloudDisabledNotice)
+                Text(this.words().localOnly)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .layoutWeight(1);
@@ -264,125 +661,141 @@ export struct HostReportPage {
               .width('100%');
             }
 
-            // Optional computer selector when opened from phone Help › Report a problem
-            if (this.hostId.length === 0 && this.store.hosts.length > 0) {
+            Column({ space: 16 }) {
+              if (this.onlineHosts().length > 0 || this.selectedHostId.length > 0) {
+                Column({ space: 6 }) {
+                  Text(this.strings.navHosts)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.ink3)
+                    .padding({ left: 4 });
+                  Scroll() {
+                    Row({ space: 8 }) {
+                      Button(this.words().phoneOnly).height(32).borderRadius(16)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.selectedHostId.length === 0 ? '#FFFFFF' : this.palette.ink)
+                        .backgroundColor(this.selectedHostId.length === 0 ? this.palette.control : this.palette.card)
+                        .onClick((): void => this.selectHost(''))
+                      ForEach(this.onlineHosts(), (h: HostSummary) => {
+                        Row({ space: 6 }) {
+                          HostIcon({
+                            platform: h.platform,
+                            iconSize: 14,
+                            tint: this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink2,
+                          });
+                          Text(safeReportText(h.name))
+                            .fontSize(scaledFont(13, this.store.textSizeIndex))
+                            .fontColor(this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink);
+                        }
+                        .height(32)
+                        .padding({ left: 10, right: 12 })
+                        .borderRadius(16)
+                        .backgroundColor(this.selectedHostId === h.id ? this.palette.control : this.palette.card)
+                        .border({ width: 0.5, color: this.palette.line })
+                        .onClick((): void => {
+                          this.selectHost(h.id);
+                        });
+                      }, (h: HostSummary): string => h.id + safeReportText(h.name));
+                    }
+                  }
+                  .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%');
+              }
+
+              // Description input
               Column({ space: 6 }) {
-                Text(this.strings.navHosts)
+                Text(hostAdminStrings(this.strings.language).reportDescriptionLabel)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(600)
                   .fontColor(this.palette.ink3)
                   .padding({ left: 4 });
-                Scroll() {
-                  Row({ space: 8 }) {
-                    ForEach(this.store.hosts, (h: HostSummary) => {
-                      Row({ space: 6 }) {
-                        HostIcon({
-                          platform: h.platform,
-                          iconSize: 14,
-                          tint: this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink2,
-                        });
-                        Text(h.name)
-                          .fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor(this.selectedHostId === h.id ? '#FFFFFF' : this.palette.ink);
-                      }
-                      .height(32)
-                      .padding({ left: 10, right: 12 })
-                      .borderRadius(16)
-                      .backgroundColor(this.selectedHostId === h.id ? this.palette.control : this.palette.card)
-                      .border({ width: 0.5, color: this.palette.line })
-                      .onClick((): void => {
-                        this.selectedHostId = h.id;
-                        this.builtReport = null;
-                      });
-                    }, (h: HostSummary): string => h.id);
-                  }
-                }
-                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+
+                TextArea({
+                  text: this.description,
+                  placeholder: hostAdminStrings(this.strings.language).reportDescriptionPlaceholder,
+                })
+                  .height(110)
+                  .borderRadius(14)
+                  .backgroundColor(this.palette.card)
+                  .border({ width: 0.5, color: this.palette.line })
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .padding(12)
+                  .onChange((val: string): void => {
+                    this.description = val;
+                    this.invalidate();
+                  });
               }
               .alignItems(HorizontalAlign.Start)
               .width('100%');
-            }
 
-            // Description input
-            Column({ space: 6 }) {
-              Text(hostAdminStrings(this.strings.language).reportDescriptionLabel)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(600)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
+              if (this.mayContactHost()) {
+                this.DraftControls()
+              } else if (this.includeComputer) {
+                this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.hostName()), (): boolean => this.includeComputer,
+                  (v: boolean): void => { this.includeComputer = v; });
+              }
+              this.Photos()
+              this.ExtraToggle((): string => this.words().log, (): boolean => this.includeLog,
+                (v: boolean): void => { this.includeLog = v; }, true);
 
-              TextArea({
-                text: this.description,
-                placeholder: hostAdminStrings(this.strings.language).reportDescriptionPlaceholder,
-              })
-                .height(110)
-                .borderRadius(14)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line })
-                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink)
-                .padding(12)
-                .onChange((val: string): void => {
-                  this.description = val;
-                  this.builtReport = null;
-                });
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%');
+              // Log time range
+              Column({ space: 8 }) {
+                Text(hostAdminStrings(this.strings.language).reportTimeRangeLabel)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(600)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 });
 
-            // Log time range
-            Column({ space: 8 }) {
-              Text(hostAdminStrings(this.strings.language).reportTimeRangeLabel)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(600)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
-
-              Scroll() {
-                Row({ space: 8 }) {
-                  if (this.hasRecordedSpan()) {
-                    this.RangePill('span', hostAdminStrings(this.strings.language).reportRangeRecorded);
+                Scroll() {
+                  Row({ space: 8 }) {
+                    if (this.hasRecordedSpan()) {
+                      this.RangePill('span', (): string => hostAdminStrings(this.strings.language).reportRangeRecorded);
+                    }
+                    this.RangePill('hour', (): string => hostAdminStrings(this.strings.language).reportRangeHour);
+                    this.RangePill('today', (): string => hostAdminStrings(this.strings.language).reportRangeToday);
+                    this.RangePill('twoDays', (): string => hostAdminStrings(this.strings.language).reportRangeTwoDays);
                   }
-                  this.RangePill('hour', hostAdminStrings(this.strings.language).reportRangeHour);
-                  this.RangePill('today', hostAdminStrings(this.strings.language).reportRangeToday);
-                  this.RangePill('twoDays', hostAdminStrings(this.strings.language).reportRangeTwoDays);
                 }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%');
               }
-              .scrollable(ScrollDirection.Horizontal)
-              .scrollBar(BarState.Off)
+              .alignItems(HorizontalAlign.Start)
               .width('100%');
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%');
 
-            // Extras
-            Column({ space: 8 }) {
-              Text(hostAdminStrings(this.strings.language).reportExtrasLabel)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(600)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
+              if (this.includeComputer) {
+                Column({ space: 8 }) {
+                  Text(hostAdminStrings(this.strings.language).reportExtrasLabel)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.ink3)
+                    .padding({ left: 4 });
 
-              Column() {
-                this.ExtraToggle(hostAdminStrings(this.strings.language).reportExtraTitles, this.extraTitles,
-                  (v: boolean): void => { this.extraTitles = v; });
-                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                this.ExtraToggle(hostAdminStrings(this.strings.language).reportExtraMessages, this.extraMessages,
-                  (v: boolean): void => { this.extraMessages = v; });
-                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                this.ExtraToggle(hostAdminStrings(this.strings.language).reportExtraVerbose, this.extraVerbose,
-                  (v: boolean): void => { this.extraVerbose = v; });
-                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                this.ExtraToggle(hostAdminStrings(this.strings.language).reportExtraDumps, this.extraDumps,
-                  (v: boolean): void => { this.extraDumps = v; });
+                  Column() {
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraTitles, (): boolean => this.extraTitles,
+                      (v: boolean): void => { this.extraTitles = v; });
+                    Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraMessages, (): boolean => this.extraMessages,
+                      (v: boolean): void => { this.extraMessages = v; });
+                    Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraVerbose, (): boolean => this.extraVerbose,
+                      (v: boolean): void => { this.extraVerbose = v; });
+                    Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraDumps, (): boolean => this.extraDumps,
+                      (v: boolean): void => { this.extraDumps = v; });
+                  }
+                  .borderRadius(14)
+                  .backgroundColor(this.palette.card)
+                  .border({ width: 0.5, color: this.palette.line })
+                  .width('100%');
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%');
               }
-              .borderRadius(14)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
-              .width('100%');
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%');
+            }.width('100%').enabled(!this.busy())
 
             if (this.errorText.length > 0) {
               Text(this.errorText)
@@ -391,82 +804,19 @@ export struct HostReportPage {
                 .width('100%');
             }
 
-            if (this.builtReport === null) {
-              Button(this.building ? hostAdminStrings(this.strings.language).loading
-                : (this.effectiveHostId().length === 0
-                  ? providersThemesStrings(this.strings.language).reportShareSummary
-                  : this.cloudEnabled() ? hostAdminStrings(this.strings.language).reportBuildAction
-                    : hostAdminStrings(this.strings.language).reportSaveLocalAction))
+            if (this.phone === null) {
+              Button(this.building ? hostAdminStrings(this.strings.language).loading : this.words().prepare)
                 .width('100%').height(46).borderRadius(14)
                 .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor('#FFFFFF')
                 .backgroundColor(this.description.trim().length > 0 ? this.palette.control : this.palette.disabled)
-                .enabled(this.description.trim().length > 0 && !this.building)
+                .enabled(this.description.trim().length > 0 && !this.busy())
                 .onClick((): void => { void this.buildBundle(); });
             } else {
-              // Bundle preview card
-              Column({ space: 10 }) {
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).reportBundleSummary)
-                    .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontWeight(600)
-                    .fontColor(this.palette.ink);
-                  Blank();
-                  Text(formatDiskBytes(this.builtReport.size))
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontColor(this.palette.ink3);
-                }
-                .width('100%');
-
-                ForEach(this.builtReport.files.slice(0, 12), (file: DeviceReportFile) => {
-                  Row() {
-                    Text(file.name)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink2)
-                      .layoutWeight(1)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Text(formatDiskBytes(file.size))
-                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink3);
-                  }
-                  .width('100%');
-                }, (file: DeviceReportFile): string => file.name);
-
-                if (this.cloudEnabled()) {
-                  Button(this.sending ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).reportSendAction)
-                    .width('100%').height(44).borderRadius(12)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                    .enabled(!this.sending)
-                    .onClick((): void => { void this.submitBundle(); });
-                } else {
-                  Text(hostAdminStrings(this.strings.language).reportSavedLocalNotice)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2);
-                  if (this.builtReport.ref !== undefined) {
-                    Row({ space: 6 }) {
-                      Text(this.builtReport.ref)
-                        .fontSize(scaledFont(12, this.store.textSizeIndex))
-                        .fontFamily(MONO_FONT_FAMILY)
-                        .fontColor(this.palette.control);
-                      YuyuIcon({ icon: 'copy', iconSize: 14, tint: this.palette.control });
-                    }
-                    .onClick((): void => this.copyText(this.builtReport!.ref!));
-                  }
-                }
-              }
-              .padding(14)
-              .borderRadius(14)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
-              .width('100%');
+              this.Preview()
             }
 
-            if (this.building || this.sending) {
+            if (this.busy()) {
               Row() {
                 TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
               }
