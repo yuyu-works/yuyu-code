@@ -144,6 +144,8 @@ export interface PluginSyncListItemsResult {
 export interface PluginSyncGetItemRequest {
   domain: ConfigSyncDomain
   itemId: string
+  /** Only callers with this flag accept 'blob_pending' for content not yet visible. */
+  supportsBlobPending?: true
 }
 
 /** `sync.getItem` 事件返回值（不存在时返回 null）。 */
@@ -151,7 +153,7 @@ export interface PluginSyncGetItemObject extends PluginSyncListItem {
   ciphertextBase64: string
 }
 
-export type PluginSyncGetItemResult = PluginSyncGetItemObject | null
+export type PluginSyncGetItemResult = PluginSyncGetItemObject | 'blob_pending' | null
 
 /** `sync.putItem` 请求参数（仅含密文 Base64 与元数据）。 */
 export interface PluginSyncPutItemRequest {
@@ -359,9 +361,10 @@ export function parsePluginSyncListItems(raw: unknown): PluginSyncListItemsResul
 /** 严格校验 `sync.getItem` 返回值（含 `domain` 白名单与 2 MiB 密文 Base64 上限）。 */
 export function parsePluginSyncGetItem(
   raw: unknown,
-  expected?: { domain: ConfigSyncDomain; itemId: string },
+  expected?: PluginSyncGetItemRequest,
 ): PluginSyncGetItemResult {
   if (raw === null) return null
+  if (raw === 'blob_pending' && expected?.supportsBlobPending === true) return raw
   const base = parseSyncListItem(raw, 'sync.getItem')
   if (expected && (base.domain !== expected.domain || base.itemId !== expected.itemId)) {
     throw new Error('sync.getItem returned a mismatched domain or itemId')
