@@ -148,6 +148,9 @@ export default class EntryAbility extends UIAbility {
     initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
+    // The first account callback can restore card rows synchronously.
+    securityLock.initialize(this.context);
+    notificationController.initialize(this.context);
     observeAccountState((state: AccountViewState): void => {
       try {
         voiceVault.bind(accountScopeKey(), state);
@@ -161,8 +164,6 @@ export default class EntryAbility extends UIAbility {
     initializeOfflineShares(this.context);
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    securityLock.initialize(this.context);
-    notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
     initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
     initializeTeams(this.context.filesDir);
@@ -589,7 +590,8 @@ export default class EntryAbility extends UIAbility {
     if (shortcut !== undefined) {
       parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
       if (parsed === null) return;
-    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'])) {
+    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'] ||
+      extraParams['formId'] || extraParams['cardId'] || extraParams['ohos.extra.param.key.form_identity'])) {
       parsed = sessionCardFeed.link(extraParams);
     }
     if (parsed === null) {
