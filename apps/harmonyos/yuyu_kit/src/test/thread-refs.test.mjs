@@ -2,11 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import {
+import { load } from './ets-page.mjs';
+import * as kit from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+
+const {
   encodeBase64Url, isBareThreadRefLabel, markdownSpans, ownHostIdOf, parseInlineThreadRef, parseMarkdown, parseThreadRefLink, placeThreadRefs,
   requestRefMark, sessionRefMark, ThreadRefIndex,
-} from '../main/ets/index.ts';
-import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+} = kit;
 
 const SESSION = '4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11';
 const OTHER = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
@@ -206,4 +209,46 @@ test('other links, unknown ids, hashes and fenced code stay as they were', () =>
   // Outside a thread a link is its words alone.
   assert.deepEqual(placeThreadRefs(markdownSpans(`[my words](kettu://session/${SESSION})`)),
     [{ text: 'my words', style: 'plain' }]);
+});
+
+test('running marks follow rendered UTF-16 offsets and live status in replies and sent messages', () => {
+  const { MarkdownText } = load('components/MarkdownText.ets', kit);
+  const page = new MarkdownText.struct();
+  let mark = 'running';
+  page.threadRefs = {
+    github: {},
+    view: target => ({ ...view, mark: target.id === REQUEST ? 'background' : mark }),
+  };
+  const spans = markdownSpans(
+    `😀\`x\`[go](https://example.org)[A **B**](kettu://session/${SESSION})\`${REQUEST}\` \`${SESSION}\``,
+  );
+  const positions = () => page.refRanges(spans, 16, false, false)
+    .filter(range => range.mark === 'running').map(range => range.start);
+  // A surrogate pair, padded code, then a symbol and a narrow space before the link.
+  const first = '😀 x '.length + 2 + ' go'.length;
+  const second = first + '*A B*Live title '.length;
+  for (const user of [false, true]) {
+    page.user = user;
+    mark = 'running';
+    assert.deepEqual(positions(), [first, second]);
+    mark = 'done';
+    assert.deepEqual(positions(), []);
+  }
+});
+
+test('a mark moves when inline math changes from padded text to an image or an error', () => {
+  const { MarkdownText } = load('components/MarkdownText.ets', kit);
+  const page = new MarkdownText.struct();
+  page.threadRefs = lookup;
+  const spans = [{ style: 'code', inlineMath: true, text: 'a+b' }, ...markdownSpans(`\`${SESSION}\``)];
+  const range = () => page.refRanges(spans, 16, false, false)[0];
+  page.inlineMathPixelMap = () => undefined;
+  page.inlineMathIsParseError = () => false;
+  assert.equal(range().start, 5);
+  page.inlineMathPixelMap = () => ({});
+  assert.equal(range().start, 1);
+  page.inlineMathPixelMap = () => undefined;
+  page.inlineMathIsParseError = () => true;
+  assert.equal(range().start, 3);
+  assert.equal(range().end, 3 + '*Live title'.length);
 });
