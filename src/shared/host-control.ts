@@ -34,6 +34,7 @@ import type { PluginPickAnswer, PluginPickRequest } from './plugin-files'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
+import type { MappedDriveRoot } from './mapped-drive'
 import type { Platform } from './platform'
 import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
@@ -512,6 +513,7 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
+  | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
@@ -744,7 +746,7 @@ export type HostToMain =
   // The user started a session with this agent, or switched one to it.
   | { type: 'host:agent-used'; agentId: AgentId }
   | { type: 'host:agent-processes'; processes: AgentProcess[] }
-  | { type: 'host:projects'; paths: string[] }
+  | { type: 'host:projects'; paths: string[]; mappedRoots?: MappedDriveRoot[] }
   /** An artifact was made, changed, deleted or restored. */
   | { type: 'host:artifacts-changed' }
   /** Sessions archived or deleted, whose terminals end. */
@@ -1120,6 +1122,7 @@ export type MainToTerminalHost =
       settings: TerminalSettings
       proxy?: ProxySettings
       projects: string[]
+      mappedRoots?: MappedDriveRoot[]
       authCommands: string[]
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
@@ -1129,7 +1132,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
-  | { type: 'terminal-host:projects'; paths: string[] }
+  | { type: 'terminal-host:projects'; paths: string[]; mappedRoots?: MappedDriveRoot[] }
   | { type: 'terminal-host:project-moves'; moves: ProjectFolderMove[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }

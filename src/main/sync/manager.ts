@@ -4370,7 +4370,7 @@ export class ConfigSyncManager {
   /**
    * Writes the incoming batch to this computer. The local side is read once more right before, so
    * what changed since the round began becomes a conflict instead of being overwritten, and once
-   * more after, to see what really landed. Returns the latest read.
+   * more after, to see what really landed. A joining mode can change even on a pull with no writes.
    *
    * The snapshot comes before that read, since taking it is slow. It holds what was read first,
    * and nothing that differs from it by then is replaced.
@@ -4392,7 +4392,12 @@ export class ConfigSyncManager {
       batch.upserts.length +
       batch.deletes.length +
       (batch.providerKeyHolds?.length ?? 0)
-    if (changes() + retries.length === 0) return first
+    if (changes() + retries.length === 0) {
+      const asksAboutMode = round.conflicts.some(
+        (c) => c.domain === 'settings' && c.itemId === START_MODES && c.remoteValue === null,
+      )
+      return asksAboutMode ? this.readLocal(state, first.knownPrefs) : first
+    }
 
     const backUp = async (local: LocalRead, upserts: readonly SyncUpsert[]): Promise<void> => {
       const settingsCount = Object.keys(batch.settings).length
