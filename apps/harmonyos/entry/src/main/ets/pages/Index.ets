@@ -2560,8 +2560,10 @@ struct Index {
   private closeShare(ending: ShareEnding, id: string): void {
     if (id !== (this.shareView.payload?.id ?? '')) return;
     if (!this.shareIntake.close(ending)) return;
-    if (id && (ending === 'handed_over' || ending === 'drafted' || ending === 'discarded')) {
-      if (removePendingShare(id, ending !== 'handed_over') && ending === 'discarded') this.store.discardSharedDraft(id);
+    if (id && ending === 'handed_over') {
+      this.store.finishBotShare(id);
+    } else if (id && (ending === 'drafted' || ending === 'discarded')) {
+      if (removePendingShare(id, true) && ending === 'discarded') this.store.discardSharedDraft(id);
     }
     this.shareInbox = this.security.locked || this.isGated() ? [] : pendingShares();
   }

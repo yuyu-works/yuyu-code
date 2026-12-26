@@ -240,6 +240,7 @@ function sharingApp(system = {}) {
   const app = openApp(new Map(), {
     securityLock, accountSession, HostRequestNotStarted, shareFailureText, shareRefusal, mayHaveArrived,
     SharedFileError: class extends Error {},
+    readOfflineShareClaims: () => [],
     writeOfflineShares: async items => snapshots.push(structuredClone(items)), ...system,
   });
   const { store } = app;
@@ -282,6 +283,61 @@ test('a restored share with a saved queue entry is accepted only once', async ()
   await next.store.flushOfflineBotShares('h1');
   await settleShares();
   assert.deepEqual(next.calls.map(call => call.method), ['bots.sendMain']);
+});
+
+async function restoreBotShare() {
+  const first = sharingApp();
+  first.store.hosts[0].signal = 'offline';
+  await first.store.handOverToBot(bot(), 'Original', 'Copy', [], [], [], 'share-copy');
+  const next = sharingApp({ readOfflineShares: () => first.snapshots.at(-1) });
+  next.store.hosts[0].signal = 'offline';
+  next.store.loadOfflineBotShares();
+  return next;
+}
+
+test('a restored Bot claim survives delivery before the inbox is closed', async () => {
+  const { store, calls } = await restoreBotShare();
+  const claims = structuredClone(store.offlineBotShares);
+  store.hosts[0].signal = 'connected';
+  await store.flushOfflineBotShares('h1');
+  await settleShares();
+  assert.equal(store.queuedBotShares.length, 0);
+  assert.equal(await store.handOverToBot(bot(), 'Original', 'Copy', [], [], [], 'share-copy'), true);
+  await settleShares();
+  assert.deepEqual(calls.map(call => call.method), ['bots.sendMain']);
+
+  const again = sharingApp({ readOfflineShares: () => [], readOfflineShareClaims: () => claims });
+  again.store.loadOfflineBotShares();
+  assert.equal(await again.store.handOverToBot(bot(), 'Original', 'Copy', [], [], [], 'share-copy'), true);
+  await settleShares();
+  assert.deepEqual(again.calls, []);
+});
+
+test('a restored Bot claim cannot confirm another target, note or attachment', async () => {
+  const { store } = await restoreBotShare();
+  const other = bot({ id: 'bot-b', name: 'Another' });
+  store.bots = [bot(), other];
+  const send = (target, text) => store.handOverToBot(target, text, 'Copy', [], [], [], 'share-copy');
+  await assert.rejects(send(other, 'Edited'), /share_claim_changed/);
+  await assert.rejects(send(other, 'Original'), /share_claim_changed/);
+  await assert.rejects(send(bot(), 'Edited'), /share_claim_changed/);
+  await assert.rejects(store.handOverToBot(bot(), 'Original', 'Copy',
+    ['file:///staged/a.pdf'], ['a.pdf'], ['file'], 'share-copy'), /share_claim_changed/);
+  assert.deepEqual(store.queuedBotShares.map(item => [item.botId, item.promptText]), [['bot-pa', 'Original']]);
+});
+
+test('a delivered Bot claim is released only after the inbox confirms removal', async () => {
+  let writable = false;
+  const { store, calls } = sharingApp({ removePendingShare: () => writable });
+  const send = text => store.handOverToBot(bot(), text, 'Copy', [], [], [], 'share-copy');
+  await send('Original');
+  await settleShares();
+  store.finishBotShare('share-copy');
+  await assert.rejects(send('Edited'), /share_claim_changed/);
+  writable = true;
+  store.finishBotShare('share-copy');
+  assert.equal(store.botShareClaims.size, 0);
+  assert.deepEqual(calls.map(call => call.method), ['bots.sendMain']);
 });
 
 test('a share released by a change of owner before saving can be submitted again', async () => {
