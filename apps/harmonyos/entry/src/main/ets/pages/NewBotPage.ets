@@ -811,6 +811,7 @@ export struct NewBotPage {
 
                 Column({ space: 6 }) {
                   TextInput({ text: this.name, placeholder: botStrings(this.lang()).namePlaceholder })
+                    .placeholderColor(this.palette.faint)
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
@@ -829,6 +830,7 @@ export struct NewBotPage {
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3);
                     TextInput({ text: this.handle, placeholder: 'handle' })
+                      .placeholderColor(this.palette.faint)
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontFamily(MONO_FONT_FAMILY)
                       .fontColor(this.palette.ink)
@@ -852,6 +854,7 @@ export struct NewBotPage {
               .alignItems(VerticalAlign.Center);
 
               TextInput({ text: this.description, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
@@ -1072,6 +1075,7 @@ export struct NewBotPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
               TextArea({ text: this.roleMarkdown, placeholder: botV2Strings(this.lang()).roleMarkdownPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)

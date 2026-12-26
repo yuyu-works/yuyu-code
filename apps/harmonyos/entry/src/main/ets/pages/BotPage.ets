@@ -828,6 +828,7 @@ export struct BotPage {
             text: this.renameDraft,
             placeholder: botV2Strings(this.lang()).chatTitlePlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
