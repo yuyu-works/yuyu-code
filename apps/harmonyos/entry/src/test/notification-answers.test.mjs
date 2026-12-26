@@ -49,7 +49,7 @@ const question = (requestId = 'ask-1', session = 's1', more = {}) =>
   need(session, 'questions', { requestId, prompt: 'Which branch?', choices: [{ label: 'dev' }], multiSelect: false }, more);
 
 /** A phone with the app on it: its shade and its storage stay when the app is closed. */
-function phone(overrides = {}) {
+function phone(overrides = {}, beforeOpen = () => {}) {
   const shade = new Map();
   const stored = new Map();
   const logged = [];
@@ -68,12 +68,15 @@ function phone(overrides = {}) {
     const controller = run(strip(read('state/NotificationController.ets')), {
       ...kit, ...answers, AppStorage, hilog, notificationManager: manager, canIUse: () => true,
       util: { generateRandomUUID: () => randomUUID() },
-      preferences: { getPreferencesSync: () => ({
-        getSync: (key, fallback) => stored.get(key) ?? fallback,
-        hasSync: key => stored.has(key), deleteSync: key => stored.delete(key),
-        putSync: (key, value) => stored.set(key, value), flush: async () => {},
-        ...overrides,
-      }) },
+      preferences: { getPreferencesSync() {
+        beforeOpen();
+        return {
+          getSync: (key, fallback) => stored.get(key) ?? fallback,
+          hasSync: key => stored.has(key), deleteSync: key => stored.delete(key),
+          putSync: (key, value) => stored.set(key, value), flush: async () => {},
+          ...overrides,
+        };
+      } },
       wantAgent: { getWantAgent: async (info) => info.wants[0], OperationType: {}, WantAgentFlags: {} },
       notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy, waitingNotification,
       systemTabletStrings: () => new Proxy({}, { get: (_t, name) => String(name) }),
@@ -989,8 +992,10 @@ test('an unreadable Allow preference still verifies Allow once and survives unre
   const { openApp } = await import('./app-store.mjs');
   const key = 'notifRequireAuthAllow';
   let fail = true;
+  const reads = [];
   const on = phone({
     getSync(k, fallback) {
+      reads.push(k);
       if (k === key && fail) throw new Error('read');
       return on.stored.get(k) ?? fallback;
     },
@@ -1016,7 +1021,9 @@ test('an unreadable Allow preference still verifies Allow once and survives unre
   assert.equal(app.controller.snapshot().approvalReadFailed, true);
   assert.equal(await app.controller.setRequireAuthBeforeAllow(false), false);
   fail = false;
+  reads.length = 0;
   app.controller.retryApprovalPreference();
+  assert.deepEqual(reads, [key]);
   assert.equal(app.controller.snapshot().approvalReadFailed, false);
   assert.equal(app.controller.snapshot().prefs.requireAuthBeforeAllow, true);
   assert.equal(app.controller.snapshot().prefs.liveUpdates, false);
@@ -1116,3 +1123,42 @@ for (const state of ['muted', 'visible', 'preparing', 'publishing']) {
     assert.equal(store.globalNeedItems().length, 1);
   });
 }
+
+test('reopening notification storage restores saved sounds before another choice is saved', () => {
+  let unavailable = false;
+  const device = phone({}, () => { if (unavailable) throw new Error('not ready'); });
+  const initial = device.start().controller;
+  initial.setSoundChoice('approval', 'none');
+  initial.setSoundChoice('turnEnded', 'none');
+  unavailable = true;
+  const current = device.start().controller;
+  assert.equal(current.snapshot().approvalReadFailed, true);
+  assert.equal(current.snapshot().prefs.requireAuthBeforeAllow, true);
+  current.retryApprovalPreference();
+  assert.equal(current.snapshot().approvalReadFailed, true);
+  unavailable = false;
+  current.retryApprovalPreference();
+  assert.equal(current.snapshot().approvalReadFailed, false);
+  current.setSoundChoice('error', 'none');
+  const saved = device.start().controller;
+  assert.deepEqual(['approval', 'turnEnded', 'error'].map(key => saved.soundChoice(key)), ['none', 'none', 'none']);
+});
+
+test('reopening notification storage restores switches and existing notification buttons', async () => {
+  let unavailable = false;
+  const device = phone({}, () => { if (unavailable) throw new Error('not ready'); });
+  const original = device.start([permission()]);
+  original.controller.setTurnEndedEnabled(false);
+  await original.post(original.items);
+  const deny = device.button('notifActionDeny');
+  unavailable = true;
+  const app = device.start([permission()]);
+  unavailable = false;
+  app.controller.retryApprovalPreference();
+  app.controller.setLiveUpdatesEnabled(false);
+  const prefs = device.start().controller.snapshot().prefs;
+  assert.equal(prefs.turnEnded, false);
+  assert.equal(prefs.liveUpdates, false);
+  await app.press(deny);
+  assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'no']]);
+});

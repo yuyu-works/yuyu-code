@@ -213,10 +213,7 @@ class NotificationController {
     } catch {
       this.prefsStore = undefined;
     }
-    this.prefs = this.readPrefs();
-    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
-    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
-    this.restoreSubjects();
+    this.loadPreferences();
     this.loaded = true;
     this.syncEnabledSync();
     this.publishState();
@@ -328,14 +325,18 @@ class NotificationController {
 
   retryApprovalPreference(): void {
     if (!this.approvalReadFailed || this.savingApproval) return;
-    if (!this.prefsStore && this.context) {
+    if (!this.prefsStore) {
+      if (!this.context) return;
       try {
         this.prefsStore = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
       } catch {
         return;
       }
+      // Saving a sound or switch writes a group of values, so restore the full snapshot first.
+      this.loadPreferences();
+    } else {
+      this.prefs.requireAuthBeforeAllow = this.readApprovalPreference();
     }
-    this.prefs.requireAuthBeforeAllow = this.readApprovalPreference();
     this.publishState();
   }
 
@@ -1245,6 +1246,13 @@ class NotificationController {
     this.writePref(KEY_LIVE_UPDATES, next.liveUpdates);
     this.writePref(KEY_SHOW_DETAILS, next.showDetails);
     this.publishState();
+  }
+
+  private loadPreferences(): void {
+    this.prefs = this.readPrefs();
+    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
+    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
+    this.restoreSubjects();
   }
 
   private readPrefs(): LocalNotificationPrefs {
