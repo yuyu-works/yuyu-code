@@ -90,8 +90,9 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
     return reply(row);
   }, change => store.receiveUpdate('h1', change));
   store.clients.set('h1', client);
-  f.page = open(TaskDocumentScreen, { store, hostId: 'h1', taskId: 'task', artifactId: 'doc', version: 2,
+  f.openPage = () => open(TaskDocumentScreen, { store, hostId: 'h1', taskId: 'task', artifactId: 'doc', version: 2,
     palette: {}, docTitle: 'Plan', lang: 'en', reviewRoundId: review ? 'round' : '' });
+  f.page = f.openPage();
   await tick();
   return f;
 }
@@ -326,4 +327,35 @@ test('selected words can open the first thread, and refusing it leaves the draft
   await press(f.page, 'Add comment');
   assert.deepEqual(f.writes.map(w => w.p.body), ['Check', 'Check']);
   assert.ok(!controls(f.page).some(c => c.label === 'Send to session'));
+});
+
+test('document forwarding remembers a queue receipt across reopening, but only for that comment and pairing', async () => {
+  for (const change of ['none', 'reply', 'pairing']) {
+    const f = await fixture();
+    const page = await comments(f);
+    f.onQueue = () => page.aboutToDisappear();
+    await press(page, 'Send to session');
+    assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue']);
+    if (change === 'reply') f.threads[0].comments.push(note('new', 1));
+    if (change === 'pairing') f.pairing = 'other';
+    f.page = f.openPage();
+    await tick();
+    await comments(f);
+    if (change === 'none') {
+      await press(f.page, 'Retry marking sent');
+      assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+    } else {
+      assert.equal(controls(f.page).filter(c => c.label === 'Send to session').length, 2);
+    }
+  }
+});
+
+test('document forwarding preserves a whole 120-character quote ending with a surrogate pair', async () => {
+  const quote = '字'.repeat(119) + '🐟';
+  const f = await fixture(false, '# Plan\n\n' + quote);
+  select(f.page, 1, 0, quote.length);
+  typeComment(f.page, 'Keep these words');
+  await press(f.page, 'Add comment');
+  await press(f.page, 'Send to session', 2);
+  assert.ok(f.writes[1].p.content[0].text.includes(quote));
 });

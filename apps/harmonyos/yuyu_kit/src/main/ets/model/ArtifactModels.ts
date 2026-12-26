@@ -1387,23 +1387,9 @@ export function selectLiveCanvasFrameIndices(
 
 // MARK: - Comments Prompt Builder & Target Ranking (`ArtifactComments.swift`)
 
-function commentSnippet(raw: string): string {
-  let clean = '';
-  let prevSpace = false;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw.charCodeAt(i);
-    if (c <= 0x20 || c === 0x7f) {
-      if (!prevSpace && clean.length > 0) {
-        clean += ' ';
-        prevSpace = true;
-      }
-    } else {
-      clean += raw[i];
-      prevSpace = false;
-    }
-    if (clean.length >= 120) break;
-  }
-  return clean.trim();
+export function commentSnippet(raw: string): string {
+  const line = raw.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  return Array.from(line).slice(0, 120).join('');
 }
 
 /** Builds the exact prompt sent to an agent session via `sessions.queue` for pending artifact comments. */

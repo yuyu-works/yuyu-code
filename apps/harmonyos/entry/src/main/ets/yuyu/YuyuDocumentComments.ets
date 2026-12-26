@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { buildArtifactCommentsPrompt } from '@yuyu/kit';
+import { buildArtifactCommentsPrompt, commentSnippet } from '@yuyu/kit';
 import type { ArtifactCommentAnchor, ArtifactCommentThreadFull, MarkdownBlock } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { buildArtifactCommentParams, buildArtifactReadParams, buildArtifactReplyParams, buildArtifactResolveParams } from '../state/ArtifactsProtocol';
@@ -63,7 +63,7 @@ function blockTag(block: MarkdownBlock): string {
 // Document pins point to the start of a top-level block. The selected words are its label.
 export function passageAnchor(blocks: MarkdownBlock[], selected: MarkdownBlock, words: string,
   version: number): ArtifactCommentAnchor | null {
-  const quote = words.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  const quote = commentSnippet(words);
   if (!quote || selected.sourceOffset === undefined) return null;
   let index = blocks.findIndex(block => block.renderKey === selected.renderKey && block.sourceOffset === selected.sourceOffset);
   if (index < 0) return null;
@@ -81,7 +81,7 @@ export function passageAnchor(blocks: MarkdownBlock[], selected: MarkdownBlock, 
   if (block.sourceOffset === undefined) return null;
   return {
     version, path: 'document.md', page: null, offset: block.sourceOffset, tag: blockTag(block),
-    text: Array.from(quote).slice(0, 120).join(''), missing: false,
+    text: quote, missing: false,
   };
 }
 
@@ -153,6 +153,22 @@ function sentSnapshot(head: DocumentHead, thread: ArtifactCommentThreadFull): Ma
   return params;
 }
 
+// A page may close between the queue receipt and markSent. Retain only identifiers, never message bodies.
+const pendingMarks = new WeakMap<AppStore, string[]>();
+
+function receiptKey(store: AppStore, host: string, head: DocumentHead, thread: ArtifactCommentThreadFull): string {
+  const refs = thread.comments.map(message => [message.n, message.createdAt]);
+  return JSON.stringify([taskDocumentOwner(store, host), head.id, head.version, head.sessionId, thread.id, refs]);
+}
+
+export function unmarkedComments(store: AppStore, host: string, head: DocumentHead,
+  rows: ArtifactCommentThreadFull[]): string[] {
+  const marks = pendingMarks.get(store);
+  if (!marks?.length) return [];
+  return rows.filter(row => row.sentAt === null && marks.includes(receiptKey(store, host, head, row)))
+    .map(row => row.id);
+}
+
 interface CommentText {
   type: string;
   text: string;
@@ -187,7 +203,10 @@ export async function writeDocumentThread(store: AppStore, write: DocumentWrite,
   }
   const sid = head.sessionId;
   if (!sid || sid.includes('/') || thread.resolvedAt !== null || thread.sentAt !== null) throw new Error(words.session);
-  if (action === 'send') {
+  const receipt = receiptKey(store, host, head, thread);
+  const received = pendingMarks.get(store)?.includes(receipt) === true;
+  if (action === 'mark' && !received) throw new Error(words.changed);
+  if (!received) {
     const prompt = (boundary: string): string =>
       buildArtifactCommentsPrompt(head.id, head.title, head.version, [thread], boundary);
     const stable = [taskDocumentOwner(store, host), threadStamp(thread), prompt('')];
@@ -197,11 +216,17 @@ export async function writeDocumentThread(store: AppStore, write: DocumentWrite,
       };
       await call('sessions.queue', params);
     });
+    const marks = pendingMarks.get(store) ?? [];
+    if (!marks.includes(receipt)) marks.push(receipt);
+    if (marks.length > 64) marks.shift();
+    pendingMarks.set(store, marks);
     queued();
   }
   // The queue receipt and the sent mark are independent. Never repeat a successful queue to repair a mark.
   try {
     await call('artifacts.markSent', sentSnapshot(head, thread));
+    const marks = pendingMarks.get(store);
+    if (marks) pendingMarks.set(store, marks.filter(key => key !== receipt));
   } catch {
     throw new Error(words.markFailed);
   }
