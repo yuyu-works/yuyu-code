@@ -499,3 +499,78 @@ test('HarmonyOS mode menu dismisses pending choice without sending and ComposerB
   );
   assert.match(sessionPageSrc, /cancelPendingConfig\(this\.sessionId,\s*optionId\)/);
 });
+
+test('verify before sending Full access and discard a result for a different session', async () => {
+  const prompts = [];
+  const app = openApp(new Map(), {
+    securityLock: { confirmRoutineFullAccess: () => new Promise((resolve) => prompts.push(resolve)) },
+  });
+  const { store } = app;
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'codex', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, {
+    sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [wireModeOption()],
+  });
+  const pick = () => store.setConfig(id, 'mode', 'dangerously-skip-permissions');
+  const denied = pick();
+  assert.equal(app.calls.length, 0);
+  assert.equal(prompts.length, 1);
+  prompts.shift()(false);
+  await denied;
+  assert.equal(app.calls.length, 0);
+  const stale = pick();
+  store.activeSessionId = 'h1/other';
+  prompts.shift()(true);
+  await stale;
+  assert.equal(app.calls.length, 0);
+  store.activeSessionId = id;
+  const allowed = pick();
+  prompts.shift()(true);
+  await allowed;
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].method, 'sessions.setConfigOption');
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(prompts.length, 0);
+  assert.equal(app.calls.length, 2);
+});
+
+test('sensitive approvals verify every Allow, leave Deny alone and stop on cancellation', async () => {
+  let verifies = 0;
+  let ok = false;
+  const app = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    securityLock: { verifySensitiveAction: async () => { verifies++; return ok ? 'success' : 'canceled'; } },
+  });
+  const { store } = app;
+  const id = 'h1/s';
+  const permission = { requestId: 'p', options: [
+    { optionId: 'one', kind: 'allow_once' }, { optionId: 'two', kind: 'reject_once' },
+  ] };
+  store.installThread(id, { sessionId: id, status: 'ready', entries: [{ id: 'e', kind: 'permission', permission }] });
+  const result = await store.resolvePermissionOutcome(id, 'p', 'one');
+  assert.equal(result.status, 'failed');
+  assert.equal(app.calls.length, 0);
+  store.botWorkRestrictedSessions[id] = true;
+  await assert.rejects(store.resolvePermission(id, 'p', 'one'));
+  delete store.botWorkRestrictedSessions[id];
+  assert.equal(verifies, 2);
+  assert.equal(app.calls.length, 0);
+  await store.resolvePermission(id, 'p', 'two');
+  assert.equal(verifies, 2);
+  ok = true;
+  await store.resolvePermission(id, 'p', 'one');
+  assert.equal(verifies, 3);
+  assert.deepEqual(app.calls.map((call) => call.params.optionId), ['two', 'one']);
+  store.botPendingAsks['h1/home'] = {
+    requestId: 'work', hostId: 'h1', fullSessionId: 'h1/home',
+    botWorkRequest: { workSessionId: 'task' }, permission: { ...permission, requestId: 'work' },
+  };
+  await store.resolvePermission('h1/task', 'work', 'two');
+  assert.equal(verifies, 3);
+  assert.equal(app.calls.at(-1).params.optionId, 'two');
+});

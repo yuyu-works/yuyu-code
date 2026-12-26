@@ -65,6 +65,8 @@ import {
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   ConfigChoice,
+  isBotFullAccessMode,
+  PermissionRequest,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -752,6 +754,10 @@ import {
 } from './DeviceNameModel';
 import type { DeviceNameStorage } from './DeviceNameModel';
 import { AnswerNotShown, sendAnswer } from '@yuyu/kit';
+import { securityLock } from './SecurityLockStore';
+import { notificationController } from './NotificationController';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { AnswerCheck } from '@yuyu/kit';
 import { EmptyReplyRetries, hasOpenTurn, resolveRunningSendMode, turnNotice } from '@yuyu/kit';
 import type { RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
@@ -7097,16 +7103,56 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
-    check?: AnswerCheck): Promise<void> {
-    const res = await this.callSessionApprovalWithBotWorkFallback(
+  private permissionForAnswer(sessionId: string, requestId: string): PermissionRequest | undefined {
+    const entries = this.getThread(sessionId).entries;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const permission = entries[i].permission ?? entries[i].botWorkRequest?.permission;
+      if (permission?.requestId === requestId) return permission;
+    }
+    for (const request of this.pendingAsksBySession[sessionId]?.requests ?? []) {
+      const permission = request.asks?.entry?.permission ?? request.entry?.permission;
+      if (permission?.requestId === requestId) return permission;
+    }
+    for (const ask of Object.values(this.botPendingAsks)) {
+      if (ask.requestId !== requestId) continue;
+      const work = ask.botWorkRequest;
+      const target = work === undefined ? ask.fullSessionId : `${work.workHostId || ask.hostId}/${work.workSessionId}`;
+      if (target === sessionId) return ask.permission;
+    }
+    return undefined;
+  }
+
+  private async sendPermissionChoice(
+    sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
+  ): Promise<PermissionResolveResult> {
+    if (notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+      const permission = this.permissionForAnswer(sessionId, requestId);
+      const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
+      // Option IDs are arbitrary. Only a known refusal can skip verification.
+      if (kind !== 'reject_once' && kind !== 'reject_always' && kind !== 'deny' && kind !== 'reject' && kind !== 'cancelled') {
+        const copy = yuyuSecurityText(this.effectiveAppLanguage());
+        const client = this.target(sessionId)?.client;
+        const outcome = await securityLock.verifySensitiveAction(copy.promptAllow);
+        if (outcome !== 'success' || this.target(sessionId)?.client !== client ||
+          this.permissionForAnswer(sessionId, requestId) !== permission || permission?.resolvedOptionId !== undefined) {
+          return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+        }
+      }
+    }
+    return this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'permission',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
       requestId,
       check,
     );
-    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+  }
+
+  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
+    check?: AnswerCheck): Promise<void> {
+    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    if (res.status === 'failed' && res.error !== undefined &&
+      (res.verificationFailed || !this.isBotWorkDirectRestricted(sessionId))) {
       throw new Error(res.error);
     }
   }
@@ -7119,13 +7165,7 @@ export class AppStore implements BotGrantLabelStore {
     note?: string,
     check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
-    const res = await this.callSessionApprovalWithBotWorkFallback(
-      sessionId,
-      'permission',
-      (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
-      requestId,
-      check,
-    );
+    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
     if (res.status !== 'failed') {
       this.markRequestAnsweredOptimistically(sessionId);
       const slash = sessionId.indexOf('/');
@@ -8691,6 +8731,17 @@ export class AppStore implements BotGrantLabelStore {
       option.pending.wait !== 'restarting' && value === option.value;
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
+    if (option.category === 'mode' && typeof value === 'string' && (value !== option.value || cancellingPending)) {
+      const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
+      if (isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '')) {
+        const client = this.target(id)?.client;
+        if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
+        const allowed = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()));
+        if (!allowed || this.activeSessionId !== id || this.target(id)?.client !== client ||
+          this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId) !== option ||
+          (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
+      }
+    }
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;
     let overrides = this.configOverrides.get(id);
