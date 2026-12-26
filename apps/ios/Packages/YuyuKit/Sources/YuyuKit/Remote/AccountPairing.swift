@@ -348,7 +348,7 @@ extension Discovery {
   ) async -> AccountHosts {
     guard let token else { return .signedOut }
     var uniqueEndpoints: [RelayEndpoint] = []
-    for endpoint in endpoints {
+    for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
       if let existing = uniqueEndpoints.firstIndex(where: { $0.origin == origin }) {
         if uniqueEndpoints[existing].pin == nil, let pin = endpoint.pin {
@@ -620,38 +620,22 @@ public actor AccountPairing {
     timeout: Duration = .seconds(15)
   ) {
     let endpoints = host.relayEndpoints.isEmpty ? host.relays.map { RelayEndpoint(origin: $0) } : host.relayEndpoints
-    let ownOnly = !endpoints.isEmpty && endpoints.allSatisfy { !$0.sendsToken }
-    let (relays, id) = (endpoints, host.relayId)
+    let id = host.relayId
     self.init(
       host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
       mainRelay: access.main
     ) {
-      if ownOnly {
-        // 纯自建中继免账号拨号：不受官方中继开关限制，绝不读取或发送官方令牌，且拒绝码不映射为账号错误。
-        let result = try await Relay.dial(
-          relays: relays, id: id, token: nil, timeout: timeout, stagger: access.stagger, open: access.open)
-        switch result {
-        case .joined(let socket, let origin): return (RelayTransport(socket), origin)
-        case .offline: throw Unreached(.hostOffline)
-        case .forbidden, .unauthorized, .refused, .unreachable: throw Unreached(.unreachable)
-        }
-      }
-      guard access.allowed() else { throw Unreached(.unreachable) }
-      guard let token = await access.token(nil) else { throw Unreached(.signedOut) }
-      let dial = { (token: String) in
-        try await Relay.dial(
-          relays: relays, id: id, token: token, timeout: timeout, stagger: access.stagger, open: access.open)
-      }
-      var result = try await dial(token)
-      if result.isOfficialAuthRefusal, let fresh = await access.token(token), fresh != token {
-        result = try await dial(fresh)
-      }
+      let (result, _, hadToken) = try await access.dial(
+        id: id, timeout: timeout, stagger: access.stagger, plan: { (endpoints, .auto) })
       switch result {
       case .joined(let socket, let origin): return (RelayTransport(socket), origin)
       case .offline: throw Unreached(.hostOffline)
       case .forbidden: throw Unreached(.wrongAccount)
       case .unauthorized: throw Unreached(.signedOut)
-      case .refused, .unreachable: throw Unreached(.unreachable)
+      case .refused: throw Unreached(.unreachable)
+      case .unreachable:
+        if !hadToken && access.allowed() && endpoints.allSatisfy(\.sendsToken) { throw Unreached(.signedOut) }
+        throw Unreached(.unreachable)
       }
     }
   }

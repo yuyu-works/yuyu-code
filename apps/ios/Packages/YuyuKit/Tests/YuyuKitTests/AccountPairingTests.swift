@@ -251,6 +251,16 @@ struct DiscoveryVectors: Decodable {
       } == .unavailable)
   }
 
+  @Test func neverListsAnOwnRelayWithTheAccountCredential() async {
+    let result = await Discovery.accountHosts(
+      endpoints: [RelayEndpoint(origin: "https://own.example.com", sendsToken: false)], token: "secret", paired: []
+    ) { _, _, _ in
+      Issue.record("Account credential sent to an own relay")
+      return (200, Self.body([]))
+    }
+    #expect(result == .unavailable)
+  }
+
   @Test func queriesPinnedRegionalEndpointsAndPreservesPinsAcrossMergedHosts() async {
     let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
     let shOrigin = "https://203.0.113.7:7443"

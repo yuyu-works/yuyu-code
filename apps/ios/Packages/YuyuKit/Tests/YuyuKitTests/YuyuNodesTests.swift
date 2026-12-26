@@ -250,6 +250,33 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(cloud.state.withLock { $0.exchanges } == 2)
   }
 
+  @Test func dialsAColdRegionOnlyWithItsNewNodeToken() async throws {
+    let cloud = FakeCloud()
+    let service = try await cloud.running()
+    await service.setForeground(false)
+    let setup = await Setup(addresses: [])
+    var known = setup.known
+    let relay = hostRelay(cloud.main)
+    known.relay = relay
+    await service.hostRegions(known.id, message: message("relay.regions", file.lists.response, ["jp-1"]))
+    let node = try #require(await service.snapshot.regions.first { $0.id == "jp-1" })
+    cloud.clock.withLock { $0 += 7200 }
+
+    let relays = FakeRelays()
+    relays.online(relay.id, host: setup.host)
+    relays.set(.down, for: cloud.main)
+    let access = RemoteChannel.RelayAccess(
+      main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { setup.device },
+      relay: access, account: { "account-a" }, timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(relays.connects.map(\.origin) == [node.origin])
+    #expect(relays.connects.map(\.token) == [nodeToken("jp-1")])
+    await channel.stop()
+  }
+
   @Test func leavesSponsorNodesOutWhenOnlyOfficialOnesMayBeUsed() async throws {
     let cloud = FakeCloud()
     let service = try await cloud.running()
@@ -347,7 +374,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(desktop.endpoints.isEmpty)
     // The ordinary node is asked along with the others of its tier, not once they have failed.
     let result = try await Relay.dial(
-      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+      relays: priority, id: relay.id, token: { "kr1.1" }, timeout: .seconds(5), mode: .priority,
       tierStagger: .seconds(4),
       open: { url, _ in AnsweringSocket(after: url.host() == "192.0.2.1" ? .zero : .seconds(3), refusing: nil) })
     guard case .joined(_, let winner) = result else {
@@ -589,7 +616,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       return endpoint
     }
     _ = try await Relay.dial(
-      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2), mode: .priority,
+      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2), mode: .priority,
       open: { url, pin in
         opened.withLock { $0.append(url.host() ?? "") }
         return try relays.open(url, pin)
@@ -610,7 +637,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       return endpoint
     }
     _ = try await Relay.dial(
-      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2), mode: .priority,
+      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2), mode: .priority,
       open: { url, pin in
         opened.withLock { $0.append(url.host() ?? "") }
         return try relays.open(url, pin)
@@ -701,7 +728,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       #expect(relays.count > 2)
       let joined = { (refuses: Bool) async throws -> String? in
         let result = try await Relay.dial(
-          relays: relays, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+          relays: relays, id: relay.id, token: { "kr1.1" }, timeout: .seconds(5), mode: .priority,
           tierStagger: .seconds(4),
           open: { url, _ in
             let slow = URL(string: picked.origin)?.host() == url.host()
@@ -727,7 +754,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       endpoint.token = nodeToken("jp-1")
       let seen = Mutex<[RelayAttempt]>([])
       let result = try await Relay.dial(
-        relays: [endpoint], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2),
+        relays: [endpoint], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2),
         stagger: .milliseconds(20), open: relays.open, attempted: { _, attempt in seen.withLock { $0.append(attempt) } }
       )
       guard case .offline = result else {

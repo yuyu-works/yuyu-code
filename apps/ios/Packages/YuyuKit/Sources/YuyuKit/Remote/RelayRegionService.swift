@@ -829,6 +829,24 @@ public actor RelayRegionService {
     return usable
   }
 
+  /// A plan made before the token arrived can contain nodes that need their own grant.
+  /// Recheck the scope and pin here, including when a renewal replaced a cached grant.
+  func authorizedForDial(_ endpoint: RelayEndpoint) -> RelayEndpoint? {
+    guard endpoint.sendsToken, !isBarred(endpoint.origin) else { return nil }
+    if endpoint.origin == (Relay.origin(of: main) ?? main) { return endpoint }
+    if !hasRelayToken {
+      guard endpoint.pin == nil, endpoint.token == nil, !endpoint.isSponsor,
+        Relay.isTrusted(endpoint.origin, main: main), !allowed([endpoint.origin]).isEmpty
+      else { return nil }
+      return endpoint
+    }
+    guard let region = verifiedRegion(origin: endpoint.origin), region.pin == endpoint.pin,
+      region.effectiveGroup != .official || relay?.relayGroups?.contains(.official) != false,
+      let current = authorized([endpoint]).first, current.token != nil
+    else { return nil }
+    return current
+  }
+
   /// Asks for new tokens because a node had none or did not take it, once a minute at most.
   private func askNodeTokens() {
     let at = now()
@@ -1245,7 +1263,12 @@ public actor RelayRegionService {
   /// sorted by composite stability score within each tier; nil before the host said, or without a
   /// relay token.
   public func ranked(_ hostId: String) -> [ListedRegion]? {
-    guard hasRelayToken, let regions = legs(of: hostId) else { return nil }
+    guard hasRelayToken else { return nil }
+    return rankedRegions(hostId)
+  }
+
+  private func rankedRegions(_ hostId: String) -> [ListedRegion]? {
+    guard let regions = legs(of: hostId) else { return nil }
     let at = now()
     let ranked = RelayRegions.rank(
       withLatestRouting(regions),
@@ -1487,13 +1510,16 @@ public actor RelayRegionService {
     includeOfficial: Bool,
     excluding: String? = nil,
     routePreference: RelayRoutePreference = .follow,
-    forPairing: Bool = false
+    forPairing: Bool = false,
+    awaitingToken: Bool = false
   ) -> RelayDialPlan {
+    // Only a dial rechecks these candidates with authorizedForDial before opening a socket.
+    let pending = awaitingToken && !hasRelayToken && features?.contains(Relay.relayTokensFeature) != false
     let at = now()
     let knownOfficial = officialOrigins()
     let live = hostOwn[hostId]
     let activeGroups = live?.groups ?? hostRelay.groups
-    let tokenGroups = relay?.relayGroups
+    let tokenGroups = pending ? nil : relay?.relayGroups
     let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
 
     func cloudGroupPermitted(_ origin: String) -> Bool {
@@ -1515,22 +1541,23 @@ public actor RelayRegionService {
       || (activeGroups != nil && !(activeGroups?.isEmpty ?? true))
 
     if includeOfficial && cloudAllowedByGroups && hostHasCloud {
-      let rankedOfficial = (self.ranked(hostId) ?? []).filter { $0.origin != excluding }
+      let ranked = pending ? rankedRegions(hostId) : self.ranked(hostId)
+      let rankedOfficial = (ranked ?? []).filter { $0.origin != excluding }
       for region in rankedOfficial where cloudGroupPermitted(region.origin) {
         cloudCandidates.append(region.endpoint)
       }
       if forPairing {
-        let allowRegions = hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
+        let allowRegions = pending || hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
         if allowRegions {
           let pairingRegions = activeRegionsOrdered(excluding: excluding)
-            .filter { ($0.pin == nil || hasRelayToken) && cloudGroupPermitted($0.origin) }
+            .filter { ($0.pin == nil || pending || hasRelayToken) && cloudGroupPermitted($0.origin) }
             .prefix(3)
           for region in pairingRegions where !cloudCandidates.contains(where: { $0.origin == region.origin }) {
             cloudCandidates.append(region.endpoint)
           }
         }
       }
-      if hasRelayToken {
+      if pending || hasRelayToken {
         for origin in hostRelay.officialURLs(main: main, officialOrigins: knownOfficial)
         where origin != excluding && !Relay.isTrusted(origin, main: main) {
           guard let region = verifiedRegion(origin: origin), region.state == .active, region.pin != nil,
@@ -1541,7 +1568,7 @@ public actor RelayRegionService {
         }
       }
       let named = Relay.relays(for: hostRelay, main: main, last: nil).filter { $0 != excluding }
-      for origin in allowed(named)
+      for origin in pending ? named : allowed(named)
       where cloudGroupPermitted(origin) && !cloudCandidates.contains(where: { $0.origin == origin }) {
         cloudCandidates.append(
           RelayEndpoint(
@@ -1555,14 +1582,16 @@ public actor RelayRegionService {
         let fallbackNamed = hostRelay.urls.filter {
           $0 != excluding && $0 != main && Relay.isTrusted($0, main: main)
         }
-        for origin in allowed(fallbackNamed) where !cloudCandidates.contains(where: { $0.origin == origin }) {
+        for origin in pending ? fallbackNamed : allowed(fallbackNamed)
+        where !cloudCandidates.contains(where: { $0.origin == origin }) {
           cloudCandidates.append(
             RelayEndpoint(origin: origin, penaltyMs: regionPenalty(origin), group: .official))
         }
       }
     }
 
-    cloudCandidates = authorized(cloudCandidates.filter { !isBarred($0.origin) })
+    cloudCandidates = cloudCandidates.filter { !isBarred($0.origin) }
+    if !pending { cloudCandidates = authorized(cloudCandidates) }
 
     let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
@@ -1748,7 +1777,8 @@ public actor RelayRegionService {
     hostRelay: HostRelay,
     includeOfficial: Bool,
     policy: DataLaneRelayPolicy,
-    routePreference: RelayRoutePreference = .follow
+    routePreference: RelayRoutePreference = .follow,
+    awaitingToken: Bool = false
   ) -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode) {
     let plan = rankedPlan(
       for: hostId,
@@ -1756,7 +1786,8 @@ public actor RelayRegionService {
       includeOfficial: policy != .noOfficial && includeOfficial,
       excluding: nil,
       routePreference: routePreference,
-      forPairing: false)
+      forPairing: false,
+      awaitingToken: awaitingToken)
     let normalizedMain = Relay.origin(of: main) ?? main
     let filtered = plan.endpoints.filter { endpoint in
       if !endpoint.sendsToken { return true }

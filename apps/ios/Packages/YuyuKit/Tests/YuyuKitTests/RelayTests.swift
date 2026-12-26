@@ -670,7 +670,7 @@ private func dial(
   _ relays: FakeRelays, token: String = "token-a", stagger: Duration = .seconds(2), timeout: Duration = .seconds(3)
 ) async throws -> RelayDialResult {
   try await Relay.dial(
-    relays: [RelayEndpoint(origin: mainRelay), RelayEndpoint(origin: regionRelay)], id: relayId, token: token,
+    relays: [RelayEndpoint(origin: mainRelay), RelayEndpoint(origin: regionRelay)], id: relayId, token: { token },
     timeout: timeout, stagger: stagger,
     open: relays.open)
 }
@@ -752,7 +752,7 @@ private func dial(
     let official4401 = FakeRelays()
     official4401.set(.refusing(4401), for: mainRelay)
     let res4401 = try await Relay.dial(
-      relays: [RelayEndpoint(origin: mainRelay)], id: relayId, token: "expired",
+      relays: [RelayEndpoint(origin: mainRelay)], id: relayId, token: { "expired" },
       timeout: .seconds(2), stagger: .milliseconds(20), open: official4401.open)
     guard case .unauthorized = res4401 else { Issue.record("Expected .unauthorized"); return }
 
@@ -762,7 +762,7 @@ private func dial(
       ownOnly.set(.refusing(code), for: ownRelay)
       let res = try await Relay.dial(
         relays: [RelayEndpoint(origin: ownRelay, pin: ownPin, sendsToken: false)],
-        id: relayId, token: "token-a", timeout: .seconds(2), stagger: .milliseconds(20), open: ownOnly.open)
+        id: relayId, token: { "token-a" }, timeout: .seconds(2), stagger: .milliseconds(20), open: ownOnly.open)
       let expected: RelayRefusal = code == 4401 ? .unauthorized : .forbidden
       guard case .refused(expected) = res else { Issue.record("Expected .refused(\(expected))"); return }
     }
@@ -777,7 +777,7 @@ private func dial(
           RelayEndpoint(origin: ownRelay, pin: ownPin, sendsToken: false),
           RelayEndpoint(origin: mainRelay, sendsToken: true),
         ],
-        id: relayId, token: "token-a", timeout: .seconds(2), stagger: .milliseconds(20), open: mixed.open)
+        id: relayId, token: { "token-a" }, timeout: .seconds(2), stagger: .milliseconds(20), open: mixed.open)
       guard case .offline = res else { Issue.record("Expected .offline in mixed dial with own \(code)"); return }
     }
   }
@@ -1093,6 +1093,43 @@ private final class RelaySetup: Sendable {
 
   /// Waits longer than a round, and than a drop shows as reconnecting.
   private func outlastARound() async throws { try await Task.sleep(for: timing.attempt * 1.3) }
+
+  @Test func joinsOwnRelayWhileTheOfficialTokenIsStillPending() async throws {
+    let setup = await RelaySetup()
+    setup.relays.own(ownRelay)
+    var known = setup.base.known
+    known.relay = HostRelay(id: setup.hostRelay.id, urls: [mainRelay], own: OwnRelayEndpoint(url: ownRelay))
+    setup.service.shut()
+    defer { setup.service.open() }
+    let channel = setup.channel(known: known, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(setup.service.held == 1)
+    #expect(recorder.reaches == [.relay(origin: ownRelay, region: nil, own: true)])
+    #expect(setup.relays.connects.map(\.token) == [nil])
+    await channel.stop()
+  }
+
+  @Test func sharesALateTokenAfterTheOwnRelayFailed() async throws {
+    let setup = await RelaySetup()
+    var known = setup.base.known
+    known.relay = HostRelay(
+      id: setup.hostRelay.id, urls: [regionRelay, mainRelay], own: OwnRelayEndpoint(url: ownRelay))
+    setup.relays.set(.silent, for: regionRelay)
+    setup.service.shut()
+    defer { setup.service.open() }
+    let channel = setup.channel(known: known, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    // This relay records the tokenless connect and then refuses it.
+    try await waitFor { setup.relays.connects.first?.origin == ownRelay }
+    #expect(setup.relays.connects.map(\.token) == [nil])
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [Self.relayed])
+    #expect(setup.refusedTokens.withLock { $0 } == [nil])
+    #expect(setup.relays.connects.map(\.token) == [nil, "token-a"])
+    await channel.stop()
+  }
 
   @Test func connectsOnceItHasTheTokenAndShowsNoFailureMeanwhile() async throws {
     let setup = await RelaySetup()
@@ -2188,7 +2225,7 @@ extension RemoteChannel {
     relays.set(.down, for: regionRelay)
     let dialResult = try await Relay.dial(
       relays: [RelayEndpoint(origin: regionRelay), RelayEndpoint(origin: ownRelay, pin: ownPin, sendsToken: false)],
-      id: relayId, token: "token-a", timeout: .seconds(2), stagger: .milliseconds(20), open: relays.open)
+      id: relayId, token: { "token-a" }, timeout: .seconds(2), stagger: .milliseconds(20), open: relays.open)
     guard case .joined(_, let origin) = dialResult else { Issue.record("Expected own join"); return }
     #expect(origin == ownRelay)
     #expect(relays.connects.first { $0.origin == ownRelay }?.token == nil)
