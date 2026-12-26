@@ -157,8 +157,15 @@ const MISSING_APP_KEYS = [
   "You don't need an account to browse or install. Sign in to Kettu on %@ to publish your own skills, plugins, MCP servers, or workflows.",
 ]
 
-// Keys superseded by newer upstream source copy; remove them from the main app catalog on sync.
+// Android also imports these old pairing prompts from the iOS catalog.
+export const OLD_DEVICE_LIMIT_KEYS = [
+  'Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.',
+  'Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.',
+]
+
+// Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
+  ...OLD_DEVICE_LIMIT_KEYS,
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
@@ -206,8 +213,39 @@ export const MAC_PERMISSION_TEXT = [
   ],
 ]
 
+export const DEVICE_LIMIT_RETRY = {
+  en: 'Your account has reached its signed-in device limit. Sign out a device you no longer use on code.anzhiyu.com, then try again.',
+  zh: '你的鱼鱼 Code 账号登录的设备已满。请先在 code.anzhiyu.com 移除一台不用的设备，然后重试。',
+}
+
+// Only the account screen uses "Subscription plan" on iOS. Android uses it for providers.
+export const MOBILE_ACCOUNT_TEXT = [
+  [
+    'Requires Kettu Pro. Supports Remote Desktop video streaming.',
+    'Requires Yuyu Code Pro. Supports Remote Desktop video streaming.',
+    '需要鱼鱼 Code Pro，支持远程桌面视频流。',
+  ],
+  [
+    'Your Kettu account, its plan and where it is signed in',
+    'Your Yuyu Code account, limits and signed-in devices',
+    '你的鱼鱼 Code 账号、额度和登录的设备',
+  ],
+  [
+    "Your plan's devices are all signed in. Sign one out on kettu.sh, then sign in again.",
+    'Your account has reached its signed-in device limit. Sign out a device you no longer use on code.anzhiyu.com, then sign in again.',
+    '你的鱼鱼 Code 账号登录的设备已满。请先在 code.anzhiyu.com 移除一台不用的设备，再重新登录。',
+  ],
+  [
+    "Your plan's devices are all signed in. Sign one out on kettu.sh, then try again.",
+    DEVICE_LIMIT_RETRY.en,
+    DEVICE_LIMIT_RETRY.zh,
+  ],
+]
+const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
   ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
   ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
@@ -257,7 +295,7 @@ const OWN_IOS_EN = new Map([
     "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
     "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
   ],
-  ...MAC_PERMISSION_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
+  ...SHARED_MOBILE_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])
 
 // brand-text.ts's rules, with the addresses of brand.ts and the relay's program.
@@ -586,7 +624,7 @@ export function brandCatalogs({ check = false } = {}) {
     }
     const own = new Map(Object.entries(OWN_ZH[path] ?? {}))
     if (path === CATALOGS[0]) {
-      for (const [key, , zh] of MAC_PERMISSION_TEXT) own.set(key, zh)
+      for (const [key, , zh] of SHARED_MOBILE_TEXT) own.set(key, zh)
     }
     for (const key of own.keys()) catalog.strings[key] ??= {}
     for (const [key, entry] of Object.entries(catalog.strings)) {
