@@ -676,6 +676,7 @@ export struct ComposerMenuLayer {
   @Prop host: HostSummary | undefined = undefined;
   @Prop onlineHosts: HostSummary[] = [];
   @Prop project: LiveProject | undefined = undefined;
+  @Prop allowNoProject: boolean = true;
   @Prop noProject: boolean = false;
   @Prop projectsList: LiveProject[] = [];
   @Prop agents: LiveAgent[] = [];
@@ -1133,7 +1134,9 @@ export struct ComposerMenuLayer {
       Column() {
         Scroll() {
           Column() {
-            this.ProjectRow(null);
+            if (this.allowNoProject) {
+              this.ProjectRow(null);
+            }
             ForEach(this.projectsList, (project: LiveProject) => {
               this.ProjectRow(project);
             }, (project: LiveProject): string => project.path);

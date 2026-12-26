@@ -892,6 +892,7 @@ export struct NewSessionProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop projects: LiveProject[] = [];
   @Prop selectedPath: string | null = null;
+  @Prop allowNoProject: boolean = true;
   @Prop noProject: boolean = false;
   @Prop hostName: string = '';
   @Prop palette: ThemePalette;
@@ -995,7 +996,7 @@ export struct NewSessionProjectSheet {
         Scroll() {
           Column({ space: 6 }) {
             // No project row
-            if (this.query.trim().length === 0) {
+            if (this.allowNoProject && this.query.trim().length === 0) {
               Row({ space: 12 }) {
                 ProjectTile({
                   icon: undefined,

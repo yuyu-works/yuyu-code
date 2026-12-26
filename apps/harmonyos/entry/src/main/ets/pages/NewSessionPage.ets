@@ -891,7 +891,7 @@ export struct NewSessionPage {
 
   private async chooseProject(path: string | null): Promise<void> {
     if (this.shareId) {
-      if (!this.starting && path !== this.projectPath) this.onResumeShare(this.shareId, this.hostId, path ?? '');
+      if (!this.starting && path && path !== this.projectPath) this.onResumeShare(this.shareId, this.hostId, path);
       return;
     }
     this.projectPath = path;
@@ -1653,6 +1653,7 @@ export struct NewSessionPage {
         host: this.host(),
         onlineHosts: this.onlineHosts(),
         project: this.project(),
+        allowNoProject: !this.shareId,
         noProject: this.noProject,
         projectsList: this.pickerProjects(),
         agents: this.pickerAgents(this.agents, (agent: LiveAgent): string => agent.id),
@@ -1704,6 +1705,7 @@ export struct NewSessionPage {
         NewSessionProjectSheet({
           projects: this.pickerProjects(),
           selectedPath: this.project()?.path ?? this.projectPath,
+          allowNoProject: !this.shareId,
           noProject: this.noProject,
           hostName: this.host()?.name ?? '',
           palette: this.palette,
