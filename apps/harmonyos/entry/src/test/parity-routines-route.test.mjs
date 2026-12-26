@@ -216,6 +216,37 @@ test('a cached unsupported computer is distinct from a successful empty routine 
   }
 });
 
+test('routine consent stays bound to the displayed connection and target until dispatch', async () => {
+  let confirm;
+  let generation = 1;
+  let row = { ...routine('a', 'Daily'), botId: 'bot', prompt: 'Check', scope: { level: 'commands', web: false } };
+  const checks = [];
+  const { RoutinePage } = load('pages/RoutinePage.ets', {
+    ...scope, yuyuRoutineText: () => ({}), securityLock: { confirmRoutineFullAccess: async () => true },
+    showAppAlert: (_, options) => { confirm = options.secondaryButton.action; },
+  });
+  const page = open(RoutinePage, {
+    hostId: 'a', routineId: row.id, palette: LIGHT_PALETTE, loadRuns: async () => {}, getUIContext: () => ({}),
+    store: {
+      routineFor: () => row, isHostConnected: () => true, onHostEvent: () => () => {},
+      hostWelcomeFeatures: () => ['bot-routine-full-access'], hostConnectionGeneration: () => generation,
+      fetchFreshRoutine: async () => row, updateRoutine: async (_, id, patch, current) => checks.push(current),
+    },
+  });
+  page.requestFullAccess();
+  generation++;
+  confirm();
+  await tick();
+  assert.equal(checks.length, 0);
+  page.requestFullAccess();
+  confirm();
+  await tick();
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0](), true);
+  row = { ...row, prompt: 'New' };
+  assert.equal(checks[0](), false);
+});
+
 test('an old connection cannot mark an upgraded computer unsupported', async () => {
   const { store } = openApp();
   store.refreshPendingAsks = () => {};

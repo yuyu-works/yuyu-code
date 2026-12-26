@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -269,6 +270,51 @@ test('projects, routines, browser tabs and the star follow the computer they cam
   assert.equal(store.starHostId(), 'h1');
   hosts.h1.event({ type: 'routine.removed', routineId: 'r1' });
   assert.deepEqual(store.routines, []);
+});
+
+test('routine consent checks the current target even when a list reply arrives after a change', async () => {
+  for (const stage of ['during read', 'after read', 'removed', 'reconnected', 'other host']) {
+    const { store, hosts } = connect('h1', 'h2');
+    const original = routine({ botId: 'bot', scope: { level: 'commands', web: false } });
+    const changed = { type: 'routine.changed', routine: { ...original, prompt: 'New', updatedAt: AT + 1 } };
+    hosts.h1.event({ type: 'routine.changed', routine: original });
+    hosts.h1.answers['routines.list'] = { routines: [original], problem: null };
+    const current = () => store.routineFor('h1', original.id);
+    const sent = [];
+    const outcome = await executeRoutineFullAccessGrant(current(), {
+      isReady: () => true, currentRoutine: current, features: () => ['bot-routine-full-access'],
+      verify: async () => true,
+      fetchFresh: async () => {
+        const reply = store.fetchFreshRoutine('h1', original.id);
+        if (stage === 'during read') hosts.h1.event(changed);
+        if (stage === 'removed') hosts.h1.event({ type: 'routine.removed', routineId: original.id });
+        if (stage === 'reconnected') store.accountConnectionEpoch++;
+        if (stage === 'other host') hosts.h2.event(changed);
+        const fresh = await reply;
+        if (stage === 'after read') hosts.h1.event(changed);
+        return fresh;
+      },
+      submit: async patch => { sent.push(patch); },
+    });
+    assert.equal(sent.length, stage === 'other host' ? 1 : 0, stage);
+    if (stage === 'removed') assert.equal(current(), undefined);
+    if (stage === 'during read' || stage === 'after read') {
+      assert.equal(current().prompt, 'New');
+      assert.equal(outcome, 'target_changed');
+    }
+  }
+});
+
+test('an older routine refresh keeps edits and removals while loading the other rows', async () => {
+  const { store, hosts } = connect('h1');
+  hosts.h1.answers['routines.list'] = { routines: [routine(), routine({ id: 'gone' }), routine({ id: 'other' })], problem: null };
+  const reading = store.refreshRoutines('h1');
+  hosts.h1.event({ type: 'routine.changed', routine: routine({ prompt: 'New' }) });
+  hosts.h1.event({ type: 'routine.removed', routineId: 'gone' });
+  await reading;
+  assert.equal(store.routineFor('h1', 'r1').prompt, 'New');
+  assert.equal(store.routineFor('h1', 'gone'), undefined);
+  assert.ok(store.routineFor('h1', 'other'));
 });
 
 test('changed workflows and providers are read again from the computer that changed', async () => {

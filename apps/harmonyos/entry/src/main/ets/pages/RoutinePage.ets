@@ -20,6 +20,7 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildRoutineRunsParams,
+  canGrantRoutineAccess,
   executeRoutineFullAccessGrant,
   hasRoutineFullAccess,
   parseRoutineRunPage,
@@ -281,6 +282,7 @@ export struct RoutinePage {
     const copy = routineCopy(this.lang);
     const fullCopy = yuyuRoutineText(this.lang);
     const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
     showAppAlert(this.getUIContext(), {
       title: fullCopy.fullAccessQuestion,
       message: fullCopy.fullAccessConfirmMessage,
@@ -288,32 +290,38 @@ export struct RoutinePage {
       secondaryButton: {
         value: fullCopy.allowFullAccess,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.saveScope(rt, rt.scope, true); },
+        action: (): void => { void this.saveScope(rt, rt.scope, true, generation); },
       },
     }, (): boolean => this.unsubEvents !== null && this.hostId === hostId && this.routine()?.id === rt.id,
       (): void => this.requestFullAccess());
   }
 
-  private async saveScope(target: Routine, scope: PermissionScope, full?: boolean): Promise<void> {
+  private async saveScope(target: Routine, scope: PermissionScope, full?: boolean, generation?: number): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
     this.savingScope = true;
     try {
       if (full === true) {
         const fullCopy = yuyuRoutineText(this.lang);
+        const ready = (): boolean => this.unsubEvents !== null && this.hostOnline() && this.hostId === target.hostId &&
+          this.store.hostConnectionGeneration(this.hostId) === generation;
+        const current = (): boolean => ready() &&
+          canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId));
         const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
-          isReady: (): boolean => this.unsubEvents !== null && this.hostOnline(),
+          isReady: ready,
           currentRoutine: (): Routine | undefined => this.routine(),
           features: (): string[] => this.store.hostWelcomeFeatures(this.hostId),
           verify: async (): Promise<boolean> => await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess),
           fetchFresh: async (): Promise<Routine | undefined> => {
-            const fresh = await this.store.fetchFreshRoutine(this.hostId, target.id);
-            if (fresh !== undefined && !this.promptFocused) {
-              this.editingPrompt = fresh.prompt;
+            const fresh = await this.store.fetchFreshRoutine(this.hostId, target.id, ready);
+            const latest = this.routine();
+            if (ready() && latest !== undefined && !this.promptFocused) {
+              this.editingPrompt = latest.prompt;
             }
             return fresh;
           },
           submit: async (patch: RoutineUpdatePatch): Promise<void> => {
-            await this.patchRoutine(patch);
+            this.errorText = '';
+            await this.store.updateRoutine(target.hostId, target.id, patch, current);
           },
         });
         if (outcome === 'target_changed') {

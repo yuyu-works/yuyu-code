@@ -369,7 +369,9 @@ export async function executeRoutineFullAccessGrant(
   } catch {
     return 'aborted';
   }
-  if (!deps.isReady() || fresh === undefined) return 'aborted';
+  if (!deps.isReady()) return 'aborted';
+  if (!matchesRoutineGrantTarget(target, deps.currentRoutine())) return 'target_changed';
+  if (fresh === undefined) return 'aborted';
   if (!supportsRoutineFullAccess(fresh, deps.features()) || fresh.botFullAccess === true) {
     return 'aborted';
   }
