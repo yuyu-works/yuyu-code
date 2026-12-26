@@ -652,6 +652,7 @@ const api: YuyuApi = {
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
+    draw: (source) => invoke('avatars:draw', source),
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
