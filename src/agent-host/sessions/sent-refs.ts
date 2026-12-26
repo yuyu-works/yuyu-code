@@ -47,18 +47,20 @@ function addFrom(value: unknown, into: Set<string>): void {
   }
 }
 
+/** Whether a session was imported and has not been opened yet. */
+function isUnopenedImported(record: SessionRecord): boolean {
+  return record.imported === true && !record.hasMessages && !record.lastTurn
+}
+
 /**
  * Whether a session with no thread anywhere is known to have sent nothing from here: it was listed
  * from its agent's own history and never opened, or never got to an agent. A record of an older
  * version may lack `hasMessages`, which alone says nothing.
  */
-function isUnopenedImported(record: SessionRecord): boolean {
-  return record.imported === true && !record.hasMessages && !record.lastTurn
-}
-
 function sentNothing(record: SessionRecord): boolean {
+  if (isUnopenedImported(record)) return true
   if (record.hasMessages || record.lastTurn) return false
-  return record.imported === true || (record.acpSessionId === '' && !record.earlier?.length)
+  return record.acpSessionId === '' && !record.earlier?.length
 }
 
 export const liveHoldsWhole = (live: LiveMessages | undefined): boolean =>
