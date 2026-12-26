@@ -1187,7 +1187,6 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
                   content: [],
                   permission: null,
                   permissionResult: null,
-                  after: null,
                 },
               },
             ],
