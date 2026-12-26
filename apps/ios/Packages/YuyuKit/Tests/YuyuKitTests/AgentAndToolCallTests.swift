@@ -48,6 +48,21 @@ private let deepseek: JSONValue = [
 ]
 
 @Suite struct AgentStatusFields {
+  @Test func newSessionAgentsFollowHostOrderWithinInstallGroups() throws {
+    let personal = try codex.decode(as: AgentStatus.self)
+    var work = personal
+    work.id = "codex~work"
+    work.isDefault = false
+    var pending = personal
+    pending.id = "codex~pending"
+    pending.package = .init(installed: false)
+    pending.cli = .init(command: "codex")
+    let agents = try [pi.decode(as: AgentStatus.self), personal, pending, work, deepseek.decode(as: AgentStatus.self)]
+    let order = [pending.id, work.id, personal.id, work.id]
+    #expect(agents.menuAgents.map(\.id) == ["pi", personal.id, work.id, "deepseek", pending.id])
+    #expect(agents.inAgentOrder(order).menuAgents.map(\.id) == [work.id, personal.id, "pi", "deepseek", pending.id])
+  }
+
   @Test func codexRequiresDelegatedDeviceSignIn() throws {
     var json = try #require(codex.objectValue)
     #expect(try !codex.decode(as: AgentStatus.self).supportsCodexDeviceSignIn)

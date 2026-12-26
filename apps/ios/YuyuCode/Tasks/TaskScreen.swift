@@ -255,9 +255,23 @@ struct TaskScreen: View {
     .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .yuyuSafeAreaBar(edge: .top) {
-      TaskViewSwitch(chart: $chart)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+      VStack(spacing: 6) {
+        TaskViewSwitch(chart: $chart)
+        if view.unreadableRecordCount > 0 {
+          Banner(tone: .warn, icon: .alert) {
+            if view.unreadableRecordCount == 1 {
+              Text("One task record couldn’t be read. Check the computer for pending items.", tableName: "Yuyu")
+            } else {
+              Text(
+                "\(view.unreadableRecordCount) task records couldn’t be read. Check the computer for pending items.",
+                tableName: "Yuyu")
+            }
+          }
+          .padding(.horizontal, 16)
+        }
+      }
+      .padding(.top, 6)
+      .padding(.bottom, 8)
     }
     // What waits is in front from the start; once put away it stays a pill until tapped.
     .onAppear {

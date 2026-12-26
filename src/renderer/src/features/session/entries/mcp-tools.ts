@@ -150,6 +150,7 @@ const TARGETS = {
   find_settings: ['query'],
   open_settings: ['id'],
   change_settings: [],
+  assign_workflow_steps: [],
   list_routines: [],
   create_routine: ['name'],
   update_routine: ['name', 'routine'],

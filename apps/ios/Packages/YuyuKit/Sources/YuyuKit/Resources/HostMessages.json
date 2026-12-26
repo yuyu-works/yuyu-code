@@ -88,6 +88,7 @@
   "bot.work.queueExpiredError": {"en":"Waited in line for 24 hours without its turn.","zh":"排了 24 小时还没轮到"},
   "bot.work.reviewPlan": {"en":"Review plan · {{title}}","zh":"审阅计划 · {{title}}"},
   "bot.work.waitsForHost": {"en":"{{host}} is offline. It starts once it is back online.","zh":"{{host}} 不在线，上线后自动开始。"},
+  "botMoveHistoryLimit": {"en":"Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.","zh":"请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。"},
   "bot_channel_missing": {"en":"Channel plugin is not installed or enabled.","zh":"渠道插件未安装或未启用。"},
   "bot_channel_settings": {"en":"Missing required plugin settings: {{settings}}","zh":"缺少插件必填设置：{{settings}}"},
   "bot_closed": {"en":"Work session closed before finishing.","zh":"工作会话在完成前已关闭。"},
