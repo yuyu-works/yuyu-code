@@ -56,7 +56,7 @@ import { NEW_SESSION_DRAFT } from '../state/AppStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
-  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, withManualOption,
+  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, SessionRoleDraft, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
 import type {
@@ -168,7 +168,9 @@ export struct NewSessionPage {
   @State showProjectSheet: boolean = false;
   @State showAgentSheet: boolean = false;
   @State roles: YuyuRole[] = [];
-  @State selectedRole: SessionRole | null = null;
+  roleDraft?: SessionRoleDraft;
+  @State @Watch('keepOptions') selectedRole: SessionRole | null = null;
+  @State rolePending: boolean = false;
   @State roleFailed: boolean = false;
   private roleRequest: number = 0;
   private roleEvents: HostEventUnsubscribe | null = null;
@@ -260,7 +262,9 @@ export struct NewSessionPage {
     }
     const draftHost = this.store.newSessionDraftHost();
     const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
-    const selected = (this.initialHostId.length > 0 ? this.initialHostId : undefined)
+    const roleHost = this.currentRoleDraft()?.selected?.hostId;
+    const selected = (roleHost && this.hosts.some((h: HostSummary): boolean => h.id === roleHost) ? roleHost : undefined)
+      ?? (this.initialHostId.length > 0 ? this.initialHostId : undefined)
       ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
   }
@@ -290,10 +294,20 @@ export struct NewSessionPage {
     return this.strings.language;
   }
 
+  private currentRoleDraft(): SessionRoleDraft | undefined {
+    return this.roleDraft !== undefined && this.roleDraft.owner === this.store.workflowOwner() ? this.roleDraft : undefined;
+  }
+
   keepOptions(): void {
     if (!this.optionsReady || !this.shareCurrent()) return;
     const picks: Record<string, string | boolean> = {};
     this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
+    const draft = this.currentRoleDraft();
+    if (draft !== undefined) {
+      draft.selected = this.selectedRole ?? undefined;
+      draft.agentId = this.agentId;
+      draft.picks = picks;
+    }
     this.store.setDraftOptions(this.draftId(), {
       hostId: this.hostId,
       agentId: this.agentId,
@@ -601,7 +615,9 @@ export struct NewSessionPage {
     this.roleRequest++;
     if (previousHost !== id) {
       this.roles = [];
-      this.selectedRole = null;
+      const saved = !previousHost ? this.currentRoleDraft()?.selected : undefined;
+      this.selectedRole = saved?.hostId === id ? saved : null;
+      this.rolePending = this.selectedRole !== null;
       this.roleFailed = false;
       this.showAgentSheet = false;
     }
@@ -735,6 +751,12 @@ export struct NewSessionPage {
   }
 
   private finishHostLoad(): void {
+    const draft = this.currentRoleDraft();
+    if (this.selectedRole !== null && draft?.selected?.hostId === this.hostId && draft.agentId !== undefined &&
+      this.agents.some((agent: LiveAgent): boolean => agent.id === draft.agentId)) {
+      this.agentId = draft.agentId;
+      this.picks = new Map<string, string | boolean>(Object.entries(draft.picks ?? {}));
+    }
     this.loading = false;
     this.optionsReady = true;
     this.workflowListChanged();
@@ -791,10 +813,12 @@ export struct NewSessionPage {
       this.roles = roles;
       this.roleFailed = false;
       this.selectedRole = currentSessionRole(this.selectedRole, hostId, roles);
+      this.rolePending = false;
     } catch (error) {
       if (!this.visible || request !== this.roleRequest || hostId !== this.hostId) return;
       this.roleFailed = !rolesUnsupported(error as Error);
       if (!this.roleFailed) {
+        this.rolePending = false;
         this.roles = [];
         this.selectedRole = null;
       }
@@ -802,8 +826,8 @@ export struct NewSessionPage {
   }
 
   private roleLabel(): string {
-    if (this.selectedRole !== null) return this.selectedRole.role.title;
     if (this.roleFailed) return roleText(this.lang()).retry;
+    if (this.selectedRole !== null) return this.selectedRole.role.title;
     return this.roles.length > 0 ? roleText(this.lang()).choose : '';
   }
 
@@ -1076,6 +1100,10 @@ export struct NewSessionPage {
 
   // MARK: - Start Session / Workflow Task
 
+  private canStartSession(): boolean {
+    return (this.selectedRole === null || !this.rolePending) && !this.hasNoModelSources();
+  }
+
   private canStartWorkflow(): boolean {
     const project = this.project();
     return project !== undefined && project.path.trim().length > 0 && project.path === this.projectPath &&
@@ -1089,7 +1117,7 @@ export struct NewSessionPage {
       (!this.prompt.trim() && this.tiles().length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
-    if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : this.hasNoModelSources()) return;
+    if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
     this.starting = true;
     this.failed = false;
     this.shareWriteFailed = false;
@@ -1572,7 +1600,7 @@ export struct NewSessionPage {
           text: this.prompt,
           enabledState: (!this.shareId || (this.optionsReady && !!this.project())) && this.host() !== undefined && this.agentId.length > 0 &&
             (this.modeTab === 'workflow' ? this.canStartWorkflow()
-              : !this.hasNoModelSources()) &&
+              : this.canStartSession()) &&
             (this.prompt.trim().length > 0 || this.tiles().length > 0),
           items: this.tiles(),
           draftHost: this.hostId, draftOwner: this.draftId(),

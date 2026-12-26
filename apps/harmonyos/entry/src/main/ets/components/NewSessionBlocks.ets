@@ -1763,7 +1763,7 @@ export struct NewSessionAgentSheet {
               Button(roleText(this.lang).retry).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
                 .onClick((): void => this.onRetryRoles());
             }
-            if (this.roles.length > 0 && this.query.trim().length === 0) {
+            if ((this.roles.length > 0 || this.roleRef.length > 0) && this.query.trim().length === 0) {
               Row() {
                 Text(roleText(this.lang).roles).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3)
                   .layoutWeight(1);
