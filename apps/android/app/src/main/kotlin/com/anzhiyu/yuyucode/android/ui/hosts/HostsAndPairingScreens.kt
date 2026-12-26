@@ -451,7 +451,7 @@ internal fun HostTextField(
 @Composable
 internal fun HostBanner(
     text: String,
-    icon: YuyuIcon = YuyuIcon.AlertCircle,
+    icon: YuyuIcon? = YuyuIcon.AlertCircle,
     tone: String = "danger",
     modifier: Modifier = Modifier,
     title: String? = null,
@@ -478,7 +478,7 @@ internal fun HostBanner(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        YuyuIconView(icon = icon, size = 18.dp, tint = fg)
+        if (icon != null) YuyuIconView(icon = icon, size = 18.dp, tint = fg)
         SelectionContainer(modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (!title.isNullOrBlank()) {

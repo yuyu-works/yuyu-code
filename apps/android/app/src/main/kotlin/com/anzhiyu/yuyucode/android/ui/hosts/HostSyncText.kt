@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
 import com.anzhiyu.yuyucode.kit.model.HostSyncConflict
 import com.anzhiyu.yuyucode.kit.model.HostSyncIssue
 import com.anzhiyu.yuyucode.kit.model.HostSyncKeyHandoffRequest
+import com.anzhiyu.yuyucode.kit.model.HostSyncPendingApproval
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 // How the Cloud sync page says where sync stands on a computer, and what it calls the things a
@@ -55,7 +56,7 @@ internal val HostConfigSyncState.standingDetail: String?
             YuyuStrings.t("The cloud content has a new recovery code. Enter it on the computer.")
         status == "pro_required" -> YuyuStrings.t("The current account plan does not include cloud sync.")
         // The computer still sends its last failure while it tries again and once sync is off.
-        standing == HostSyncStanding.FAILED -> error
+        standing == HostSyncStanding.FAILED -> YuyuStrings.t("see why on the Cloud sync page of the computer")
         else -> null
     }
 
@@ -92,8 +93,19 @@ internal fun syncDomainName(domain: String): String = when (domain) {
     else -> YuyuStrings.t("Other content")
 }
 
-/** The name of a computer or a storage backend, or that it has none. Its id would tell the user nothing. */
+/** Use a placeholder for a missing name instead of a computer, backend or item id. */
 internal fun syncName(name: String): String = name.ifBlank { YuyuStrings.t("No name") }
+
+internal val HostSyncPendingApproval.shownName: String
+    get() {
+        val label = when (kind) {
+            "mcp_stdio" -> YuyuStrings.t("MCP server")
+            "plugin_code" -> YuyuStrings.t("Plugin")
+            "workflow" -> YuyuStrings.t("Workflow")
+            else -> syncDomainName(domain)
+        }
+        return "$label · ${syncName(summary)}"
+    }
 
 /**
  * Whether a computer sent an id because it knows no name: the item's, or for a key the provider's.
