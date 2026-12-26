@@ -174,7 +174,7 @@ import {
   basenameOf,
   range,
 } from './session-tools/text'
-import { agentListText } from './session-tools/agent-list'
+import { agentListText, subscriptionNotice } from './session-tools/agent-list'
 import {
   callingPlugin,
   pastCeiling,
@@ -1181,6 +1181,7 @@ export class SessionTools {
           harness: status.harnessName,
           is_you: status.id === own,
           status: state,
+          ...subscriptionNotice(status),
           modes: await this.modesOf(status.id, caller, await this.standing(caller, status.id)),
           models: offer.models,
           efforts: offer.efforts,
@@ -1197,10 +1198,14 @@ export class SessionTools {
     return agentListText(agents, roles, {
       limits: withLimits ? this.deps.planLimits?.(only) : undefined,
       note: refused,
+      ends: this.mayReadLimits(caller),
     })
   }
 
-  /** Whether the caller may see plan limits: a Kettu session no channel or client outside opened. */
+  /**
+   * Whether the caller may see plan limits and when a subscription ends: a Kettu session no channel
+   * or client outside opened.
+   */
   private mayReadLimits(caller: Caller): boolean {
     return !caller.external && this.deps.cameThroughChannel?.(caller.sessionId) === false
   }
@@ -1253,6 +1258,7 @@ export class SessionTools {
         harness: entry.harnessName,
         is_you: false,
         status: entry.status,
+        ...(entry.subscription ? { subscription: entry.subscription } : {}),
         modes,
         models: entry.models,
         efforts: entry.efforts,
@@ -1267,6 +1273,7 @@ export class SessionTools {
       note: old
         ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
         : refused,
+      ends: this.mayReadLimits(caller),
     })
   }
 

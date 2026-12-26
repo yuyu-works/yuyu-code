@@ -13,6 +13,7 @@ import type {
   SessionUsageItem,
 } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
+import type { AgentSubscription, SubscriptionNotice } from '@shared/agent-subscription'
 import type { BotGrantLevel, BotHostTarget } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
@@ -4577,7 +4578,7 @@ describe("who set off a Bot's turn, for the work it sends out and writes to", ()
 })
 
 describe('list_agents limits', () => {
-  const agentStatus = (id: string) =>
+  const agentStatus = (id: string, subscription?: AgentSubscription) =>
     ({
       id,
       name: id,
@@ -4585,6 +4586,7 @@ describe('list_agents limits', () => {
       harnessName: 'Codex',
       state: 'ready',
       signIn: 'signed-in',
+      ...(subscription ? { subscription } : {}),
     }) as unknown as AgentStatus
   const snapshot = {
     agentId: 'codex',
@@ -4636,7 +4638,14 @@ describe('list_agents limits', () => {
     load: { cpuPct: 1, memPct: 1, workingSessions: 0 },
   }
 
-  function limitTools(options: { channel?: boolean; oldRemote?: boolean } = {}) {
+  function limitTools(
+    options: {
+      channel?: boolean
+      oldRemote?: boolean
+      here?: Record<string, AgentSubscription>
+      there?: SubscriptionNotice
+    } = {},
+  ) {
     const planLimits = vi.fn(() => windows)
     const listRemoteAgents = vi.fn(async (_host: string, _agent?: AgentId, limits?: boolean) => ({
       agents: [
@@ -4646,6 +4655,7 @@ describe('list_agents limits', () => {
           harnessId: 'codex',
           harnessName: 'Codex',
           status: 'ready',
+          ...(options.there ? { subscription: options.there } : {}),
           offersFullAccess: true,
           models: null,
           efforts: null,
@@ -4660,7 +4670,7 @@ describe('list_agents limits', () => {
       inheritanceScope: () => 'same-scope',
       offersFullAccess: () => true,
       startMode: () => undefined,
-      agents: () => [agentStatus('codex'), agentStatus('codex~work')],
+      agents: () => ['codex', 'codex~work'].map((id) => agentStatus(id, options.here?.[id])),
       agentOptions: () => null,
       readOptions: async () => {},
       roles: async () => [],
@@ -4671,7 +4681,10 @@ describe('list_agents limits', () => {
     return { t, planLimits, listRemoteAgents }
   }
 
-  type Listed = { agents: { id: string; limits?: unknown }[]; limits_note?: string }
+  type Listed = {
+    agents: { id: string; status: string; limits?: unknown; subscription?: unknown }[]
+    limits_note?: string
+  }
   const validate = new AjvJsonSchemaValidator().getValidator(
     SESSION_TOOLS.find((tool) => tool.name === 'list_agents')!.outputSchema as Record<
       string,
@@ -4700,6 +4713,47 @@ describe('list_agents limits', () => {
 
     const odd = await t.call(caller, 'list_agents', { limits: 'yes' })
     expect(odd.isError).toBe(true)
+  })
+
+  it('tells of a stopped subscription, and where limits may be seen of one that ends soon (#1484)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 24, 12) })
+    try {
+      const at = Date.UTC(2026, 11, 20, 8)
+      const here: Record<string, AgentSubscription> = {
+        codex: { date: { day: '2026-12-19', source: 'user' }, renews: false, stopped: { at } },
+        'codex~work': { date: { day: '2026-12-26', source: 'exact' }, renews: false },
+      }
+      const since = { stopped_since: '2026-12-20T08:00:00.000Z' }
+      const told = async (channel: boolean, there: SubscriptionNotice) => {
+        const { t } = limitTools({ channel, here, there })
+        const [local, remote] = [await listed(t, {}), await listed(t, { host: 'box' })]
+        const agents = [...local.content.agents, ...remote.content.agents]
+        // Nobody is kept from starting work there.
+        expect(agents.map((item) => item.status)).toEqual(['ready', 'ready', 'ready'])
+        return { told: agents.map((item) => item.subscription), raw: local.raw + remote.raw }
+      }
+      const owner = await told(false, { endsOn: '2026-12-31' })
+      expect(owner.told).toEqual([since, { ends_on: '2026-12-26' }, { ends_on: '2026-12-31' }])
+      expect(owner.raw).toContain('ready, subscription stopped since 2026-12-20T08:00:00.000Z')
+      expect(owner.raw).toContain('ready, subscription ends on 2026-12-26')
+      expect(owner.raw).not.toContain('2026-12-19')
+
+      const channel = await told(true, { endsOn: '2026-12-31' })
+      expect(channel.told).toEqual([since, undefined, undefined])
+      expect(channel.raw).not.toMatch(/ends[ _]on|2026-12-(26|31)/)
+      expect((await told(true, { stoppedAt: at })).told).toEqual([since, undefined, since])
+
+      // One that renews by itself or ends later goes without saying.
+      const { t } = limitTools({
+        here: {
+          codex: { date: { day: '2026-12-26', source: 'estimated' }, renews: true },
+          'codex~work': { date: { day: '2027-01-24', source: 'exact' }, renews: false },
+        },
+      })
+      expect((await listed(t, {})).raw).not.toContain('subscription')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps them from a session that came through a channel and from clients outside', async () => {

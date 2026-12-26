@@ -70,6 +70,10 @@ async function storedTokens(folder: string): Promise<Record<string, unknown> | n
   return text === null ? null : object(object(parseSignIn(text))?.tokens)
 }
 
+/** What the vendor writes of the account and its plan into the ID token. */
+const accountClaims = (idToken: unknown): Record<string, unknown> | null =>
+  object(claims(idToken)?.['https://api.openai.com/auth'])
+
 /** The workspace the CLI's sign-in is for, by the vendor's own id. */
 function workspaceOf(tokens: Record<string, unknown> | null): string | null {
   // 多工作空间（含 Enterprise）登录时，CLI 在 `tokens.account_id` 记录当前选中的工作空间 ID。
@@ -77,9 +81,7 @@ function workspaceOf(tokens: Record<string, unknown> | null): string | null {
     typeof tokens?.account_id === 'string' && tokens.account_id.trim()
       ? tokens.account_id.trim()
       : null
-  const accountFromClaims = object(
-    claims(tokens?.id_token)?.['https://api.openai.com/auth'],
-  )?.chatgpt_account_id
+  const accountFromClaims = accountClaims(tokens?.id_token)?.chatgpt_account_id
   return (
     accountFromTokens ??
     (typeof accountFromClaims === 'string' && accountFromClaims.trim()
@@ -108,6 +110,34 @@ export async function readCodexAccountId(
     if (typeof signedIn === 'string' && signedIn.trim().toLowerCase() !== owner) return null
     return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
   } catch {
+    return null
+  }
+}
+
+/**
+ * When the ChatGPT subscription of `email` ends, null for none, and when the vendor last checked
+ * it, as the sign-in in the CLI's folder says. Null when it does not tell, as with no sign-in
+ * there, one of another account or one of another workspace than the CLI is on.
+ */
+export async function readCodexSubscription(
+  folder: string | null,
+  email: string | null,
+): Promise<{ until: number | null; checkedAt: number | null } | null> {
+  const owner = email?.trim().toLowerCase()
+  if (!folder || !owner) return null
+  try {
+    const tokens = await storedTokens(folder)
+    const signedIn = claims(tokens?.id_token)?.email
+    const account = accountClaims(tokens?.id_token)
+    if (!account || typeof signedIn !== 'string') return null
+    if (signedIn.trim().toLowerCase() !== owner) return null
+    if (account.chatgpt_account_id !== workspaceOf(tokens)) return null
+    return {
+      until: time(account.chatgpt_subscription_active_until),
+      checkedAt: time(account.chatgpt_subscription_last_checked),
+    }
+  } catch {
+    // Not even logged: what failed to parse may be quoted in the error.
     return null
   }
 }

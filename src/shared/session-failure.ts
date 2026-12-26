@@ -11,6 +11,7 @@ export type SessionFailureReason =
   | 'out_of_credit'
   | 'rate_limit'
   | 'auth_required'
+  | 'subscription_stopped'
   | 'context_overflow'
   | 'service_unavailable'
   | 'agent_stopped'
@@ -22,6 +23,7 @@ export const SESSION_FAILURE_REASONS: ReadonlySet<SessionFailureReason> = new Se
   'out_of_credit',
   'rate_limit',
   'auth_required',
+  'subscription_stopped',
   'context_overflow',
   'service_unavailable',
   'agent_stopped',

@@ -461,6 +461,10 @@ export const SESSION_TOOLS: Tool[] = [
               harness: { type: 'string' },
               is_you: { type: 'boolean' },
               status: { type: 'string', enum: [...AGENT_STATUSES] },
+              subscription: object({
+                stopped_since: { type: 'string', format: 'date-time' },
+                ends_on: { type: 'string', format: 'date' },
+              }),
               modes: {
                 type: 'array',
                 items: object(
