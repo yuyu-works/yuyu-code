@@ -290,6 +290,7 @@ async function setup(
     workingSubagents(live: unknown): { child: { id: string } }[]
     refreshRelease(live: unknown): void
     resolveAttachments(live: unknown, content: unknown): Promise<unknown>
+    providerEfforts: { switched(live: unknown, provider: unknown): Promise<unknown> }
     detachStale(live: unknown): Promise<void>
   }
   /** A subagent of the agent's that works from now on; ends once the answer is called. */
@@ -338,6 +339,7 @@ async function setup(
     sessions,
     inside,
     agent,
+    tell,
     hear,
     type,
     report,
@@ -490,6 +492,18 @@ describe('a turn someone outside starts', () => {
     await h.type('And now?')
     await h.reached('And now?')
     expect(h.modeFor('And now?')).toBe(FULL)
+  })
+
+  it("puts the owner's mode back where the agent itself went to a wider one", async () => {
+    const h = await setup('acceptEdits', {}, EVERY_MODE)
+    await h.hear('Look into it', 'ask')
+    await h.reached('Look into it')
+    expect(h.modeFor('Look into it')).toBe(ASK)
+    h.agent.mode = 'auto'
+    h.tell()
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe('acceptEdits'))
   })
 
   it("puts the owner's mode back after a stop in the middle", async () => {
@@ -748,16 +762,15 @@ describe('a message that cannot be held to its level in a turn that waits for a 
     expect([h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT)]).toEqual(['read', 'member'])
   })
 
-  it.each([
-    ['act', FULL],
-    ['ask', ASK],
-  ] as const)('waits for its own when one who may %s sends as well', async (access, mode) => {
+  /** Two that come at once, the first from someone who may only ask. */
+  const both = async (access: BotTurnAccess, ignores: string[] = []) => {
     const h = await setup(FULL, {}, EVERY_MODE)
     await h.hear('Ship it', 'act', { role: 'maintainer' })
     await h.reached('Ship it')
     const first = await h.hear('What is new?', 'ask', { role: 'member' })
     const second = await h.hear('And now?', access, { role: 'member' })
     h.inside.live.get(CHAT)!.thread.session.waitingBackground = true
+    h.agent.ignores = ignores
     const arrive = hold(h)
     const sent = [first, second].map(({ itemId }) => h.sessions.steer(CHAT, itemId!))
     await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
@@ -765,6 +778,20 @@ describe('a message that cannot be held to its level in a turn that waits for a 
     expect(h.agent.steered).toEqual([])
     arrive()
     await Promise.all(sent)
+    return h
+  }
+
+  it('leaves the open turn to its sender when neither of two gets in', async () => {
+    const h = await both('ask', [ASK])
+    expect(h.agent.steered).toEqual([])
+    expect([h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT)]).toEqual(['full', 'maintainer'])
+  })
+
+  it.each([
+    ['act', FULL],
+    ['ask', ASK],
+  ] as const)('waits for its own when one who may %s sends as well', async (access, mode) => {
+    const h = await both(access)
     expect(h.agent.steered).toHaveLength(1)
     expect(h.agent.steered[0]).toContain('And now?')
     expect(h.agent.mode).toBe(mode)
@@ -1084,6 +1111,20 @@ describe('a stricter mode the agent stays out of', () => {
     await vi.waitFor(() => expect(h.agent.mode).toBe(ASK))
   })
 
+  it('is taken in the open turn once the agent does, when it is set again', async () => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    h.agent.refuses = [ASK]
+    member = 'read'
+    await h.sessions.capBotChat(CHAT)
+    expect(h.agent.mode).toBe(FULL)
+    h.agent.refuses = []
+    await h.sessions.capBotChat(CHAT)
+    expect(h.agent.mode).toBe(ASK)
+  })
+
   it('takes no other message in while the agent goes on in the wider mode', async () => {
     const h = await setup('acceptEdits', {}, EVERY_MODE, () => 'write')
     await h.hear('Ship it', 'act')
@@ -1319,6 +1360,31 @@ describe('a level the owner sets while the agent still takes another setting', (
     expect(h.agent.mode).toBe(ASK)
     await h.type('And now?')
     await runsIn(h, 'And now?', ASK)
+  })
+
+  it('goes over the mode that a model they picked before that comes with', async () => {
+    const provider = { providerId: 'p-1', model: 'm-1', protocol: 'anthropic' as const }
+    const h = await setup(ASK, { provider }, EVERY_MODE)
+    h.agent.more = [select('model', 'model', ['m-1', 'm-2'])]
+    await h.type('Build it')
+    await h.reached('Build it')
+    await h.sessions.setProvider(CHAT, { ...provider, model: 'm-2' })
+    const listed = vi.spyOn(h.inside.providerEfforts, 'switched')
+    let list!: () => void
+    listed.mockReturnValueOnce(new Promise<void>((resolve) => (list = resolve)))
+    h.finish()
+    await vi.waitFor(() => expect(listed).toHaveBeenCalled())
+    // The chat asks already, so there is nothing to change as long as the model has yet to come.
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await settled()
+    const arrive = hold(h)
+    list()
+    await vi.waitFor(() => expect(h.agent.picked).toEqual(['m-2']))
+    h.agent.mode = 'auto'
+    arrive()
+    await lowered
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
   })
 
   it('is what comes back after a message that came in as the agent took it', async () => {
