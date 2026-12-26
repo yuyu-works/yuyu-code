@@ -476,6 +476,201 @@ function startServer(page) {
   page.srvHost = SSH_ADDED.host;
 }
 
+test('SSH server edits keep every group and only replace the first group when requested', async () => {
+  const groups = ['team', 'prod', 'east'];
+  let record = { ...SSH_DB, groups };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_VAULT, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      record = { ...record, ...input, groups: input.groups ?? [] };
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  for (const [field, value] of [['srvUsername', 'admin'], ['srvNote', 'updated'], ['srvGroup', 'new']]) {
+    page.openServerDetail(page.activeServers()[0]);
+    page[field] = value;
+    await page.saveServer();
+    const expected = field === 'srvGroup' ? ['new', 'prod', 'east'] : groups;
+    assert.deepEqual(record.groups, expected);
+    assert.equal('group' in record, false);
+    assert.deepEqual(page.activeServers()[0].groups, expected);
+  }
+});
+
+function startLogin(page, name = 'Deploy') {
+  page.viewMode = 'credentials';
+  page.openAddCredential();
+  page.credAuthType = 'password';
+  page.credLabel = name;
+  page.credSecret = 'synthetic-input';
+}
+
+test('SSH reconnect checks a pending new login before another save and edits only its new id', async () => {
+  const ids = [];
+  const write = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const added = { ...SSH_LOGIN, id: 'new' };
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': ({ input }) => {
+    ids.push(input.id);
+    return ids.length === 1 ? write.promise : added;
+  } });
+  const page = await openPage(SshServersPage, mac);
+  startLogin(page, SSH_LOGIN.name);
+  const before = page.saveCredential();
+  await settled();
+  mac.setOnline(false);
+  mac.handlers['sshVault.get'] = () => read.promise;
+  mac.setOnline(true);
+  const duplicate = page.saveCredential();
+  await settled();
+  const warning = textOn(page).match(/refresh/i) !== null;
+  const retained = page.credSheetOpen && page.credSecret.length > 0;
+  write.resolve(added);
+  read.resolve({ ...SSH_LIST, credentials: [SSH_LOGIN, added] });
+  await Promise.all([before, duplicate]);
+  await settled();
+  assert.deepEqual(ids, [undefined]);
+  assert.ok(retained && warning);
+  assert.equal(page.editingCredId, added.id);
+  assert.equal(page.credSheetOpen, true);
+  await page.saveCredential();
+  assert.deepEqual(ids, [undefined, added.id]);
+});
+
+test('SSH an uncertain server save waits for a fresh list, including after a failed refresh', async () => {
+  const ids = [];
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': ({ input }) => {
+    ids.push(input.id);
+    return ids.length === 1 ? null : SSH_ADDED;
+  } });
+  const page = await openPage(SshServersPage, mac);
+  startServer(page);
+  page.srvAlias = SSH_ADDED.alias;
+  const stale = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => stale.promise;
+  const earlier = page.reloadAll();
+  await page.saveServer();
+  stale.resolve(SSH_LIST);
+  await earlier;
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined]);
+  mac.handlers['sshVault.get'] = { servers: [] };
+  await press(page, 'Refresh');
+  assert.equal(page.viewMode, 'server');
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined]);
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [...SSH_LIST.servers, SSH_ADDED] };
+  await press(page, 'Refresh');
+  assert.equal(page.editingServerId, SSH_ADDED.id);
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined, SSH_ADDED.id]);
+});
+
+test('SSH a lost login reply permits another create only if a fresh list has no match', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': rpcError('timeout', 'timeout') });
+  const page = await openPage(SshServersPage, mac);
+  startLogin(page);
+  const saves = () => mac.asked.filter(m => m === 'sshVault.upsertCredential').length;
+  await page.saveCredential();
+  await page.saveCredential();
+  assert.equal(saves(), 1);
+  await press(page, 'Refresh');
+  assert.equal(page.editingCredId, '');
+  assert.equal(saves(), 1);
+  await page.saveCredential();
+  assert.equal(saves(), 2);
+});
+
+for (const [code, en, zh] of [
+  ['invalid_params', /declined|rejected/i, /拒绝/],
+  ['unknown_method', /doesn.t support/i, /不支持/],
+  ['timeout', /confirm.*refresh/i, /确认.*刷新/],
+]) {
+  test(`SSH both editors explain ${code} inline without repeating the host message`, async () => {
+    const marker = 'private host detail';
+    const failure = rpcError(code, marker);
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': failure, 'sshVault.upsertServer': failure });
+    const page = await openPage(SshServersPage, mac);
+    const notices = [];
+    mac.store.showToast = message => notices.push(message);
+    for (const kind of ['credential', 'server']) {
+      page.lang = 'en';
+      if (kind === 'credential') {
+        startLogin(page);
+        await page.saveCredential();
+        assert.equal(page.credSheetOpen, true);
+      } else {
+        startServer(page);
+        await page.saveServer();
+        assert.equal(page.viewMode, 'server');
+      }
+      assert.ok(textOn(page).match(en), code);
+      assert.ok(!textOn(page).includes(marker) && !notices.some(s => s.includes(marker)));
+      page.lang = 'zh-CN';
+      assert.ok(textOn(page).match(zh), code);
+      if (kind === 'credential') await dismissLogin(page);
+    }
+  });
+}
+
+async function dismissLogin(page) {
+  const options = sshSheetOptions(page);
+  options.onWillDisappear?.();
+  page.credSheetOpen = false;
+  options.onDisappear?.();
+  await settled();
+}
+
+test('SSH dismiss and page exit both erase credential inputs', async () => {
+  const page = await openPage(SshServersPage, paired({ 'sshVault.get': SSH_LIST }));
+  for (const exit of [false, true]) {
+    startLogin(page);
+    page.credAuthType = 'key';
+    page.credPassphrase = 'synthetic-phrase';
+    if (exit) page.aboutToDisappear();
+    else await dismissLogin(page);
+    assert.ok(page.credSecret.length === 0 && page.credPassphrase.length === 0);
+  }
+});
+
+for (const kind of ['credential', 'server']) {
+  test(`SSH a late ${kind} save refreshes the list without closing the next editor`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST,
+      'sshVault.upsertCredential': () => answer.promise, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    const added = { ...SSH_LOGIN, id: 'new', name: 'Deploy' };
+    let saving;
+    if (kind === 'credential') {
+      startLogin(page);
+      saving = page.saveCredential();
+      await dismissLogin(page);
+      startLogin(page, 'Second');
+      page.credAuthType = 'key';
+      page.credPassphrase = 'synthetic-phrase';
+    } else {
+      startServer(page);
+      saving = page.saveServer();
+      page.goBack();
+      page.openServerDetail(page.activeServers()[1]);
+    }
+    mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [SSH_ADDED], credentials: [added] };
+    answer.resolve(kind === 'credential' ? added : SSH_ADDED);
+    await saving;
+    if (kind === 'credential') {
+      assert.equal(page.credSheetOpen, true);
+      assert.equal(page.credLabel, 'Second');
+      assert.ok(page.credSecret.length > 0 && page.credPassphrase.length > 0);
+    } else {
+      assert.equal(page.viewMode, 'server');
+      assert.equal(page.editingServerId, SSH_DB.id);
+    }
+    assert.equal(page.activeCredentials()[0].id, added.id);
+    assert.equal(page.activeServers()[0].id, SSH_ADDED.id);
+  });
+}
+
 for (const action of ['add server', 'edit server', 'add credential']) {
   test(`SSH ${action} reads the complete list once after a single-item reply`, async () => {
     const mac = paired({ 'sshVault.get': SSH_LIST });
