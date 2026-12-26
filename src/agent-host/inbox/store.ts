@@ -205,6 +205,7 @@ export function agentInboxFile(userDataPath: string, log: LogFn): JsonFile<Agent
 
 export class AgentInboxStore {
   private readonly items = new Map<string, StoredItem>()
+  private readonly restored = new Set<string>()
   private readonly now: () => number
   private readonly random: () => string
   private readonly maxDoneItems: number
@@ -219,7 +220,11 @@ export class AgentInboxStore {
   async load(): Promise<void> {
     const file = await this.options.file.load()
     this.items.clear()
-    for (const item of file.items) this.items.set(item.id, structuredClone(item))
+    this.restored.clear()
+    for (const item of file.items) {
+      this.items.set(item.id, structuredClone(item))
+      this.restored.add(item.id)
+    }
     let migrated = 0
     let stampedMigration = false
     if (file.legacyAutoReportsArchivedAt !== undefined) {
@@ -354,6 +359,11 @@ export class AgentInboxStore {
       for (const hash of collectAgentInboxBlobHashes(item)) hashes.add(hash)
     }
     return hashes
+  }
+
+  /** A repeat still belongs to the original posting, even across a restart. */
+  answerMadeAt(id: string): number | undefined {
+    return this.restored.has(id) ? undefined : this.firstPostedAt(id)
   }
 
   firstPostedAt(id: string): number | undefined {

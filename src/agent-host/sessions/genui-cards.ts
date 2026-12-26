@@ -31,7 +31,7 @@ import { t, type HostMessage } from '../i18n'
 import type { RequestFacts } from '../plugin-runtime/hooks'
 import type { SessionRecord } from '../storage'
 import type { TurnSource } from '../turn-origin'
-import type { Live } from './live'
+import { localCardTime, type Live } from './live'
 import type { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps } from './deps'
 
@@ -287,7 +287,9 @@ export class GenUiCards {
       {
         source: 'answer',
         // An HTML frame can submit by script, without a user action.
-        madeAt: entry.mode === 'spec' && !entry.html ? entry.at : undefined,
+        madeAt: entry.mode === 'spec' && !entry.html
+            ? localCardTime(live, entry.id, entry.at)
+            : undefined,
       },
     )
   }

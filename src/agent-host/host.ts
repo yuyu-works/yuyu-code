@@ -7405,7 +7405,7 @@ export class AgentHost {
   ): Promise<{ item: AgentInboxItem }> {
     const open = this.agentInbox.requireAnswerable(params.id, params.answer)
     const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
-    const madeAt = this.agentInbox.firstPostedAt(open.id)
+    const madeAt = this.agentInbox.answerMadeAt(open.id)
     // It would be kept as sent, but a session that did not read does not get it. Not `not_found`,
     // which iOS takes for an item that is done.
     if (notify && this.mayBeDamaged(open.sessionId)) {

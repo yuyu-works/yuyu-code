@@ -48,7 +48,7 @@ import type { RequestFacts } from '../plugin-runtime/hooks'
 import type { JsonFileSaveOptions, SessionRecord } from '../storage'
 import type { TurnSource } from '../turn-origin'
 import type { StoredBlob, StoredThread } from '../threads/model'
-import type { Live, Turn } from './live'
+import { localCardTime, type Live, type Turn } from './live'
 import type { SessionEntryMap } from './entry-map'
 import type { SessionTimings, SessionManagerDeps } from './deps'
 
@@ -630,7 +630,7 @@ export class DecisionCards {
       {
         kettu: true,
         source: 'answer',
-        madeAt: decisionMadeAt(entry),
+        madeAt: localCardTime(live, entry.id, decisionMadeAt(entry)),
         from: {
           sessionId: '',
           title: '',
@@ -822,7 +822,7 @@ export class DecisionCards {
           kettu: true,
           from: { sessionId: '', title: '', report: false, event },
           source: 'answer',
-          madeAt: decisionMadeAt(entry),
+          madeAt: localCardTime(live, entry.id, decisionMadeAt(entry)),
         },
       )
     } catch (error) {

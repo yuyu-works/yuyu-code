@@ -1021,3 +1021,9 @@ export function botPreparedKey(params: {
     params.fullAccess,
   ])
 }
+
+/** A timestamp from an earlier run cannot establish which side of a clock change a card is on. */
+export function localCardTime(live: Live, id: string, at?: number): number | undefined {
+  const position = live.positions.get(id)
+  return !live.replaying && position !== undefined && position >= live.historyTo ? at : undefined
+}

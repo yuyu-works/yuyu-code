@@ -893,6 +893,7 @@ import {
   type BotPreparedSlot,
   type TurnSender,
   stampWaiting,
+  localCardTime,
   leftEntryOf,
   type Turn,
   type StartedModeAsk,
@@ -10623,7 +10624,12 @@ export class SessionManager {
       options.portId,
       undefined,
       undefined,
-      { kettu: true, from: fileAccessAllowedFrom(label), source: 'answer', madeAt: entry.at },
+      {
+        kettu: true,
+        from: fileAccessAllowedFrom(label),
+        source: 'answer',
+        madeAt: localCardTime(live, entry.id, entry.at),
+      },
     )
     if (queued.itemId !== null && options.runningSend === 'steer') {
       await this.steer(sessionId, queued.itemId).catch(() => {})
@@ -10670,7 +10676,10 @@ export class SessionManager {
             kettu: true,
             from: fileAccessReopenedFrom(),
             source: 'answer',
-            madeAt: existing?.kind === 'file_access' ? existing.at : undefined,
+            madeAt:
+              existing?.kind === 'file_access'
+                ? localCardTime(live, existing.id, existing.at)
+                : undefined,
           },
         )
         resumed.push(item.sessionId)
