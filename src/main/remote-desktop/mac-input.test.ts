@@ -29,6 +29,7 @@ const move: RemoteDesktopInputEvent = { kind: 'mouseMove', x: 0.5, y: 0.5 }
 const brief = (message: RemoteDesktopHostToPluginControl): string => {
   if (message.type !== 'input') return message.type
   const { event } = message
+  if (event.kind === 'zoom') return [event.kind, event.phase].join(' ')
   if (event.kind === 'key') return [event.code, event.action, ...(event.modifiers ?? [])].join(' ')
   if (event.kind === 'mouseButton') {
     return [event.button, event.action, ...(event.modifiers ?? [])].join(' ')
@@ -57,6 +58,25 @@ function mac(): {
 }
 
 describe('MacInput', () => {
+  it('releases side buttons and ends an unfinished zoom exactly once on departure', async () => {
+    const { input, send, got } = mac()
+    await send(
+      { kind: 'mouseButton', button: 'back', action: 'down' },
+      { kind: 'mouseButton', button: 'forward', action: 'down' },
+      { kind: 'zoom', phase: 'begin', amount: 0 },
+    )
+    await input.release()
+    await input.release()
+    expect(got.map(({ what }) => what)).toEqual([
+      'back down',
+      'forward down',
+      'zoom begin',
+      'zoom end',
+      'back up',
+      'forward up',
+    ])
+  })
+
   it('lets go of a modifier once its shortcut is over', async () => {
     const { send } = mac()
     expect(await send(key('KeyV', 'press', 'meta'), key('Enter', 'press'))).toEqual([

@@ -224,6 +224,7 @@ class RelayRegionStore {
   // Keep raw timings for display. This second queue never blocks the first reading or its UI.
   private readonly waits: Map<string, WaitRecord> = new Map();
   private waitsChanged: boolean = false;
+  private cellularOnly: boolean | null = null;
   private readonly waitScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
     now: (): number => this.now(),
     canMeasure: (target: RelayMeasureTarget): boolean => this.canTimeWait(target),
@@ -452,13 +453,25 @@ class RelayRegionStore {
    * Forgets the relays' failures on the network before, and cancels in-flight relay probes so stale
    * sockets never block retries.
    */
-  networkChanged(): void {
+  networkChanged(cellularOnly: boolean | null = null): void {
+    this.cellularOnly = cellularOnly;
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
     this.waits.clear();
     this.waitsChanged = false;
     this.cancelMeasurements();
     if (cleared) {
       this.publish();
+    }
+    // The first reading may already be fresh when the network becomes known.
+    if (cellularOnly === false && this.foreground) {
+      const targets: RelayMeasureTarget[] = [];
+      for (const origin of this.times.keys()) {
+        targets.push({ origin, pin: this.measuredPinOf(origin), own: false });
+      }
+      for (const own of this.ownRelays.values()) {
+        targets.push({ origin: own.url, pin: own.pin ?? null, own: true });
+      }
+      void this.waitScheduler.schedule(targets, false).catch((): void => {});
     }
   }
 
@@ -751,8 +764,8 @@ class RelayRegionStore {
   sponsorNode(origin: string): SponsorNode | null {
     const region = this.sponsorInUse(origin);
     if (region === null || region.pin === null) return null;
-    const token = accountSession.nodeToken(region.id);
-    return token === null ? null : { id: region.id, pin: region.pin, token };
+    const node = accountSession.nodeCredential(region.id);
+    return node === null ? null : { id: region.id, pin: region.pin, token: node.token, expiresAtMs: node.expiresAtMs };
   }
 
   /** Whether `origin` is a sponsor node while the user keeps to the official ones. */
@@ -906,7 +919,8 @@ class RelayRegionStore {
   preferredRelayOriginForHost(
     hostId: string,
     relay?: HostRelay,
-    routePreference?: HostRelayRoutePreference
+    routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string
   ): string | null {
     const resolvedRelay = this.resolveHostRelayForId(hostId, relay);
     if (resolvedRelay === null) {
@@ -931,13 +945,22 @@ class RelayRegionStore {
       }
       return own.url;
     }
+    const preference = this.preferring;
     if (routePref === 'follow') {
       const effective = this.resolveEffectivePolicyForHost(resolvedRelay, hostId, routePref);
       if (effective.hasHostPolicy && effective.mode === 'priority') {
-        return null;
+        // Initial dials follow the host's tiers. A comparison may honor a pick within or above this tier.
+        if (currentOrigin === undefined || preference.kind !== 'official' || !this.officialActive()) return null;
+        const endpoints = rawOwns.length > 0 ? rawOwns : this.liveOwnEndpointsForRelayId(resolvedRelay.id);
+        const isOwn = endpoints.some((ep: OwnRelayEndpoint): boolean => ep.url === currentOrigin);
+        const tier = relaySlotTierIndex(currentOrigin, isOwn, this.cloudRelayGroup(currentOrigin), effective.order);
+        const targets = this.resolveTargets(resolvedRelay, { includeOfficial: true, hostId, routePreference: routePref });
+        // Sponsor IDs come from the verified sponsor list, separate from the official regions.
+        const picked = targets.find((ep: RelayEndpoint): boolean => ep.isPicked === true || ep.node === preference.id);
+        return picked !== undefined && picked.tier !== undefined && picked.tier <= tier &&
+          !picked.coolingDown && !this.isDrained(picked.origin) ? picked.origin : null;
       }
     }
-    const preference = this.preferring;
     if (preference.kind === 'auto') {
       return null;
     }
@@ -1143,13 +1166,9 @@ class RelayRegionStore {
   }
 
   /** A relay dial try ended: an unreachable official relay records cooldown and refreshes the list. */
-  dialed(origin: string, attempt: RelayAttempt): void {
+  dialed(origin: string, attempt: RelayAttempt, sent?: SponsorNode): void {
     if (attempt === 'refusedNodeToken') {
-      const region = this.verifiedSponsorRegion(origin);
-      if (region !== null) {
-        accountSession.dropNodeToken(region.id);
-        this.askNodeTokens([region.id]);
-      }
+      if (sent && accountSession.dropNodeToken(sent.id, sent)) this.askNodeTokens([sent.id]);
       return;
     }
     if (attempt === 'unreachable') {
@@ -1346,11 +1365,12 @@ class RelayRegionStore {
     const generation = accountSession.sessionGeneration;
     const current = (): boolean => generation === accountSession.sessionGeneration && this.officialActive();
     if (!current()) return null;
-    const held = accountSession.usableRelayToken;
-    if (loadCache && !held && this.relayTokensFeature === null) {
+    // A restored grant can arrive before the local list of nearby nodes has been verified.
+    if (loadCache && this.relayTokensFeature === null) {
       await this.loading;
       if (!current()) return null;
     }
+    const held = accountSession.usableRelayToken;
     const reading = this.refreshRelayFeatures();
     if (held && !refused && this.relayTokensFeature !== false) {
       void accountSession.relayToken();
@@ -2565,7 +2585,7 @@ class RelayRegionStore {
   private async measureTargets(targets: RelayMeasureTarget[], all: boolean): Promise<void> {
     const epoch = this.measureScheduler.currentEpoch;
     await this.measureScheduler.schedule(targets, all);
-    if (this.foreground && epoch === this.measureScheduler.currentEpoch) {
+    if (this.foreground && this.cellularOnly === false && epoch === this.measureScheduler.currentEpoch) {
       void this.waitScheduler.schedule(targets, false).catch((): void => {});
     }
   }
@@ -2578,7 +2598,7 @@ class RelayRegionStore {
   }
 
   private canTimeWait(target: RelayMeasureTarget): boolean {
-    if (!this.canMeasure(target)) return false;
+    if (this.cellularOnly !== false || !this.canMeasure(target)) return false;
     const raw = (target.own ? this.ownTimes : this.times).get(target.origin)?.rtt;
     if (raw === undefined || raw === null) return false;
     if (target.own) {

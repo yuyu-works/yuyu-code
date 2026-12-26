@@ -178,6 +178,7 @@ export function RemoteDesktopPage({
     <RemoteDesktopViewer
       hostId={hostId}
       name={displayName}
+      hostPlatform={desktopHost?.platform ?? webHost?.platform ?? undefined}
       routeKind={fallbackRouteKind}
       sessionRoute={sessionRoute}
       barStart={barStart}

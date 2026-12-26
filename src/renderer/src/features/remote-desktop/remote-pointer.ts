@@ -1,13 +1,27 @@
-import { useEffect, useMemo, type MouseEvent, type PointerEvent } from 'react'
 import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+} from 'react'
+import type { Platform } from '@shared/platform'
+import { platform } from '@renderer/lib/platform'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import { useSettingsStore } from '@renderer/stores/settings-store'
+import {
+  isRemoteDesktopSideButton,
   normalizeRemoteDesktopCoords,
   type RemoteDesktopMouseButton,
   type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import {
+  attachRemoteDesktopWheel,
   reconcileRemoteDesktopModifiers,
   releaseRemoteDesktopInputs,
   remoteDesktopTakesClicks,
+  remoteDesktopTakesSideButtons,
   sendRemoteDesktopInput,
 } from '@renderer/stores/remote-desktop-sessions'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
@@ -30,8 +44,16 @@ function modifiers(event: Mouse): RemoteDesktopModifier[] {
   return keys
 }
 
-function buttonOf(button: number): RemoteDesktopMouseButton {
-  return button === 2 ? 'right' : button === 1 ? 'middle' : 'left'
+const BUTTONS: readonly RemoteDesktopMouseButton[] = ['left', 'middle', 'right', 'back', 'forward']
+
+function buttonOf(button: number): RemoteDesktopMouseButton | undefined {
+  return BUTTONS[button]
+}
+
+function keepSideButton(event: Mouse): void {
+  if (!isRemoteDesktopSideButton(buttonOf(event.button))) return
+  event.preventDefault()
+  event.stopPropagation()
 }
 
 export function createRemotePointer(hostId: string | null) {
@@ -90,13 +112,21 @@ export function createRemotePointer(hostId: string | null) {
     onPointerDown(event: Pointer) {
       if (held) return
       const button = buttonOf(event.button)
+      if (!button) return
       const point = position(event)
-      const press = presses.pointerDown(event, remoteDesktopTakesClicks(hostId))
+      const side = isRemoteDesktopSideButton(button)
+      // Capture unsupported side buttons too, so a release outside the picture stays here.
+      if (side) keepSideButton(event)
+      const press = presses.pointerDown(event, !side && remoteDesktopTakesClicks(hostId))
       if (press === undefined) return
-      held = { id: event.pointerId, canvas: event.currentTarget, button, point, sent: !!press }
-      if (press) send(event, press, button, point)
+      const sent = press !== null && (!side || remoteDesktopTakesSideButtons(hostId))
+      held = { id: event.pointerId, canvas: event.currentTarget, button, point, sent }
+      if (sent) send(event, press, button, point)
     },
+    onMouseUp: keepSideButton,
+    onAuxClick: keepSideButton,
     onMouseDown(event: Mouse) {
+      keepSideButton(event)
       if (!held || held.button !== buttonOf(event.button)) return
       const press = presses.mouseDown(event.detail)
       if (!press) return
@@ -111,18 +141,35 @@ export function createRemotePointer(hostId: string | null) {
       sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...point })
     },
     onPointerUp(event: Pointer) {
+      keepSideButton(event)
       if (held?.id === event.pointerId) finish(event)
     },
     onDoubleClick(event: Mouse) {
+      const button = buttonOf(event.button)
+      if (!button || isRemoteDesktopSideButton(button)) return
       const press = presses.doubleClick()
-      if (press) send(event, press, buttonOf(event.button), position(event))
+      if (press) send(event, press, button, position(event))
     },
     onPointerCancel: cancel,
     onLostPointerCapture: cancel,
   }
 }
 
-export function useRemotePointer(hostId: string | null, active: boolean) {
+export function useRemotePointer(
+  hostId: string | null,
+  active: boolean,
+  canvas: RefObject<HTMLCanvasElement | null>,
+  hostPlatform?: Platform,
+) {
+  const remote = useHostPlatformsStore((s) => hostPlatform ?? hostPlatformById(s, hostId))
+  useLayoutEffect(() => {
+    if (!active || !canvas.current) return
+    return attachRemoteDesktopWheel(hostId, canvas.current, {
+      local: platform,
+      remote,
+      zoom: () => useSettingsStore.getState().settings.appearance.zoom,
+    })
+  }, [active, canvas, hostId, remote])
   const pointer = useMemo(() => createRemotePointer(hostId), [hostId])
   useEffect(() => {
     if (!active) return
@@ -141,12 +188,17 @@ export function useRemotePointer(hostId: string | null, active: boolean) {
     onLostPointerCapture,
     onDoubleClick,
     onMouseDown,
+    onMouseUp,
+    onAuxClick,
   } = pointer
   return {
     blur,
     onPointerDown: active ? onPointerDown : undefined,
     handlers: active
       ? {
+          'data-remote-control': true,
+          onMouseUp,
+          onAuxClick,
           onPointerMove,
           onPointerUp,
           onPointerCancel,

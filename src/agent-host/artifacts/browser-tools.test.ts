@@ -127,6 +127,39 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
     })
   })
 
+  it('limits automatic access to one tab call', async () => {
+    const tab = { id: 'tab', title: 'User tab' }
+    let direct = true
+    let shared = false
+    let allowed = false
+    const ask = vi.fn(async () => 'deny' as const)
+    const tools = new BrowserTools({
+      call: async (request) => {
+        if (request.allowTab === tab.id) allowed = true
+        if (allowed || ('allowTabOnce' in request && request.allowTabOnce === tab.id)) {
+          return { result: { text: 'OK', value: {} } }
+        }
+        return { error: { code: 'needs_allow', message: 'User tab', tab } }
+      },
+      pageOf: (sid) => sid,
+      projectOf: () => '/repo',
+      access: {
+        fullAccess: () => direct,
+        ask,
+        used: () => {},
+        shared: () => shared,
+      },
+    })
+    const act = () => tools.call(CALLER, 'browser_take_screenshot', {})
+    expect((await act()).isError).toBeUndefined()
+    direct = false
+    expect((await act()).isError).toBe(true)
+    expect(ask).toHaveBeenCalledOnce()
+    shared = true
+    expect((await act()).isError).toBeUndefined()
+    expect(allowed).toBe(true)
+  })
+
   it('bypasses the upload card in Full access while keeping it below', async () => {
     const uploadRequest = {
       id: 'up-1',

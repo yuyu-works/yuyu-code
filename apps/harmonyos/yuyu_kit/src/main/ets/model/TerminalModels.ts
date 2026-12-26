@@ -1,6 +1,8 @@
 // 1:1 port of Kettu for iOS TerminalTypes.swift, TerminalLockState.swift, TerminalPalette.swift,
 // KeyBar.swift escape sequences, plus a pure-TS VT100/ANSI screen buffer emulator (`Vt100Emulator`).
 
+import type { Project } from './DomainModels';
+
 export const TERMINAL_ACK_CHARS: number = 5_000;
 export const TERMINAL_HIGH_WATERMARK: number = 100_000;
 export const TERMINAL_LOW_WATERMARK: number = 5_000;
@@ -109,30 +111,98 @@ export function formatDurationMinuteSecond(totalSeconds: number): string {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+function terminalProjectPath(path: string): string {
+  const trimmed = path.trim();
+  if (/^\\+$/.test(trimmed)) return trimmed.slice(0, 2);
+  if (/^[\\/]+$/.test(trimmed)) return trimmed.slice(0, 1);
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 3);
+  return trimmed.replace(/[\\/]+$/, '');
+}
+
+/** Always send the path as registered on the computer, even when home has a trailing slash. */
+export function terminalStartFolder(home: string | undefined, projects: Project[], keeping?: string): string | undefined {
+  const preferred = terminalProjectPath(home ?? '');
+  const previous = terminalProjectPath(keeping ?? '');
+  let kept: string | undefined;
+  let latest: Project | undefined;
+  for (const project of projects) {
+    if (project.missing) continue;
+    const path = terminalProjectPath(project.path);
+    if (path.length === 0) continue;
+    if (path === preferred) return project.path;
+    if (path === previous && kept === undefined) kept = project.path;
+    if (project.archivedAt !== undefined) continue;
+    if (latest === undefined || project.lastOpenedAt > latest.lastOpenedAt ||
+      (project.lastOpenedAt === latest.lastOpenedAt && project.path < latest.path)) {
+      latest = project;
+    }
+  }
+  return kept ?? latest?.path;
+}
+
+export const TERMINAL_FONT_SIZES: number[] = [10, 11, 12, 13, 14, 16, 18];
+
+export function terminalFontSize(value: number): number {
+  return TERMINAL_FONT_SIZES.includes(value) ? value : 12;
+}
+
 /** 5-minute away lock state machine mirroring iOS `TerminalLockState`. */
 export class TerminalLockMachine {
-  private leftAt: number | null = null;
+  private away: number | null;
   private lockedState: boolean = false;
+  private foreground: boolean = false;
+  private generation: number = 0;
+  private attempt: number | undefined;
+  private declined: boolean = false;
+
+  constructor(storedLeftAt: number | null = null) {
+    this.away = storedLeftAt;
+  }
 
   get locked(): boolean {
     return this.lockedState;
   }
 
+  get leftAt(): number | null {
+    return this.away;
+  }
+
   onBackground(nowMs: number = Date.now()): void {
-    if (this.leftAt === null) this.leftAt = nowMs;
+    this.foreground = false;
+    this.generation++;
+    this.declined = false;
+    if (this.away === null) this.away = nowMs;
   }
 
   onForeground(nowMs: number = Date.now()): boolean {
-    if (this.leftAt !== null && nowMs - this.leftAt >= TERMINAL_LOCK_AWAY_MS) {
+    this.foreground = true;
+    if (this.away !== null && (nowMs < this.away || nowMs - this.away >= TERMINAL_LOCK_AWAY_MS)) {
       this.lockedState = true;
     }
-    this.leftAt = null;
+    if (!this.lockedState) this.away = null;
     return this.lockedState;
+  }
+
+  beginUnlock(automatic: boolean, appLocked: boolean): number | undefined {
+    if (!this.foreground || !this.lockedState || appLocked || this.attempt !== undefined) return undefined;
+    if (automatic && this.declined) return undefined;
+    this.attempt = ++this.generation;
+    return this.attempt;
+  }
+
+  finishUnlock(attempt: number, confirmed: boolean): boolean {
+    if (this.attempt !== attempt) return false;
+    this.attempt = undefined;
+    if (!this.foreground || attempt !== this.generation) return false;
+    if (confirmed) this.unlock();
+    else this.declined = true;
+    return true;
   }
 
   unlock(): void {
     this.lockedState = false;
-    this.leftAt = null;
+    this.away = null;
+    this.declined = false;
   }
 }
 
