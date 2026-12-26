@@ -444,3 +444,16 @@ test('only command servers offer a process log', () => {
   assert.ok(!hasLogs());
   assert.equal(page.tab, 'overview');
 });
+
+test('the sixth tool opens the searchable MCP tools list', () => {
+  const { page } = detail();
+  page.insight = { tools: Array.from({ length: 6 }, (_, n) => ({ name: 'Tool' + n, summary: '' })) };
+  assert.match(textOn(page), /Tool4/);
+  assert.doesNotMatch(textOn(page), /Tool5/);
+  const more = page.mks().installedShowMoreTools.replace('{n}', '1');
+  controls(page).find(c => c.label === more).press();
+  assert.equal(page.tab, 'tools');
+  assert.match(textOn(page), /Tool5/);
+  all(page, 'TextInput')[0].onChange[0]('Tool5');
+  assert.doesNotMatch(textOn(page), /Tool4/);
+});

@@ -187,7 +187,6 @@ export struct McpServerPage {
   @State private heldKeys: string[] = [];
   @State private terminalRows: McpTerminalRow[] = [];
   @State private lastCallAt: number = 0;
-  @State private showAllTools: boolean = false;
   @State private checking: boolean = false;
   @State private saving: boolean = false;
   @State private toggleRevision: number = 0;
@@ -1155,9 +1154,7 @@ export struct McpServerPage {
   }
 
   private summaryTools(): McpToolInfo[] {
-    const all = this.allInsightTools();
-    if (this.showAllTools || all.length <= 6) return all;
-    return all.slice(0, 6);
+    return this.allInsightTools().slice(0, 5);
   }
 
   @Builder
@@ -1507,12 +1504,10 @@ export struct McpServerPage {
               .alignItems(VerticalAlign.Center);
             }, (tool: McpToolInfo): string => this.toolKey(tool));
 
-            if (this.totalToolCount() > 6) {
+            if (this.totalToolCount() > 5) {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
               Row() {
-                Text(this.showAllTools
-                  ? this.mks().installedShowLessTools
-                  : this.mks().installedShowMoreTools.replace('{n}', String(this.totalToolCount() - 6)))
+                Text(this.mks().installedShowMoreTools.replace('{n}', String(this.totalToolCount() - 5)))
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control);
@@ -1520,7 +1515,7 @@ export struct McpServerPage {
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
               .onClick((): void => {
-                this.showAllTools = !this.showAllTools;
+                this.selectTab('tools');
               });
             }
           }
