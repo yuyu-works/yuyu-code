@@ -1061,13 +1061,6 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
-  /** Reads only the native history into a separate target, without opening or resuming a session. */
-  replayHistory?(
-    sessionId: string,
-    cwd: string,
-    target: Pick<SessionTarget, 'context' | 'apply'>,
-    options: Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'>,
-  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。

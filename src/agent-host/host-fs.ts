@@ -2,7 +2,6 @@
 // browses, reads, edits, creates, renames, and deletes files anywhere on the host outside
 // project roots, matching the user's trust model for paired devices.
 
-import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
 import {
   access,
@@ -11,6 +10,7 @@ import {
   mkdir,
   open,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
@@ -34,6 +34,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import { replaceFile, versionOf, writeInPlace, writeNew } from './files/write'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
@@ -97,10 +98,6 @@ function isBinary(bytes: Uint8Array): boolean {
     if (bytes[i] === 0) return true
   }
   return false
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex')
 }
 
 function expandHome(
@@ -173,9 +170,24 @@ export class HostFsService {
     return this.lockKey(full)
   }
 
-  private async writeLockKey(target: string): Promise<string> {
-    const real = await realpath(target).catch(() => null)
-    return real !== null ? this.lockKey(real) : this.entryLockKey(target)
+  private async writeDestination(target: string): Promise<string> {
+    try {
+      return await realpath(target)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || target.endsWith(this.sep))
+        throw error
+    }
+    // Exclusive creation never follows a dangling link. Resolve its missing target so
+    // the link and the target use the same lock, even before the first save.
+    const parent = await realpath(this.paths.dirname(target))
+    const link = await readlink(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      if (error.code === 'EINVAL') throw new HostError('conflict', `Path already exists: ${target}`)
+      throw error
+    })
+    if (link === null) return this.paths.join(parent, this.paths.basename(target))
+    // Let the filesystem traverse links before interpreting any '..' in the link text.
+    return this.writeDestination(this.paths.isAbsolute(link) ? link : `${parent}${this.sep}${link}`)
   }
 
   private resolveTarget(rawPath: string): string {
@@ -413,7 +425,7 @@ export class HostFsService {
       size: bytes.length,
       text: read.text,
       editable: read.encoding === 'utf-8' && read.exact,
-      version: sha256Hex(bytes),
+      version: versionOf(bytes),
     }
   }
 
@@ -424,41 +436,71 @@ export class HostFsService {
     if (bytes.length > limit) {
       throw invalidParams(`Text exceeds ${limit} byte write limit`)
     }
-    const key = await this.writeLockKey(target)
-    return this.locks.run([key], async () => {
-      let info: Stats | null
-      try {
-        info = await stat(target)
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | undefined)?.code
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-          info = null
-        } else {
-          throw toHostError(error, target)
+    try {
+      const key = this.lockKey(await this.writeDestination(target))
+      return await this.locks.run([key], async () => {
+        const real = await this.writeDestination(target)
+        const conflict = () => new HostError('conflict', `File changed since read: ${target}`)
+        if (this.lockKey(real) !== key) throw conflict()
+        const info = await stat(real).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+          throw error
+        })
+        if (info?.isDirectory()) throw invalidParams(`Path is a directory: ${target}`)
+        if (!info || !info.isFile()) {
+          if (expectedVersion !== null) {
+            if (!info) throw notFound(`Path does not exist: ${target}`)
+            throw invalidParams(`Not a regular file: ${target}`)
+          }
+          // Pipes and devices must be written directly, never replaced by a regular file.
+          if (info) await writeFile(target, bytes)
+          else await writeNew(real, bytes)
+          return { version: versionOf(bytes), size: bytes.length }
         }
-      }
-      if (info?.isDirectory()) {
-        throw invalidParams(`Path is a directory: ${target}`)
-      }
-      if (expectedVersion !== null) {
-        if (info === null) {
-          throw notFound(`Path does not exist: ${target}`)
+
+        const checkVersion = async (size: number): Promise<void> => {
+          if (expectedVersion === null) return
+          if (size > limit) throw conflict()
+          const current = await this.readBounded(real, size + 1)
+          if (current.length !== size || versionOf(current) !== expectedVersion) throw conflict()
         }
-        if (!info.isFile()) {
-          throw invalidParams(`Not a regular file: ${target}`)
+        await checkVersion(info.size)
+
+        // Replacing the inode would detach other names or change ownership.
+        const posix = this.deps.platform !== 'win32'
+        if (
+          info.nlink !== 1 ||
+          (posix && (info.uid !== process.geteuid?.() || info.gid !== process.getegid?.()))
+        ) {
+          return writeInPlace(this.deps, real, bytes, limit)
         }
-        const current = info.size > limit ? null : await this.readBounded(target, info.size)
-        if (current === null || sha256Hex(current) !== expectedVersion) {
-          throw new HostError('conflict', `File changed since read: ${target}`)
-        }
-      }
-      try {
-        await writeFile(target, bytes)
-      } catch (error) {
-        throw toHostError(error, target)
-      }
-      return { version: sha256Hex(bytes), size: bytes.length }
-    })
+
+        // A writable directory alone must not let a save overwrite a read-only file.
+        await access(real, fsConstants.W_OK)
+        return replaceFile(this.deps, real, bytes, info.mode, limit, {
+          fallbackOnTempDenied: true,
+          preserveOwner: posix ? info : undefined,
+          check: async () => {
+            const current = await lstat(real)
+            if (
+              !current.isFile() ||
+              current.dev !== info.dev ||
+              current.ino !== info.ino ||
+              current.nlink !== 1 ||
+              current.ctimeMs !== info.ctimeMs ||
+              current.mtimeMs !== info.mtimeMs ||
+              current.size !== info.size ||
+              (await realpath(target)) !== real
+            ) {
+              throw conflict()
+            }
+            await checkVersion(current.size)
+          },
+        })
+      })
+    } catch (error) {
+      throw toHostError(error, target)
+    }
   }
 
   async mkdir(rawPath: string): Promise<void> {

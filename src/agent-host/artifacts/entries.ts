@@ -174,7 +174,7 @@ export function writePatch(thread: ThreadState, write: ArtifactWrite, newId: () 
  * Whether the host added the entry itself, which an agent's replay never sends again: a notice only
  * when it records `after`, as an agent's never does, and a message only when the agent never got it.
  */
-export function isOwn(entry: ThreadEntry): entry is OwnEntry {
+function isOwn(entry: ThreadEntry): entry is OwnEntry {
   switch (entry.kind) {
     case 'user':
       return entry.shown === true

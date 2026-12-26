@@ -145,6 +145,22 @@ function truncateGrantDisplayName(value: string | undefined): string | undefined
   return out.trimEnd() || undefined
 }
 
+// Only replace the ID fallback. A display refresh must not re-resolve permissions or
+// overwrite a name someone has already chosen, even when the paired host is offline.
+export function withGrantHostNames(bot: Bot, targets: readonly BotHostTarget[]): Bot {
+  if (!targets.length) return bot
+  let grants: BotGrant[] | undefined
+  for (const [index, grant] of bot.grants.entries()) {
+    if (!isBotPlaceGrant(grant) || !grant.hostId || grant.hostName !== grant.hostId) continue
+    const target = targets.find((host) => host.hostId === grant.hostId)
+    const hostName = truncateGrantDisplayName(target?.name)
+    if (!hostName || hostName === grant.hostId) continue
+    grants ??= bot.grants.slice()
+    grants[index] = { ...grant, hostName }
+  }
+  return grants ? { ...bot, grants } : bot
+}
+
 export interface ResolveBotGrantNamesOptions {
   targets: readonly BotHostTarget[]
   localHostName?: string
