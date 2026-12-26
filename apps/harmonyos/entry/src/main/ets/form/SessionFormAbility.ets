@@ -1,11 +1,12 @@
-import { FormExtensionAbility, formBindingData, formProvider } from '@kit.FormKit'
+import { FormExtensionAbility, formBindingData, formProvider } from '@kit.FormKit';
+import { storedSessionCard } from './SessionCardData';
 
 export default class SessionFormAbility extends FormExtensionAbility {
   onAddForm(): formBindingData.FormBindingData {
-    return formBindingData.createFormBindingData({ status: 'Waiting' })
+    return storedSessionCard(this.context.filesDir);
   }
 
-  onFormEvent(formId: string): void {
-    formProvider.updateForm(formId, formBindingData.createFormBindingData({ status: 'Running' }))
+  onUpdateForm(formId: string): void {
+    void formProvider.updateForm(formId, this.onAddForm()).catch((): void => {});
   }
 }

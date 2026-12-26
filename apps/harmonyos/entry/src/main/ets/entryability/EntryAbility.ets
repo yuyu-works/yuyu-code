@@ -31,7 +31,8 @@ import type {
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
-import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { observeCardAccount } from '../form/SessionWidget';
+import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
 import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
@@ -139,6 +140,7 @@ export default class EntryAbility extends UIAbility {
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {
       accountAvatarStore.onAccountState(state);
+      observeCardAccount(this.context.filesDir, accountScopeKey(), state);
     });
     initializeDrafts(this.context);
     initializeOfflineShares(this.context);

@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate as settle } from 'node:timers/promises';
+import { utf8Encode } from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
+import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
+
+const computer = { id: 'h', connection: 'direct', addresses: ['192.0.2.1'], relayOrigin: 'https://relay.invalid' };
+const session = (id, phase = 'running', updatedAt = 1) => ({
+  id: 'h/' + id, hostId: 'h', title: id, phase, updatedAt, pendingRequestCount: 0,
+  message: 'private body', token: 'secret', projectPath: '/private/project', entries: [{ content: 'private' }],
+});
+const account = (id) => id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+
+function widget() {
+  const files = new Map();
+  const sent = [];
+  const fileIo = {
+    accessSync: name => files.has(name), readTextSync: name => files.get(name),
+    OpenMode: {}, openSync: name => ({ fd: name }), closeSync() {},
+    writeSync(name, bytes) { files.set(name, Buffer.from(bytes).toString()); return bytes.byteLength; },
+    renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
+    unlinkSync: name => files.delete(name),
+  };
+  const data = load('form/SessionCardData.ets', {
+    fileIo, readSnapshot, formBindingData: { createFormBindingData: value => value },
+    i18n: { System: { getAppPreferredLanguage: () => 'en' } },
+  });
+  const formProvider = {
+    getPublishedRunningFormInfos: async () => ['a', 'b'].map(formId => ({ formId, formName: 'Sessions' })),
+    updateForm: async (id, value) => { sent.push({ id, value }); },
+  };
+  let showDetails = true;
+  let locked = false;
+  const card = load('form/SessionWidget.ets', {
+    ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
+    securityLock: { snapshot: () => ({ enabled: locked }) },
+    notificationController: { snapshot: () => ({ prefs: { showDetails } }) },
+  });
+  return {
+    updateSessionCard(hosts, sessions, details, freshHost, appLock = false) {
+      showDetails = details;
+      locked = appLock;
+      card.updateSessionCard({ sessionCardHosts: () => hosts, sessions }, freshHost);
+    },
+    files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
+    add: () => data.storedSessionCard('app'),
+    owner: (id, server = 'official') => card.observeCardAccount('app', server, account(id)),
+  };
+}
+
+test('the widget saves only three display rows, waiting before running, newest first within each group', () => {
+  const card = widget();
+  card.owner('user');
+  card.updateSessionCard([computer], [
+    session('idle', 'idle', 9), session('old run'), session('新会话', 'running', 5),
+    session('review', 'needs_you', 2), { ...session('answer', 'running', 4), pendingRequestCount: 1 },
+    { ...session('archived', 'needs_you', 10), archivedAt: 11 }, { ...session('other'), hostId: 'elsewhere' },
+  ], true, 'h');
+  const saved = JSON.parse([...card.files.values()][0]);
+  assert.deepEqual(saved, {
+    status: 'sessions', updatedAt: saved.updatedAt, rows: [
+      { id: 'h/answer', title: 'answer', status: 'waiting', updatedAt: 4 },
+      { id: 'h/review', title: 'review', status: 'waiting', updatedAt: 2 },
+      { id: 'h/新会话', title: '新会话', status: 'running', updatedAt: 5 },
+    ],
+  });
+  assert.ok(saved.updatedAt > 0);
+  assert.deepEqual(card.read(), saved);
+  assert.deepEqual(card.add().rows.map(row => row.title), ['answer', 'review', '新会话']);
+});
+
+test('hidden details replace titles on disk and on the launcher without losing the destination', async () => {
+  const card = widget();
+  card.owner('user');
+  const rows = [{ ...session('one'), title: 'private title' }];
+  card.updateSessionCard([computer], rows, true, 'h');
+  assert.equal(card.read().rows[0].title, 'private title');
+  card.updateSessionCard([computer], rows, false);
+  await settle();
+  assert.equal(card.read().rows[0].title, '');
+  assert.equal(card.add().rows[0].id, 'h/one');
+  assert.equal(JSON.stringify(card.sent.at(-1)).includes('private title'), false);
+  card.updateSessionCard([computer], rows, true);
+  assert.equal(card.read().rows[0].title, 'private title');
+  card.updateSessionCard([computer], rows, true, undefined, true);
+  assert.equal(card.read().rows[0].title, '');
+});
+
+for (const [change, next, scope] of [
+  ['sign-out', null, 'official'], ['account switch', 'two', 'official'], ['server switch', 'one', 'company'],
+]) {
+  test(change + ' clears the stored snapshot immediately and refreshes every widget', async () => {
+    const card = widget();
+    card.owner('one');
+    const sessions = [session('private')];
+    card.updateSessionCard([computer], sessions, true, 'h');
+    await settle();
+    assert.equal(card.read().rows[0].title, 'private');
+    card.sent.length = 0;
+    card.owner(next, scope);
+    assert.equal(card.files.size, 0);
+    assert.equal(card.read(), null);
+    await settle();
+    assert.deepEqual(card.sent.map(update => [update.id, update.value.rows]), [['a', []], ['b', []]]);
+    card.updateSessionCard([computer], sessions, true);
+    assert.deepEqual(card.read().rows, []);
+    card.updateSessionCard([computer], [session('new')], true, 'h');
+    assert.equal(card.read().rows[0].title, 'new');
+  });
+}
+
+test('an update already in flight cannot restore the old account after a clear', async () => {
+  const gate = Promise.withResolvers();
+  const displayed = [];
+  const feed = new SessionCardFeed({
+    save: () => true,
+    async refresh(value) { if (value) await gate.promise; displayed.push(value); },
+  });
+  feed.observe('official', account('one'));
+  await settle();
+  feed.update([computer], [session('private')], true, 'h');
+  feed.observe('official', account(null));
+  gate.resolve();
+  await settle();
+  assert.equal(displayed.at(-1), null);
+});
+
+test('no computer, offline, and no sessions have distinct empty states', () => {
+  const card = widget();
+  card.owner(null);
+  card.updateSessionCard([], [], true);
+  assert.equal(card.read().status, 'noHosts');
+  card.updateSessionCard([computer], [], true, 'h');
+  assert.equal(card.read().status, 'empty');
+  card.updateSessionCard([{ ...computer, connection: 'offline' }], [session('stale')], true);
+  assert.equal(card.read().status, 'offline');
+  assert.deepEqual(card.add().rows, []);
+});
+
+test('malformed snapshots never return even a partial session', () => {
+  const good = { id: 'h/one', title: 'one', status: 'running', updatedAt: 1 };
+  assert.equal(readSnapshot('{'), null);
+  for (const row of [null, {}, { ...good, status: 'unsupported' }, { ...good, updatedAt: -5 },
+    { ...good, title: {} }, { ...good, id: 'no-host' }]) {
+    assert.equal(readSnapshot(JSON.stringify({ status: 'sessions', updatedAt: 1, rows: [good, row] })), null);
+  }
+});

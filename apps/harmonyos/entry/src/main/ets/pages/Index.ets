@@ -99,6 +99,7 @@ import {
   DEMO_PROJECT_HARMONY,
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
+import { updateSessionCard } from '../form/SessionWidget';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -1786,6 +1787,10 @@ struct Index {
         } : undefined);
       }
     });
+    this.store.onSessionCardChange = (freshHost?: string): void => {
+      updateSessionCard(this.store, freshHost);
+    };
+    notificationController.onDetailsChanged = (): void => this.store.onSessionCardChange?.();
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
       pendingPairingCount: number,
@@ -1905,6 +1910,8 @@ struct Index {
       this.themeEventUnsub = null;
     }
     this.store.onHostConnected = null;
+    this.store.onSessionCardChange = null;
+    notificationController.onDetailsChanged = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
     this.store.onServerChosen = null;
@@ -1955,6 +1962,7 @@ struct Index {
 
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    this.store.onSessionCardChange?.();
     this.syncActiveMainTab();
     this.teamFlows?.update();
     if (!this.security.locked) {

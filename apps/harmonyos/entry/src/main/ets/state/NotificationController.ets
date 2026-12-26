@@ -308,10 +308,13 @@ class NotificationController {
     }
   }
 
+  onDetailsChanged: (() => void) | null = null;
+
   setShowDetails(on: boolean): void {
     const next = this.clonePrefs();
     next.showDetails = on;
     this.updatePrefs(next);
+    this.onDetailsChanged?.();
   }
 
   setRequireAuthBeforeAllow(on: boolean): void {

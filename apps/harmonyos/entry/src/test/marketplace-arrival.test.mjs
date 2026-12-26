@@ -46,6 +46,7 @@ function launch() {
     ...kit, ...copy, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},
+    notificationController: {}, updateSessionCard() {},
     themeStore: { attachUIContext() {}, initialize() {} }, instanceStore: { activePolicy: () => ({}) },
     appUpdateStore: { checkForUpdates() {} }, $rawfile: () => '',
   });
