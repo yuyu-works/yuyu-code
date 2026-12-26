@@ -1,3 +1,4 @@
+import { deviceMovieIO } from '../yuyu/DeviceMovie';
 import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
@@ -8,12 +9,15 @@ import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/E
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import {
   clampNormalizedCoord,
+  DeviceRecording,
   MobileDeviceAckCoalescer,
   MobileDevicePreview,
   MobileDeviceInputQueue,
   prepareMobileDeviceTextChunks,
 } from '@yuyu/kit';
 import type {
+  DevicePicture,
+  MovieResult,
   MobileDeviceAppearance,
   MobileDeviceButtonKind,
   MobileDeviceEnvironment,
@@ -85,6 +89,12 @@ export struct DeviceViewerPage {
   @State private controlBusy: boolean = false;
   @State private tapGuardOpen: boolean = false;
   private savingScreenshot: boolean = false;
+  @State private recording: boolean = false;
+  @State private savingMovie: boolean = false;
+  @State private elapsed: number = 0;
+  private movie?: DeviceRecording;
+  private elapsedTimer: number = -1;
+
   @State private showSetupChecklist: boolean = false;
   private stageWidth: number = 280;
   private stageHeight: number = 580;
@@ -302,6 +312,7 @@ export struct DeviceViewerPage {
   }
 
   private releaseDecoder(): void {
+    this.stopRecording();
     this.decoding = 0;
     clearInterval(this.decodeTimer);
     this.decoder?.close();
@@ -438,12 +449,13 @@ export struct DeviceViewerPage {
         },
         reset: (): void => this.releaseDecoder(),
         done: (seq: number): void => this.scheduleAck(seq),
-        shown: (): void => {
+        shown: (picture: DevicePicture, screen: MobileDeviceScreen, description: Uint8Array): void => {
           clearTimeout(this.keyTimer);
           this.keyTimer = -1;
           this.liveVideo = true;
           this.frameDataUrl = '';
           this.streamState = 'live';
+          if (this.movie && !this.movie.append(screen, description, picture)) this.stopRecording();
         },
         lost: (reason: 'lost' | 'unsupported'): void => {
           if (reason === 'unsupported') this.fallback(devicePreviewText(this.language).previewCodec);
@@ -613,6 +625,44 @@ export struct DeviceViewerPage {
     }
   }
 
+  private startRecording(): void {
+    if (!this.liveVideo || this.movie || this.savingMovie || !this.active() || !this.watching) return;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const movie = new DeviceRecording(deviceMovieIO(context));
+      this.movie = movie;
+      this.recording = true;
+      this.elapsed = 0;
+      this.elapsedTimer = setInterval((): void => {
+        if (movie.failed()) this.stopRecording();
+        else this.elapsed = Math.floor(movie.elapsed() / 1000);
+      }, 500);
+    } catch {
+      this.store.showToast(devicePreviewText(this.language).movieFailed);
+    }
+  }
+
+  private stopRecording(): void {
+    const movie = this.movie;
+    if (!movie) return;
+    this.movie = undefined;
+    clearInterval(this.elapsedTimer);
+    this.recording = false;
+    this.savingMovie = true;
+    void movie.save().then((result: MovieResult): void => {
+      const text = devicePreviewText(this.language);
+      this.store.showToast(result === 'saved' ? this.copy().recordingSaved :
+        result === 'empty' ? text.movieEmpty : result === 'disk' ? text.movieDisk :
+        result === 'short' ? text.movieShort : result === 'denied' ? text.movieDenied :
+        result === 'cancel' ? text.movieCancelled : text.movieFailed);
+    }).finally((): void => { this.savingMovie = false; });
+  }
+
+  private elapsedLabel(): string {
+    const minutes = Math.floor(this.elapsed / 60).toString().padStart(2, '0');
+    return minutes + ':' + (this.elapsed % 60).toString().padStart(2, '0');
+  }
+
   private async closeDevice(shutdown: boolean): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -631,6 +681,11 @@ export struct DeviceViewerPage {
       { value: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
       { value: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
     ];
+    if (this.recording) {
+      items.push({ value: this.copy().stopRecording, action: (): void => this.stopRecording() });
+    } else if (this.liveVideo && !this.savingMovie) {
+      items.push({ value: this.copy().record, action: (): void => this.startRecording() });
+    }
     if (this.device.input) {
       items.push({
         value: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
@@ -716,6 +771,15 @@ export struct DeviceViewerPage {
         .padding({ left: 14, right: 14, top: 6, bottom: 6 })
         .backgroundColor(this.palette.app)
         .alignItems(VerticalAlign.Center);
+      }
+
+      if (this.recording) {
+        Row({ space: 8 }) {
+          Text(this.copy().recording + ' ' + this.elapsedLabel())
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().stopRecording).height(36).fontSize(13).fontColor(this.palette.onFill)
+            .backgroundColor(this.palette.control).onClick((): void => this.stopRecording());
+        }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 6 }).backgroundColor(this.palette.subtle);
       }
 
       if (this.showSetupChecklist && this.device.kind === 'physical' && this.device.problems.length > 0) {

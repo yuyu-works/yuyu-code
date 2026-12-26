@@ -174,6 +174,7 @@ export * from './model/ArtifactModels';
 export * from './model/TerminalModels';
 export * from './model/MobileDeviceModels';
 export * from './model/MobileDevicePreview';
+export * from './model/DeviceRecording';
 export * from './model/MobileDeviceListWatcher';
 export * from './model/McpLibraryModels';
 export * from './remote-desktop/DataLane';

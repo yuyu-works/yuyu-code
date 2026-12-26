@@ -15,7 +15,7 @@ export interface DevicePreviewPort {
   submit: (key: boolean, annexB: Uint8Array) => boolean;
   reset: () => void;
   done: (seq: number) => void;
-  shown: (frame: DevicePicture) => void;
+  shown: (frame: DevicePicture, screen: MobileDeviceScreen, description: Uint8Array) => void;
   lost: (reason: 'unsupported' | 'lost') => void;
 }
 
@@ -166,7 +166,7 @@ export class MobileDevicePreview {
       this.submitted--;
       this.bytes -= frame.bytes.length;
       this.displayed = true;
-      this.port.shown(frame);
+      if (this.format && this.description) this.port.shown(frame, this.format, this.description);
     }
     this.retire();
     this.pump();

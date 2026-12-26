@@ -126,9 +126,130 @@ test('camera and menu share one pending save and allow retry after cancellation'
   assert.equal(count, 2);
 });
 
-test('viewer offers no recording controls or timer', () => {
+test('recording needs live video and exposes stop and elapsed time in both layouts', () => {
   const { page } = viewer();
-  assert.ok(!controls(page).some(item => item.label.includes('录屏')), 'recording still offered');
+  assert.ok(!page.moreMenu().some(item => item.value === '录屏'));
+  page.liveVideo = true;
+  assert.ok(page.moreMenu().some(item => item.value === '录屏'));
   page.recording = true;
-  assert.doesNotMatch(textOn(page), /正在录屏/);
+  page.elapsed = 65;
+  for (const embedded of [true, false]) {
+    page.embedded = embedded;
+    assert.match(textOn(page), /正在录屏.*01:05/);
+    assert.ok(controls(page).some(item => item.label.includes('停止录屏')));
+  }
+});
+
+function recording(failure) {
+  const calls = [], chunks = [];
+  let now = 50;
+  const io = {
+    now: () => now,
+    async write(bytes) {
+      calls.push('write');
+      if (failure === 'disk') throw new Error('disk');
+      if (failure === 'short') throw new Error('short');
+      chunks.push(Buffer.from(bytes));
+    },
+    async close() { calls.push('close'); if (failure === 'close') throw new Error('close'); },
+    async request() {
+      calls.push('request');
+      if (failure === 'denied') throw new Error('denied');
+      return failure === 'cancel' ? [] : [album];
+    },
+    async copy() { calls.push('copy'); if (failure === 'copy') throw new Error('short'); },
+    async remove() { calls.push('remove'); },
+  };
+  const screen = { width: 320, height: 640, codec: 'avc1.64001f' };
+  const description = new Uint8Array([1,100,0,31,255,225,0,2,103,66,1,0,2,104,206]);
+  const writer = new kit.DeviceRecording(io);
+  const append = (key, ms) => {
+    now += ms;
+    writer.append(screen, description, { key, bytes: new Uint8Array([0,0,0,2,key ? 101 : 65,136]) });
+  };
+  return { writer, append, calls, chunks, advance: ms => { now += ms; } };
+}
+
+test('zero usable frames never create a movie or ask for album access', async () => {
+  const { writer, append, calls } = recording();
+  append(false, 100);
+  assert.equal(await writer.finish(), 'empty');
+  assert.deepEqual(calls, []);
+});
+
+test('disconnect keeps the playable prefix, closes once and defers consent until foreground', async () => {
+  const { writer, calls, append, advance, chunks } = recording();
+  append(false, 300);
+  append(true, 500);
+  append(false, 50);
+  advance(950);
+  const end = writer.finish();
+  assert.equal(end, writer.finish());
+  append(true, 8000);
+  assert.equal(await end, 'ready');
+  assert.equal(calls.at(-1), 'close');
+  const movie = Buffer.concat(chunks);
+  assert.equal(movie.toString('ascii', 4, 8), 'ftyp');
+  assert.equal(movie.readUInt32BE(movie.indexOf('mvhd') + 20), 1000);
+  assert.equal(movie.readUInt32BE(movie.indexOf('stsz') + 12), 2);
+  assert.equal(await writer.save(), 'saved');
+  assert.equal(await writer.save(), 'saved');
+  assert.deepEqual(calls.filter(v => v !== 'write'), ['close','request','copy','remove']);
+});
+
+for (const [failure, result] of [['denied','denied'],['cancel','cancel'],['disk','disk'],['short','short'],
+  ['close','failed'],['copy','short']]) {
+  test('video ' + failure + ' reports no success and removes its temporary file', async () => {
+    const { writer, calls, append } = recording(failure);
+    append(true, 100);
+    assert.equal(await writer.save(), result);
+    assert.equal(calls.at(-1), 'remove');
+    if (['disk','short','close'].includes(failure)) assert.ok(!calls.includes('request'));
+  });
+}
+
+test('a slow movie sink bounds the queue and resumes only at a keyframe', async () => {
+  const { writer, append, chunks } = recording();
+  append(true, 0);
+  for (let i = 0; i < 100; i++) append(false, 10);
+  await new Promise(resolve => setImmediate(resolve));
+  append(false, 10);
+  append(true, 10);
+  await writer.finish();
+  const movie = Buffer.concat(chunks);
+  assert.equal(movie.readUInt32BE(movie.indexOf('stsz') + 12), 13);
+});
+
+test('a video goes through the video dialog after close and a partial album write fails', async () => {
+  const calls = [];
+  const fileIo = {
+    OpenMode: { CREATE: 1, TRUNC: 2, READ_ONLY: 4, WRITE_ONLY: 8 },
+    async open(path) { return { fd: path === album ? 2 : 1 }; },
+    async write(fd, bytes) { return fd === 2 ? 1 : bytes.byteLength; },
+    async fsync(fd) { calls.push(['sync',fd]); },
+    async close(file) { calls.push(['close',file.fd]); },
+    async unlink(path) { calls.push(['remove',path]); },
+    async stat() { return { size: 12 }; }, async read() { return 12; },
+  };
+  const photoAccessHelper = {
+    PhotoType: { VIDEO: 2 },
+    getPhotoAccessHelper: () => ({
+      async showAssetsCreationDialog(sources, [config]) {
+        calls.push(['consent',sources[0],config.photoType,config.fileNameExtension]);
+        return [album];
+      },
+      async release() {},
+    }),
+  };
+  const { deviceMovieIO } = load('yuyu/DeviceMovie.ets', {
+    fileIo, photoAccessHelper, fileUri: { getUriFromPath: path => 'file://' + path },
+    util: { generateRandomUUID: () => 'random' }, systemDateTime: { getUptime: () => 10, TimeType: {} },
+    HOST_FOREGROUND_KEY: 'active', APP_INACTIVE_PRIVACY_KEY: 'private',
+    AppStorage: { get: key => key === 'active' }, securityLock: { snapshot: () => ({ locked: false }) },
+  });
+  const writer = new kit.DeviceRecording(deviceMovieIO({ tempDir: '/tmp' }));
+  writer.append({ width: 320, height: 640, codec: 'avc1' }, new Uint8Array([1]), { key: true, bytes: new Uint8Array([1]) });
+  assert.equal(await writer.save(), 'short');
+  assert.deepEqual(calls, [['sync',1],['close',1],['consent','file:///tmp/random.mp4',2,'mp4'],
+    ['close',2],['close',1],['remove','/tmp/random.mp4']]);
 });

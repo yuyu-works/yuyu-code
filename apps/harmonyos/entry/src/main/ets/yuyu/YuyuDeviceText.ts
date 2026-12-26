@@ -1,5 +1,11 @@
 export interface DevicePreviewText {
   previewRestricted: string;
+  movieEmpty: string;
+  movieFailed: string;
+  movieDisk: string;
+  movieShort: string;
+  movieDenied: string;
+  movieCancelled: string;
   previewReleased: string;
   previewCodec: string;
   previewLegacy: string;
@@ -8,6 +14,12 @@ export interface DevicePreviewText {
 
 const EN: DevicePreviewText = {
   previewRestricted: 'Device preview is unavailable on the primary relay.',
+  movieEmpty: 'No video frames were recorded.',
+  movieFailed: 'Could not save the recording.',
+  movieDisk: 'There is not enough storage for the recording.',
+  movieShort: 'The recording was only partially written.',
+  movieDenied: 'Photos access was denied.',
+  movieCancelled: 'Saving the recording was cancelled.',
   previewReleased: 'This session no longer holds the device. Refresh the device list.',
   previewCodec: 'Video decoding is unavailable. Showing snapshots.',
   previewLegacy: 'This computer only supports snapshots.',
@@ -16,6 +28,12 @@ const EN: DevicePreviewText = {
 
 const ZH: DevicePreviewText = {
   previewRestricted: '主中继不支持设备预览。',
+  movieEmpty: '没有录到可用画面。',
+  movieFailed: '无法保存录屏。',
+  movieDisk: '存储空间不足，无法保存录屏。',
+  movieShort: '录屏文件未写完整。',
+  movieDenied: '相册未授权，无法保存录屏。',
+  movieCancelled: '已取消保存录屏。',
   previewReleased: '设备已不属于此会话，请刷新设备列表。',
   previewCodec: '当前设备无法解码视频，已改为逐张刷新。',
   previewLegacy: '这台电脑只支持逐张刷新。',
