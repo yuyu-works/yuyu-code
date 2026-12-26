@@ -110,7 +110,7 @@ export class MediaSender {
       return false
     const video = decodePicture(bytes)?.frame
     if (!video) return false
-    const key = video.kind === 'key' || video.kind === 'jpeg'
+    const key = video.kind === 'key'
     // Capture can be a couple of frames ahead of a pause command.
     if (!key && this.queuedMs >= 250) {
       this.keyWanted = true

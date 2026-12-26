@@ -8,7 +8,13 @@ export interface MediaLimits {
   fps: number
 }
 
-const FAST_BPS = 8_000_000
+// Changing fps changes parity overhead. Leave room for that change before stepping down.
+const STEPS = [
+  { fps: 60, bps: 8_000_000 },
+  { fps: 30, bps: 2_500_000 },
+  { fps: 24, bps: 1_200_000 },
+  { fps: 15, bps: 0 },
+]
 const USE = 0.9
 const PROBE_INTERVAL = 6
 
@@ -33,6 +39,7 @@ export class MediaRate {
   readonly protection = new Protection()
   private limits: MediaLimits = { bps: 8_000_000, fps: 30 }
   private width = 3_250_000
+  private step = 24
   private resendShare = 0
   private starting = true
   private previousWidth = 0
@@ -60,8 +67,7 @@ export class MediaRate {
   }
 
   get fps(): number {
-    if (this.limits.fps >= 60 && this.bps >= FAST_BPS && !this.draining) return 60
-    return Math.min(this.limits.fps, this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15)
+    return Math.min(this.limits.fps, this.draining ? 30 : 60, this.step)
   }
 
   get spare(): boolean {
@@ -98,6 +104,7 @@ export class MediaRate {
     this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
     const usable = this.width * (this.draining ? 0.7 : USE)
     this.bps = Math.max(FLOOR, Math.min(this.limits.bps, usable / this.overhead))
+    this.step = STEPS.find(({ fps, bps }) => this.bps >= (fps <= this.step ? bps * 0.75 : bps))!.fps
   }
 
   private open(serial: number, start: number): Segment {

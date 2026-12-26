@@ -43,7 +43,7 @@ function assemble(frame: Frame): Uint8Array | null {
     }
   }
   const video = decodePicture(out)?.frame
-  if (!video || frame.key !== (video.kind === 'key' || video.kind === 'jpeg')) return null
+  if (!video || frame.key !== (video.kind === 'key')) return null
   return out
 }
 

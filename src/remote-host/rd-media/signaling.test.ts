@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import {
   encodeRemoteDesktopControlMessage as encode,
   RemoteDesktopControlDecoder,
@@ -51,7 +51,37 @@ function attempt() {
   return { host, line, advance, alarms, sent, reasons, created: () => created }
 }
 
-it('rejects malformed offers and excessive inline candidates before creating a peer', () => {
+it('cancels fallback signaling after one second without send credit', async () => {
+  const { host, line, advance, alarms, reasons } = attempt()
+  const cancel = vi.spyOn(host, 'cancel')
+  host.write = () =>
+    new Promise<void>((_, reject) => {
+      host.onClose(() => reject(new Error('Stream cancelled')))
+    })
+  line.back('silent')
+  expect(reasons).toEqual(['silent'])
+  advance(999)
+  expect(host.closed).toBe(false)
+  advance(1)
+  expect(host.closed).toBe(true)
+  await Promise.resolve()
+  expect(cancel).toHaveBeenCalledTimes(1)
+  expect(alarms.size).toBe(0)
+})
+
+it('cancels signaling as soon as the fallback write succeeds or fails', async () => {
+  for (const failed of [false, true]) {
+    const { host, line, alarms, sent } = attempt()
+    if (failed) host.write = () => Promise.reject(new Error('Write failed'))
+    line.back('stuck')
+    await Promise.resolve()
+    expect(sent).toEqual(failed ? [] : [{ type: 'media.back', reason: 'stuck' }])
+    expect(host.closed).toBe(true)
+    expect(alarms.size).toBe(0)
+  }
+})
+
+it('rejects malformed offers and excessive inline candidates before creating a peer', async () => {
   for (const sdp of [
     null,
     '',
@@ -74,6 +104,7 @@ it('rejects malformed offers and excessive inline candidates before creating a p
     host.push(encode({ type: 'media.offer', sdp }))
     expect(created()).toBe(0)
     expect(reasons).toEqual(['failed'])
+    await Promise.resolve()
     expect(alarms.size).toBe(0)
   }
 })
@@ -107,7 +138,7 @@ it('bounds trickled candidates together with those inside the SDP', () => {
   expect(reasons).toEqual(['failed'])
 })
 
-it('times out once and distinguishes end of stream, local close and remote fallback', () => {
+it('times out once and distinguishes end of stream, local close and remote fallback', async () => {
   const pending = attempt()
   pending.advance(9999)
   expect(pending.reasons).toEqual([])
@@ -125,6 +156,7 @@ it('times out once and distinguishes end of stream, local close and remote fallb
   const local = attempt()
   local.line.close()
   expect(local.sent).toEqual([])
+  await Promise.resolve()
   for (const peer of [pending, remote, eof, local]) expect(peer.alarms.size).toBe(0)
 })
 

@@ -22,7 +22,7 @@ export function decodePicture(
   if (bytes.length < HEADER) return null
   const length = HEADER + new DataView(bytes.buffer, bytes.byteOffset, HEADER).getUint32(20)
   const first = decodeRemoteDesktopVideoFrame(bytes.subarray(0, length))
-  if (!first) return null
+  if (!first || first.kind === 'jpeg') return null
   if (first.kind !== 'config') return length === bytes.length ? { frame: first } : null
   const frame = decodeRemoteDesktopVideoFrame(bytes.subarray(length))
   if (!frame || frame.kind !== 'key' || !matchesConfig(first, frame)) return null

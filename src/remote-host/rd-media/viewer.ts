@@ -27,6 +27,7 @@ export class MediaViewer {
   private openedAt = 0
   private closed = false
   private hidden = false
+  private visibleSince = -Infinity
   private config?: RemoteDesktopVideoPacket
   private last?: number
   private source?: 'video' | 'media'
@@ -105,6 +106,7 @@ export class MediaViewer {
   }
 
   setHidden(hidden: boolean): void {
+    if (this.hidden && !hidden) this.visibleSince = this.clock.now()
     this.hidden = hidden
   }
 
@@ -114,7 +116,11 @@ export class MediaViewer {
     const now = this.clock.now()
     if (now - (receiver.lastReceived ?? this.openedAt) >= MEDIA_SILENCE_MS)
       this.line?.back('silent')
-    else if (receiver.waitingSince !== null && now - receiver.waitingSince >= 5000)
+    else if (
+      !this.hidden &&
+      receiver.waitingSince !== null &&
+      now - Math.max(this.visibleSince, receiver.waitingSince) >= 5000
+    )
       this.line?.back('stuck')
     else receiver.tick(this.hidden)
     return receiver.waitingSince !== null

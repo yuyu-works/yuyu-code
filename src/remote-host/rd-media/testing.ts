@@ -78,7 +78,8 @@ export function signals() {
         if (closed) return
         closed = true
         close?.()
-        await (this === host ? viewer : host).cancel()
+        const peer = this === host ? viewer : host
+        if (!peer.closed) await peer.cancel()
       },
     }
   }

@@ -39,6 +39,7 @@ function path(timer: MediaClock) {
     dropPictures: false,
     dropReports: false,
     sent: 0,
+    pictures: 0,
     reports: 0,
     closed: 0,
   }
@@ -67,6 +68,7 @@ function path(timer: MediaClock) {
       const feedback = this === tracks[0]
       link.sent++
       if (feedback) link.reports++
+      else if (p[12] !== PING) link.pictures++
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
       if (
         seed / 2 ** 32 >= link.loss &&
@@ -149,7 +151,7 @@ function setup(initial = 0) {
       if (key) {
         expect(config?.displayIndex).toBe(p.displayIndex)
         expect(config?.seq).toBe((p.seq - 1) >>> 0)
-      } else {
+      } else if (p.kind === 'delta') {
         expect(config).toBeUndefined()
         expect(p.seq).toBe((shown.at(-1)!.seq + 1) >>> 0)
         expect(p.displayIndex).toBe(shown.at(-1)!.display)
@@ -368,6 +370,42 @@ it('retries a missing key every 500 ms and stops both ends mid-switch', () => {
   }
 })
 
+it('falls back immediately and delivers the first JPEG over reliable video', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  const key = s.send()
+  s.advance(200)
+  expect(s.shown.at(-1)?.seq).toBe(key)
+  expect(s.video).toEqual([])
+  s.host.video(encode(packet('jpeg', key + 1)))
+  expect(s.reasons).toEqual(['failed'])
+  s.advance(1000)
+  expect(s.video).toEqual([key + 1])
+  expect(s.shown.at(-1)?.seq).toBe(key + 1)
+  s.close()
+})
+
+it('keeps a JPEG-only stream entirely on reliable video', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  expect(s.events.at(-1)?.kind).toBe('key')
+  const frames = [1, 2, 3, 4]
+  for (const seq of frames) {
+    s.host.video(encode(packet('jpeg', seq, 0, 80_000)))
+    s.advance(30)
+  }
+  s.advance(1000)
+  expect(s.link.pictures).toBe(0)
+  expect(s.video).toEqual(frames)
+  expect(s.shown.map((p) => p.seq)).toEqual(frames)
+  expect(s.reasons).toEqual([])
+  s.close()
+})
+
 it('falls back on track close, suppressing deltas until the next key', () => {
   const s = setup()
   s.connect()
@@ -417,6 +455,68 @@ it('falls back when pings arrive but missing pictures never recover', () => {
   expect(s.reasons).toEqual([])
   s.advance(500)
   expect(s.reasons).toEqual(['stuck'])
+  s.close()
+})
+
+it('resumes with a fresh key after a partial key and a hidden outage', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  const lost = s.send(true, 200_000)
+  s.advance(260)
+  expect(s.link.pictures).toBeGreaterThan(0)
+  expect(s.shown).toEqual([])
+  s.viewer.setHidden(true)
+  s.link.loss = 1
+  s.advance(1000)
+  s.link.loss = 0
+  // Capture stays paused while the window is hidden.
+  s.advance(10_000)
+  expect(s.reasons).toEqual([])
+  expect(s.shown).toEqual([])
+  s.viewer.setHidden(false)
+  const before = s.events.length
+  s.advance(600)
+  expect(s.events.slice(before).some((event) => event.kind === 'key')).toBe(true)
+  s.run(20)
+  expect(s.shown[0]).toMatchObject({ key: true, seq: lost + 2 })
+  expect(s.shown.at(-1)?.key).toBe(false)
+  expect(s.video).toEqual([])
+  expect(s.reasons).toEqual([])
+  s.close()
+})
+
+it('starts a fresh five second stall deadline when the viewer becomes visible', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  s.send(true, 200_000)
+  s.advance(260)
+  s.link.dropPictures = true
+  s.viewer.setHidden(true)
+  s.advance(3000)
+  s.viewer.setHidden(false)
+  s.advance(4900)
+  expect(s.reasons).toEqual([])
+  s.viewer.setHidden(false)
+  s.advance(160)
+  expect(s.reasons).toEqual(['stuck'])
+  s.close()
+})
+
+it('still detects four seconds of silence while hidden', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.run(30)
+  s.viewer.setHidden(true)
+  s.tracks[1].sendMessageBinary = () => true
+  s.advance(3900)
+  expect(s.reasons).toEqual([])
+  s.advance(300)
+  expect(s.reasons).toEqual(['silent'])
   s.close()
 })
 
@@ -553,7 +653,7 @@ it('keeps the legacy path going when the track never gets its first report', () 
   s.close()
 })
 
-it('does not borrow an old display config for a new resolution during fallback', () => {
+it('does not borrow an old display config for a new resolution during fallback', async () => {
   const written: Uint8Array[] = []
   const { timer, advance, alarms } = clock()
   const stream = signals()
@@ -582,6 +682,7 @@ it('does not borrow an old display config for a new resolution during fallback',
   expect(written).toHaveLength(2)
   host.close()
   viewer.close()
+  await Promise.resolve()
   advance(200)
   expect(alarms.size).toBe(0)
 })
