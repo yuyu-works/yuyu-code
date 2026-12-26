@@ -69,6 +69,42 @@ import java.util.Base64
 
 class HostClientProtocolTest {
     @Test
+    fun `subscription edits check the current owner and send only the chosen field`() = runTest {
+        val channel = FixtureChannel().respondOk("agents.setSubscription")
+        val client = HostClient(channel)
+        val original = """{"id":"codex~a","name":"A","state":"ready","signIn":"signed-in",
+            "account":{"kind":"account","email":"a@example.invalid","label":"Team"},
+            "subscription":{"renews":false}}"""
+        channel.respondJson("agents.list", "[$original]")
+        val target = client.agents().single()
+        suspend fun write(change: SubscriptionChange) = client.setSubscription(target, change) { true }
+        write(SubscriptionChange.Day("2024-02-29"))
+        channel.respondJson("agents.list", """[${original.replace("\"renews\":false", """
+            "renews":false,"date":{"day":"2024-02-29","source":"user"}""")}]""")
+        assertEquals("2024-02-29", client.agents().single().subscription?.date?.day)
+        write(SubscriptionChange.Renews(false))
+        write(SubscriptionChange.Day(null))
+        write(SubscriptionChange.Renews(null))
+        val writes = channel.recorded.filter { it.method == "agents.setSubscription" }
+        assertEquals(listOf(
+            """{"agentId":"codex~a","day":"2024-02-29"}""",
+            """{"agentId":"codex~a","renews":false}""",
+            """{"agentId":"codex~a","day":null}""",
+            """{"agentId":"codex~a","renews":null}""",
+        ).map { YuyuJson.parseToJsonElement(it) }, writes.map { it.params })
+        channel.clearRecorded()
+        assertTrue(runCatching { write(SubscriptionChange.Day("2025-02-29")) }.isFailure)
+        assertTrue(runCatching { client.setSubscription(target, SubscriptionChange.Day(null)) { false } }.isFailure)
+        for (other in listOf("", original.replace("Team", "Other"), original.replace("~a", "~b"),
+            original.replace("signed-in", "required"), original.substringBefore(",
+") + "}")) {
+            channel.respondJson("agents.list", "[$other]")
+            assertTrue(runCatching { write(SubscriptionChange.Renews(true)) }.isFailure)
+        }
+        assertTrue(channel.recorded.none { it.method == "agents.setSubscription" })
+    }
+
+    @Test
     fun `a failed limits read survives decoding with or without an old window`() = runTest {
         val channel = FixtureChannel().respondJson("agents.list", """[
             {"id":"a","name":"A","state":"ready","limitsError":"timeout"},
@@ -84,7 +120,6 @@ class HostClientProtocolTest {
             YuyuJson.encodeToJsonElement(AgentStatus.serializer(), it).str("limitsError")
         })
     }
-
 
     /** #1484. */
     @Test
