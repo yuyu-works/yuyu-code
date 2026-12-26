@@ -43416,6 +43416,12 @@ export class SessionManager {
     return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
   }
 
+  withHomeGrant<T>(id: string, eligible: boolean, run: () => Promise<T>): Promise<T> {
+    if (!this.live.get(id)?.record.bot?.homeHostId) return run()
+    const turn = this.runningTurn(id)
+    return this.homeGrant.forTool(id, eligible, () => this.runningTurn(id) === turn, run)
+  }
+
   private homeGrantScope(sessionId: string): string | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record
@@ -43423,11 +43429,11 @@ export class SessionManager {
     if (
       !live ||
       !record ||
+      record.origin !== 'bot_work' ||
       !bot?.homeHostId ||
-      !botWorkHoldsFullAccess(record, live, this.deps.botWorkHasFullAccess) ||
+      !canUseFullAccessTier(record, live, this.deps.botWorkHasFullAccess, true) ||
       this.isChannelTurn(sessionId) ||
       !fullAccessHolds(this.workOrigin(sessionId)) ||
-      leavingFullAccess(live) ||
       !this.surfaceAccessOf(sessionId).fullAccess ||
       !this.deps.botHomeConnected?.(bot.homeHostId)
     ) {
@@ -43452,7 +43458,12 @@ export class SessionManager {
       !record ||
       this.isChannelTurn(sessionId) ||
       !fullAccessHolds(this.workOrigin(sessionId)) ||
-      !canUseFullAccessTier(record, live, this.deps.botWorkHasFullAccess)
+      !canUseFullAccessTier(
+        record,
+        live,
+        this.deps.botWorkHasFullAccess,
+        this.homeGrant.forCurrentCall(sessionId),
+      )
     ) {
       return 'ask'
     }

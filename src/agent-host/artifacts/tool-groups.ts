@@ -3,7 +3,7 @@
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { McpToolGroup } from '@shared/agent-host'
-import { BOT_TOOLS } from '../bots/tools'
+import { BOT_TOOLS, REGISTER_PROJECT, UNREGISTER_PROJECT } from '../bots/tools'
 import { COMPUTER_TOOLS } from '../computer/tools'
 import { DECISION_TOOLS } from '../decision/tools'
 import { DEVICE_TOOLS } from '../devices/tools'
@@ -12,17 +12,17 @@ import { GENUI_TOOLS } from '../genui/tools'
 import { GUIDE_TOOL } from '../guide/guide'
 import { FIND_TOOL } from '../tool-gateway'
 import { INBOX_TOOLS } from '../inbox/tools'
-import { EXTENSION_TOOLS } from '../marketplace/extension-tools'
-import { MCP_TOOLS } from '../marketplace/mcp-tools'
+import { EXTENSION_ASKING_TOOLS, EXTENSION_TOOLS } from '../marketplace/extension-tools'
+import { MCP_ASKING_TOOLS, MCP_TOOLS } from '../marketplace/mcp-tools'
 import { MARKET_TOOLS } from '../marketplace/publish-tools'
 import { SKILL_TOOLS } from '../marketplace/skill-tools'
-import { MEMORY_TOOLS } from '../memory/tools'
+import { MEMORY_TOOLS, REMEMBER_TOOL, UPDATE_MEMORY_TOOL } from '../memory/tools'
 import { SUGGEST_TOOLS } from '../next-message'
 import { PLAN_TOOLS } from '../plan-tool'
 import { REPORT_TOOLS } from '../report-tool'
 import { ROUTINE_TOOLS } from '../routines/tools'
 import { SESSION_TOOLS } from '../session-tools/schema'
-import { SETTINGS_TOOLS } from '../settings/tools'
+import { CHANGE_SETTINGS, SETTINGS_TOOLS } from '../settings/tools'
 import { SSH_TOOLS } from '../ssh/tools'
 import { TERMINAL_TOOLS } from '../terminals/tools'
 import { WORKFLOW_TOOLS } from '../workflow/tools'
@@ -63,13 +63,41 @@ export const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   GROUPS.flatMap(([tools, group]) => tools.map((tool) => [tool.name, group] as const)),
 )
 
-/**
- * Built-in MCP tools whose declarations mark them read-only. Kept for tests verifying
- * `plugins/own-read-tools.ts`; do not import from package validation or runtime code.
- */
+/** Built-in MCP tools whose declarations mark them read-only. */
 export const READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   FIND_TOOL,
   ...GROUPS.flatMap(([tools]) =>
     tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name),
   ),
 ])
+
+/** Only calls that can reach an app gate covered by Full access need a grant check. */
+export function needsHomeGrant(name: string, input: unknown): boolean {
+  if (READ_ONLY_BUILTIN_TOOLS.has(name)) return false
+  const args = input as { layer?: unknown; action?: unknown } | null
+  switch (TOOL_GROUPS.get(name)) {
+    case 'settings':
+      return name === CHANGE_SETTINGS
+    case 'marketplace':
+      return EXTENSION_ASKING_TOOLS.includes(name)
+    case 'mcp':
+      return MCP_ASKING_TOOLS.includes(name)
+    case 'memory':
+      return (name === REMEMBER_TOOL || name === UPDATE_MEMORY_TOOL) && args?.layer === 'global'
+    case 'bots':
+      return name === REGISTER_PROJECT || name === UNREGISTER_PROJECT
+    case 'browser':
+      return (
+        name === 'browser_navigate' ||
+        name === 'browser_select_target' ||
+        name === 'browser_upload_file' ||
+        (name === 'browser_tabs' && args?.action !== 'list')
+      )
+    case 'devices':
+      return name !== 'device_close'
+    case 'computer':
+      return true
+    default:
+      return false
+  }
+}

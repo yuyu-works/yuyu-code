@@ -39,11 +39,12 @@ export function botWorkHoldsFullAccess(
   )
 }
 
-/** The app cannot verify a remote Bot's grant here, even when the agent can ask home. */
+/** Work on another computer needs a fresh decision from the Bot's home as well. */
 export function canUseFullAccessTier(
   record: SessionRecord,
   live: Live | undefined,
   hasGrant: SessionManagerDeps['botWorkHasFullAccess'],
+  homeConfirmed: boolean,
 ): boolean {
   if (holdsOutsideText(record) || leavingFullAccess(live)) return false
   switch (record.origin) {
@@ -54,7 +55,10 @@ export function canUseFullAccessTier(
     case 'bot_main':
       return unscoped(live)
     case 'bot_work':
-      return record.bot?.homeHostId == null && botWorkHoldsFullAccess(record, live, hasGrant)
+      return (
+        (record.bot?.homeHostId == null || homeConfirmed) &&
+        botWorkHoldsFullAccess(record, live, hasGrant)
+      )
     default:
       return false
   }

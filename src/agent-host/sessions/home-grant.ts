@@ -1,7 +1,25 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 
 const WAIT_MS = 5_000
 const VALID_MS = 15_000
+
+// Only a call that started with permission can refresh it after asynchronous preparation.
+// Another tool (including one running concurrently in the same session) cannot borrow it.
+const active = new AsyncLocalStorage<{
+  current: (id: string) => boolean
+  refresh: () => Promise<void>
+} | null>()
+
+/** Resume the caller only after rechecking an expired decision. The gate itself stays synchronous. */
+export function afterPreflight<T>(result: Promise<T>): Promise<T> {
+  const call = active.getStore()
+  if (!call) return result
+  return result.then(async (value) => {
+    await call.refresh()
+    return value
+  })
+}
 
 interface Check {
   id: string
@@ -24,6 +42,31 @@ export class HomeGrant {
     private readonly changed: (sessionId: string) => void,
     private readonly now = () => performance.now(),
   ) {}
+
+  async forTool<T>(
+    id: string,
+    eligible: boolean,
+    sameTurn: () => boolean,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const scope = eligible && this.scope(id)
+    if (!scope || !(await this.ask(id))) return active.run(null, run)
+    let allowed = true
+    const current = (sessionId: string) =>
+      allowed && id === sessionId && sameTurn() && this.scope(id) === scope
+    const refresh = async () => {
+      if (current(id) && !this.holds(id) && !(await this.ask(id))) allowed = false
+    }
+    try {
+      return await active.run({ current, refresh }, run)
+    } finally {
+      allowed = false
+    }
+  }
+
+  forCurrentCall(id: string): boolean {
+    return active.getStore()?.current(id) === true && this.holds(id)
+  }
 
   summary(sessionId: string): { botGrantCheck?: string } {
     const check = this.checks.get(sessionId)
