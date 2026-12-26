@@ -331,6 +331,7 @@ export class ViewerSession {
       ...(codec ? { codec } : {}),
       ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
       ...(typeof mapPrimaryModifier === 'boolean' ? { mapPrimaryModifier } : {}),
+      ...(this.settings.cursorImages === true ? { cursorImages: true } : {}),
       ...(typeof localCursor === 'boolean' ? { localCursor } : {}),
     }
   }
