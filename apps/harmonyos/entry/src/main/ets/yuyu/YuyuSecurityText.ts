@@ -4,6 +4,9 @@
 export interface YuyuSecurityStrings {
   statusUnknown: string;
   lockReadFailed: string;
+  approvalReadFailed: string;
+  privacyFailed: string;
+  privacyPending: string;
   saveFailed: string;
   sensitiveActions: string;
   confirmApprovals: string;
@@ -21,6 +24,9 @@ export interface YuyuSecurityStrings {
 const EN: YuyuSecurityStrings = {
   statusUnknown: 'Temporarily unavailable',
   lockReadFailed: 'Could not read App Lock settings.',
+  approvalReadFailed: 'Could not read the verification setting. Verification is required until you retry.',
+  privacyFailed: 'Your choice is saved, but this setting has not taken effect. Try again.',
+  privacyPending: 'Waiting for the system to confirm window privacy.',
   saveFailed: 'Could not save the setting. Try again.',
   sensitiveActions: 'Sensitive actions',
   confirmApprovals: 'Require verification to allow a request',
@@ -38,6 +44,9 @@ const EN: YuyuSecurityStrings = {
 const ZH: YuyuSecurityStrings = {
   statusUnknown: '暂时无法查询',
   lockReadFailed: '未能读取应用锁设置。',
+  approvalReadFailed: '未能读取验证设置。重新读取成功前，允许请求仍需验证。',
+  privacyFailed: '已保存你的选择，但这项还没生效。请重试。',
+  privacyPending: '正在等待系统确认窗口保护。',
   saveFailed: '设置未保存，请重试。',
   sensitiveActions: '敏感授权确认',
   confirmApprovals: '允许权限请求前需要验证',
