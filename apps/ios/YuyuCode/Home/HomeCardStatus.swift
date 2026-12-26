@@ -83,11 +83,18 @@ struct HomeCardStatus {
 }
 
 extension HomeNode {
+  func cardAgent(in app: AppModel) -> String? {
+    if let task { return task.agents.first }
+    if let agent = session?.agentId, !agent.isEmpty { return agent }
+    return session?.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host)?.bot.agentId }
+  }
+
   func cardMark(in app: AppModel) -> HomeCardMark {
     if let task { return .workflow(task.steps.map(\.state)) }
-    let bot = session?.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host)?.bot }
-    let id = session?.agentId
-    return .agent(id?.isEmpty == false ? id : bot?.agentId, bot: session?.isBotWork == true ? bot?.avatar : nil)
+    let avatar =
+      session?.isBotWork == true
+      ? session?.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host)?.bot.avatar } : nil
+    return .agent(cardAgent(in: app), bot: avatar)
   }
 }
 
