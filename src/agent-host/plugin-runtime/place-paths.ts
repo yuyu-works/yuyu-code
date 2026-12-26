@@ -94,7 +94,7 @@ export class PlacePaths {
   }
 
   /** Throws unless a plugin may reach the real path `real` through `spot`. */
-  async allow(spot: Spot, real: string, look?: Look): Promise<void> {
+  async allow(spot: Spot, real: string, look?: Look, readWorkspace = true): Promise<void> {
     const at = shownPath(spot.shown)
     if (!within(real, spot.folders, this.platform)) {
       throw new FileError(`${at} leads out of the ${placeWord(spot)} through a link`)
@@ -102,7 +102,7 @@ export class PlacePaths {
     if (this.inGit(spot, real)) {
       throw new FileError(`${at} is in a .git folder, which only the git calls reach`)
     }
-    if (await (look ?? (await this.closed.look())).closes(real, ownRoot(spot))) {
+    if (await (look ?? (await this.closed.look())).closes(real, ownRoot(spot), readWorkspace)) {
       throw new FileError(`${at} ${PROTECTED_MESSAGE}`)
     }
   }
@@ -112,7 +112,7 @@ export class PlacePaths {
    * is a file unless `folder` says otherwise.
    */
   async allowChange(spot: Spot, real: string, { folder = false } = {}): Promise<void> {
-    await this.allow(spot, real)
+    await this.allow(spot, real, undefined, false)
     const at = shownPath(spot.shown)
     if (!folder && isHeadName(this.p.basename(real))) {
       throw new FileError(

@@ -11,6 +11,9 @@ import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotGrantLevel } from '@shared/bots'
 import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { CodexConnection } from '../codex/connection'
+import type { SkillLists } from '../codex/skill-lists'
+import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -21,6 +24,7 @@ import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { SessionEvents } from './deps'
 import { levelOfPrompt, mayShareTurn, type LevelPrompt, type TurnSender } from './outside-turns'
 
+const textOf = (blocks: { text?: string }[]) => blocks.map((block) => block.text ?? '').join('')
 const FULL = 'bypassPermissions'
 const ASK = 'default'
 const CHAT = 'group'
@@ -57,6 +61,7 @@ async function setup(
   ceiling?: (sender: TurnSender | null) => BotGrantLevel,
   chatLevel: BotGrantLevel = 'full',
   chatCeiling = chatLevel,
+  codex?: CodexConnection,
 ) {
   const store = sessionsFile(dir, () => {})
   store.save({
@@ -141,7 +146,6 @@ async function setup(
     agent.next = agent.restarting = null
     tell()
   }
-  const textOf = (blocks: { text?: string }[]) => blocks.map((block) => block.text ?? '').join('')
   const reopened = async () => {
     await agent.starting
     return { config: configOf(), commands: [] }
@@ -198,7 +202,7 @@ async function setup(
     steering: true,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
-  const runtime = { init: { capabilities }, connection }
+  const runtime = { init: { capabilities }, connection: codex ?? connection }
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
@@ -232,7 +236,7 @@ async function setup(
     git: () => null,
     events: new Proxy({} as SessionEvents, { get: () => () => {} }),
     settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
-    timings: { concurrencyRetryBackoffMs: 0 },
+    timings: { concurrencyRetryBackoffMs: 0, botModeRetryMs: 50 },
     commands: {
       expand: async (text) =>
         text.startsWith('/deploy')
@@ -281,10 +285,18 @@ async function setup(
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
+    timings: { botModeRetryMs: number }
+    runningTurns: { give(live: unknown, turn: unknown): Promise<void> }
+    holdReason(live: unknown): string | null
+    release(live: unknown, why: string): void
+    releasing: Map<string, Promise<void>>
     live: Map<
       string,
       {
         record: SessionRecord
+        connection: unknown
+        interSessionTimer: ReturnType<typeof setTimeout> | null
+        botModeRetry?: { failures: number }
         routineScope: unknown
         outsideTurn: unknown
         turn: { markReadOnEnd?: boolean; promptDispatched?: boolean } | null
@@ -343,6 +355,7 @@ async function setup(
   return {
     sessions,
     inside,
+    connection,
     agent,
     tell,
     hear,
@@ -356,6 +369,17 @@ async function setup(
     release,
     ask,
   }
+}
+
+async function openCodex(server: FakeAppServer) {
+  const connection = new CodexConnection(server.transport, {
+    log: () => {},
+    traffic: () => {},
+    ignored: () => {},
+    account: () => {},
+  })
+  await connection.initialize('1.0.0')
+  return connection
 }
 
 /** Work a webhook gave the Bot. */
@@ -1060,6 +1084,108 @@ describe('a message the agent does not take into a turn that waits for a command
   const wider = (h: Host, text: string) => h.hear(text, 'act', { role: 'maintainer' })
   const ask = (h: Host) => h.hear('And who?', 'ask', { role: 'member' })
 
+  it.each(['at once', 'from the queue'])(
+    'keeps the sender when the agent resumes during a missed report and the owner writes %s',
+    async (how) => {
+      const h = await waiting()
+      const told = answers(h)
+      const sent = h.report('It is done', { access: 'ask', role: 'member' })
+      await vi.waitFor(() => expect(told).toHaveLength(1))
+      waits(h, false)
+      told[0]!('promptRequired')
+      await sent
+      h.agent.steers = null
+      const { itemId } = await h.type('Ship it')
+      if (how === 'from the queue') {
+        expect(itemId).toBeTruthy()
+        await h.sessions.steer(CHAT, itemId!)
+      }
+      await settled()
+      expect(whose(h)).toEqual(theirs)
+      expect(h.inside.live.get(CHAT)!.thread.session.waitingBackground).toBe(false)
+    },
+  )
+
+  it.each([false, true])(
+    'honors the latest background wait during a refused steer (waiting: %s)',
+    async (again) => {
+      const h = await waiting()
+      const told = answers(h)
+      const sent = ask(h)
+      await vi.waitFor(() => expect(told).toHaveLength(1))
+      waits(h, false)
+      if (again) waits(h, true)
+      told[0]!('promptRequired')
+      await sent
+      expect(h.inside.live.get(CHAT)!.thread.session.waitingBackground).toBe(again)
+      if (again) {
+        h.agent.steers = null
+        await (
+          await queued(h, () => h.type('Ship it'))
+        )()
+        expect(h.agent.mode).toBe(FULL)
+      }
+    },
+  )
+
+  it.each(['group', 'personal'])(
+    'keeps the last sender after an unsent prompt in a %s session',
+    async (kind) => {
+      const personal = kind === 'personal'
+      const h = await setup(
+        FULL,
+        personal ? { origin: 'user', bot: undefined, botModeChosen: undefined } : {},
+      )
+      if (personal) await h.type('What is new?')
+      else await h.hear('What is new?', 'ask', { role: 'member' })
+      await h.reached('What is new?')
+      await effect(h, { kind: 'backgroundRunning', running: true, listed: false })
+      h.finish()
+      await h.idle()
+      vi.spyOn(h.inside, 'resolveAttachments').mockRejectedValueOnce(
+        new Error('Missing attachment'),
+      )
+      await h.type('Ship it')
+      await failed(h)
+      await effect(h, { kind: 'agentTurn', phase: 'started' })
+      expect(h.modeFor('Ship it')).toBeUndefined()
+      expect(whose(h)).toEqual(personal ? [null, undefined, FULL] : theirs)
+      if (personal) expect(h.agent.modes).toEqual([])
+    },
+  )
+
+  it('retries a prompt for its sender while another steer is on its way', async () => {
+    const h = await waiting()
+    const told = answers(h)
+    const sent = h.type('Ship it')
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.agent.busy!()
+    const modes = () =>
+      h.agent.prompts.filter((p) => p.text.includes('What is new?')).map((p) => p.mode)
+    await vi.waitFor(() => expect(modes()).toHaveLength(2))
+    told[0]!('promptRequired')
+    await sent
+    expect(modes()).toEqual([ASK, ASK])
+    expect(whose(h)).toEqual(theirs)
+  })
+
+  it('drains the queue after a steer succeeds just after its turn ends', async () => {
+    const h = await setup(FULL)
+    await h.type('Build it')
+    await h.reached('Build it')
+    const told = answers(h)
+    const { itemId } = await h.type('Also this')
+    await h.type('Then that')
+    const sent = h.sessions.steer(CHAT, itemId!)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.finish()
+    await h.idle()
+    told[0]!('injected')
+    await sent
+    await h.reached('Then that')
+    expect(h.modeFor('Then that')).toBe(FULL)
+  })
+
   it.each([
     ['the owner', type],
     ['someone who may do more', wider],
@@ -1583,6 +1709,219 @@ describe('a stricter mode the agent stays out of', () => {
       entry.kind === 'notice' ? [entry.titleTemplate?.key] : [],
     )
 
+  describe('checking the running turn', () => {
+    const full = 'agent-full-access'
+    const warning = 'notice.levelAfterTurn.title'
+
+    it.each([
+      ['network access', true, null, false],
+      ['another writable directory', false, '/extra', false],
+      ['the same limits', false, null, true],
+    ] as const)(
+      'checks a local Codex sandbox with %s before a group steer',
+      async (_, networkAccess, extra, held) => {
+        const server = new FakeAppServer()
+        server.on('thread/resume', () =>
+          threadResponse(ACP, {
+            cwd: repo,
+            approvalsReviewer: 'auto_review',
+            sandbox: {
+              type: 'workspaceWrite',
+              networkAccess,
+              writableRoots: extra ? [extra] : [],
+              excludeTmpdirEnvVar: false,
+              excludeSlashTmp: false,
+            },
+          }),
+        )
+        server.on('turn/settings/update', () => ({ status: 'applied' }))
+        let level: BotGrantLevel = 'commands'
+        const h = await setup(
+          'agent',
+          { agentId: 'codex', config: {} },
+          CODEX_MODES,
+          () => level,
+          'full',
+          'full',
+          await openCodex(server),
+        )
+        await h.hear('Start work', 'act')
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+        expect(server.sent('turn/start')[0]).not.toHaveProperty('sandboxPolicy')
+        server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
+        level = 'write'
+        await h.sessions.capBotChat(CHAT)
+        const { itemId } = await h.hear('Follow up', 'act')
+        await h.sessions.steer(CHAT, itemId!)
+        expect(server.sent('turn/steer')).toHaveLength(held ? 1 : 0)
+        expect(await noticesOf(h)).toEqual(held ? [] : [warning])
+        expect(server.sent('turn/settings/update')).toHaveLength(held ? 1 : 0)
+        expect(server.sent('turn/interrupt')).toEqual([])
+        server.notify('turn/completed', { threadId: ACP, turn: turn('turn-1', 'completed') })
+        if (!held) {
+          await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+          expect(server.sent('turn/start')[1]).toMatchObject({
+            approvalsReviewer: 'user',
+            sandboxPolicy: { type: 'workspaceWrite', networkAccess: false, writableRoots: [] },
+          })
+          server.notify('turn/completed', { threadId: ACP, turn: turn('turn-2', 'completed') })
+        }
+        await h.idle()
+      },
+    )
+
+    it('warns once and queues even the same sender until the next read-only turn', async () => {
+      let level: BotGrantLevel = 'full'
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => level)
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      expect(h.modeFor('Start work')).toBe(full)
+      level = 'read'
+      await h.sessions.capBotChat(CHAT)
+      await h.sessions.capBotChat(CHAT)
+      expect(h.agent.mode).toBe('read-only')
+      expect(await noticesOf(h)).toEqual([warning])
+      const { itemId } = await h.hear('Check progress', 'act')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+      expect(h.agent.prompts).toHaveLength(1)
+      h.finish()
+      await h.reached('Check progress')
+      expect(h.modeFor('Check progress')).toBe('read-only')
+    })
+
+    it('blocks joining while the reviewer changes, then allows it without warning', async () => {
+      let level: BotGrantLevel = 'commands'
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+      let answer!: (held: boolean) => void
+      const pending = new Promise<boolean>((resolve) => (answer = resolve))
+      const holdTurn = vi.fn(() => pending)
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      expect(h.modeFor('Start work')).toBe('agent')
+      level = 'write'
+      const lowered = h.sessions.capBotChat(CHAT)
+      await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledWith(ACP, expect.any(AbortSignal)))
+      expect(h.agent.mode).toBe('workspace-write')
+      const { itemId } = await h.hear('Also check this', 'act')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+      answer(true)
+      await lowered
+      expect(await noticesOf(h)).toEqual([])
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toHaveLength(1)
+    })
+
+    it('warns if the running turn refuses the new reviewer', async () => {
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES)
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      await h.sessions.setBotChatLevel(CHAT, 'write')
+      expect(h.agent.mode).toBe('workspace-write')
+      expect(await noticesOf(h)).toEqual([warning])
+    })
+
+    it('saves the level and warns within three seconds if the turn never answers', async () => {
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES)
+      const holdTurn = vi.fn(() => new Promise<boolean>(() => {}))
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const lowered = h.sessions.setBotChatLevel(CHAT, 'write')
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledWith(ACP, expect.any(AbortSignal)))
+        await vi.advanceTimersByTimeAsync(3000)
+        await lowered
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(h.agent.mode).toBe('workspace-write')
+      expect(await noticesOf(h)).toEqual([warning])
+      await h.sessions.setConfigOption(CHAT, 'mode', 'read-only')
+      expect(h.agent.mode).toBe('read-only')
+    })
+
+    it.each(['ends', 'retries'])('ignores a late failure after the prompt %s', async (when) => {
+      let level: BotGrantLevel = 'commands'
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+      let answer!: (held: boolean) => void
+      const holdTurn = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)))
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      level = 'write'
+      const lowered = h.sessions.capBotChat(CHAT)
+      await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+      if (when === 'ends') {
+        h.finish()
+        await h.idle()
+      } else {
+        h.agent.busy!()
+        await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+        expect(h.agent.prompts[1]!.mode).toBe('workspace-write')
+      }
+      answer(false)
+      await lowered
+      expect(await noticesOf(h)).toEqual([])
+    })
+
+    it('checks a turn the agent starts on its own for an outside sender', async () => {
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => 'read')
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Watch progress', 'act')
+      await h.reached('Watch progress')
+      h.finish()
+      await h.idle()
+      expect(await noticesOf(h)).toEqual([])
+      h.agent.target!.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      await vi.waitFor(async () => expect(await noticesOf(h)).toEqual([warning]))
+    })
+
+    it('leaves equal and raised levels and the owner’s own choice alone', async () => {
+      let level: BotGrantLevel = 'write'
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => level)
+      const holdTurn = vi.fn(async () => false)
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      await h.sessions.capBotChat(CHAT)
+      level = 'full'
+      await h.sessions.capBotChat(CHAT)
+      h.finish()
+      await h.idle()
+      await h.type('My own work')
+      await h.reached('My own work')
+      await h.sessions.setConfigOption(CHAT, 'mode', 'read-only')
+      expect(h.agent.mode).toBe('read-only')
+      expect(holdTurn).not.toHaveBeenCalled()
+      expect(await noticesOf(h)).toEqual([])
+    })
+
+    it('warns in the work session even without an outside turn', async () => {
+      const h = await setup(
+        full,
+        { ...WEBHOOK_WORK, agentId: 'codex', botWorkPermission: { level: 'full' } },
+        CODEX_MODES,
+      )
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.type('Start work')
+      await h.reached('Start work')
+      expect(h.inside.live.get(CHAT)!.outsideTurn).toBeNull()
+      expect(await h.sessions.lowerBotWork(CHAT, 'write')).toBe(true)
+      expect(await h.sessions.lowerBotWork(CHAT, 'read')).toBe(true)
+      expect(h.agent.mode).toBe('read-only')
+      expect(await noticesOf(h)).toEqual([warning])
+      const { itemId } = await h.hear('Read this', 'ask')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+    })
+  })
+
   it.each([
     ['claude-code', 'acceptEdits', ASK, 'refuses'],
     ['claude-code', 'acceptEdits', ASK, 'ignores'],
@@ -1872,16 +2211,17 @@ describe('a message that did not run', () => {
   })
 })
 
+const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
+  ({
+    id,
+    name: id,
+    category,
+    type: 'select',
+    value: values[0]!,
+    choices: values.map((value) => ({ value, name: value })),
+  }) satisfies ConfigOption
+
 describe('a level the owner sets while the agent still takes another setting', () => {
-  const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
-    ({
-      id,
-      name: id,
-      category,
-      type: 'select',
-      value: values[0]!,
-      choices: values.map((value) => ({ value, name: value })),
-    }) satisfies ConfigOption
   /** The agent runs, and waits for its next message. */
   const connected = async (h: Host) => {
     await h.type('Build it')
@@ -2145,6 +2485,75 @@ describe("the owner's commands", () => {
 
 describe("a mode the owner picks in a session of their own that a Bot's message lowered", () => {
   const own = { origin: 'user' as const, bot: undefined, botModeChosen: undefined }
+
+  it.each([
+    ['agent-full-access', 'read-only', 'write', 'readOnly', 'user'],
+    ['agent-full-access', 'agent', 'commands', 'workspaceWrite', 'auto_review'],
+    ['agent-full-access', 'workspace-write', 'commands', 'workspaceWrite', 'user'],
+    ['agent', 'workspace-write', 'commands', 'workspaceWrite', 'user'],
+    ['agent', 'agent', 'commands', 'workspaceWrite', 'auto_review'],
+    ['agent-full-access', 'agent-full-access', 'full', 'dangerFullAccess', 'user'],
+  ] as const)(
+    'delivers an urgent Bot message once when Codex goes from %s to %s',
+    async (start, next, level, sandbox, reviewer) => {
+      const server = new FakeAppServer()
+      server.on('turn/settings/update', () => ({ status: 'targetUnavailable' }))
+      const connection = await openCodex(server)
+      const check = vi.spyOn(connection, 'holdTurn')
+      const h = await setup(
+        start,
+        { ...own, agentId: 'codex' },
+        CODEX_MODES,
+        undefined,
+        'full',
+        'full',
+        connection,
+      )
+      await h.type('My work')
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      expect(server.sent('turn/start')[0]).toMatchObject({
+        sandboxPolicy: {
+          type: start === 'agent-full-access' ? 'dangerFullAccess' : 'workspaceWrite',
+        },
+      })
+      server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
+      if (start !== next) await h.sessions.setConfigOption(CHAT, 'mode', next)
+      const result = await h.sessions.sendFromBot(
+        CHAT,
+        'Check the build',
+        {
+          sessionId: 'bot-main',
+          title: 'Dev',
+          report: false,
+          bot: { id: 'bot-1', name: 'Dev', level },
+        },
+        { now: true },
+      )
+      const joins = start === next
+      expect(server.sent('turn/steer')).toHaveLength(joins ? 1 : 0)
+      expect(server.sent('turn/interrupt')).toEqual([])
+      expect(result.delivered).toBe(joins ? 'steered' : 'queued')
+      expect(server.sent('turn/start')).toHaveLength(1)
+      expect(server.sent('turn/settings/update')).toHaveLength(start === 'agent' && !joins ? 1 : 0)
+      if (level === 'full') expect(check).not.toHaveBeenCalled()
+      server.notify('turn/completed', { threadId: ACP, turn: turn('turn-1', 'completed') })
+      if (!joins) {
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+        expect(server.sent('turn/start')[1]).toMatchObject({
+          sandboxPolicy: { type: sandbox },
+          approvalsReviewer: reviewer,
+        })
+        server.notify('turn/completed', { threadId: ACP, turn: turn('turn-2', 'completed') })
+      }
+      await h.idle()
+      const deliveries = [...server.sent('turn/start'), ...server.sent('turn/steer')]
+      expect(
+        deliveries.filter(({ input }) => JSON.stringify(input).includes('Check the build')),
+      ).toHaveLength(1)
+      expect(server.sent('turn/interrupt')).toEqual([])
+    },
+  )
+
   const fromBot = (h: Host, text: string) =>
     h.sessions.sendFromBot(CHAT, text, {
       sessionId: 'bot-main',
@@ -2158,12 +2567,421 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect([h.modeFor('Go on'), h.agent.mode]).toEqual([mode, mode])
   }
 
+  for (const when of ['saving the turn', 'waiting to retry']) {
+    it.each([
+      ['claude-code', FULL, ASK, EVERY_MODE],
+      ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+    ] as const)(
+      `keeps an already limited %s turn at its mode when the owner widens it while ${when}`,
+      async (agentId, full, read, modes) => {
+        const h = await setup(read, { ...own, agentId }, modes)
+        const widen = async () => {
+          await h.sessions.setConfigOption(CHAT, 'mode', full)
+        }
+        if (when === 'saving the turn') {
+          vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(widen)
+        }
+        await fromBot(h, 'Read this')
+        await h.reached('Read this')
+        if (when === 'waiting to retry') {
+          await widen()
+          h.agent.busy!()
+          await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+        }
+        expect(h.agent.prompts.map((p) => p.mode)).toEqual(
+          when === 'saving the turn' ? [read] : [read, read],
+        )
+        h.finish()
+        await h.idle()
+        await goesOnIn(h, full)
+      },
+    )
+  }
+
+  it('steers an urgent message when the mode already matches without setting it again', async () => {
+    const h = await setup(ASK, own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    expect(h.inside.live.get(CHAT)!.routineScope).toBeNull()
+    await h.sessions.sendFromBot(
+      CHAT,
+      'And this',
+      { sessionId: 'bot-main', title: 'Dev', bot: { id: 'bot-1', name: 'Dev', level: 'read' } },
+      { now: true },
+    )
+    expect(h.agent.steered).toEqual(['And this'])
+    expect(h.agent.modes).toEqual([])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, ASK)
+    expect(h.agent.modes).toEqual([])
+  })
+
+  it('applies the owner’s changes immediately during an unrestricted Bot turn', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await fullBot(h, 'dev', 'Continue')
+    await h.reached('Continue')
+    expect(h.modeFor('Continue')).toBe(FULL)
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    expect(h.agent.modes).toEqual([ASK, FULL])
+  })
+
+  it.each([
+    ['claude-code', 'acceptEdits', FULL, ASK, EVERY_MODE],
+    ['codex', 'workspace-write', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'checks the Bot mode at dispatch and on every retry with %s',
+    async (agentId, start, full, read, modes) => {
+      const h = await setup(start, { ...own, agentId }, modes)
+      vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(async () => {
+        await h.sessions.setConfigOption(CHAT, 'mode', full)
+      })
+      await fromBot(h, 'Check the logs')
+      await h.reached('Check the logs')
+      const sent = () => h.agent.prompts.map((p) => p.mode)
+      expect(sent()).toEqual([read])
+      await h.sessions.setConfigOption(CHAT, 'mode', full)
+      h.agent.busy!()
+      await vi.waitFor(() => expect(sent()).toHaveLength(2))
+      expect(sent()).toEqual([read, read])
+      h.finish()
+      await h.idle()
+      await goesOnIn(h, full)
+    },
+  )
+
+  it.each([
+    ['claude-code', FULL, ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'reapplies the Bot mode on a rate limit retry with %s',
+    async (agentId, full, read, modes) => {
+      const h = await setup(full, { ...own, agentId }, modes)
+      await fromBot(h, 'Read this')
+      await h.reached('Read this')
+      await h.sessions.setConfigOption(CHAT, 'mode', full)
+      h.agent.busy!()
+      await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+      expect(h.agent.prompts.map((p) => p.mode)).toEqual([read, read])
+    },
+  )
+
+  it.each(['waiting for skills', 'continuing after a 429'])(
+    'keeps Codex read-only while %s after the owner chooses full access',
+    async (when) => {
+      const full = 'agent-full-access'
+      const h = await setup(full, { ...own, agentId: 'codex' }, CODEX_MODES)
+      const server = new FakeAppServer()
+      const limited = Promise.withResolvers<void>()
+      const retryDelay = () => {
+        limited.resolve()
+        return 250
+      }
+      const command = { command: 'codex', args: ['app-server'], env: {} }
+      const codex = new CodexConnection(
+        server.transport,
+        { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+        {
+          spec: { ...command, shell: false, display: command },
+          env: { HOME: dir },
+          platform: 'darwin',
+          retryDelay,
+        },
+      )
+      await codex.initialize('1.2.3')
+      const { sessionId: threadId } = await codex.newSession(repo, {
+        providerLaunch: {
+          env: {},
+          codexThreadConfig: {
+            modelProvider: 'kettu_relay',
+            model: 'test',
+            config: { model_provider: 'kettu_relay', model: 'test' },
+          },
+        },
+      })
+      await codex.setConfigOption(threadId, 'mode', full)
+      h.connection.register = (_id, target) => void codex.register(threadId, target)
+      h.connection.setConfigOption = (_id, option, value) =>
+        codex.setConfigOption(threadId, option, value)
+      h.connection.prompt = (_id, blocks) =>
+        codex.prompt(threadId, [{ type: 'text', text: textOf(blocks) }])
+      const { skillLists } = codex as unknown as { skillLists: SkillLists }
+      const starts = () => server.sent('turn/start')
+      const read = { sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'on-request' }
+      const start = (id: string) => server.notify('turn/started', { threadId, turn: turn(id) })
+      const finish = (id: string) =>
+        server.notify('turn/completed', { threadId, turn: turn(id, 'completed') })
+      try {
+        if (when === 'waiting for skills') {
+          const held = Promise.withResolvers<void>()
+          const other = skillLists.startTurn('other', () => held.promise)
+          const queued = vi.spyOn(skillLists, 'startTurn')
+          try {
+            await fromBot(h, 'Read this')
+            await vi.waitFor(() => expect(queued).toHaveBeenCalled())
+            expect(starts()).toHaveLength(0)
+            await h.sessions.setConfigOption(CHAT, 'mode', full)
+          } finally {
+            held.resolve()
+            await other
+          }
+        } else {
+          await fromBot(h, 'Read this')
+          await vi.waitFor(() => expect(starts()).toHaveLength(1))
+          expect(starts()[0]).toMatchObject(read)
+          start('turn-1')
+          server.notify('turn/completed', {
+            threadId,
+            turn: turn('turn-1', 'failed', {
+              message: '429 Too Many Requests',
+              codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+              additionalDetails: null,
+            }),
+          })
+          await limited.promise
+          await h.sessions.setConfigOption(CHAT, 'mode', full)
+          expect(starts()).toHaveLength(1)
+        }
+        const count = when === 'waiting for skills' ? 1 : 2
+        await vi.waitFor(() => expect(starts()).toHaveLength(count))
+        expect(starts().at(-1)).toMatchObject(read)
+        start('turn-' + count)
+        finish('turn-' + count)
+        await h.idle()
+        await h.type('Go on')
+        await vi.waitFor(() => expect(starts()).toHaveLength(count + 1))
+        expect(starts().at(-1)).toMatchObject({
+          sandboxPolicy: { type: 'dangerFullAccess' },
+          approvalPolicy: 'never',
+        })
+        start('turn-' + (count + 1))
+        finish('turn-' + (count + 1))
+        await h.idle()
+      } finally {
+        server.close()
+      }
+    },
+  )
+
+  it('shows the last choice without widening the open Bot turn', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await h.sessions.setConfigOption(CHAT, 'mode', 'acceptEdits')
+    expect(h.agent.modes).toEqual([ASK])
+    expect((await h.sessions.snapshot(CHAT)).session.config[0]).toMatchObject({
+      value: ASK,
+      pending: { value: 'acceptEdits', wait: 'turn' },
+    })
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, 'acceptEdits')
+  })
+
+  it('takes a stricter choice immediately after a wider one during a Bot turn', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    expect(h.agent.modes).toEqual([ASK, 'plan'])
+    expect((await h.sessions.snapshot(CHAT)).session.config[0]?.pending).toBeUndefined()
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, 'plan')
+  })
+
+  it('keeps the latest wider choice made while preparing a Bot turn for the owner', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    arrive()
+    await picked
+    await h.reached('Read this')
+    expect(h.agent.modes).not.toContain(FULL)
+    expect(h.modeFor('Read this')).toBe(ASK)
+    expect((await h.sessions.snapshot(CHAT)).session.config[0]?.pending?.value).toBe(FULL)
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, FULL)
+  })
+
+  it('rechecks a Bot retry after a concurrent mode choice', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    const arrive = hold(h)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    await vi.waitFor(() => expect(h.agent.modes).toContain('plan'))
+    h.agent.busy!()
+    await settled()
+    const before = h.agent.prompts.length
+    arrive()
+    await picked
+    expect(before).toBe(1)
+    await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([ASK, 'plan'])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, 'plan')
+  })
+
+  it('queues the Bot message again when the last downgrade is refused', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(async () => {
+      await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+      // The agent independently reports a wider mode just before dispatch.
+      h.agent.mode = FULL
+      h.tell()
+      h.agent.refuses = [ASK]
+    })
+    await fromBot(h, 'Check the logs')
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    expect(h.agent.prompts).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    h.agent.refuses = []
+    await h.reached('Check the logs')
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([ASK])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, FULL)
+  })
+
+  it.each(['takes', 'ignores'])(
+    'honors stop during Bot preparation when the agent %s the mode',
+    async (how) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      const arrive = hold(h)
+      if (how === 'ignores') h.agent.ignores = [ASK]
+      await fromBot(h, 'Read this')
+      await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+      const stopped = await h.sessions.stopFromTool(CHAT)
+      arrive()
+      await settled()
+      expect(h.agent.prompts).toEqual([])
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(0)
+      expect(stopped.clearedQueue).toBe(1)
+      await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+    },
+  )
+
+  it('keeps the queued message on disk if shutdown comes before the Bot mode takes effect', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    const saved = (await sessionsFile(dir, () => {}).load()).sessions.find((r) => r.id === CHAT)
+    arrive()
+    await settled()
+    expect(saved?.pendingInterSession?.map((item) => item.from?.sessionId)).toEqual(['bot-main'])
+    expect(h.agent.prompts).toEqual([])
+  })
+
+  it('sends the owner in their own mode while a Bot mode change is pending', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.type('My work')
+    await settled()
+    const early = h.modeFor('My work')
+    arrive()
+    await h.reached('My work')
+    expect(early).toBeUndefined()
+    expect(h.modeFor('My work')).toBe(FULL)
+    expect(h.agent.mode).toBe(FULL)
+    h.finish()
+    await h.reached('Read this')
+    expect(h.modeFor('Read this')).toBe(ASK)
+  })
+
+  it('waits for a pending Antigravity downgrade to take effect before sending', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    h.agent.end!()
+    h.agent.end = null
+    await h.idle()
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'Read the log')
+    await settled()
+    expect(h.modeFor('Read the log')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    h.agent.refuses = []
+    await h.reached('Read the log')
+    expect(h.modeFor('Read the log')).toBe(ASK)
+  })
+
+  it('does not steer through a pending Antigravity downgrade', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    const cancel = vi.spyOn(h.sessions, 'cancel').mockResolvedValue(undefined)
+    await h.sessions.sendFromBot(
+      CHAT,
+      'Read the log',
+      {
+        sessionId: 'bot-main',
+        title: 'Dev',
+        report: false,
+        bot: { id: 'bot-1', name: 'Dev', level: 'read' },
+      },
+      { now: true },
+    )
+    expect(h.agent.steered).toEqual([])
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('stays after a restart in the middle of it', async () => {
     const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
     const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
     await h.sessions.setConfigOption(CHAT, 'mode', ASK)
     await goesOnIn(h, ASK)
     expect(h.agent.modes).not.toContain(FULL)
+  })
+
+  it.each([
+    ['the lowered mode', FULL, ASK],
+    ['a wider mode', 'acceptEdits', FULL],
+  ])('keeps %s chosen through switch_session_agent', async (_what, before, wanted) => {
+    const botTurnRestore = { optionId: 'mode', value: before, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    await h.sessions.switchAgentFromTool(CHAT, { agentId: 'claude-code', mode: wanted })
+    await goesOnIn(h, wanted)
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toBeUndefined()
+  })
+
+  it('still restores the mode when switch_session_agent changes only the model', async () => {
+    const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    h.agent.more = [select('model', 'model', ['m-1', 'm-2'])]
+    await h.sessions.switchAgentFromTool(CHAT, {
+      agentId: 'claude-code',
+      options: { model: 'm-2' },
+    })
+    expect(h.agent.picked).toContain('m-2')
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toEqual(botTurnRestore)
+    await goesOnIn(h, FULL)
+  })
+
+  it('still restores the mode when switch_session_agent fails', async () => {
+    const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    h.agent.refuses = ['acceptEdits']
+    await expect(
+      h.sessions.switchAgentFromTool(CHAT, { agentId: 'claude-code', mode: 'acceptEdits' }),
+    ).rejects.toThrow()
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toEqual(botTurnRestore)
   })
 
   it('stays once the message is answered', async () => {
@@ -2178,7 +2996,196 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await goesOnIn(h, ASK)
   })
 
-  it('is not what a message goes out in that was on its way already', async () => {
+  it.each([
+    ['claude-code', 'acceptEdits', ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'waits for %s to take the mode even if it reports success',
+    async (agentId, mode, asks, modes) => {
+      const h = await setup(mode, { ...own, agentId }, [...modes])
+      let tries = 0
+      vi.spyOn(h.agent.ignores, 'includes').mockImplementation(
+        (value) => value === asks && ++tries <= 20,
+      )
+      await fromBot(h, 'What is new?')
+      await vi.waitFor(() => expect(tries).toBeGreaterThan(0))
+      await settled()
+      expect(h.agent.prompts).toEqual([])
+      expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toBeUndefined()
+    },
+  )
+
+  it.each([
+    ['claude-code', 'acceptEdits', ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'backs off when %s refuses and delivers the message once',
+    async (agentId, mode, asks, modes) => {
+      const h = await setup(mode, { ...own, agentId }, [...modes])
+      await goesOnIn(h, mode)
+      h.finish()
+      await h.idle()
+      let tries = 0
+      // Bound a regression that would otherwise keep retrying without yielding.
+      vi.spyOn(h.agent.refuses, 'includes').mockImplementation(
+        (value) => value === asks && ++tries <= 4,
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await fromBot(h, 'What is new?')
+        for (const [i, delay] of [50, 100, 200, 400].entries()) {
+          await vi.advanceTimersByTimeAsync(delay - 1)
+          expect(tries).toBe(i + 1)
+          expect(h.modeFor('What is new?')).toBeUndefined()
+          await vi.advanceTimersByTimeAsync(1)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+      await h.reached('What is new?')
+      expect(
+        h.agent.prompts.filter((p) => p.text.includes('What is new?')).map((p) => p.mode),
+      ).toEqual([asks])
+      const notices = (await h.sessions.snapshot(CHAT)).entries.filter(
+        (entry) =>
+          entry.kind === 'notice' && entry.titleTemplate?.key === 'notice.botModeRetry.title',
+      )
+      expect(notices).toHaveLength(1)
+      expect(h.inside.live.get(CHAT)!.botModeRetry).toBeUndefined()
+    },
+  )
+
+  const fullBot = (h: Host, id: string, text: string, now = false) =>
+    h.sessions.sendFromBot(
+      CHAT,
+      text,
+      { sessionId: id + '-main', title: id, report: false, bot: { id, name: id, level: 'full' } },
+      { now },
+    )
+
+  it('delivers independent messages during a mode retry and keeps the sender in order', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    const retry = live.interSessionTimer
+    await fullBot(h, 'bot-1', 'Second')
+    await fullBot(h, 'other', 'Independent')
+    await h.reached('Independent')
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([FULL])
+    h.finish()
+    await h.idle()
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    await h.reached('Child result')
+    expect(h.modeFor('Child result')).toBe(FULL)
+    expect(h.modeFor('Second')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(2)
+    expect(live.interSessionTimer).toBe(retry)
+    expect(live.botModeRetry?.failures).toBe(1)
+    h.finish()
+    await h.idle()
+    h.agent.refuses = []
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await h.reached('First')
+    expect(h.modeFor('First')).toBe(ASK)
+    expect(h.modeFor('Second')).toBeUndefined()
+    h.finish()
+    await h.reached('Second')
+    expect(h.modeFor('Second')).toBe(FULL)
+  })
+
+  it('keeps an urgent message from overtaking its own mode retry', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    await fullBot(h, 'bot-1', 'Urgent', true)
+    await settled()
+    expect(h.agent.prompts).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT).map((p) => p.from?.bot?.level)).toEqual([
+      'read',
+      'full',
+    ])
+  })
+
+  it('drains a report queued during a failed downgrade', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    const arrive = hold(h)
+    h.agent.ignores = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    arrive()
+    await h.reached('Child result')
+    expect(h.modeFor('First')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    expect(h.agent.modes).toEqual([ASK])
+  })
+
+  it('leaves the owner free to write and retries when they change mode', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+    await fromBot(h, 'What is new?')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    await goesOnIn(h, FULL)
+    h.finish()
+    await h.idle()
+    expect(h.modeFor('What is new?')).toBeUndefined()
+    await h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe('plan')
+    expect(live.interSessionTimer).toBeNull()
+    expect(live.botModeRetry).toBeUndefined()
+  })
+
+  it('retries the queued message after releasing the idle agent', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await fromBot(h, 'What is new?')
+      const live = h.inside.live.get(CHAT)!
+      await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+      expect(live.connection).toBeTruthy()
+      h.inside.release(live, 'over limit')
+      await h.inside.releasing.get(CHAT)
+      expect(live.connection).toBeNull()
+      expect(live.interSessionTimer).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(30_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+  })
+
+  it.each(['shutdown', 'stop'])('cancels the next attempt on %s', async (action) => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    let tries = 0
+    vi.spyOn(h.agent.refuses, 'includes').mockImplementation(
+      (value) => value === ASK && ++tries <= 20,
+    )
+    await fromBot(h, 'What is new?')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    expect(h.inside.holdReason(live)).toBeNull()
+    if (action === 'shutdown') h.sessions.shutdown()
+    else expect((await h.sessions.stopFromTool(CHAT)).clearedQueue).toBe(1)
+    expect(live.interSessionTimer).toBeNull()
+    expect(live.botModeRetry).toBeUndefined()
+  })
+
+  it.each([
+    ['a wider mode', FULL, ASK],
+    ['a stricter mode', 'plan', 'plan'],
+  ])('respects %s picked while the agent takes the Bot mode', async (_what, wanted, sent) => {
     const h = await setup('acceptEdits', own, EVERY_MODE)
     await h.type('Build it')
     await h.reached('Build it')
@@ -2187,17 +3194,38 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     const lower = hold(h)
     await fromBot(h, 'What is new?')
     await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
-    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', wanted)
     lower()
-    const arrive = hold(h)
-    await h.reached('What is new?')
-    expect(h.modeFor('What is new?')).toBe(ASK)
-    arrive()
+    if (wanted === 'plan') {
+      const arrive = hold(h)
+      await vi.waitFor(() => expect(h.agent.modes).toContain(wanted))
+      expect(h.modeFor('What is new?')).toBeUndefined()
+      arrive()
+    }
     await picked
+    await h.reached('What is new?')
+    if (wanted === FULL) expect(h.agent.modes).toEqual([ASK])
+    expect(h.modeFor('What is new?')).toBe(sent)
     h.finish()
     await h.idle()
     await settled()
-    await goesOnIn(h, FULL)
+    await goesOnIn(h, wanted)
+  })
+
+  it('restores the earlier choice when the overlapping mode change fails', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    const lower = hold(h)
+    await fromBot(h, 'What is new?')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    h.agent.refuses = ['plan']
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    lower()
+    await expect(picked).rejects.toThrow()
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, 'acceptEdits')
   })
 
   it('is what comes back when the message came in as the agent took it', async () => {
