@@ -632,6 +632,7 @@ export struct BrowserLivePage {
             });
             if (this.canControl()) {
               TextInput({ text: this.addressDraft, placeholder: this.copy().enterAddress })
+                .cancelButton({ style: CancelButtonStyle.INPUT })
                 .placeholderColor(this.palette.faint)
                 .fontSize(12.5)
                 .fontFamily(MONO_FONT_FAMILY)
