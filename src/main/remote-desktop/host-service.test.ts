@@ -7102,6 +7102,34 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it('forwards every media delta until the video port reports a real backlog again', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const high = {
+        type: 'lane.backpressure',
+        bufferedBytes: REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
+      }
+      video.receive(high)
+      video.receive(rate)
+      handle.emitVideo(picture('key', 1))
+      video.receive({ ...high, bufferedBytes: 0 })
+      for (let seq = 2; seq <= 20; seq++) handle.emitVideo(picture('delta', seq))
+      video.receive({ type: 'lane.rate' })
+      video.receive(high)
+      handle.emitVideo(picture('key', 21))
+      handle.emitVideo(picture('delta', 22))
+      expect(video.sent.slice(2)).toEqual(
+        Array.from({ length: 21 }, (_, i) => ({
+          type: 'lane.data',
+          data: picture(i === 0 || i === 20 ? 'key' : 'delta', i + 1),
+        })),
+      )
+      expect(handle.sentControls.slice(-2)).toEqual([reset, { type: 'video.requestKeyframe' }])
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it.each(['port', 'lane.close', 'lane.end', 'owner', 'control'])(
     'returns rate control exactly once on %s',
     async (why) => {
