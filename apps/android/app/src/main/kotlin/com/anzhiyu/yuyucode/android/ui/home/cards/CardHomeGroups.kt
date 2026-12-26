@@ -39,7 +39,7 @@ internal fun LazyListScope.cardSections(sections: List<CardHomeSection>, state: 
     val keys = ordered.groupBy { it.bucket() }.mapValues { (_, rows) -> rows.map { it.key } }
     fun open(section: CardHomeSection?): Boolean {
         if (section == null || section.rows.isEmpty() || state.reorder.draggingItemKey != null) return false
-        return state.folds[section.key] ?: state.expanded[section.key] ?: true
+        return state.folds[section.key] ?: state.expanded[section.key] ?: state.lists[section.key]?.plan?.opensByItself ?: true
     }
     ordered.forEachIndexed { index, section ->
         val expanded = open(section)
@@ -55,7 +55,7 @@ internal fun LazyListScope.cardSections(sections: List<CardHomeSection>, state: 
                 )
             }
         }
-        if (expanded) section.rows.forEach { cardRow(it, state) }
+        if (expanded) cardList(section, state)
     }
 }
 

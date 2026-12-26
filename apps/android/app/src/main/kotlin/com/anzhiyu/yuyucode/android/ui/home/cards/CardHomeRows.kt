@@ -52,10 +52,11 @@ internal data class CardHomeSection(
     val rows: List<CardHomeRow>,
     val bot: HomeBotItem? = null,
     val project: HomeProject? = null,
+    val dispatched: List<CardHomeRow> = emptyList(),
 ) {
-    val running = rows.sumOf { it.running }
-    val waiting = rows.sumOf { it.waiting }
-    val active = rows.any { it.priority < 3 }
+    val running get() = rows.sumOf { it.running } + dispatched.sumOf { it.running }
+    val waiting get() = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
+    val active get() = rows.any { it.priority < 3 } || dispatched.any { it.priority < 3 }
 }
 
 internal data class CardHomeRows(
@@ -65,7 +66,7 @@ internal data class CardHomeRows(
 )
 
 /** Use the same deduplicated questions as the waiting bar, including locally answered requests. */
-private class Questions(items: List<HomeNeedsYouItem>) {
+internal class Questions(items: List<HomeNeedsYouItem>) {
     val sessions = mutableMapOf<String, String>()
     val tasks = mutableMapOf<String, String>()
     val bots = mutableMapOf<String, String>()
@@ -102,6 +103,7 @@ internal fun cardHomeRows(
     needs: List<HomeNeedsYouItem>,
 ): CardHomeRows {
     val questions = Questions(needs)
+    val dispatch = CardHomeDispatch(snapshot, bots, questions)
     val pinned = mutableListOf<CardHomeRow>()
     val projects = snapshot.allDisplayedItems.distinctBy { it.id }.map { project ->
         val rows = project.orderedTreeNodes.mapNotNull { node ->
@@ -143,7 +145,10 @@ internal fun cardHomeRows(
                 waiting = if (summary != null || session?.isWaitingUser == true) 1 else 0, request = summary,
             )
         }
-        CardHomeSection("card-bot:${item.key}", item.host, rows, bot = item)
+        CardHomeSection(
+            "card-bot:${item.key}", item.host, rows, bot = item,
+            dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
+        )
     }
     return CardHomeRows(botSections, projects, pinned.sortedByDescending { it.node.pinnedAt })
 }
