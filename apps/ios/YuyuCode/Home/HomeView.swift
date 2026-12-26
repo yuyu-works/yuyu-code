@@ -379,7 +379,7 @@ struct HomeView: View {
       let open =
         (!line.preview.rows.isEmpty || line.dispatch.count > 0)
         && app.folds.isOpen(
-          key: key, defaultOpen: line.preview.plan.opensByItself || line.running.work > 0 || line.dispatch.waiting > 0)
+          key: key, defaultOpen: line.preview.plan.opensByItself)
       let shortened = app.folds.isShortened(key: key)
       HomeBotRow(
         line: line, open: open, toggle: { fold(key, open: !open) },
