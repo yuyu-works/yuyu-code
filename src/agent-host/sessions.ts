@@ -1035,6 +1035,7 @@ import {
 import {
   isSyntheticOnlyConfig,
   modeOptionId,
+  resetFirstStart,
   agentValues,
   replacedNotice,
   unmetValues,
@@ -19865,6 +19866,7 @@ export class SessionManager {
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
     hold.ceiling = heldCeiling(hold, harness, agentMode)
+    if (hold.explicitPlan) return
     const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
@@ -19928,9 +19930,9 @@ export class SessionManager {
       ceiling,
       typeof held === 'string' ? (modeRank(harness, held) ?? 1) : ceiling,
     ) as ModeRank
-    const allowed = startableModes(harness, limit, {
-      allowFullAccess: this.allowsAgentFullAccess(agentId),
-    })
+    const allowed = live.startedMode?.explicitPlan
+      ? ['plan']
+      : startableModes(harness, limit, { allowFullAccess: this.allowsAgentFullAccess(agentId) })
     const currentValue = (): string | null => {
       const latest = live.thread.session.config.find(
         (candidate) => candidate.id === optionId && candidate.type === 'select',
@@ -22996,7 +22998,7 @@ export class SessionManager {
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
-          activeHandoff,
+          { ...activeHandoff, retry: true },
           roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
@@ -28427,7 +28429,7 @@ export class SessionManager {
     values: Record<string, string | boolean>,
     summarize: boolean,
     provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number },
+    handoff?: { token: symbol; generation: number; retry?: boolean },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<boolean> {
@@ -28544,6 +28546,8 @@ export class SessionManager {
       })
       assertOwned()
       const { back, earlier, fromTurn } = result
+      const first =
+        handoff?.retry && from !== agentId && !record.acpSessionId && !record.lastTurn && live.first
       if (record.acpSessionId && (from !== agentId || record.acpSessionId !== back?.acpSessionId)) {
         this.keepReplacedUpstreamSent(live)
       }
@@ -28617,7 +28621,7 @@ export class SessionManager {
       delete record.suggestRoute
       if (earlier.length > 0) record.earlier = earlier
       maxRank = stricterRank(maxRank, record.carry?.maxRank)
-      record.carry = {
+      const carry = {
         entryId,
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
@@ -28625,6 +28629,10 @@ export class SessionManager {
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
+      if (first) {
+        const scoped = this.scopedStartValues(agentId, effectiveValues)
+        resetFirstStart(live, carry, scoped, this.allowsAgentFullAccess(agentId))
+      } else record.carry = carry
       // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
       const title = record.customTitle ?? live.thread.session.title
       if (title !== null && record.customTitle === undefined) record.customTitle = title
@@ -28685,9 +28693,11 @@ export class SessionManager {
         acpSessionId: record.acpSessionId,
         role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
-        config: botPolicy
-          ? this.botWorkTakeoverConfig(live, cached, record.carry)
-          : this.previewTakeoverConfig(agentId, cached, record.carry),
+        config: first
+          ? chosenConfig(cached, live.startValues)
+          : botPolicy
+            ? this.botWorkTakeoverConfig(live, cached, carry)
+            : this.previewTakeoverConfig(agentId, cached, carry),
         commands: [],
         // The totals stay the session's; the context is the new agent's, unknown until it reports.
         usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,

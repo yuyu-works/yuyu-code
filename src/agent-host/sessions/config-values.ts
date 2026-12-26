@@ -2,6 +2,9 @@
 
 import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { readStartValues } from '@shared/bot-read-agents'
+import { workflowPermissionRank } from '@shared/permission-modes'
+import { askingModeForScope } from '@shared/routines'
 import { harnessOf, type AgentId, type ConfigOption, type PermissionOption } from '@shared/thread'
 import { MODE_OPTION as AGY_MODE_OPTION } from '../acp/agy-plan'
 import { GROK_MODE_OPTION } from '../acp/grok-access'
@@ -21,7 +24,10 @@ import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
 import { isInactiveWhenMissing } from '../config-notice'
 import type { LastRequest } from '../outside-sessions'
-import type { OutsideValues } from '../storage'
+import { FULL_ACCESS_RANK, isRanked, modeRank, unrankedModeAllowed } from '../started-mode'
+import type { OutsideValues, PendingCarry } from '../storage'
+import type { Live } from './live'
+import { stricterRank, takeoverMode } from './switch-back'
 
 /** The values a session's last request outside Kettu ran with, to take on its first attach. */
 export function outsideValuesOf(last: LastRequest): OutsideValues | null {
@@ -213,6 +219,73 @@ export function modeOptionId(agentId: AgentId): string | null {
       return OMP_MODE_OPTION
     default:
       return null
+  }
+}
+
+/** A pending first prompt has no history to hand over. Only the new agent's picks apply. */
+export function resetFirstStart(
+  live: Live,
+  carry: PendingCarry,
+  scoped: Record<string, string | boolean>,
+  allowFullAccess: boolean,
+): void {
+  const { record, startedMode: hold, routineScope: scope } = live
+  const { agentId } = record
+  const harness = harnessOf(agentId)
+  const policy = live.taskPermission ?? record.permissionPolicy
+  const tier = policy?.level ? workflowPermissionRank(policy.level) : undefined
+  let limit = stricterRank(carry.maxRank, policy?.readOnly ? 1 : tier)
+  limit = stricterRank(limit, hold?.starter ?? undefined)
+  limit = stricterRank(limit, hold?.ceiling ?? undefined)
+  const read = scope?.level === 'read' || policy?.readOnly
+  const level = read ? 'read' : scope?.level
+  const asking = level ? askingModeForScope(agentId, level) : null
+  // scopedStartValues removed the target's mode keys, including cached and synthetic ids.
+  const values = carry.values ?? {}
+  const key = Object.keys(values).findLast((id) => id === 'mode' || !(id in scoped))
+  const raw = key ? values[key] : undefined
+  let mode = typeof raw === 'string' && raw ? raw : asking
+  if (level) {
+    const rank = asking && isRanked(harness) ? modeRank(harness, asking) : null
+    limit = stricterRank(limit, rank ?? 1)
+  }
+  if (!mode && (hold || limit)) mode = askingModeForScope(agentId, 'read')
+  if (mode && isRanked(harness)) {
+    mode = takeoverMode(
+      harness,
+      mode,
+      limit ?? FULL_ACCESS_RANK,
+      allowFullAccess,
+      carry,
+      new Set([key ?? 'mode']),
+    )
+  } else if (mode && limit && !unrankedModeAllowed(mode, limit)) {
+    mode = askingModeForScope(agentId, 'read')
+  }
+
+  delete record.carry
+  delete live.rememberedModeKeys
+  delete live.inheritedModeKeys
+  delete live.skipRememberKeys
+  delete live.externalConfigChanged
+  delete live.explicitStartCategories
+  live.sessionAlwaysAllow = false
+  delete record.sessionAlwaysAllow
+  live.startValues = { ...scoped }
+  if (read) live.startValues = readStartValues(agentId, live.startValues)
+  delete live.startValues.mode
+  if (mode) live.startValues[modeOptionId(agentId) ?? key ?? 'mode'] = mode
+  live.explicitStartKeys = new Set(Object.keys(live.startValues))
+  live.routineMode = level ? mode : null
+  if (hold || (limit && !scope)) {
+    live.startedMode = {
+      ...hold,
+      scope: hold?.scope ?? 'same-scope',
+      starter: limit ?? null,
+      ceiling: hold?.ceiling === null ? null : (limit ?? null),
+      wanted: mode,
+      explicitPlan: mode === 'plan' ? true : undefined,
+    }
   }
 }
 
