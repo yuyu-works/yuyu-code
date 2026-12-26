@@ -325,6 +325,24 @@ test('unread draft: the new session editor shows the recovered text for subseque
   assert.equal(disk.get(id).text, 'today\n\nyesterday!');
 });
 
+test('unread draft: a new session reports invalid JSON once even when typing starts immediately', async () => {
+  const notices = [];
+  const { store, disk } = openApp(new Map(), {
+    sessionStrings: parts.sessionStrings, showAppToast: message => notices.push(message),
+  });
+  const id = store.newSessionDraftId;
+  disk.set(id, '{');
+  assert.equal(store.newSessionText(), '');
+  for (const text of ['first', 'second']) {
+    store.setDraft(id, text);
+    store.flushDraft(id);
+    await tick();
+    assert.equal(disk.get(id).text, text);
+  }
+  assert.equal(disk.get(id + '.unreadable'), '{');
+  assert.deepEqual(notices, [parts.sessionStrings('en').draftInvalid]);
+});
+
 test('ordinary new-session drafts restore per server and account, including pending edits', async () => {
   const disk = new Map();
   const accountSession = { state: { status: 'signedOut' } };

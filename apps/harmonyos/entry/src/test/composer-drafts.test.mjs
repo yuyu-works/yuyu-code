@@ -74,15 +74,43 @@ test('unread draft: a retry joins typed and saved text once and keeps both sets 
   assert.deepEqual(recovered.attachments, [added, file]);
 });
 
-test('unread draft: a replacement and an empty save leave undecodable records intact', async () => {
+test('unread draft: a replacement and an empty save leave an unavailable record intact', async () => {
   const phone = device();
-  const saved = JSON.stringify({ text: 'yesterday', held: [], attachments: [{ id: 'incomplete' }] });
+  const saved = JSON.stringify({ text: 'yesterday', held: [] });
   phone.saved.set('h/a', saved);
+  phone.storage.read = () => { throw new Error('unavailable'); };
   const drafts = phone.start();
   drafts.replace('h/a', { text: '', held: [] });
   assert.equal(await drafts.save('h/a'), false);
   assert.equal(phone.saved.get('h/a'), saved);
   assert.deepEqual(phone.problems.at(-1), ['h/a', 'draft']);
+});
+
+test('unread draft: invalid data is moved verbatim once and the composer can save again', async () => {
+  const phone = device();
+  const id = 'new';
+  const backup = id + '.unreadable';
+  const original = '  { "text": "yesterday", "held": [], "attachments": [{ "id": "incomplete" }] }\n';
+  phone.saved.set(id, original);
+  const drafts = phone.start();
+  assert.equal(drafts.open(id).text, '');
+  await settle();
+  assert.equal(phone.saved.get(backup), original);
+  assert.equal(phone.saved.has(id), false);
+  assert.equal(drafts.isUnread(id), false);
+  drafts.type(id, 'today');
+  assert.equal(await drafts.save(id), true);
+  drafts.type(id, 'today!');
+  assert.equal(await drafts.save(id), true);
+  assert.equal(phone.start().load(id).text, 'today!');
+  assert.equal(phone.problems.length, 1);
+  phone.saved.set(id, '{');
+  const next = phone.start();
+  next.change(id, { held: [{ id: 'queued', text: 'offline' }] });
+  assert.equal(await next.save(id), true);
+  assert.equal(phone.saved.get(backup), original);
+  assert.equal(phone.start().load(id).held[0].text, 'offline');
+  assert.equal(phone.problems.length, 2);
 });
 
 test('a closing page that reports its emptied text area does not erase the draft', async () => {

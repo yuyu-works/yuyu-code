@@ -216,7 +216,10 @@ for (const target of ['session', 'bot']) {
     const original = { text: 'kept', held: [] };
     disk.set(key, original);
     const read = store.draftStorage.read.bind(store.draftStorage);
-    store.draftStorage.read = id => id === key ? '{' : read(id);
+    store.draftStorage.read = id => {
+      if (id === key) throw new Error('unavailable');
+      return read(id);
+    };
     const closed = [];
     Object.assign(sheet, {
       newSession: false, loading: false, hasPersonalAgentMode: () => bot,
@@ -241,17 +244,23 @@ for (const target of ['session', 'bot']) {
 test('unread draft: discarding a share without a note still asks for confirmation', async () => {
   const { store, sheet, disk } = computers([{ content: 'shared' }]);
   const key = store.newDraftKey('share-one');
-  disk.set(key, '{');
+  const original = { text: 'edited', held: [], sharedFileIds: [] };
+  disk.set(key, original);
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
   const dialogs = [];
   const closed = [];
   sheet.getUIContext = () => ({ getPromptAction: () => ({
-    showDialog: async dialog => { dialogs.push(dialog); return { index: 0 }; },
+    showDialog: async dialog => { dialogs.push(dialog); return { index: dialogs.length - 1 }; },
   }) });
-  sheet.onClose = reason => closed.push(reason);
+  sheet.onClose = (reason, id) => { closed.push(reason); store.discardSharedDraft(id); };
   await sheet.discardShare();
   assert.equal(dialogs.length, 1);
   assert.deepEqual(closed, []);
-  assert.equal(disk.get(key), '{');
+  assert.deepEqual(disk.get(key), original);
+  await sheet.discardShare();
+  await tick();
+  assert.deepEqual(closed, ['discarded']);
+  assert.equal(disk.has(key), false);
 });
 
 test('a late project list cannot redirect a photo, and only Send creates a session', async () => {

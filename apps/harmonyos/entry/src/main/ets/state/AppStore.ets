@@ -1766,6 +1766,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => {
+      if (problem === 'invalid') {
+        this.showToast(sessionStrings(this.effectiveAppLanguage()).draftInvalid);
+        return;
+      }
       this.issue(id, problem);
       if (problem === 'draft' && this.tileWatchers.has(id)) {
         this.showToast(sessionStrings(this.effectiveAppLanguage()).draftFailed);
@@ -5870,10 +5874,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   discardSharedDraft(id: string): void {
     const key = this.newDraftKey(id);
-    if (!this.drafts.retryRead(key)) return;
     this.attachmentDrafts.delete(key);
-    this.drafts.replace(key, { text: '', held: [] });
-    void this.persistDraft(key);
+    void this.drafts.discard(key);
   }
 
   private async deliverShare(item: QueuedBotShare, onDispatch: () => void): Promise<void> {
@@ -9485,7 +9487,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.switchDrafts.delete(fullSessionId);
     this.knownDraftIds.delete(fullSessionId);
     this.coordDraftsLoaded.delete(fullSessionId);
-    this.drafts.replace(fullSessionId, { text: '', held: [] });
+    void this.drafts.discard(fullSessionId);
     this.sessionIssues.delete(fullSessionId);
     if (fullSessionId === this.activeSessionId) {
       this.activeDraft.text = '';
@@ -9499,7 +9501,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.activeTiles = [];
       this.sessionIssue = '';
     }
-    void this.drafts.save(fullSessionId);
   }
 
   private discardHostDrafts(hostId: string): void {

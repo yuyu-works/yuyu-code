@@ -77,8 +77,8 @@ export interface DraftStorage {
   write(id: string, encoded: string | null): Promise<void>;
 }
 
-/** `draft`: it could not be read or saved. `delivery`: a held message may or may not have arrived. */
-export type DraftProblem = 'draft' | 'delivery';
+/** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
+export type DraftProblem = 'draft' | 'invalid' | 'delivery';
 
 export function firstMessageDraftId(hostId: string, botId: string, chatId: string): string {
   return `${hostId}/bot-chat/${botId}/${chatId}`;
@@ -261,6 +261,7 @@ export class ComposerDrafts {
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
   private readonly unread: Set<string> = new Set();
+  private readonly moves: Map<string, Promise<boolean>> = new Map();
   private readonly recovered?: (id: string, draft: SessionDraft) => void;
   private readonly timers: Map<string, number> = new Map();
   private openId: string | null = null;
@@ -276,7 +277,14 @@ export class ComposerDrafts {
   private read(id: string): SessionDraft | undefined {
     const encoded = this.storage.read(id);
     if (encoded === '') return undefined;
-    let draft = withUnanswered(decodeDraft(encoded));
+    let draft: SessionDraft;
+    try {
+      draft = decodeDraft(encoded);
+    } catch {
+      this.moveInvalid(id, encoded);
+      return undefined;
+    }
+    draft = withUnanswered(draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = withSessionChanges(draft, {
@@ -289,6 +297,24 @@ export class ComposerDrafts {
       this.problem(id, 'delivery');
     }
     return draft;
+  }
+
+  /** Keep the first original. New saves wait for the move, and explicit removal cancels it. */
+  private moveInvalid(id: string, encoded: string): void {
+    const key = id + '.unreadable';
+    const copy = this.storage.read(key) === '' ? this.storage.write(key, encoded) : Promise.resolve();
+    const move: Promise<boolean> = copy.then(async (): Promise<boolean> => {
+      if (this.moves.get(id) !== move) return false;
+      await this.storage.write(id, null);
+      return this.moves.get(id) === move;
+    }).catch((): boolean => false);
+    this.moves.set(id, move);
+    void move.then((ok: boolean): void => {
+      if (this.moves.get(id) !== move) return;
+      this.moves.delete(id);
+      if (!ok) this.unread.add(id);
+      this.problem(id, ok ? 'invalid' : 'draft');
+    });
   }
 
   load(id: string): SessionDraft {
@@ -386,11 +412,31 @@ export class ComposerDrafts {
     for (const id of Array.from(pending)) this.flush(id);
   }
 
-  async save(id: string): Promise<boolean> {
+  private cancelTimer(id: string): void {
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
+  }
+
+  /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
+  async discard(id: string): Promise<void> {
+    this.cancelTimer(id);
+    this.unread.delete(id);
+    this.moves.delete(id);
+    if (this.openId === id) this.openId = null;
+    this.drafts.set(id, { text: '', held: [] });
+    try {
+      await Promise.all([this.storage.write(id, null), this.storage.write(id + '.unreadable', null)]);
+    } catch {
+      this.problem(id, 'draft');
+    }
+  }
+
+  async save(id: string): Promise<boolean> {
+    this.cancelTimer(id);
     try {
       if (!this.retryRead(id)) return false;
+      const move = this.moves.get(id);
+      if (move !== undefined && !await move) return false;
       const draft = this.load(id);
       await this.storage.write(id, draftHasContent(draft) ? JSON.stringify(draft) : null);
       return true;

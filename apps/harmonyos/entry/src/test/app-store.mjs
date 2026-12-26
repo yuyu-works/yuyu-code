@@ -35,6 +35,7 @@ export function openApp(disk = new Map(), system = {}) {
     }
     async write(id, encoded) {
       if (encoded === null) disk.delete(id);
+      else if (id.endsWith('.unreadable')) disk.set(id, encoded);
       else disk.set(id, JSON.parse(encoded));
     }
   }

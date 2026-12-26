@@ -126,7 +126,7 @@ test('unread draft: restoring a held message keeps it editable and reports a pen
   app.saved.set(id, saved);
   const store = app.start();
   const read = store.draftStorage.read.bind(store.draftStorage);
-  store.draftStorage.read = () => '{';
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
   store.sendCoordinator.adapter.updateDraft(id, { text: 'typed', held: [
     { id: 'held', text: 'check', send: { unsure: true, needsReview: true } },
   ] });
@@ -137,6 +137,32 @@ test('unread draft: restoring a held message keeps it editable and reports a pen
   store.draftStorage.read = read;
   store.flushDraft(id);
   assert.equal(app.start().loadDraft(id).text, 'check\n\ntyped\n\nsaved');
+});
+
+test('unread draft: removing a session or computer clears drafts and backups without retrying', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  for (const removeHost of [false, true]) {
+    const store = app.start();
+    app.saved.set(id, JSON.stringify({ text: 'original', held: [] }));
+    app.saved.set(id + '.unreadable', 'previous');
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    let reads = 0;
+    store.draftStorage.read = key => {
+      if (++reads === 1 || removeHost) throw new Error('unavailable');
+      return read(key);
+    };
+    store.setDraft(id, 'typing');
+    if (removeHost) store.discardHostDrafts('h1');
+    else store.discardSessionDraft(id);
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(store.drafts.isUnread(id), false);
+    assert.equal(store.draftText(id), '');
+    assert.equal(app.saved.has(id), false);
+    assert.equal(app.saved.has(id + '.unreadable'), false);
+  }
 });
 
 async function send(store, message, action = 'send') {
