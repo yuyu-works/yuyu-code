@@ -161,8 +161,6 @@ export class RdSession {
   private expiry?: ReturnType<typeof setTimeout>;
   private active?: Binding;
   private ended = false;
-  private pendingFrames = 0;
-  private pendingClose?: RdFailure;
   private closeHandler?: (code: number, reason: string) => void;
   failure?: RdFailure;
   nodeEnd?: NodeEnd;
@@ -175,10 +173,6 @@ export class RdSession {
   get signal(): CancelSignal { return this.lifetime.signal; }
   get binding(): Binding | undefined { return this.active; }
   get account(): string { return this.control.account; }
-
-  frameHandled(): void {
-    if (--this.pendingFrames === 0 && this.pendingClose) this.fail(this.pendingClose);
-  }
 
   private valid(item: RdGrant): boolean {
     return !this.ended && !this.control.check() && item.expiresAtMs > Date.now() &&
@@ -280,17 +274,13 @@ export class RdSession {
       socket.onClose(code => {
         if (this.ended) return;
         this.nodeEnd = nodeEnd(code);
-        // A host refusal can still be queued or decrypting when the socket closes.
-        if (this.pendingFrames) this.pendingClose = refused(code);
-        else this.fail(refused(code));
+        this.fail(refused(code));
       });
       this.check();
       this.schedule(grant);
       return {
         send: async frame => { this.check(); await socket.send(frame); },
         onFrame: handler => socket.onFrame(frame => {
-          if (this.nodeEnd) return;
-          this.pendingFrames++;
           if (this.grant && this.valid(this.grant)) handler(frame);
           else this.fail('node-failed');
         }),
