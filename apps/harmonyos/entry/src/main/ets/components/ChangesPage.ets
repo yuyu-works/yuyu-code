@@ -12,6 +12,7 @@ import {
   computeGitNextStep,
   gitDirtyCount,
   gitPushesToDefault,
+  gitUnpushedCount,
   pullRequestStateLabel,
   resolveGitFileDiffView,
 } from '@yuyu/kit';
@@ -47,6 +48,18 @@ import { TurnDots } from './TurnDots';
 import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
 
+interface BranchRow {
+  kind: 'commit' | 'incoming' | 'moreLocal' | 'morePushed' | 'push' | 'base';
+  text: string;
+  commit?: GitCommitSummary;
+  first?: boolean;
+  last?: boolean;
+}
+
+const INITIAL_LOCAL = 3;
+const INITIAL_PUSHED = 1;
+const COMMIT_BATCH = 5;
+
 @Component
 export struct ChangesPage {
   @ObjectLink store: AppStore;
@@ -68,6 +81,8 @@ export struct ChangesPage {
   @State private selectedDiffList: GitChangedFileItem[] = [];
   @State private selectedDiffRef: string | null = null;
   @State private selectedCommit: GitCommitDetails | null = null;
+  @State private localLimit: number = INITIAL_LOCAL;
+  @State private pushedLimit: number = INITIAL_PUSHED;
   @State private expandedCommitOids: string[] = [];
   @State private commitDetailsByOid: Record<string, GitCommitDetails> = {};
   @State private loadingCommitOid: string = '';
@@ -360,6 +375,8 @@ export struct ChangesPage {
       language: this.language,
       onSwitched: (next: GitRepoStatus): void => {
         this.status = next;
+        this.localLimit = INITIAL_LOCAL;
+        this.pushedLimit = INITIAL_PUSHED;
         this.branchSheetOpen = false;
         void this.reloadAll();
       },
@@ -553,6 +570,192 @@ export struct ChangesPage {
       }
       .width('100%').justifyContent(FlexAlign.Center).padding({ top: 4, bottom: 4 });
     }
+  }
+
+  private appendCommits(rows: BranchRow[], commits: GitCommitSummary[], pushed: boolean): void {
+    const shown = Math.min(commits.length, pushed ? this.pushedLimit : this.localLimit);
+    for (let i = 0; i < shown; i++) {
+      rows.push({ kind: 'commit', commit: commits[i], text: commits[i].subject });
+    }
+    const remaining = commits.length - shown;
+    if (remaining === 0) return;
+    const words = yuyuUiCopy(this.language);
+    const label = pushed ? (remaining === 1 ? words.gitMorePushedOne : words.gitMorePushed)
+      : (remaining === 1 ? words.gitMoreLocalOne : words.gitMoreLocal);
+    rows.push({ kind: pushed ? 'morePushed' : 'moreLocal', text: label.replace('{n}', String(remaining)) });
+  }
+
+  private pushLabel(status: GitRepoStatus, remote: string): string {
+    const words = yuyuUiCopy(this.language);
+    if (status.push?.kind === 'noRemote' || !remote) return this.copy().noRemoteYet;
+    if (!status.upstream) return words.gitNotPublished.replace('{remote}', remote);
+    const ahead = gitUnpushedCount(status);
+    const behind = status.upstream.behind;
+    const detail = ahead > 0 ? words.gitOnlyLocal.replace('{n}', String(ahead))
+      : behind > 0 ? words.gitBehind.replace('{n}', String(behind)) : this.copy().inSync;
+    return `${remote} · ${detail}`;
+  }
+
+  private branchRows(): BranchRow[] {
+    const status = this.status;
+    if (!status) return [];
+    const rows: BranchRow[] = [];
+    const words = yuyuUiCopy(this.language);
+    const remote = status.push?.remote ?? status.remote?.name ?? status.upstream?.name ?? '';
+    const behind = status.upstream?.behind ?? 0;
+    if (behind > 0) {
+      const incoming = behind === 1 ? words.gitIncomingOne : words.gitIncoming;
+      rows.push({ kind: 'incoming', text: incoming.replace('{n}', String(behind)).replace('{remote}', remote) });
+    }
+    this.appendCommits(rows, status.commits.filter((c: GitCommitSummary): boolean => !c.pushed), false);
+    if (!status.operation) {
+      rows.push({ kind: 'push', text: this.pushLabel(status, remote) });
+    }
+    this.appendCommits(rows, status.commits.filter((c: GitCommitSummary): boolean => c.pushed), true);
+    if (status.defaultBranch && status.head.branch !== status.defaultBranch) {
+      rows.push({ kind: 'base', text: words.gitFromBranch.replace('{branch}', status.defaultBranch) });
+    }
+    if (rows.length > 0) {
+      rows[0].first = true;
+      rows[rows.length - 1].last = true;
+    }
+    return rows;
+  }
+
+  private branchKey(row: BranchRow): string {
+    const oid = row.commit?.oid ?? '';
+    const expanded = this.expandedCommitOids.includes(oid);
+    const loaded = this.commitDetailsByOid[oid] !== undefined;
+    return `${row.kind}:${row.first}:${row.last}:${oid}:${row.commit?.pushed}:${expanded}:${loaded}:${row.text}`;
+  }
+
+  @Builder
+  private BranchRail(row: BranchRow) {
+    Stack() {
+      Column() {
+        Column().width(1.5).layoutWeight(1).backgroundColor(row.first ? Color.Transparent : this.palette.lineStrong);
+        Column().width(1.5).layoutWeight(1).backgroundColor(row.last ? Color.Transparent : this.palette.lineStrong);
+      }.height('100%');
+      if (row.commit !== undefined) {
+        Column().width(12).height(12).borderRadius(6)
+          .backgroundColor(row.commit.pushed ? this.palette.ink3 : this.palette.card)
+          .border({ width: 2, color: row.commit.pushed ? this.palette.ink3 : this.palette.control });
+      } else if (row.kind === 'base') {
+        Column().width(12).height(12).borderRadius(3).backgroundColor(this.palette.subtle)
+          .border({ width: 1.5, color: this.palette.faint });
+      }
+    }.width(20).height('100%');
+  }
+
+  @Builder
+  private CommitTitle(commit: GitCommitSummary) {
+    Row({ space: 8 }) {
+      Row() {
+        YuyuIcon({
+          icon: this.expandedCommitOids.includes(commit.oid) ? 'chevron-down' : 'chevron-right',
+          iconSize: 12,
+          tint: this.palette.ink3,
+        });
+      }
+      .width(24).height(24).borderRadius(6)
+      .justifyContent(FlexAlign.Center)
+      .onClick((): void => { void this.toggleCommitExpanded(commit); });
+
+      Text(commit.oid.slice(0, 7))
+        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control);
+      Text(commit.subject)
+        .fontSize(13).fontColor(this.palette.ink)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        .onClick((): void => { void this.openCommit(commit); });
+    }.layoutWeight(1).height('100%');
+  }
+
+  @Builder
+  private CommitFiles(commit: GitCommitSummary) {
+    if (this.loadingCommitOid === commit.oid && this.commitDetailsByOid[commit.oid] === undefined) {
+      Row({ space: 6 }) {
+        TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
+      }
+      .width('100%').padding({ left: 32, top: 4, bottom: 4 });
+    } else if (this.commitDetailsByOid[commit.oid] !== undefined) {
+      Column({ space: 4 }) {
+        ForEach(
+          this.commitDetailsByOid[commit.oid].files,
+          (cFile: GitChangedFileItem, cIdx: number) => {
+            Row({ space: 8 }) {
+              Text(this.statusLetter(cFile.status))
+                .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
+                .fontColor(this.statusColor(cFile.status)).width(14);
+              Text(cFile.path)
+                .fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+              if (cFile.insertions > 0 || cFile.deletions > 0) {
+                Text(`+${cFile.insertions} -${cFile.deletions}`)
+                  .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.faint);
+              }
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.lineSubtle })
+            .onClick((): void => {
+              const details = this.commitDetailsByOid[commit.oid];
+              if (details !== undefined) {
+                void this.openDiffAt(cIdx, commit.oid, details.files);
+              }
+            });
+          },
+          (cFile: GitChangedFileItem): string => `${commit.oid}:${cFile.path}`,
+        );
+      }
+      .width('100%')
+      .padding({ left: 20, top: 2, bottom: 4 });
+    }
+  }
+
+  @Builder
+  private BranchTree() {
+    Column() {
+      Row() {
+        Text(this.copy().onThisBranch).fontSize(13).fontWeight(600).fontColor(this.palette.ink2).layoutWeight(1);
+        Text(this.copy().newestFirst).fontSize(11.5).fontColor(this.palette.ink3);
+      }.width('100%').padding({ bottom: 6 });
+
+      ForEach(this.branchRows(), (row: BranchRow) => {
+        Column() {
+          Row({ space: 8 }) {
+            this.BranchRail(row);
+            if (row.commit !== undefined) {
+              this.CommitTitle(row.commit);
+            } else if (row.kind === 'moreLocal' || row.kind === 'morePushed') {
+              Text(row.text).fontSize(13).fontColor(this.palette.control).layoutWeight(1).height('100%')
+                .onClick((): void => {
+                  if (row.kind === 'moreLocal') this.localLimit += COMMIT_BATCH;
+                  else this.pushedLimit += COMMIT_BATCH;
+                });
+            } else if (row.kind === 'push') {
+              Text(row.text).fontSize(12.5).fontColor(this.palette.ink2)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(14)
+                .backgroundColor(this.palette.subtle).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              Divider().color(this.palette.lineStrong).layoutWeight(1);
+            } else {
+              Text(row.text).fontSize(13).fontColor(this.palette.ink3).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              if (row.kind === 'incoming') {
+                Text(this.copy().notPulledYet).fontSize(12).fontColor(this.palette.ink3);
+              }
+            }
+          }.width('100%').height(40);
+          if (row.commit !== undefined && this.expandedCommitOids.includes(row.commit.oid)) {
+            Column() {
+              this.CommitFiles(row.commit);
+            }.margin({ left: 9.25 })
+            .border({ width: { left: 1.5 }, color: row.last ? Color.Transparent : this.palette.lineStrong });
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start);
+      }, (row: BranchRow): string => this.branchKey(row));
+    }.width('100%').alignItems(HorizontalAlign.Start);
   }
 
   private setSelectedDiff(diff: GitFileDiffResult | null): void {
@@ -847,88 +1050,8 @@ export struct ChangesPage {
               .onClick((): void => { this.prInspectOpen = true; });
             }
 
-            // Recent commits on this branch
-            if (this.status.commits.length > 0) {
-              Column({ space: 6 }) {
-                Row() {
-                  Text(this.copy().onThisBranch).fontSize(13).fontWeight(600).fontColor(this.palette.ink2).layoutWeight(1);
-                  Text(this.copy().newestFirst).fontSize(11.5).fontColor(this.palette.ink3);
-                }.width('100%');
-
-                ForEach(this.status.commits.slice(0, 12), (commit: GitCommitSummary) => {
-                  Column({ space: 4 }) {
-                    Row({ space: 8 }) {
-                      Row() {
-                        YuyuIcon({
-                          icon: this.expandedCommitOids.includes(commit.oid) ? 'chevron-down' : 'chevron-right',
-                          iconSize: 12,
-                          tint: this.palette.ink3,
-                        });
-                      }
-                      .width(24).height(24).borderRadius(6)
-                      .justifyContent(FlexAlign.Center)
-                      .onClick((): void => { void this.toggleCommitExpanded(commit); });
-
-                      Column()
-                        .width(8).height(8).borderRadius(4)
-                        .backgroundColor(commit.pushed ? this.palette.faint : Color.Transparent)
-                        .border({ width: 1.5, color: commit.pushed ? this.palette.faint : this.palette.control });
-                      Text(commit.oid.slice(0, 7))
-                        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control);
-                      Text(commit.subject)
-                        .fontSize(13).fontColor(this.palette.ink)
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                        .onClick((): void => { void this.openCommit(commit); });
-                    }
-                    .width('100%').padding({ left: 6, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(10).backgroundColor(this.palette.subtle)
-                    .alignItems(VerticalAlign.Center);
-
-                    if (this.expandedCommitOids.includes(commit.oid)) {
-                      if (this.loadingCommitOid === commit.oid && this.commitDetailsByOid[commit.oid] === undefined) {
-                        Row({ space: 6 }) {
-                          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
-                        }
-                        .width('100%').padding({ left: 32, top: 4, bottom: 4 });
-                      } else if (this.commitDetailsByOid[commit.oid] !== undefined) {
-                        Column({ space: 4 }) {
-                          ForEach(
-                            this.commitDetailsByOid[commit.oid].files,
-                            (cFile: GitChangedFileItem, cIdx: number) => {
-                              Row({ space: 8 }) {
-                                Text(this.statusLetter(cFile.status))
-                                  .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
-                                  .fontColor(this.statusColor(cFile.status)).width(14);
-                                Text(cFile.path)
-                                  .fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
-                                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-                                if (cFile.insertions > 0 || cFile.deletions > 0) {
-                                  Text(`+${cFile.insertions} -${cFile.deletions}`)
-                                    .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.faint);
-                                }
-                              }
-                              .width('100%')
-                              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                              .borderRadius(8)
-                              .backgroundColor(this.palette.card)
-                              .border({ width: 0.5, color: this.palette.lineSubtle })
-                              .onClick((): void => {
-                                const details = this.commitDetailsByOid[commit.oid];
-                                if (details !== undefined) {
-                                  void this.openDiffAt(cIdx, commit.oid, details.files);
-                                }
-                              });
-                            },
-                            (cFile: GitChangedFileItem): string => `${commit.oid}:${cFile.path}`,
-                          );
-                        }
-                        .width('100%')
-                        .padding({ left: 20, top: 2, bottom: 4 });
-                      }
-                    }
-                  }.width('100%');
-                }, (c: GitCommitSummary): string => `${c.oid}:${this.expandedCommitOids.includes(c.oid) ? '1' : '0'}:${this.commitDetailsByOid[c.oid] !== undefined ? 'd' : ''}`);
-              }.width('100%').alignItems(HorizontalAlign.Start);
+            if (this.status.commits.length > 0 || (this.status.upstream?.behind ?? 0) > 0) {
+              this.BranchTree();
             }
           }
           .padding(14)

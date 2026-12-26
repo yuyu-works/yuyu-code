@@ -16,7 +16,7 @@ const repo = {
   changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
 };
 
-function changes() {
+function changes(Page = ChangesPage) {
   const env = { issue: '', online: true, writes: 0, reads: 0 };
   const store = {
     hostOnline: () => env.online, textSizeIndex: 2,
@@ -32,7 +32,7 @@ function changes() {
     gitTools: async () => ({ gitFound: true, ghState: 'not-installed' }),
     gitCurrentPullRequest: async () => null, gitFetch: async () => env.writes++, showToast() {},
   };
-  const page = open(ChangesPage, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
+  const page = open(Page, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
   return { page, env };
 }
 
@@ -110,4 +110,80 @@ test('retry after a successful write only refreshes the unreadable file list', a
   await tick();
   assert.equal(env.writes, 1);
   assert.match(textOn(page), /No uncommitted changes/);
+});
+
+function branch(local, pushed) {
+  return {
+    ...repo,
+    remote: { name: 'origin' },
+    upstream: { name: 'origin/branch', ahead: local, behind: 2 },
+    commits: Array.from({ length: local + pushed }, (_, i) => ({
+      oid: String(i + 1).padStart(7, '0'), subject: i < local ? `Local-${i + 1}!` : `Sent-${i - local + 1}!`,
+      pushed: i >= local, authoredAt: 0,
+    })),
+  };
+}
+
+test('the branch rail connects incoming, local and pushed commits to the base, including incoming-only branches', async () => {
+  const { page } = changes();
+  await tick();
+  page.palette = { lineStrong: 'rail' };
+  page.status = branch(1, 1);
+  assert.match(textOn(page), /2 new commits on origin.*not pulled yet.*Local-1!.*1 only on this computer.*Sent-1!.*from main/);
+  const links = () => all(page, 'Column').filter(c => c.backgroundColor?.[0] === 'rail' && c.width?.[0] === 1.5);
+  assert.equal(links().length, 8, 'two half links per join, no ends past the tree');
+  page.status = { ...branch(0, 0), defaultBranch: 'branch', operation: { kind: 'merge' } };
+  assert.match(textOn(page), /2 new commits on origin/);
+  assert.doesNotMatch(textOn(page), /from branch|only on this computer|2 behind/);
+  assert.equal(links().length, 0);
+});
+
+test('each group reveals its own batches past twelve and keeps the right commit across refresh', async () => {
+  const { page, env } = changes();
+  await tick();
+  page.store.gitFullStatus = async () => branch(14, 6);
+  await page.reloadAll();
+  assert.match(textOn(page), /Local-3!.*11 more local commits.*Sent-1!.*5 more pushed commits/);
+  assert.doesNotMatch(textOn(page), /Local-4!|Sent-2!/);
+  const press = label => controls(page).find(c => c.label === label).press();
+  press('11 more local commits');
+  assert.match(textOn(page), /Local-8!.*6 more local commits/);
+  assert.doesNotMatch(textOn(page), /Local-9!|Sent-2!/);
+  press('6 more local commits');
+  await page.reloadAll();
+  assert.match(textOn(page), /Local-13!.*1 more local commit\b/);
+  page.language = 'zh-CN';
+  press('还有 1 个本地提交');
+  press('还有 5 个已推送的提交');
+  assert.match(textOn(page), /Local-14!.*Sent-6!.*来自 main/);
+  assert.doesNotMatch(textOn(page), /还有 \d+ 个/);
+  const opened = [];
+  page.store.gitCommitDetails = async (_host, _path, oid) => { opened.push(oid); return null; };
+  press('Sent-6!');
+  await tick();
+  assert.deepEqual(opened, ['0000020']);
+  assert.equal(env.writes, 0);
+});
+
+test('expanding a commit keeps its files on the same rail in either changes layout', async () => {
+  for (const enabled of [false, true]) {
+    const { ChangesPage: Page } = load('components/ChangesPage.ets', { ...parts, IOS_PARITY_UI: enabled });
+    const { page } = changes(Page);
+    await tick();
+    page.status = branch(5, 2);
+    const file = { status: 'modified', path: 'feature.ts', insertions: 3, deletions: 0 };
+    page.store.gitCommitDetails = async (_host, _path, oid) => ({ oid, files: [file] });
+    const press = label => controls(page).find(c => c.label === label).press();
+    press('chevron-right');
+    await tick();
+    press('2 more local commits');
+    assert.match(textOn(page), /Local-1!.*feature.ts.*Local-2!.*Local-5!/);
+    const reads = [];
+    page.store.gitFileDiff = async (...args) => { reads.push(args); return null; };
+    controls(page).find(c => c.label.includes('feature.ts')).press();
+    await tick();
+    assert.deepEqual(reads, [['mac', '/p', 'feature.ts', null, '0000001']]);
+    press('chevron-down');
+    assert.doesNotMatch(textOn(page), /feature.ts/);
+  }
 });
