@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AccountApi,
@@ -36,18 +37,21 @@ describe('kettu logout', () => {
 
   /** Signs out of a service that gives `answers` in turn, null for one that ends the sign-in. */
   async function run(
-    answers: (Error | null)[],
+    answers: (Error | null | (() => Promise<void>))[],
     whileWaiting: () => Promise<void> = async () => {},
+    signal = new AbortController().signal,
   ) {
     const api = new AccountApi('https://account.test', async () => {
       throw new Error('unexpected request')
     })
     const revoke = vi.spyOn(api, 'revoke').mockImplementation(async () => {
       const answer = answers.shift()
+      if (typeof answer === 'function') return answer()
       if (answer) throw answer
     })
     const waits: number[] = []
     const errors: string[] = []
+    const output: string[] = []
     const code = await logout({
       api,
       file,
@@ -55,15 +59,15 @@ describe('kettu logout', () => {
       clientInfo: async () => {
         throw new Error('not needed')
       },
-      write: () => {},
+      write: (message) => void output.push(message),
       error: (message) => void errors.push(message),
-      signal: new AbortController().signal,
+      signal,
       wait: async (ms) => {
         waits.push(ms)
         await whileWaiting()
       },
     })
-    return { code, revoked: revoke.mock.calls, waits, errors }
+    return { code, revoked: revoke.mock.calls, waits, errors, output }
   }
 
   const ASKED = [DAEMON_CLIENT, 'refresh-1']
@@ -77,7 +81,7 @@ describe('kettu logout', () => {
       kept = await readAccount(file, () => {})
     })
     expect(kept).toBeNull()
-    expect(result).toEqual({ code: 0, revoked: [ASKED, ASKED], waits: [1500], errors: [] })
+    expect(result).toMatchObject({ code: 0, revoked: [ASKED, ASKED], waits: [1500], errors: [] })
   })
 
   it.each([400, 408, 429])('takes a %i for an answer', async (status) => {
@@ -90,8 +94,38 @@ describe('kettu logout', () => {
     const { code, revoked, errors } = await run([failed(500), OFFLINE])
     expect({ code, revoked }).toEqual({ code: 1, revoked: [ASKED, ASKED] })
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toContain('Could not sign out at the account service')
+    expect(errors[0]).toBe('Could not sign out at the account service: no answer')
     expect(errors[0]).not.toContain('refresh-1')
+  })
+
+  it('prints only the status when the service echoes the token', async () => {
+    const echo = new AccountServiceError('server_error', 'Failed to revoke refresh-1', 503)
+    const { errors, output } = await run([failed(503), echo])
+    expect([...errors, ...output].join('')).not.toContain('refresh-1')
+    expect(errors).toEqual(['Could not sign out at the account service: HTTP 503'])
+  })
+
+  it.each(['delay', 'request'])('finishes once on Ctrl-C during the retry %s', async (stage) => {
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<void>()
+    const hang = () => {
+      started.resolve()
+      return pending.promise
+    }
+    const result = run([OFFLINE, hang], stage === 'delay' ? hang : undefined, controller.signal)
+    await started.promise
+    controller.abort()
+    const finished = await Promise.race([result.then(() => true), setImmediate(false)])
+    pending.reject(failed(503))
+    const { code, revoked, errors, output } = await result
+    await setImmediate()
+    expect(finished).toBe(true)
+    expect(code).toBe(1)
+    expect(revoked).toEqual(stage === 'delay' ? [ASKED] : [ASKED, ASKED])
+    expect(errors).toEqual(['Could not sign out at the account service: no answer'])
+    expect(output).toHaveLength(1)
+    expect(output[0]).toContain('Signed out here.')
   })
 
   it('leaves a sign-in made meanwhile alone', async () => {

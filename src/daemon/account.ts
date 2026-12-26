@@ -179,20 +179,28 @@ export async function logout(deps: AccountCommandDeps): Promise<number> {
     failure = error
   }
   await removeAccount(deps.file)
-  if (token !== null && isServiceAway(failure)) {
-    const waited = await wait(REVOKE_RETRY_DELAY_MS, deps.signal).then(
-      () => true,
-      () => false,
-    )
-    if (waited) {
-      failure = await deps.api.revoke(DAEMON_CLIENT, token).then(
-        () => null,
-        (error: unknown) => error,
-      )
+  const { signal } = deps
+  if (token !== null && isServiceAway(failure) && !signal.aborted) {
+    const stopped = Promise.withResolvers<void>()
+    const stop = () => stopped.resolve()
+    signal.addEventListener('abort', stop)
+    try {
+      await Promise.race([wait(REVOKE_RETRY_DELAY_MS, signal), stopped.promise])
+      signal.throwIfAborted()
+      await Promise.race([deps.api.revoke(DAEMON_CLIENT, token), stopped.promise])
+      signal.throwIfAborted()
+      failure = null
+    } catch (error) {
+      failure = error
+    } finally {
+      signal.removeEventListener('abort', stop)
     }
   }
   const ended = failure === null
-  if (!ended) deps.error(`Could not sign out at the account service: ${message(failure)}`)
+  if (!ended) {
+    const why = failure instanceof AccountServiceError ? `HTTP ${failure.status}` : 'no answer'
+    deps.error(`Could not sign out at the account service: ${why}`)
+  }
   deps.write(
     ended
       ? `Signed out of ${stored.profile.email}.\n`
