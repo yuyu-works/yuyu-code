@@ -2,7 +2,7 @@
 // answers inside that level and the agent's mode follows before the prompt goes out. The session's
 // own mode comes back once the turn, and the background work it left, are over.
 
-import { harnessOf, isFullAccessMode } from '@shared/agents'
+import { harnessOf } from '@shared/agents'
 import { grantLevelOfScope, grantLevelRank, maxGrantLevel, minGrantLevel } from '@shared/bot-grants'
 import { isHeldToRead, readHoldOf } from '@shared/bot-read-agents'
 import { levelOfTurnAccess, type BotGrantLevel } from '@shared/bots'
@@ -11,8 +11,8 @@ import type { PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import type { SessionRecord } from '../storage'
-import { ownModeOf, ownScopeOf } from './bot-levels'
+import type { BotTurnRestore, SessionRecord } from '../storage'
+import { nextModeOf, ownModeOf, ownScopeOf } from './bot-levels'
 import type { Live, OutsideTurn, Turn } from './live'
 
 /** What tells a turn's level: a queued item and the thread's own message both have it. */
@@ -122,6 +122,8 @@ export interface OutsideTurnsHost {
     agentId: AgentId,
     level: BotGrantLevel,
   ): { scope: PermissionScope | null; mode: string | null }
+  /** What the session is being set to by now, until it is over; null when nothing is. */
+  changing(live: Live): Promise<unknown> | null
   /** Sets the mode of a session whose agent waits for its next prompt. */
   setMode(sessionId: string, optionId: string, mode: string): Promise<void>
   /** Puts back the mode a turn replaced, unless the user changed it since. */
@@ -133,6 +135,8 @@ export interface OutsideTurnsHost {
   helpersOf(live: Live): string[]
   /** Shows a mode the owner picked, or null for none, as the one that follows the turn. */
   showNextMode(live: Live, optionId: string, mode: string | null): void
+  /** Tells the owner that the open turn goes on in a mode wider than its level. */
+  tellUnheld(live: Live): void
   /** Sends what waits in the session next, once it is free. */
   drain(live: Live): void
   persist(live: Live): void
@@ -149,6 +153,16 @@ function modeOptionOf(live: Live): ConfigOption | undefined {
 function levelOfMode(agentId: AgentId, mode: string): BotGrantLevel {
   const levels = ['read', 'write', 'commands'] as const
   return levels.find((level) => botModeAllowedByCeiling(agentId, mode, level)) ?? 'full'
+}
+
+/** Whether an agent in `mode` goes further than it does in `own`. */
+export function isWiderMode(
+  agentId: AgentId,
+  mode: ConfigOption['value'] | undefined,
+  own: string,
+): boolean {
+  if (typeof mode !== 'string') return false
+  return grantLevelRank(levelOfMode(agentId, mode)) > grantLevelRank(levelOfMode(agentId, own))
 }
 
 /** What Kettu answers by itself inside both scopes: nothing where the user answers in either. */
@@ -170,19 +184,39 @@ function holdsReadIn(live: Live, mode: string | null): boolean {
   return isHeldToRead(live.record.agentId, config)
 }
 
+/**
+ * The turn level and role an own Bot work turn had before an outside message joined it, and the
+ * ones that have by now, as two can be on their way in at once.
+ */
+interface JoinedOwnTurn {
+  turnLevel: SessionRecord['turnLevel']
+  turnRole: SessionRecord['turnRole']
+  prompts: Set<LevelPrompt>
+}
+
+/** Whom an open turn answers, and what holds it to their level. */
+interface Answering extends Pick<SessionRecord, 'turnLevel' | 'turnRole'> {
+  outsideTurn: OutsideTurn | null
+  scope: PermissionScope | null
+  joined: JoinedOwnTurn | undefined
+}
+
+/** Messages of one sender on their way into an open turn, which may still not get in. */
+interface OnTheirWay {
+  prompts: Set<LevelPrompt>
+  /** Whom the turn answered until it went over to them; null where it stays with them. */
+  before: Answering | null
+  /** Whether the agent is at their level, so more from the same sender may join. */
+  held: boolean
+  /** The last message missed. Wake only work that had to wait for the previous mode. */
+  restoring?: { waiting: boolean }
+}
+
 export class OutsideTurns {
-  /**
-   * The turn level and role an own Bot work turn had before an outside message joined it, and how
-   * many have by now, as two can be on their way in at once.
-   */
-  private readonly joinedOwnTurns = new WeakMap<
-    OutsideTurn,
-    {
-      turnLevel: SessionRecord['turnLevel']
-      turnRole: SessionRecord['turnRole']
-      messages: number
-    }
-  >()
+  private readonly joinedOwnTurns = new WeakMap<OutsideTurn, JoinedOwnTurn>()
+
+  /** Kept once the turn is over as well, until one opens for a message of its own. */
+  private readonly onTheirWay = new WeakMap<Live, OnTheirWay>()
 
   constructor(private readonly host: OutsideTurnsHost) {}
 
@@ -207,17 +241,26 @@ export class OutsideTurns {
     return this.planOf(live, level) === null
   }
 
+  /** Whether a message must queue until the open turn is back at its sender's level. */
+  waitsForRestore(live: Live): boolean {
+    const restore = this.onTheirWay.get(live)?.restoring
+    if (!restore) return false
+    restore.waiting = true
+    return true
+  }
+
   /**
    * Whether `prompt` may go to the agent while its turn is open: a running one keeps its level, and
-   * one that only waits for helpers keeps theirs until they are done.
+   * one that only waits keeps that of its helpers, and of messages on their way, until then.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
+    if (this.waitsForRestore(live)) return false
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
-    if (waiting && !this.host.hasHelpers(live)) return true
+    if (waiting && !this.host.hasHelpers(live) && !this.onTheirWay.has(live)) return true
     if (level === null) return !waiting || !live.outsideTurn
     if (!waiting && this.withinOwnWorkTurn(live, prompt) !== null) return true
-    return level === this.levelOf(live) && this.answersSame(live, prompt)
+    return this.isSameTurn(live, prompt, level)
   }
 
   /**
@@ -237,9 +280,12 @@ export class OutsideTurns {
     return grantLevelRank(own) <= grantLevelRank(allowed) ? own : null
   }
 
-  private answersSame(live: Live, prompt: LevelPrompt): boolean {
+  /** Whether the open turn answers the sender of `prompt` already, held to `level`. */
+  private isSameTurn(live: Live, prompt: LevelPrompt, level: BotGrantLevel): boolean {
     const { outsideTurn: turn, record } = live
-    return turn !== null && isSameSender(turn.sender, senderOf(record, prompt))
+    if (!turn || turn.unheld || turn.level !== level) return false
+    if (this.onTheirWay.get(live)?.held === false) return false
+    return isSameSender(turn.sender, senderOf(record, prompt))
   }
 
   /**
@@ -247,6 +293,7 @@ export class OutsideTurns {
    * they would take the wider mode of its turn. It goes once they are done (see `settle`).
    */
   waitsForHelpers(live: Live, prompt: LevelPrompt): boolean {
+    if (this.waitsForRestore(live)) return true
     const turn = live.outsideTurn
     if (!turn || turn.running || turn.level === 'full') return false
     const level = this.levelFor(live, prompt)
@@ -275,20 +322,34 @@ export class OutsideTurns {
 
   /**
    * Readies the open turn for `prompt`. One that only waits for background work answers it as a
-   * turn of its own, so it first takes the level of `prompt`; false when that did not work.
+   * turn of its own, so it first takes the level of `prompt`; false when that did not work. What
+   * becomes of `prompt` is told to `joined` or `unjoin`.
    */
   async join(live: Live, prompt: LevelPrompt): Promise<boolean> {
-    if (!this.mayJoin(live, prompt)) return false
-    if (!live.thread.session.waitingBackground || live.botTurn) {
-      if (!live.botTurn && this.levelFor(live, prompt) !== null) {
+    // One that is still to begin may not be at its level yet.
+    if (live.turn?.promptDispatched === false || !this.mayJoin(live, prompt)) return false
+    if (live.botTurn) return true
+    const level = this.levelFor(live, prompt)
+    const waiting = live.thread.session.waitingBackground === true
+    const same = level !== null && this.isSameTurn(live, prompt, level)
+    const goesOver = waiting && !same
+    const sent = this.onTheirWay.get(live) ?? {
+      prompts: new Set(),
+      before: goesOver ? this.answering(live) : null,
+      held: !goesOver,
+    }
+    sent.prompts.add(prompt)
+    this.onTheirWay.set(live, sent)
+    if (!waiting) {
+      if (level !== null) {
         const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
-        if (open) open.messages += 1
+        open?.prompts.add(prompt)
         const joined = this.withinOwnWorkTurn(live, prompt)
         if (joined !== null) {
           const prior = {
             turnLevel: live.record.turnLevel,
             turnRole: live.record.turnRole,
-            messages: 1,
+            prompts: new Set([prompt]),
           }
           this.begin(live, joined, prompt, { asOwn: true })
           const turn = live.outsideTurn
@@ -301,36 +362,106 @@ export class OutsideTurns {
       }
       return true
     }
-    const level = this.levelFor(live, prompt)
-    if (level !== null && level === this.levelOf(live) && this.answersSame(live, prompt))
-      return true
+    if (same) return true
     this.begin(live, level, prompt)
-    return (await this.apply(live)) === null
+    const turn = live.outsideTurn
+    const unheld = await this.apply(live)
+    // It ended meanwhile, and another may have begun.
+    if (unheld || live.outsideTurn !== turn) return false
+    sent.held = true
+    return true
+  }
+
+  private answering(live: Live): Answering {
+    const { outsideTurn, routineScope: scope } = live
+    const { turnLevel, turnRole } = live.record
+    const joined = outsideTurn ? this.joinedOwnTurns.get(outsideTurn) : undefined
+    return { outsideTurn, scope, turnLevel, turnRole, joined }
+  }
+
+  /** No message got into the open turn: it goes on for whom it answered `before`. */
+  private async giveBack(live: Live, before: Answering): Promise<boolean> {
+    const { outsideTurn: taken } = live
+    const { outsideTurn: turn, joined } = before
+    // The owner may have set another level for their own turns meanwhile.
+    const own = taken ? taken.before : live.routineScope
+    const held = turn !== null && before.scope === turn.applied
+    live.outsideTurn = turn
+    live.routineScope = held ? turn.applied : own
+    if (held) turn.before = own
+    if (turn) turn.running = live.turn?.ended === false
+    if (turn && joined) this.joinedOwnTurns.set(turn, joined)
+    this.keepTurnLevel(live, before)
+    this.settle(live)
+    // Its sender may do less by now as well.
+    if (turn && live.outsideTurn === turn) this.lowerLevel(live, turn)
+    const unheld = await this.apply(live)
+    if (unheld && turn) this.goesOnWider(live, turn)
+    return !unheld
+  }
+
+  /** Keeps the level and role of whom the last turn answers. */
+  private keepTurnLevel(
+    live: Live,
+    { turnLevel, turnRole }: Pick<SessionRecord, 'turnLevel' | 'turnRole'>,
+  ): void {
+    const { record } = live
+    if (turnLevel === undefined) delete record.turnLevel
+    else record.turnLevel = turnLevel
+    if (turnRole === undefined) delete record.turnRole
+    else record.turnRole = turnRole
+    this.host.persist(live)
+  }
+
+  /** The open turn took `prompt`, so it stays with its sender. */
+  joined(live: Live, prompt: LevelPrompt): void {
+    const sent = this.onTheirWay.get(live)
+    if (!sent?.prompts.delete(prompt)) return
+    sent.before = null
+    if (sent.prompts.size === 0) this.onTheirWay.delete(live)
   }
 
   /**
-   * What joined the owner's own turn since `before` did not get in: the turn is the owner's again,
-   * unless another message joined it as well.
+   * `prompt` did not get in: the open turn goes on for whom it answered before, unless another
+   * message of the same sender did, or still may.
    */
-  unjoin(live: Live, before: OutsideTurn | null): void {
-    const turn = live.outsideTurn
-    if (!turn || turn === before) return
-    if (this.joinedOwnTurns.get(turn)?.messages === 1) this.release(live)
+  async unjoin(live: Live, prompt: LevelPrompt): Promise<void> {
+    const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
+    if (open?.prompts.delete(prompt) && open.prompts.size === 0) this.release(live)
+    const sent = this.onTheirWay.get(live)
+    if (!sent?.prompts.delete(prompt) || sent.prompts.size > 0) return
+    if (!sent.before) return void this.onTheirWay.delete(live)
+    // The gate must revert immediately, but even the old sender waits for the agent to follow.
+    const restore = { waiting: false }
+    sent.restoring = restore
+    const held = await this.giveBack(live, sent.before)
+    if (this.onTheirWay.get(live) !== sent) return
+    // A failed restore keeps this turn closed to messages until it ends.
+    if (!held && live.turn && !live.turn.ended) return
+    this.onTheirWay.delete(live)
+    if (restore.waiting) this.host.drain(live)
   }
 
   /** A turn opened: Kettu's gate is at its level from here on, before anything can ask. */
   opened(live: Live, turn: Pick<Turn, 'entryId' | 'byAgent'>): void {
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    // Any other goes on for whom the last one answers once those on their way are in, or are not.
+    if (live.botTurn || entry?.kind === 'user') this.onTheirWay.delete(live)
     if (live.botTurn) {
       live.outsideTurn = null
       return
     }
-    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
     if (entry?.kind === 'user') {
       this.begin(live, this.levelFor(live, entry), entry)
     } else if (turn.byAgent) {
       const level = lastLevel(live.record)
+      const unheld = live.outsideTurn?.unheld
       this.begin(live, level && this.capped(live, level, senderOf(live.record, {})), {})
-      if (live.outsideTurn) void this.applyLate(live)
+      if (live.outsideTurn) {
+        // It goes on in the mode the owner was told of.
+        if (unheld) live.outsideTurn.unheld = true
+        void this.applyLate(live, live.outsideTurn)
+      }
     } else if (live.outsideTurn) {
       live.outsideTurn.running = true
     }
@@ -341,9 +472,27 @@ export class OutsideTurns {
    * must not run: only a mode that would go further than its level stops it.
    */
   async apply(live: Live): Promise<HostError | null> {
-    if (live.botTurn) return null
-    const { outsideTurn: turn, record } = live
-    if (turn?.asOwn && !this.joinedOwnTurns.has(turn) && !this.runsAsOwn(live, turn.level)) {
+    const restoring = this.onTheirWay.get(live)?.restoring
+    // A Bot's own turn was put at its level before it opened.
+    while (!live.botTurn) {
+      // What is on its way decides which mode the agent is in, and which one is the owner's.
+      for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
+      if (live.closing || live.removing) return null
+      if (restoring && this.onTheirWay.get(live)?.restoring !== restoring) return null
+      const turn = live.outsideTurn
+      const unheld = turn ? await this.hold(live, turn) : await this.comeBack(live)
+      if (turn && !unheld) delete turn.unheld
+      // The owner may have set another level while the agent took this one.
+      if (unheld || !this.host.changing(live)) return unheld
+    }
+    return null
+  }
+
+  /** Has the agent work in the mode `turn` takes; the answer is why it must not run. */
+  private async hold(live: Live, turn: OutsideTurn): Promise<HostError | null> {
+    const { record } = live
+    const joined = this.joinedOwnTurns.has(turn)
+    if (turn.asOwn && !joined && !this.runsAsOwn(live, turn.level)) {
       // The owner's own turns go further by now, such as when their level rose as the agent started
       // or before the prompt is sent again.
       const held = live.routineScope === turn.applied
@@ -351,35 +500,64 @@ export class OutsideTurns {
       delete turn.asOwn
       if (held) live.routineScope = turn.applied
     }
-    if (!turn || turn.asOwn) return this.putBack(live)
+    if (turn.asOwn) {
+      const back = await this.putBack(live)
+      // The mode it stays in may go no further, yet leave the agent more than reading.
+      const reads = joined || turn.level !== 'read' || holdsReadIn(live, null)
+      return back && reads ? null : this.refusal()
+    }
     const plan = this.planOf(live, turn.level)
     if (plan === null) return this.refusal()
     const option = modeOptionOf(live)
     if (!option || plan.mode === null || typeof option.value !== 'string') return null
-    // With a put-back still on its way, it is set again after it.
-    if (option.value === plan.mode && (turn.set || !record.botTurnRestore)) return null
-    const own = record.botTurnRestore?.value ?? option.value
-    const before = option.value
-    if (own === plan.mode) delete record.botTurnRestore
-    else record.botTurnRestore = { optionId: option.id, value: own, applied: plan.mode }
-    this.host.persist(live)
+    const { value: before } = option
+    const restore = record.botTurnRestore
+    const next = nextModeOf(live)
+    if (before === plan.mode && next === null && (turn.set || !restore)) return null
+    const own = restore?.value ?? next ?? before
+    // Kept before the agent takes it, as the turn may end meanwhile. Where it takes the owner's own,
+    // what tells of that stays until it is there.
+    let mark = restore
+    if (own !== plan.mode) {
+      mark = { optionId: option.id, value: own, applied: plan.mode }
+      this.keep(live, mark)
+    }
+    let taken = true
     try {
       await this.host.setMode(live.id, option.id, plan.mode)
     } catch (error) {
+      taken = false
       this.host.log(
         `Could not put session ${live.id} at the level of its message: ${(error as Error).message}`,
       )
-      return turn.level === 'full' ? null : this.refusal()
     }
-    if (before !== plan.mode && modeOptionOf(live)?.value === before) {
-      return turn.level === 'full' ? null : this.refusal()
+    const mode = modeOptionOf(live)?.value
+    // Where it is, or goes by itself after its turn: the owner's own comes back only then.
+    const stays = nextModeOf(live) ?? mode
+    if (mark && record.botTurnRestore === mark && typeof stays === 'string') {
+      if (stays !== mark.applied)
+        this.keep(live, stays === own ? null : { ...mark, applied: stays })
     }
-    turn.set = true
-    return null
+    if (taken && mode === plan.mode) {
+      turn.set = true
+      return null
+    }
+    // Someone at full access runs in a narrower one as well.
+    if (turn.level === 'full') return null
+    const elsewhere = taken && typeof mode === 'string' && mode !== before
+    return elsewhere && !isWiderMode(record.agentId, mode, plan.mode) ? null : this.refusal()
+  }
+
+  /** Keeps which mode comes back after a turn of someone else's; null once none does. */
+  private keep(live: Live, restore: BotTurnRestore | null): void {
+    if (restore) live.record.botTurnRestore = restore
+    else delete live.record.botTurnRestore
+    this.host.persist(live)
   }
 
   /** The turn ended; its level stays while background work it left can still wake the agent. */
   ended(live: Live): void {
+    if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
     if (!live.outsideTurn) return
     live.outsideTurn.running = false
     if (!this.host.hasBackgroundWork(live)) this.release(live)
@@ -409,11 +587,17 @@ export class OutsideTurns {
     const option = modeOptionOf(live)
     if (mode === null || !option || typeof option.value !== 'string') return true
     if (!option.choices?.some((choice) => choice.value === mode)) return true
-    const applied = live.record.botTurnRestore?.applied ?? option.value
-    if (applied === mode) delete live.record.botTurnRestore
-    else live.record.botTurnRestore = { optionId: option.id, value: mode, applied }
-    this.host.persist(live)
+    const { id: optionId, value } = option
+    const next = nextModeOf(live)
+    const applied = next === null || next === mode ? value : next
+    this.keep(live, applied === mode ? null : { optionId, value: mode, applied })
+    // One they picked before in the turn no longer follows it.
+    if (option.pending) this.showOwn(live, optionId)
     return true
+  }
+
+  private showOwn(live: Live, optionId: string): void {
+    this.host.showNextMode(live, optionId, live.record.botTurnRestore?.value ?? null)
   }
 
   /**
@@ -430,7 +614,7 @@ export class OutsideTurns {
       live.routineScope = null
       return false
     }
-    this.host.showNextMode(live, optionId, live.record.botTurnRestore?.value ?? null)
+    this.showOwn(live, optionId)
     return true
   }
 
@@ -439,11 +623,15 @@ export class OutsideTurns {
    * the open turn is held to that at once.
    */
   async lower(live: Live): Promise<void> {
-    const { outsideTurn: turn, record } = live
-    if (!turn) return
+    const turn = live.outsideTurn
+    if (!turn || !this.lowerLevel(live, turn)) return
+    if (await this.apply(live)) this.goesOnWider(live, turn)
+  }
+
+  /** Updates the gate before applying the mode, including when a previous sender returns. */
+  private lowerLevel(live: Live, turn: OutsideTurn): boolean {
     const level = this.capped(live, turn.level, turn.sender)
-    if (level === turn.level && !this.outrunsOwn(live, turn)) return
-    const before = turn.level
+    if (level === turn.level && !turn.unheld && !this.outrunsOwn(live, turn)) return false
     const held = live.routineScope === turn.applied
     turn.level = level
     if (this.runsAsOwn(live, level)) {
@@ -455,13 +643,41 @@ export class OutsideTurns {
       if (turn.applied !== null || !turn.asOwn) turn.applied = this.scopeFor(live, level)
       delete turn.asOwn
     }
-    record.turnLevel = level
+    live.record.turnLevel = level
     if (held) live.routineScope = turn.applied
     delete turn.set
-    if ((await this.apply(live)) === null) return
-    // The agent stays in its wider mode for now, so nothing held to the lower level may join.
-    turn.level = before
-    this.host.log(`Session ${live.id} goes on above its new level until its turn ends.`)
+    return true
+  }
+
+  /** The agent stays in its wider mode for now, so nothing held to the turn's level may join it. */
+  private goesOnWider(live: Live, turn: OutsideTurn): void {
+    if (live.outsideTurn !== turn) return
+    this.host.log(`Session ${live.id} goes on above its level until its turn ends.`)
+    // One whose prompt is still to go out is held again first, and fails when it cannot be.
+    if (!turn.unheld && live.turn?.promptDispatched !== false) this.host.tellUnheld(live)
+    turn.unheld = true
+  }
+
+  /**
+   * The owner set the session's own level to one Kettu answers `scope` at, which the agent follows
+   * once it can: Kettu answers no more than that from now on.
+   */
+  narrow(live: Live, scope: PermissionScope | null): void {
+    const turn = live.outsideTurn
+    if (!turn) {
+      if (scope) live.routineScope = narrowerScope(live.routineScope, scope)
+      return
+    }
+    const held = live.routineScope === turn.applied
+    const level = this.capped(live, turn.level, turn.sender)
+    if (level !== turn.level) {
+      turn.applied = narrowerScope(turn.applied, this.scopeFor(live, level))
+    }
+    if (scope) {
+      turn.before = narrowerScope(turn.before, scope)
+      if (turn.asOwn) turn.applied = narrowerScope(turn.applied, scope)
+    }
+    if (held) live.routineScope = turn.applied
   }
 
   private capped(live: Live, level: BotGrantLevel, sender: TurnSender | null): BotGrantLevel {
@@ -566,14 +782,9 @@ export class OutsideTurns {
     live.outsideTurn = null
     if (live.routineScope === turn.applied) live.routineScope = turn.before
     const prior = this.joinedOwnTurns.get(turn)
-    if (prior) {
-      this.joinedOwnTurns.delete(turn)
-      if (prior.turnLevel === undefined) delete live.record.turnLevel
-      else live.record.turnLevel = prior.turnLevel
-      if (prior.turnRole === undefined) delete live.record.turnRole
-      else live.record.turnRole = prior.turnRole
-      this.host.persist(live)
-    }
+    if (!prior) return
+    this.joinedOwnTurns.delete(turn)
+    this.keepTurnLevel(live, prior)
   }
 
   /** How `level` is held, with `mode` null when the agent's mode stays; null when it cannot be. */
@@ -585,9 +796,8 @@ export class OutsideTurns {
     if (level === 'read' && readHoldOf(agentId) === 'none') return null
     const plan = this.host.levelPlan(agentId, level)
     // A session of the owner's own that asks already keeps its mode, such as one that only plans.
-    if (level === 'read' && !live.record.bot && isHeldToRead(agentId, live.thread.session.config)) {
-      return { ...plan, mode: null }
-    }
+    const reads = nextModeOf(live) === null && isHeldToRead(agentId, live.thread.session.config)
+    if (level === 'read' && !live.record.bot && reads) return { ...plan, mode: null }
     const option = modeOptionOf(live)
     const mode = option?.choices?.some((choice) => choice.value === plan.mode) ? plan.mode : null
     if (level !== 'full' && mode === null && !this.asksFirst(live, level)) return null
@@ -605,31 +815,64 @@ export class OutsideTurns {
     return botModeAllowedByCeiling(agentId, mode, ceiling)
   }
 
-  /** The owner's own message comes next: the mode an earlier turn replaced goes back first. */
-  private async putBack(live: Live): Promise<HostError | null> {
-    const restore = live.record.botTurnRestore
-    if (!restore) return null
-    const option = live.thread.session.config.find((item) => item.id === restore.optionId)
-    try {
-      if (option?.value === restore.applied) {
+  /** The modes the agent is in and goes to by itself, for what a turn replaced the owner's with. */
+  private modesOver(live: Live, { optionId }: BotTurnRestore): ConfigOption['value'][] {
+    const mode = live.thread.session.config.find(({ id }) => id === optionId)?.value
+    const next = nextModeOf(live)
+    return [...(mode === undefined ? [] : [mode]), ...(next === null ? [] : [next])]
+  }
+
+  /** Whether the mode `restore` tells of has to be put back: it was not changed since. */
+  isReplaced(live: Live, restore: BotTurnRestore): boolean {
+    return this.modesOver(live, restore).includes(restore.applied) || this.goesWider(live, restore)
+  }
+
+  /** Whether the agent is in the owner's mode again, and stays in it. */
+  isBack(live: Live, restore: BotTurnRestore): boolean {
+    const modes = this.modesOver(live, restore)
+    return modes.length > 0 && modes.every((mode) => mode === restore.value)
+  }
+
+  private goesWider(live: Live, restore: BotTurnRestore): boolean {
+    const { agentId } = live.record
+    return this.modesOver(live, restore).some((mode) => isWiderMode(agentId, mode, restore.value))
+  }
+
+  /** The owner's own message comes next; the answer is why it must not go out. */
+  private async comeBack(live: Live): Promise<HostError | null> {
+    if (await this.putBack(live)) return null
+    return new HostError('restricted', t('session.ownModeNotBack'))
+  }
+
+  /**
+   * Has the agent work in the owner's own mode again, which an earlier turn replaced; false while
+   * it goes further than that.
+   */
+  private async putBack(live: Live): Promise<boolean> {
+    const { record } = live
+    const restore = record.botTurnRestore
+    if (!restore) return true
+    const due = this.isReplaced(live, restore)
+    if (due) {
+      try {
         await this.host.setMode(live.id, restore.optionId, restore.value)
+      } catch (error) {
+        this.host.log(
+          `Could not put back session ${live.id}'s own mode: ${(error as Error).message}`,
+        )
       }
-    } catch (error) {
-      this.host.log(`Could not put back session ${live.id}'s own mode: ${(error as Error).message}`)
-      return isFullAccessMode(restore.applied) ? this.refusal() : null
     }
-    if (live.record.botTurnRestore === restore) {
-      delete live.record.botTurnRestore
+    // One the agent did not take is put back before the next turn.
+    if (record.botTurnRestore === restore && (!due || this.isBack(live, restore))) {
       this.host.showNextMode(live, restore.optionId, null)
-      this.host.persist(live)
+      this.keep(live, null)
     }
-    return null
+    return !this.goesWider(live, restore)
   }
 
   /** The agent woke up by itself: its mode follows while it already runs. */
-  private async applyLate(live: Live): Promise<void> {
-    const refused = await this.apply(live)
-    if (refused) this.host.log(`Session ${live.id} woke up above its last message's level.`)
+  private async applyLate(live: Live, turn: OutsideTurn): Promise<void> {
+    if (await this.apply(live)) this.goesOnWider(live, turn)
   }
 
   private refusal(): HostError {

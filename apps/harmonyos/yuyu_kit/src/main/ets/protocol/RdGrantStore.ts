@@ -245,7 +245,7 @@ export class RdGrantStore {
 
   // The viewer may wait for consent and host preparation. Both sides of that wait
   // need a live main read. Only a new viewer may switch to a faster node.
-  async acquire(previous?: RdGrant, renewal = false, rejected = false): Promise<RdGrant | null> {
+  async acquire(previous?: RdGrant, renewal = false, rejected = false, preferred?: RdNode): Promise<RdGrant | null> {
     this.sync();
     const epoch = this.epoch;
     if (!this.active() || (previous && !this.current(previous))) return null;
@@ -254,6 +254,8 @@ export class RdGrantStore {
     for (const force of [false, true]) {
       if (!await this.refresh(force, previous) || this.epoch !== epoch || !this.active()) return null;
       if (!previous) {
+        const last = preferred && this.grants.get(preferred.id);
+        if (last && preferred && matches(last.node, preferred) && this.current(last)) return last;
         for (const node of rankRdNodes(this.nodes, origin => this.source.latency(origin))) {
           const grant = this.grants.get(node.id);
           if (grant && this.current(grant)) return grant;

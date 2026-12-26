@@ -16,6 +16,7 @@ export interface DesktopSpace {
   bottom: number;
   side: number;
   aspect: number;
+  showsLatency?: boolean;
 }
 
 export interface DesktopLayout {
@@ -25,6 +26,7 @@ export interface DesktopLayout {
   free: DesktopRect;
   picture: DesktopRect;
   bar: DesktopRect;
+  latency: DesktopRect;
   // All windows, Desktop, Keyboard, Controls.
   cells: DesktopRect[];
   left: DesktopRect;
@@ -120,6 +122,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   let free: DesktopRect;
   let picture: DesktopRect;
   let bar: DesktopRect;
+  let latency: DesktopRect;
   let left: DesktopRect;
   let middle: DesktopRect;
   let wheel: DesktopRect;
@@ -131,15 +134,23 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     // The status bar is hidden, and the camera is at one of the sides.
     free = rect(space.side, 0, bar.x - space.side, height - space.bottom);
     picture = desktopPicture(width, height, space.aspect, free);
-    const cell = (height - space.bottom) / 4;
+    const top = space.showsLatency ? Math.max(8, space.side / 2) + 44 : 0;
+    const bottom = space.showsLatency ? space.bottom / 2 : space.bottom;
+    latency = rect(bar.x, 0, barWidth, top);
+    const cell = (height - top - bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
-    for (let i = 3; i >= 0; i--) cells.push(rect(bar.x, cell * i, barWidth, cell));
+    for (let i = 3; i >= 0; i--) {
+      const extra = i === 3 && space.showsLatency ? bottom : 0;
+      cells.push(rect(bar.x, top + cell * i, barWidth, cell + extra));
+    }
     left = around(width / 2 - step / 2, height - Math.max(64, space.bottom + TARGET / 2 + 4), TARGET, TARGET);
     middle = around(bar.x - 88, height / 2, TARGET, TARGET);
     wheel = rect(bar.x - WHEEL_WIDTH, (height - WHEEL_HEIGHT) / 2, WHEEL_WIDTH, WHEEL_HEIGHT);
   } else {
     const barWidth = Math.min(width, BAR_MAX);
     bar = rect((width - barWidth) / 2, height - space.bottom - BAR_HEIGHT, barWidth, BAR_HEIGHT);
+    const beside = !phone && bar.x - space.side >= 212;
+    latency = rect(space.side + 4, beside ? bar.y + BAR_HEIGHT / 2 - 24 : space.top, 212, 48);
     free = rect(space.side, space.top, width - 2 * space.side, bar.y - space.top);
     picture = desktopPicture(width, height, space.aspect, free);
     for (let i = 0; i < 4; i++) cells.push(rect(bar.x + barWidth / 4 * i, bar.y, barWidth / 4, BAR_HEIGHT));
@@ -176,7 +187,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     panel = rect(0, bar.y - panelHeight, width, panelHeight);
   }
   return {
-    sideways, free, picture, bar, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
+    sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
 }
 

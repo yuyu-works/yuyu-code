@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import type { ThreadEntry, UserContent } from '@shared/thread'
+import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { ClaudeConnection } from '../claude/connection'
 import type { TranscriptRecord } from '../claude/rewind'
 import type { StoredMessage } from '../claude/sdk'
@@ -251,6 +252,7 @@ it('keeps the files of a Bot that moves to another computer', async () => {
   const target = {
     hostId: 'devbox',
     name: 'DevBox',
+    version: SINCE_KETTU_0_1_107,
     platform: process.platform,
     online: true,
     self: false,

@@ -36,6 +36,7 @@ func parseNode(get func(string) string) (Config, error) {
 		Node:       u.Scheme + "://" + u.Host,
 		Listen:     get("KETTU_RELAY_LISTEN"),
 		STUNListen: get("KETTU_RELAY_STUN_LISTEN"),
+		RDUDP:      get("KETTU_RELAY_RD_UDP") == "on",
 		DataDir:    get("KETTU_RELAY_DATA"),
 	}
 	if !filepath.IsAbs(c.DataDir) {
