@@ -81,11 +81,11 @@ function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pa
     const other = replay[remote]
     if (!other || other.kind !== entry.kind || (key && ref(other) && ref(other) !== key))
       throw mismatch()
+    if (remote <= previous) throw mismatch()
     if (local < start) {
-      previous = Math.max(previous, remote)
+      previous = remote
       continue
     }
-    if (remote <= previous) throw mismatch()
     if (!pairs.length) pairs.push({ local: start - 1, remote: previous })
     pairs.push({ local, remote })
     previous = remote
@@ -122,6 +122,9 @@ export function fillHistory(
     const from = left.remote + 1
     const local = texts(saved, cursor, right.local)
     const remote = texts(replay, from, right.remote)
+    // A mapper may allocate a fresh local id for a plan or notice on every replay.
+    // Without a native id or message text, an existing row of that kind is ambiguous.
+    const localKinds = new Set(saved.slice(cursor, right.local).map((entry) => entry.kind))
     let pending: ThreadEntry[] = []
     const flush = (at: number): void => {
       while (cursor < at) entries.push(saved[cursor++]!)
@@ -132,6 +135,7 @@ export function fillHistory(
     for (let j = from; j < right.remote; j++) {
       const entry = replay[j]!
       const key = messageKey(entry)
+      if (!key && !ref(entry) && /^e:\d+$/.test(entry.id) && localKinds.has(entry.kind)) continue
       const pos = key ? local.get(key) : undefined
       if (key && pos !== undefined) {
         if (pos < 0 || remote.get(key) !== j) continue
