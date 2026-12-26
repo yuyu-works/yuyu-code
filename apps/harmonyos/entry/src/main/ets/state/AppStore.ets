@@ -1231,6 +1231,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   offlineBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
   private sharesPaused: boolean = false;
+  private shareWaiters: Set<() => void> = new Set();
   private botChatsOrder: BotChatsOrder = new BotChatsOrder();
   // Answers taken as they came in, which the calls they answer hand over again.
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
@@ -5677,15 +5678,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.botShares === null) {
       this.botShares = new BotShareQueue({
         save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
-        changed: (items: QueuedBotShare[]): void => { this.offlineBotShares = items; },
+        changed: (items: QueuedBotShare[]): void => {
+          this.offlineBotShares = items;
+          this.wakeShareWaiters();
+        },
         discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
         online: (hostId: string): boolean => this.hostOnline(hostId),
         canProcess: (): boolean => this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
         botGone: (hostId: string, botId: string): boolean =>
           this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
-        deliver: (item: QueuedBotShare, onDispatch: () => void): Promise<void> =>
-          finishInBackground((): Promise<void> => this.deliverShare(item, onDispatch)),
+        deliver: (item: QueuedBotShare, onDispatch: () => void, current: () => boolean): Promise<void> =>
+          finishInBackground((): Promise<void> => this.deliverShare(item, onDispatch, current)),
         describe: (error: Error): ShareAttemptError => this.describeShareError(error),
         delivered: (item: QueuedBotShare): void => this.showToast(
           this.shareCopy().shareSentToast.replace('{name}', this.shareBotName(item)), '', undefined, 'check-circle'),
@@ -5709,6 +5713,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private describeShareError(error: Error): ShareAttemptError {
     if (error instanceof SharedFileError) return { fileMissing: true };
+    if (error.message === 'share_upload_unconfirmed') return { mayHaveArrived: true };
     if (error instanceof HostCallError) return shareRefusal(error);
     return { message: error.message, mayHaveArrived: mayHaveArrived(error) };
   }
@@ -5716,6 +5721,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Why shared content could not be put where the user wanted it. */
   shareErrorText(error: Error, target: string, hostId: string): string {
     if (error.message === 'share_draft_read') return this.shareCopy().shareDraftUnread;
+    if (error.message === 'share_upload_unconfirmed') return this.shareCopy().shareUploadUnconfirmed;
     if (error.message === 'share_draft_write') return this.shareCopy().shareNotStored;
     if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
     if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
@@ -5777,6 +5783,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private resumeShares(): void {
     if (!this.sharesPaused || !this.canProcessShares()) return;
     this.sharesPaused = false;
+    this.wakeShareWaiters();
     const hosts = new Set<string>();
     for (const item of this.offlineBotShares) {
       if (item.status === 'waiting_host') hosts.add(item.hostId);
@@ -5788,15 +5795,64 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.canProcessShares()) await this.botShareQueue().flush(hostId);
   }
 
+  private wakeShareWaiters(): void {
+    if (!this.shareWaiters.size) return;
+    const waiting = Array.from(this.shareWaiters);
+    this.shareWaiters.clear();
+    for (const wake of waiting) wake();
+  }
+
+  private async waitForShareAccess(current: () => boolean): Promise<void> {
+    while (current() && !this.canProcessShares()) {
+      await new Promise<void>((resolve): void => { this.shareWaiters.add(resolve); });
+    }
+  }
+
+  private shareUploadGate(hostId: string, present?: () => boolean): UploadGate {
+    const owner = this.hostWriteOwner(hostId);
+    return {
+      current: (): boolean => owner() && (!present || present()),
+      paused: (): boolean => !this.canProcessShares(),
+      watch: (wake: () => void): () => void => {
+        this.shareWaiters.add(wake);
+        return (): void => { this.shareWaiters.delete(wake); };
+      },
+    };
+  }
+
+  private async shareCall(client: HostSessions, request: () => LiveSessionRequest, gate: UploadGate,
+    upload?: Uint8Array, current?: () => boolean, onDispatch?: () => void): Promise<LiveSessionUpdate> {
+    while (true) {
+      if (gate.paused()) await this.waitForShareAccess(gate.current);
+      if (!gate.current() || (current && !current())) throw new HostRequestNotStarted('offline');
+      let paused = false;
+      const canSend = (): boolean => {
+        if (!gate.current() || (current && !current())) return false;
+        paused = gate.paused();
+        if (paused) return false;
+        onDispatch?.();
+        return true;
+      };
+      try {
+        return await client.call(request(), upload, canSend, 'noReplay', gate);
+      } catch (error) {
+        // Only a locally deferred first write can reuse the already uploaded records.
+        if (paused && (isUnsentHostRequest(error as Error) || error instanceof HostRequestNotStarted)) continue;
+        throw error as Error;
+      }
+    }
+  }
+
   private async uploadShareAttachment(client: HostSessions, name: string, data: UploadData,
-    current: () => boolean, unconfirmed: string): Promise<AttachmentRecord> {
-    const request = client.wire.addAttachment(name, data.mimeType, data.thumb);
+    gate: UploadGate, current: (() => boolean) | undefined, unconfirmed: string): Promise<AttachmentRecord> {
     try {
-      const result = await client.call(request, data.bytes, current, 'noReplay');
+      const result = await this.shareCall(client, (): LiveSessionRequest =>
+        client.wire.addAttachment(name, data.mimeType, data.thumb), gate, data.bytes, current);
       if (result.attachment === undefined) throw new HostResponseError('invalid_message');
       return result.attachment;
     } catch (error) {
-      if (isUnsentHostRequest(error as Error) || error instanceof HostCallError) throw error as Error;
+      if (isUnsentHostRequest(error as Error) || error instanceof HostRequestNotStarted) throw error as Error;
+      if (error instanceof HostCallError && error.code !== 'internal' && !mayHaveArrived(error)) throw error;
       throw new Error(unconfirmed);
     }
   }
@@ -5807,6 +5863,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     fileNames: ReadonlyArray<string>,
     fileKinds: ReadonlyArray<SharedItemKind>,
     current?: () => boolean,
+    transfer?: UploadGate,
   ): Promise<AttachmentRecord[]> {
     const records: AttachmentRecord[] = [];
     if (fileUris.length === 0) return records;
@@ -5815,28 +5872,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       throw new HostCallError('unsupported', 'This computer does not support file uploads.');
     }
     const client = this.clientFor(hostId);
+    const gate = transfer ?? this.shareUploadGate(hostId);
     try {
       for (let i = 0; i < fileUris.length; i++) {
-        if (current && !current()) throw new Error('offline');
+        if (gate.paused()) await this.waitForShareAccess(gate.current);
+        if (!gate.current() || (current && !current())) throw new Error('offline');
         const uri = fileUris[i];
         const prepared = await prepareSharedFile(uri, fileKinds[i] === 'image' ? 'photos' : 'files');
         const name = (fileNames[i] ?? '').length > 0 ? fileNames[i] : attachmentName(uri);
-        if (current && !current()) throw new Error('offline');
-        if (current) {
-          const attachment = await this.uploadShareAttachment(client, name, prepared, current, 'share_upload_unconfirmed');
-          if (!current()) throw new Error('offline');
-          records.push(attachment);
-          continue;
-        }
-        const uploaded = await client.call(client.wire.addAttachment(name, prepared.mimeType, prepared.thumb), prepared.bytes);
-        // Sending without it would lose the file and still say that everything was handed over.
-        if (uploaded.attachment === undefined) {
-          throw new HostResponseError('invalid_message');
-        }
-        records.push(uploaded.attachment);
+        const record = await this.uploadShareAttachment(client, name, prepared, gate, current, 'share_upload_unconfirmed');
+        if (!gate.current() || (current && !current())) throw new Error('offline');
+        records.push(record);
       }
     } catch (error) {
-      if (!current || current()) {
+      if (gate.current() && !gate.paused() && (!current || current())) {
         for (let i = 0; i < records.length; i++) this.discardAttachment(hostId, records[i].id);
       }
       throw error as Error;
@@ -6008,18 +6057,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     void this.drafts.discard(key);
   }
 
-  private async deliverShare(item: QueuedBotShare, onDispatch: () => void): Promise<void> {
-    const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds);
-    const bot = this.botById(item.hostId, item.botId);
-    const chat = bot !== undefined && (bot.chats ?? []).length > 0 ? defaultBotChat(bot) : undefined;
-    // Throws while nothing was sent yet when the computer went away during the uploads.
-    this.requireBotClient(item.hostId);
-    onDispatch();
-    if (chat !== undefined) {
-      await this.sendBotChat(item.hostId, item.botId, chat.id, item.promptText, records);
-    } else {
-      await this.sendBotMain(item.hostId, item.botId, item.promptText, records);
+  private async deliverShare(item: QueuedBotShare, onDispatch: () => void, present: () => boolean): Promise<void> {
+    const gate = this.shareUploadGate(item.hostId, present);
+    const client = this.requireBotClient(item.hostId);
+    let result: BotSendMainResult | undefined;
+    try {
+      const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds,
+        undefined, gate);
+      const bot = this.botById(item.hostId, item.botId);
+      const chat = bot && bot.chats?.length ? defaultBotChat(bot) : undefined;
+      const message = (): LiveSessionRequest => chat ?
+        client.wire.sendBotChat(item.botId, chat.id, item.promptText, records) :
+        client.wire.sendBotMain(item.botId, item.promptText, undefined, undefined, records);
+      const response = await this.shareCall(client, message, gate, undefined, undefined, onDispatch);
+      result = response.botSendMain;
+      if (!result) throw new HostResponseError('invalid_message');
+    } finally {
+      // Keep the actual receipt, including a refusal, until the original owner can see it.
+      if (present() && !this.canProcessShares()) await this.waitForShareAccess(present);
     }
+    if (gate.current()) this.upsertBot(result.bot);
   }
 
   /** Puts shared content into a draft; its files go to the computer first, which keeps them. */
@@ -9315,7 +9372,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const client = this.clientFor(hostId);
         if (current && !current()) throw new Error('stale');
         if (current) {
-          const attachment = await this.uploadShareAttachment(client, name, data, current, this.shareCopy().shareUploadUnconfirmed);
+          const attachment = await this.uploadShareAttachment(client, name, data, this.shareUploadGate(hostId),
+            current, this.shareCopy().shareUploadUnconfirmed);
           if (!current()) throw new Error('stale');
           return attachment;
         }
@@ -12627,6 +12685,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private notifyHostAvailabilityChanged(hostId: string): void {
+    this.wakeShareWaiters();
     this.hostConnectionListeners.forEach((listener: (id: string) => void): void => {
       try { listener(hostId); } catch { /* Listener failure cannot interrupt host updates. */ }
     });
@@ -15068,6 +15127,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // HostLink also calls this right before the first frame, after any queued attachment.
   private hostWriteGuard(hostId: string): () => boolean {
+    const current = this.hostWriteOwner(hostId);
+    const locks = securityLock.lockCount;
+    return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks && current();
+  }
+
+  private hostWriteOwner(hostId: string): () => boolean {
     const client = this.requireHostClient(hostId);
     const connection = this.hostConnectionGeneration(hostId);
     const scope = currentHostStorageScope();
@@ -15075,9 +15140,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const owner = accountSession.state.reading?.account.id;
     const status = accountSession.state.status;
     const pairedOwner = this.savedHosts.get(hostId)?.account;
-    const locks = securityLock.lockCount;
-    return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks &&
-      this.hostOnline(hostId) && this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === connection &&
+    return (): boolean => this.hostOnline(hostId) && this.clients.get(hostId) === client &&
+      this.hostConnectionGeneration(hostId) === connection &&
       scope === currentHostStorageScope() && session === accountSession.sessionGeneration &&
       accountSession.state.status === status && accountSession.state.reading?.account.id === owner &&
       this.savedHosts.get(hostId)?.account === pairedOwner &&

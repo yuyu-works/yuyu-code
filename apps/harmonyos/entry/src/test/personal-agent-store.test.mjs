@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 
 import { ATTACHMENT_COUNT } from '../main/ets/state/AttachmentDraft.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
+import { shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
+import { shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
 
 const bot = (overrides = {}) => parseBotView({
@@ -225,4 +229,279 @@ test('a queued share stays local until the lock notification and resumes once', 
   await settleShares();
   assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'bots.sendMain', 'bots.sendMain']);
   assert.deepEqual(saved.at(-1), []);
+});
+
+function sharingApp(system = {}) {
+  const securityLock = { isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: true }) };
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
+  const toasts = [];
+  const snapshots = [];
+  const app = openApp(new Map(), {
+    securityLock, accountSession, HostRequestNotStarted, shareFailureText, shareRefusal, mayHaveArrived,
+    SharedFileError: class extends Error {},
+    writeOfflineShares: async items => snapshots.push(structuredClone(items)), ...system,
+  });
+  const { store } = app;
+  store.signedInAccount = 'one';
+  store.connections.get('h1').setDesktopLocked = () => {};
+  store.bots = [bot()];
+  store.showToast = text => toasts.push(text);
+  const client = store.clients.get('h1');
+  return {
+    ...app, client, toasts, snapshots,
+    lock(locked) {
+      securityLock.isLocked = locked;
+      securityLock.canProcessShares = !locked;
+      store.setDesktopLocked(locked);
+    },
+    remove(what) {
+      if (what === 'account') {
+        accountSession.state.reading.account.id = 'two';
+        accountSession.sessionGeneration++;
+        store.botShareQueue().accountChanged();
+      } else store.botShareQueue().removeHost('h1');
+    },
+    hand(text, ...names) {
+      return store.handOverToBot(store.bots[0], text, text,
+        names.map(name => 'file:///staged/' + name), names, names.map(() => 'file'));
+    },
+  };
+}
+
+test('sharing keeps finished attachments across a pause and preserves order', async () => {
+  const app = sharingApp();
+  const { client, calls, store, lock, hand } = app;
+  const call = client.call;
+  client.call = async (request, bytes, current, mode, gate) => {
+    const answer = await call(request);
+    if (calls.length === 1) {
+      lock(true);
+      app.gate = gate;
+    }
+    return answer;
+  };
+  await hand('first', 'one', 'two');
+  await settleShares();
+  await hand('second');
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add']);
+  assert.equal(app.gate.paused(), true);
+  lock(false);
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'attachments.add', 'bots.sendMain', 'bots.sendMain']);
+  assert.deepEqual(calls.slice(0, 2).map(c => c.params.source.name), ['one', 'two']);
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a share still waiting for the first write uses its uploaded file when access returns', async () => {
+  const app = sharingApp();
+  const { client, calls, store, lock, hand } = app;
+  const call = client.call;
+  let waiting = true;
+  client.call = async (request, bytes, current, mode) => {
+    if (request.method === 'bots.sendMain' && waiting) {
+      waiting = false;
+      lock(true);
+      if (current && !current()) throw new Error('offline');
+    }
+    return call(request);
+  };
+  await hand('one', 'photo');
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add']);
+  lock(false);
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'bots.sendMain']);
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+for (const outcome of ['success', 'refused', 'timeout', 'internal', 'host_restarted', 'disconnect', 'host_offline', 'unavailable']) {
+  test('a Bot receipt during a pause is settled only once after return: ' + outcome, async () => {
+    const { client, store, lock, hand, toasts } = sharingApp();
+    const pending = Promise.withResolvers();
+    const sent = [];
+    store.bots = [bot({ mainSessionId: 's-1', chats: [chat] })];
+    const answer = { botSendMain: { bot: store.bots[0], sessionId: 's-1' } };
+    client.call = (request, bytes, current, mode) => {
+      if (current && !current()) throw new Error('offline');
+      sent.push([request.method, mode]);
+      return pending.promise;
+    };
+    await hand('first');
+    await settleShares();
+    lock(true);
+    if (outcome === 'success') pending.resolve(answer);
+    else if (outcome === 'disconnect') pending.reject(new Error('Request cancelled'));
+    else pending.reject(new HostCallError(outcome === 'refused' ? 'conflict' : outcome, outcome));
+    await settleShares();
+    assert.deepEqual(toasts, []);
+    assert.equal(store.offlineBotShares[0].status, 'sending');
+    lock(false);
+    await settleShares();
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(sent, [['bots.sendChat', 'noReplay']]);
+    if (outcome === 'success') assert.deepEqual(store.offlineBotShares, []);
+    else {
+      assert.equal(store.offlineBotShares[0].status, 'failed');
+      assert.equal(store.offlineBotShares[0].failure.kind, outcome === 'refused' ? 'refused' : 'uncertain');
+    }
+    assert.equal(toasts.length, 1);
+  });
+}
+
+for (const change of ['account', 'host']) {
+  for (const stage of ['upload', 'receipt']) {
+    test('a paused share releases its files and ignores a late ' + stage + ' after removing the ' + change, async () => {
+      const discarded = [];
+      const { client, store, lock, hand, remove, toasts } = sharingApp({
+        cleanupStagedShareFiles: uris => discarded.push(...uris),
+      });
+      const pending = Promise.withResolvers();
+      const sent = [];
+      const call = client.call;
+      client.call = (request, bytes, current) => {
+        if (current && !current()) throw new Error('offline');
+        sent.push(request.method);
+        return sent.length === (stage === 'upload' ? 1 : 2) ? pending.promise : call(request);
+      };
+      await hand('first', 'photo');
+      await hand('second', 'video');
+      await settleShares();
+      lock(true);
+      remove(change);
+      pending.resolve(stage === 'upload' ? { attachment: { id: 'a', name: 'photo' } } :
+        { botSendMain: { bot: bot({ name: 'Late' }), sessionId: 's' } });
+      await settleShares();
+      lock(false);
+      await settleShares();
+      assert.deepEqual(sent, stage === 'upload' ? ['attachments.add'] : ['attachments.add', 'bots.sendMain']);
+      assert.deepEqual(discarded, ['file:///staged/photo', 'file:///staged/video']);
+      assert.deepEqual(store.offlineBotShares, []);
+      assert.equal(store.bots[0].name, 'My Assistant');
+      assert.deepEqual(toasts, []);
+    });
+  }
+}
+
+test('sharing waits through file preparation and does not cross into a different sign-in', async () => {
+  for (const change of [false, true]) {
+    const file = Promise.withResolvers();
+    const app = sharingApp({ prepareSharedFile: () => file.promise });
+    await app.hand('first', 'photo');
+    await settleShares();
+    app.lock(true);
+    file.resolve({ bytes: Uint8Array.of(1), mimeType: 'text/plain', thumb: null });
+    await settleShares();
+    assert.deepEqual(app.calls, []);
+    if (change) app.remove('account');
+    app.lock(false);
+    await settleShares();
+    assert.deepEqual(app.calls.map(c => c.method), change ? [] : ['attachments.add', 'bots.sendMain']);
+    assert.deepEqual(app.store.offlineBotShares, []);
+  }
+});
+
+test('a receipt for a shared Bot message is checked before publishing to the store', async () => {
+  const { store, lock, hand, toasts } = sharingApp();
+  const published = [];
+  let request;
+  const client = new HostSessions('h1', 'Mac', async (raw, bytes, onRaw, current) => {
+    if (current && !current()) throw new Error('offline');
+    request = JSON.parse(raw);
+  }, update => published.push(update));
+  store.clients.set('h1', client);
+  await hand('message');
+  await settleShares();
+  lock(true);
+  client.receive({ type: 'response', id: request.id, result: { bot: bot({ name: 'Returned' }), sessionId: 's-1' } });
+  await settleShares();
+  assert.equal(published.filter(u => u.botChanged).length, 0);
+  assert.equal(store.bots[0].name, 'My Assistant');
+  assert.deepEqual(toasts, []);
+  lock(false);
+  await settleShares();
+  assert.equal(store.bots[0].name, 'Returned');
+  assert.equal(toasts.length, 1);
+  assert.deepEqual(store.offlineBotShares, []);
+  client.close();
+});
+
+test('a share saved to an existing draft does not start a file transfer while paused', async () => {
+  const { store, lock, calls } = sharingApp();
+  lock(true);
+  const pending = share(store, 'bot-pa', '', 'Quote', 'article.pdf');
+  await settleShares();
+  assert.deepEqual(calls, []);
+  lock(false);
+  await pending;
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add']);
+});
+
+test('sharing in the background still runs immediately with app lock off', async () => {
+  const { store, calls, hand } = sharingApp({ securityLock: {
+    isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: false }),
+  } });
+  store.foreground = false;
+  await hand('first', 'photo');
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'bots.sendMain']);
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a share that never reached the wire waits for its computer', async () => {
+  const { client, store, hand, calls } = sharingApp();
+  const send = client.call;
+  client.call = async () => { throw new HostRequestNotStarted('offline'); };
+  await hand('first');
+  await settleShares();
+  assert.equal(store.offlineBotShares[0].status, 'waiting_host');
+  client.call = send;
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(calls.map(c => c.method), ['bots.sendMain']);
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a missing attachment receipt cannot produce a message or another automatic upload', async () => {
+  const { client, store, hand, lock } = sharingApp();
+  const sent = [];
+  client.call = async (request, bytes, current) => {
+    if (current && !current()) throw new Error('offline');
+    sent.push(request.method);
+    lock(true);
+    throw new Error('Request cancelled');
+  };
+  await hand('first', 'photo');
+  await settleShares();
+  lock(false);
+  await settleShares();
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(sent, ['attachments.add']);
+  assert.equal(store.offlineBotShares[0].failure.kind, 'attachment_uncertain');
+});
+
+for (const code of ['internal', 'timeout', 'conflict']) {
+  test('shared file delivery handles the computer response ' + code, async () => {
+    const { client, store, hand } = sharingApp();
+    client.call = async () => { throw new HostCallError(code, 'Upload failed'); };
+    await hand('first', 'photo');
+    await settleShares();
+    assert.equal(store.offlineBotShares[0].failure.kind, code === 'conflict' ? 'refused' : 'attachment_uncertain');
+  });
+}
+
+test('a queued share holds its place across a background grace period', async () => {
+  const securityLock = { isLocked: false, canProcessShares: false, snapshot: () => ({ enabled: true }) };
+  const { store, calls, hand } = sharingApp({ securityLock });
+  store.foreground = false;
+  await hand('first');
+  await settleShares();
+  assert.deepEqual(calls, []);
+  securityLock.canProcessShares = true;
+  store.setDesktopLocked(false);
+  await settleShares();
+  assert.deepEqual(calls, []);
+  store.foreground = true;
+  store.setDesktopLocked(false);
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['bots.sendMain']);
 });

@@ -46,6 +46,7 @@ interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
   readAhead?: boolean;
+  shareDelivery?: boolean;
   started?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
@@ -238,6 +239,10 @@ export class HostSessions {
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
+      // The share owner applies this receipt after checking access and the destination.
+      if (uploadGate && (request.method === 'bots.sendMain' || request.method === 'bots.sendChat')) {
+        call.shareDelivery = true;
+      }
       const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
       if (timeout !== undefined) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
@@ -301,7 +306,7 @@ export class HostSessions {
         this.probeId = undefined;
         return;
       }
-      if (call.readAhead === true) {
+      if (call.readAhead === true || call.shareDelivery === true) {
         return;
       }
     }

@@ -76,7 +76,7 @@ export interface BotShareQueueIo {
   /** True only when the computer's own list was read and has no such Bot. */
   botGone: (hostId: string, botId: string) => boolean;
   /** Uploads the files and sends the message, calling `onDispatch` right before the message. */
-  deliver: (item: QueuedBotShare, onDispatch: () => void) => Promise<void>;
+  deliver: (item: QueuedBotShare, onDispatch: () => void, current: () => boolean) => Promise<void>;
   describe: (error: Error) => ShareAttemptError;
   delivered: (item: QueuedBotShare) => void;
   /** The share stopped and waits for the user. */
@@ -88,7 +88,7 @@ export interface BotShareQueueIo {
 /** Answers that mean the computer did not take the message. */
 const SEND_REFUSALS: Set<string> = new Set([
   'invalid_params', 'unknown_method', 'method_not_found', 'unsupported', 'not_found', 'busy',
-  'restricted', 'forbidden', 'permission_denied', 'conflict', 'unavailable', 'host_offline',
+  'restricted', 'forbidden', 'permission_denied', 'conflict',
 ]);
 
 function withStatus(
@@ -263,7 +263,7 @@ export class BotShareQueue {
         if (!current() || !this.ofThisAccount(item)) throw new Error('This share was removed.');
         if (this.io.canProcess?.() === false) throw new Error('offline');
         dispatched = true;
-      });
+      }, (): boolean => current() && this.ofThisAccount(item));
     } catch (error) {
       if (!current()) return true;
       const next = shareAfterFailure(item, this.io.describe(error as Error), dispatched);
@@ -276,13 +276,13 @@ export class BotShareQueue {
     this.remove([item]);
     await this.trySave();
     this.io.discardFiles(item.fileUris);
-    this.io.delivered(item);
+    if (this.ofThisAccount(item) && this.io.canProcess?.() !== false) this.io.delivered(item);
     return true;
   }
 
   private stop(item: QueuedBotShare): void {
     this.replace(item);
-    this.io.stopped(item);
+    if (this.ofThisAccount(item) && this.io.canProcess?.() !== false) this.io.stopped(item);
   }
 
   private find(id: string): QueuedBotShare | undefined {
