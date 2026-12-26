@@ -2657,6 +2657,7 @@ export class PluginsService {
     }
     record.dir = dir
     record.contents = contents
+    record.allowanceVersion = 2
     record.accessDigests = computePackageAccessDigests(pkg)
     record.fingerprint = fingerprintOf(pkg.files)
     if (restore) {
@@ -2950,8 +2951,7 @@ export class PluginsService {
   private async read(): Promise<PluginsFile> {
     const file = await this.deps.file.load()
     const records = Object.values(file.plugins)
-    await readAllowances(records, (record) => this.packageDir(record))
-    let changed = false
+    let changed = await readAllowances(records, (record) => this.packageDir(record))
     for (const record of records) {
       const platform = record.contents.platform
       if (

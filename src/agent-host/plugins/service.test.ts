@@ -2030,6 +2030,43 @@ describe('updating a plugin', () => {
     await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
+  it('keeps an installed skill approval across a format upgrade and reviews a revised script', async () => {
+    const h = await host()
+    const version = (script: string) =>
+      packageFiles({
+        'skills/review/SKILL.md': [
+          '---',
+          'name: review',
+          'description: Reviews.',
+          '---',
+          '```!',
+          'sh ./run.sh',
+          '```',
+          '',
+        ].join('\n'),
+        'skills/review/run.sh': script,
+      })
+    h.market.files = version('echo one')
+    const { id } = await h.plugins.install(
+      (await h.plugins.inspect(fromMarket, false, ['access'])).token,
+    )
+    const saved = structuredClone(h.saved())
+    const record = saved.plugins[id]!
+    delete record.allowanceVersion
+    record.contents.allows = []
+    const reopened = await host(saved, { restoredSettings: h.settings })
+    next(reopened, '1.1.0', version('echo one'))
+    expect((await reopened.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.1.0',
+      held: null,
+    })
+    next(reopened, '1.2.0', version('echo two'))
+    expect((await reopened.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.1.0',
+      held: { allows: [{ kind: 'runs', what: 'sh ./run.sh' }] },
+    })
+  })
+
   it('holds an update that lets agents do more without asking, and no other', async () => {
     const h = await host()
     const review = (tools: string): Files =>

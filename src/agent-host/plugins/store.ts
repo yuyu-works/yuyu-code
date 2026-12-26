@@ -125,6 +125,8 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** Which allowance reader produced the installed baseline. */
+  allowanceVersion?: 2
   /** The program of the version in place that runs on this computer; absent when it has none. */
   program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
@@ -970,6 +972,7 @@ export function parsePluginsFile(
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(raw.allowanceVersion === 2 ? { allowanceVersion: 2 as const } : {}),
       ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }
