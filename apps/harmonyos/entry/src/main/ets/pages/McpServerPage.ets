@@ -1677,6 +1677,7 @@ export struct McpServerPage {
       }
 
       TextInput({ text: this.toolQuery, placeholder: this.ms().searchTools })
+        .placeholderColor(this.palette.faint)
         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .backgroundColor(this.palette.card)
@@ -1769,6 +1770,7 @@ export struct McpServerPage {
   private CallsTab() {
     Column({ space: 10 }) {
       TextInput({ text: this.callsQuery, placeholder: this.ms().searchCalls })
+        .placeholderColor(this.palette.faint)
         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .backgroundColor(this.palette.card)

@@ -209,6 +209,7 @@ export struct HostPluginsSettingsPage {
               text: this.secretDrafts[this.draftKey(plugin.id, setting.key)] ?? '',
               placeholder: hostAdminStrings(this.strings.language).pluginsSecretPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .type(InputType.Password)
               .height(36).borderRadius(10).backgroundColor(this.palette.subtle)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)

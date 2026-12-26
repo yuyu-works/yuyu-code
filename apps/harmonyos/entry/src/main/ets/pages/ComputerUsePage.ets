@@ -844,6 +844,7 @@ export struct ComputerLiveView {
                   text: this.typeDraft,
                   placeholder: this.ui().typeInWindowPlaceholder,
                 })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                   .borderRadius(12).padding({ left: 12, right: 12, top: 8, bottom: 8 }).layoutWeight(1)
                   .onChange((v: string): void => { this.typeDraft = v; })
