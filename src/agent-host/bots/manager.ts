@@ -12108,7 +12108,7 @@ export class BotManager {
 
   private async dispatchInternal(
     params: DispatchParams,
-    internal?: { skipQueueCap?: boolean },
+    internal?: { skipQueueCap: () => boolean },
   ): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
@@ -12216,7 +12216,7 @@ export class BotManager {
         retried,
         before,
         parent,
-        internal?.skipQueueCap === true,
+        internal?.skipQueueCap,
       )
     }
     const targetHostId = params.targetHostId ?? null
@@ -12426,7 +12426,7 @@ export class BotManager {
           ...(writesInPlace ? { inPlace: true as const } : {}),
         })
     if (
-      !internal?.skipQueueCap &&
+      !internal?.skipQueueCap() &&
       (before || offline || writerAhead || !this.hasConcurrencySlot(freshBot))
     ) {
       this.assertQueueRoom(freshBot, turnOrigin)
@@ -13008,7 +13008,7 @@ export class BotManager {
     retried: BotRequest | null,
     before: BotRequest | null,
     parent?: BotRequest,
-    skipQueueCap = false,
+    skipQueueCap?: () => boolean,
   ): Promise<BotRequest> {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
@@ -13109,7 +13109,7 @@ export class BotManager {
     this.assertNoDependencyCycle(retried, resolvedBefore)
     if (retried) this.assertRetryable(retried)
     const freshBot = this.bots.get(bot.id) ?? bot
-    if (!skipQueueCap && (resolvedBefore || !this.hasConcurrencySlot(freshBot))) {
+    if (!skipQueueCap?.() && (resolvedBefore || !this.hasConcurrencySlot(freshBot))) {
       this.assertQueueRoom(freshBot, turnOrigin)
     }
     const activeSlot = fromMainChat ? this.mainTurnOf(bot, params.source) : null
@@ -16940,9 +16940,11 @@ export class BotManager {
         return routed
       })
     let timer: ReturnType<typeof setTimeout> | undefined
+    let recorded = false
     const deadline = new Promise<WebhookAnswer>((resolve) => {
       timer = setTimeout(() => {
-        this.webhookSessions.answered(call.deliveryId)
+        recorded = this.webhookSessions.answered(call.deliveryId)
+        if (recorded) record({ status: 'accepted' })
         resolve({ status: 'accepted' })
       }, WEBHOOK_ANSWER_MS)
       timer.unref?.()
@@ -16954,7 +16956,7 @@ export class BotManager {
       clearTimeout(timer)
     }
     // The list shows what the caller got, with the work the call led to once that is known.
-    void outcome.then((routed) => record(answer, routed))
+    if (!recorded) void outcome.then((routed) => record(answer, routed))
     return answer
   }
 
@@ -17363,7 +17365,7 @@ export class BotManager {
     hook: BotWebhook,
     call: Pick<WebhookWaitingCall, 'deliveryId' | 'title' | 'data' | 'key'>,
     dedupKey: string | null,
-    options?: { alreadyAccepted?: boolean },
+    options?: { alreadyAccepted: () => boolean },
   ): Promise<BotRequest> {
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     ;({ bot, hook } = this.webhookNow(bot.id, hook.id))
@@ -17397,7 +17399,7 @@ export class BotManager {
           asked: cutText(hook.instruction.trim(), ASKED_CHARS),
         },
       },
-      options?.alreadyAccepted ? { skipQueueCap: true } : undefined,
+      options ? { skipQueueCap: options.alreadyAccepted } : undefined,
     )
   }
 

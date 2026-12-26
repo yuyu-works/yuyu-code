@@ -1720,6 +1720,84 @@ describe('webhook calls with a key', () => {
     })
   })
 
+  it.each(['queue fills', 'dispatch fails'])(
+    'keeps a timed-out reopen visible when the %s',
+    async (what) => {
+      const { botId, hookId } = await botWith(
+        { callbackUrl: 'https://ci.example.test/done' },
+        { maxConcurrent: 1 },
+      )
+      await send(hookId, { sessionKey: 'old' })
+      const id = created[0]!.sessionId
+      await finish(id)
+      live.get(id)!.outsideOnly = false
+      await send(hookId, { blocker: true })
+      for (let n = 1; n < BOT_QUEUE_MAX; n++) await send(hookId, { other: n })
+
+      const next = call(hookId, { sessionKey: 'old', n: 2 })
+      const internal = manager as unknown as {
+        dispatchInternal(
+          params: { source?: { deliveryId?: string } },
+          options?: unknown,
+        ): Promise<BotRequest>
+      }
+      const dispatch = internal.dispatchInternal.bind(manager)
+      let entered!: () => void
+      const opening = new Promise<void>((resolve) => (entered = resolve))
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      vi.spyOn(internal, 'dispatchInternal').mockImplementation(async (params, options) => {
+        if (params.source?.deliveryId === next.deliveryId) {
+          entered()
+          await gate
+          if (what === 'dispatch fails') {
+            throw new HostError('restricted', 'Grant removed', { reason: 'grant_gone' })
+          }
+        }
+        return dispatch(params, options)
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const answer = manager.handleWebhookCall(next)
+        await opening
+        await vi.advanceTimersByTimeAsync(7001)
+        expect(await answer).toEqual(ACCEPTED)
+        vi.useRealTimers()
+        expect(await send(hookId, { last: true })).toEqual(ACCEPTED)
+      } finally {
+        vi.useRealTimers()
+        release()
+      }
+      await manager.webhookSessionsSettled()
+      const listed = async () =>
+        (await manager.get(botId)).webhookDeliveries?.find((d) => d.id === next.deliveryId)
+      if (what === 'queue fills') {
+        await vi.waitFor(async () =>
+          expect(await listed()).toMatchObject({ status: 'accepted', outcome: 'opened' }),
+        )
+        expect(
+          (await manager.workOf(botId)).some(
+            (r) => r.source.deliveryId === next.deliveryId && r.status === 'queued',
+          ),
+        ).toBe(true)
+      } else {
+        await vi.waitFor(async () =>
+          expect(await listed()).toMatchObject({
+            status: 'accepted',
+            cause: 'grant_gone',
+            callback: 'sent',
+          }),
+        )
+        expect(
+          posted.filter((body) => JSON.parse(body).deliveryId === next.deliveryId),
+        ).toHaveLength(1)
+        expect(logs.some((line) => line.includes(next.deliveryId + ' was not worked on'))).toBe(
+          true,
+        )
+      }
+    },
+  )
+
   it('does not drop an already-accepted call when its key must open a new session while new calls fill the queue', async () => {
     const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
     // 1. c1 opens work-1 and occupies the sole concurrency slot.

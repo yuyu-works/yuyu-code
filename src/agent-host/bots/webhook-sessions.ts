@@ -129,7 +129,7 @@ export interface WebhookSessionsHost {
     hook: BotWebhook,
     call: WebhookWaitingCall,
     repeatId: string | null,
-    options?: { alreadyAccepted?: boolean },
+    options: { alreadyAccepted: () => boolean },
   ): Promise<BotRequest>
   /** Hands the call to the work's session, whose turn for it runs at `level`. */
   follow(
@@ -236,7 +236,6 @@ export function parseWebhookSessionsState(raw: unknown): WebhookSessionsState | 
 }
 
 type Settle = {
-  answered?: true
   resolve: (outcome: WebhookCallOutcome) => void
   reject: (error: unknown) => void
 }
@@ -464,10 +463,15 @@ export class WebhookSessions {
   }
 
   /** The connector got an early answer while the session was being checked. */
-  answered(deliveryId: string): void {
+  answered(deliveryId: string): boolean {
     for (const [call, caller] of this.callers) {
-      if (call.deliveryId === deliveryId) caller.answered = true
+      if (call.deliveryId !== deliveryId) continue
+      // From here on the delivery log and callback own the outcome, just as for a queued call.
+      this.callers.delete(call)
+      caller.resolve({})
+      return true
     }
+    return false
   }
 
   /** Looks again at a request's key after its work, session or level changed. */
@@ -729,7 +733,7 @@ export class WebhookSessions {
   /** Only a caller still awaiting its answer can be refused a place in the Bot's line. */
   private leaveWaiting(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
     const caller = this.callers.get(call)
-    if (!caller || caller.answered) return true
+    if (!caller) return true
     try {
       this.host.assertQueueRoom(bot, session.requestId ?? undefined)
       return true
@@ -840,7 +844,6 @@ export class WebhookSessions {
     previous: BotRequest | undefined,
     call: WebhookWaitingCall,
   ): Promise<void> {
-    const alreadyAccepted = !this.callers.has(call)
     this.starting.add(call)
     let request: BotRequest
     try {
@@ -849,7 +852,8 @@ export class WebhookSessions {
         hook,
         call,
         this.repeatIdOf(session, call),
-        alreadyAccepted ? { alreadyAccepted: true } : undefined,
+        // The connector can get its early answer during dispatch, before the queue check.
+        { alreadyAccepted: () => !this.callers.has(call) },
       )
     } catch (error) {
       this.refuse(bot, session, call, error)
