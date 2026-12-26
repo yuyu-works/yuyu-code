@@ -251,6 +251,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     /** Runs while a session's state is being asked for. */
     onProbe: null as (() => Promise<unknown>) | null,
     probeError: null as { code: string; message: string } | null,
+    sendOffline: false,
     sendForbidden: false as boolean | 'forbidden',
     levels: new Map<string, BotGrantLevel>(),
   }
@@ -374,6 +375,9 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
             ...(far.outsideTurns ? { outsideTurns: true } : {}),
           },
         }
+      }
+      if (call.kind === 'send_session' && far.sendOffline) {
+        return { ok: false, code: 'offline', message: 'Far is offline.' }
       }
       if (call.kind === 'send_session' && far.outdated) {
         return { ok: false, code: 'outdated', message: OUTDATED }
@@ -1134,6 +1138,63 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       expect(h.modesFor('from afar')).toEqual([])
     },
   )
+
+  it('rechecks a remote follow-up after an offline send without an online event', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    await endFar(h, botId)
+    const sends = () => h.remoteCalls.filter((call) => call.kind === 'send_session')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      h.far.sendOffline = true
+      expect(await h.call(webhookId, { step: 'two' }, KEY)).toEqual({ status: 'accepted' })
+      await h.bots.webhookSessionsSettled()
+      expect(sends()).toHaveLength(1)
+      h.far.sendOffline = false
+      h.far.offline = true
+      await vi.advanceTimersByTimeAsync(15_000)
+      await h.bots.webhookSessionsSettled()
+      expect(sends()).toHaveLength(1)
+      h.far.offline = false
+      await vi.advanceTimersByTimeAsync(15_000)
+      await h.bots.webhookSessionsSettled()
+      expect(sends()).toHaveLength(2)
+      expect((await h.calls(botId))[0]).toMatchObject({ outcome: 'joined' })
+      expect(h.far.dispatched).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives a returning remote key its slot while its session is being checked', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, onFar, {
+      grants: [grant('full', 'far')],
+      maxConcurrent: 1,
+    })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    await endFar(h, botId)
+    const checking = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    h.far.onProbe = async () => {
+      h.far.onProbe = null
+      checking.resolve()
+      await release.promise
+    }
+    const earlier = h.call(webhookId, { step: 'two' }, KEY)
+    await checking.promise
+    try {
+      await h.call(webhookId, { step: 'new' }, { 'x-kettu-key': 'another' })
+      expect(h.far.dispatched).toBe(1)
+    } finally {
+      release.resolve()
+      await earlier
+      await h.bots.webhookSessionsSettled()
+    }
+    expect(h.remoteCalls.filter((call) => call.kind === 'send_session')).toHaveLength(1)
+    expect(h.far.dispatched).toBe(1)
+  })
 
   it('waits while the computer of its session is offline', async () => {
     const h = await startHost()

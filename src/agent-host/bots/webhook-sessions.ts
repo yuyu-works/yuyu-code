@@ -21,6 +21,7 @@ import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { WAITING_HOST_RECONCILE_MS } from './manager-timings'
 import { outsideReason, outsideWorkError, webhookRemoved } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
 import {
@@ -288,6 +289,7 @@ export class WebhookSessions {
     { promise: Promise<void>; finish(): void }
   >()
   private readonly blocked = new WeakSet<WebhookWaitingCall>()
+  private readonly retryAt = new WeakMap<WebhookWaitingCall, number>()
   /** Callers still held for their answer. */
   private readonly callers = new Map<WebhookWaitingCall, Settle>()
   private readonly enforcing = new Map<string, Promise<void>>()
@@ -393,13 +395,15 @@ export class WebhookSessions {
     return count
   }
 
-  /** When the next waiting call expires, or null while none waits. */
+  /** The same timer checks interrupted deliveries and expires calls at their original deadline. */
   nextExpiry(): number | null {
     let soonest: number | null = null
     for (const { sessions } of this.bots.values()) {
       for (const { waiting } of sessions) {
-        const due = waiting[0] ? waiting[0].at + BOT_QUEUE_EXPIRE_MS : null
-        if (due !== null && (soonest === null || due < soonest)) soonest = due
+        const head = waiting[0]
+        if (!head) continue
+        const due = Math.min(head.at + BOT_QUEUE_EXPIRE_MS, this.retryAt.get(head) ?? Infinity)
+        if (soonest === null || due < soonest) soonest = due
       }
     }
     return soonest
@@ -669,6 +673,7 @@ export class WebhookSessions {
     while (!this.host.disposed()) {
       const call = session.waiting[0]
       if (!call) break
+      const retrying = this.retryAt.delete(call)
       this.waitingForSlot.delete(call)
       const bot = this.host.bot(botId)
       const hook = bot?.webhooks?.find((item) => item.id === session.webhookId)
@@ -711,8 +716,10 @@ export class WebhookSessions {
           }
         } else {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
-          if (fit === 'wait') this.blocked.add(call)
-          else this.blocked.delete(call)
+          if (fit === 'wait') {
+            this.blocked.add(call)
+            if (retrying) this.retryLater(call)
+          } else this.blocked.delete(call)
           if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
           if (this.host.bot(botId) !== bot) continue
@@ -752,6 +759,11 @@ export class WebhookSessions {
             if (this.host.disposed()) return
           }
         }
+      }
+      if (!request && this.host.limited(bot)) {
+        await this.giveEarlierKeysATurn(botId, call.at, call)
+        if (this.host.disposed() || this.isGone(botId, session)) return
+        if (this.host.bot(botId) !== bot || session.waiting[0] !== call) continue
       }
       await this.open(bot, hook, session, request, call)
       await this.enforce(botId, session)
@@ -825,6 +837,11 @@ export class WebhookSessions {
     return working ? 'wait' : { level }
   }
 
+  private retryLater(call: WebhookWaitingCall): void {
+    this.retryAt.set(call, this.host.now() + WAITING_HOST_RECONCILE_MS)
+    this.host.changed()
+  }
+
   private async follow(
     bot: Bot,
     hook: BotWebhook,
@@ -842,7 +859,11 @@ export class WebhookSessions {
         this.refuse(bot, session, call, error)
         return 'yes'
       }
-      if (webhookRefusal(error) === 'host_offline') return 'wait'
+      if (webhookRefusal(error) === 'host_offline') {
+        // A brief disconnect can end before the send reports it. No further online event is due.
+        this.retryLater(call)
+        return 'wait'
+      }
       this.host.log(
         'warn',
         `Webhook ${hook.id}: call ${call.deliveryId} opens a new session, the last one did not take it: ${String(error)}`,
