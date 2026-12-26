@@ -912,3 +912,88 @@ import Testing
     #expect(keyboard.contains("stream.stopScrollGlide()"))
   }
 }
+
+@Suite struct RemoteDesktopMouseKeysPreferenceTests {
+  private let visibleCursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+
+  @Test func directTouchStartsWithoutMouseButtonsOrPointerAndKeepsItsOwnChoice() throws {
+    let suite = "RemoteDesktopMouseKeysPreferenceTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    // First time in direct touch (including iPad default): no buttons, no pointer.
+    let initialDirect = RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: true, in: defaults)
+    #expect(!initialDirect)
+    #expect(
+      !RemoteDesktopMouseKeysPreference.showsPointer(
+        isDirectTouch: true, canControl: true, showsMouseKeys: initialDirect,
+        cursor: visibleCursor, cursorIncluded: false
+      )
+    )
+
+    // First time in pointer mode: buttons on, pointer shown.
+    let initialPointer = RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: false, in: defaults)
+    #expect(initialPointer)
+    #expect(
+      RemoteDesktopMouseKeysPreference.showsPointer(
+        isDirectTouch: false, canControl: true, showsMouseKeys: initialPointer,
+        cursor: visibleCursor, cursorIncluded: false
+      )
+    )
+
+    // Toggling each mode keeps them independent.
+    RemoteDesktopMouseKeysPreference.setShown(true, isDirectTouch: true, in: defaults)
+    RemoteDesktopMouseKeysPreference.setShown(false, isDirectTouch: false, in: defaults)
+
+    let savedDirect = RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: true, in: defaults)
+    let savedPointer = RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: false, in: defaults)
+    #expect(savedDirect)
+    #expect(!savedPointer)
+    // Turning on mouse buttons in direct touch reveals the pointer for those buttons.
+    #expect(
+      RemoteDesktopMouseKeysPreference.showsPointer(
+        isDirectTouch: true, canControl: true, showsMouseKeys: savedDirect,
+        cursor: visibleCursor, cursorIncluded: false
+      )
+    )
+    // Pointer mode always shows the pointer even when on-screen buttons are off.
+    #expect(
+      RemoteDesktopMouseKeysPreference.showsPointer(
+        isDirectTouch: false, canControl: true, showsMouseKeys: savedPointer,
+        cursor: visibleCursor, cursorIncluded: false
+      )
+    )
+  }
+
+  @Test func existingSharedPreferenceAppliesOnlyToPointerMode() throws {
+    for saved in [true, false] {
+      let suite = "RemoteDesktopMouseKeysLegacy.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+
+      defaults.set(saved, forKey: "remoteDesktop.mouseButtons")
+      #expect(RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: false, in: defaults) == saved)
+      #expect(RemoteDesktopMouseKeysPreference.isShown(isDirectTouch: true, in: defaults) == false)
+    }
+  }
+
+  @Test func remoteDesktopViewSelectsPerModePreferenceWithoutExposingBothToPanelOrCanvas() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let rdRoot = iosRoot.appendingPathComponent("YuyuCode/RemoteDesktop")
+
+    let view = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopView.swift"), encoding: .utf8)
+    #expect(view.contains("RemoteDesktopMouseKeysPreference.pointerKey"))
+    #expect(view.contains("RemoteDesktopMouseKeysPreference.touchKey"))
+    #expect(view.contains("showsMouseKeys: showsMouseKeysBinding"))
+
+    let panel = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopPanel.swift"), encoding: .utf8)
+    let canvas = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopCanvasView.swift"), encoding: .utf8)
+    #expect(!panel.contains("touchMouseButtons"))
+    #expect(!canvas.contains("touchMouseButtons"))
+  }
+}

@@ -1096,3 +1096,45 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     hypot(a.x - b.x, a.y - b.y)
   }
 }
+
+/// Per-mode storage keys, defaults, and pointer-visibility rule for on-screen mouse buttons.
+public enum RemoteDesktopMouseKeysPreference: Sendable {
+  /// Pointer mode (trackpad) preference key, preserving existing saved choices. Defaults to on.
+  public static let pointerKey = "remoteDesktop.mouseButtons"
+  /// Direct touch preference key. Defaults to off so direct touch has no mouse unless requested.
+  public static let touchKey = "remoteDesktop.touchMouseButtons"
+
+  public static func key(isDirectTouch: Bool) -> String {
+    isDirectTouch ? touchKey : pointerKey
+  }
+
+  public static func defaultShown(isDirectTouch: Bool) -> Bool {
+    !isDirectTouch
+  }
+
+  public static func isShown(isDirectTouch: Bool, in defaults: UserDefaults) -> Bool {
+    let storageKey = key(isDirectTouch: isDirectTouch)
+    guard defaults.object(forKey: storageKey) != nil else {
+      return defaultShown(isDirectTouch: isDirectTouch)
+    }
+    return defaults.bool(forKey: storageKey)
+  }
+
+  public static func setShown(_ shown: Bool, isDirectTouch: Bool, in defaults: UserDefaults) {
+    defaults.set(shown, forKey: key(isDirectTouch: isDirectTouch))
+  }
+
+  /// Pointer mode always shows the local pointer; direct touch only shows it while on-screen
+  /// mouse buttons are turned on (since those buttons act at the pointer).
+  public static func showsPointer(
+    isDirectTouch: Bool,
+    canControl: Bool,
+    showsMouseKeys: Bool,
+    cursor: RemoteDesktopCursorState,
+    cursorIncluded: Bool
+  ) -> Bool {
+    let steering = canControl && (!isDirectTouch || showsMouseKeys)
+    let byFinger = canControl && !steering
+    return !byFinger && cursor.isDrawn(steering: steering, inPicture: cursorIncluded)
+  }
+}

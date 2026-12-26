@@ -12,7 +12,8 @@ struct RemoteDesktopView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
   @AppStorage("remoteDesktop.pointerSpeed") private var pointerSpeed = 1.0
-  @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
+  @AppStorage(RemoteDesktopMouseKeysPreference.pointerKey) private var showsPointerMouseKeys = true
+  @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
@@ -102,6 +103,23 @@ struct RemoteDesktopView: View {
     }
   }
 
+  private var showsMouseKeys: Bool {
+    touchMode == .direct ? showsTouchMouseKeys : showsPointerMouseKeys
+  }
+
+  private var showsMouseKeysBinding: Binding<Bool> {
+    Binding(
+      get: { showsMouseKeys },
+      set: { shown in
+        if touchMode == .direct {
+          showsTouchMouseKeys = shown
+        } else {
+          showsPointerMouseKeys = shown
+        }
+      }
+    )
+  }
+
   private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
 
   private func layout(in proxy: GeometryProxy) -> RemoteDesktopLayout {
@@ -170,7 +188,7 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: $showsMouseKeys, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
+            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
             onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )
