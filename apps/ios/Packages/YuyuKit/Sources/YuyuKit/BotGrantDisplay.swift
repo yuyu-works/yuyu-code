@@ -166,6 +166,10 @@ public enum BotGrantDisplay {
         rawEndpoint = server.endpoint
       }
       let shownEndpoint = nonEmpty(rawEndpoint).map(VisibleText.singleLine)
+      if let name = nonEmpty(server.name), let shownEndpoint {
+        let label = BotTargetAccessCopy.sshServerLabel(name: name, alias: server.alias, endpoint: rawEndpoint)
+        return (label, shownEndpoint)
+      }
       if let alias = nonEmpty(server.alias) {
         return (VisibleText.singleLine(alias), shownEndpoint)
       }

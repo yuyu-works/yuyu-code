@@ -40,8 +40,13 @@ import Testing
     #expect(requestCard.contains("VisibleText.marked(target)"))
 
     let sshCards = try read("YuyuCode/Session/SshSessionCards.swift")
-    #expect(sshCards.contains("VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias)"))
-    #expect(sshCards.contains("VisibleText.marked(target.endpoint)"))
+    #expect(sshCards.contains("Text(verbatim: target.serverLabel)"))
+    #expect(sshCards.contains("if let detail = target.serverDetail"))
+    let target = SshEntryTarget(id: "db", alias: "a\u{200B}b", endpoint: "ops@db\u{202E}.test")
+    #expect(target.serverLabel == "a⟨U+200B⟩b")
+    #expect(target.serverDetail == "ops@db⟨U+202E⟩.test")
+    let unnamed = SshEntryTarget(id: "db", alias: "", endpoint: target.endpoint)
+    #expect(unnamed.serverLabel == "ops@db⟨U+202E⟩.test")
     #expect(sshCards.contains("VisibleText.marked(cwd)"))
     #expect(sshCards.contains("VisibleText.marked(entry.reason)"))
 
