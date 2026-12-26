@@ -13,6 +13,9 @@ export interface GitHubReference extends GitHubRepoSlug {
 export function parseGitHubReference(href: string): GitHubReference | null {
   const match = /^https:\/\/(?:www\.)?github\.com\/([a-zA-Z0-9][\w-]{0,99})\/([\w.-]{1,100})\/(pull|issues)\/(\d{1,15})(?:[/?#][^\s\\]*)?$/.exec(href);
   if (match === null) return null;
+  // Browsers remove dot segments before navigation, including mixed encoded spellings.
+  const path = href.split(/[?#]/, 1)[0];
+  if (/\/(?:\.|%2e){1,2}(?:\/|$)/i.test(path)) return null;
   const owner = match[1];
   const repo = match[2];
   const number = Number(match[4]);

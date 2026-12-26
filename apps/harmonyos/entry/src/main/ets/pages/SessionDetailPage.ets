@@ -374,7 +374,7 @@ export struct SessionDetailPage {
   private openGitHub(url: string): void {
     const ref = parseGitHubReference(url);
     if (!ref) return;
-    this.activePrUrl = ref.url;
+    this.activePrUrl = ref.href;
     this.openSheet('pr');
   }
 

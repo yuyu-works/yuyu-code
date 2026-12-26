@@ -603,7 +603,7 @@ export struct MarkdownText {
     const github = this.threadRefs?.github;
     const ref = parseGitHubReference(span.url ?? '');
     if (github && ref && github.lookup(ref)) {
-      github.onOpen(ref.url);
+      github.onOpen(ref.href);
       return;
     }
     this.openExternalUrl(span.url ?? '');

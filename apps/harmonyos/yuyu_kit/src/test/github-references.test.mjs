@@ -418,3 +418,43 @@ test('long pressing a session or Bot request updates lists without replacing liv
     assert.equal(directory.github, refs);
   }
 });
+
+for (const segment of ['.', '..', '%2e', '%2e%2e', '%2E.']) {
+  test(`a GitHub path containing ${segment} stays an ordinary link`, () => {
+    const href = issue(1) + '/' + segment + '/../../../z/y/issues/2';
+    assert.equal(kit.parseGitHubReference(href)?.key, undefined);
+    assert.deepEqual(urls(href, repo), []);
+    assert.equal(kit.parseGitHubReference(issue(1) + '?path=/../')?.url, issue(1));
+  });
+}
+
+for (const [url, suffix] of [[pull(1), '/files'], [issue(1), '#issuecomment-1'], [pull(1), '?w=1']]) {
+  test(`opening a loaded reference preserves ${suffix} from the clicked link only`, async (t) => {
+    const href = url + suffix;
+    const external = [];
+    const { MarkdownText, GitHubReferenceSheet } = surfaces(external);
+    const { refs, calls } = await page(method => method === 'git.pullRequest'
+      ? { ...found(1).issue, url, head: 'topic', base: 'dev' } : found(1));
+    t.after(() => refs.dispose());
+    const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+    const view = Object.assign(Object.create(SessionDetailPage.struct.prototype), { openSheet() {} });
+    refs.onOpen = link => view.openGitHub(link);
+    const message = open(MarkdownText, {
+      blocks: kit.parseMarkdown(`[first](${url}?view=first) [target](${href})`),
+      palette: {}, language: 'en', threadRefs: { github: refs },
+    });
+    t.after(() => message.aboutToDisappear());
+    all(message, 'Column')[0].onVisibleAreaChange[1](true);
+    textOn(message);
+    await drain();
+    assert.deepEqual(calls.filter(c => c.url).map(c => c.url), [url]);
+    controls(message).find(c => c.label === 'target').press();
+    const sheet = open(GitHubReferenceSheet, { references: refs, url: view.activePrUrl, palette: {}, language: 'en' });
+    t.after(() => sheet.aboutToDisappear());
+    controls(sheet).find(c => c.label === 'Open on GitHub').press();
+    assert.deepEqual(external, [href]);
+    assert.equal(calls.filter(c => c.url).length, 1);
+    controls(message).find(c => c.label.includes('Acme/demo#1')).press();
+    assert.equal(view.activePrUrl, url + '?view=first');
+  });
+}

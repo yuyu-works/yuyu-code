@@ -50,7 +50,7 @@ export struct GitHubReferenceChip {
     if (!this.reference) return;
     const url = this.references ? this.references.link(this.reference) : this.reference.href;
     if (url) askLinkConfirmation(url);
-    else this.references?.onOpen(this.reference.url);
+    else this.references?.onOpen(this.reference.href);
   }
 
   private tint(): string {

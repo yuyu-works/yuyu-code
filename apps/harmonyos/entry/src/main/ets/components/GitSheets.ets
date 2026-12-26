@@ -784,6 +784,7 @@ export struct PublishRepoSheet {
 @Component
 export struct FullPullRequestSheet {
   @Prop pr: GitPullRequestFull;
+  @Prop referenceUrl: string | null = null;
   @Prop avatar: string = '';
   @Prop body: string = '';
   @Prop palette: ThemePalette;
@@ -802,6 +803,11 @@ export struct FullPullRequestSheet {
       case 'changes_requested': return copy.prChangesRequested;
       default: return '';
     }
+  }
+
+  private openUrl(): string {
+    const ref = parseGitHubReference(this.referenceUrl ?? this.pr.url);
+    return ref && ref.key === parseGitHubReference(this.pr.url)?.key ? ref.href : '';
   }
 
   private copyRef(): void {
@@ -895,10 +901,10 @@ export struct FullPullRequestSheet {
             Button(this.copy().openOnGitHub)
               .height(38).layoutWeight(1).fontSize(13.5).fontWeight(600).fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control).borderRadius(12)
-              .enabled(parseGitHubReference(this.pr.url) !== null)
+              .enabled(this.openUrl().length > 0)
               .onClick((): void => {
-                const ref = parseGitHubReference(this.pr.url);
-                if (ref) askLinkConfirmation(ref.url);
+                const url = this.openUrl();
+                if (url) askLinkConfirmation(url);
               });
           }.width('100%').margin({ top: 6 });
         }
@@ -989,7 +995,7 @@ export struct GitHubReferenceSheet {
   build() {
     if (this.detail?.pr) {
       FullPullRequestSheet({
-        pr: this.detail.pr, avatar: this.avatar, body: this.detail.body,
+        pr: this.detail.pr, referenceUrl: this.url, avatar: this.avatar, body: this.detail.body,
         palette: this.palette, language: this.language, onClose: this.onClose,
       });
     } else {
@@ -1019,7 +1025,7 @@ export struct GitHubReferenceSheet {
                   .fontSize(14).fontColor(this.palette.control)
                   .onClick((): void => {
                     const pr = this.detail?.closedBy;
-                    if (pr) this.references?.onOpen(pr.url);
+                    if (pr) this.references?.onOpen(pr.href);
                   });
               }
               if (this.detail.labels?.length) {
@@ -1040,7 +1046,7 @@ export struct GitHubReferenceSheet {
               .backgroundColor(this.palette.control).borderRadius(12)
               .onClick((): void => {
                 const ref = parseGitHubReference(this.url);
-                if (ref) askLinkConfirmation(ref.url);
+                if (ref) askLinkConfirmation(ref.href);
               });
           }.width('100%').alignItems(HorizontalAlign.Start);
         }.layoutWeight(1).align(Alignment.Top).width('100%');
