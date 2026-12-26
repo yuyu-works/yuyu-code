@@ -2,7 +2,12 @@
 // line where it changes.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import { resolveProviderRoute, routedModel, routeUpstreamProtocol } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  resolveProviderRoute,
+  routedModel,
+  routeUpstreamProtocol,
+} from '@shared/agent-providers'
 import type { ProviderProtocol } from '@shared/providers'
 import {
   harnessOf,
@@ -23,23 +28,38 @@ type Providers = Partial<
 
 export type SwitchTarget = 'agentId' | 'options' | 'provider'
 
-/**
- * The provider a switch names, null for the agent's own sign-in. When it names none and no model
- * of the other agent either, the session's own goes along if that agent can use it; undefined
- * leaves it to the agent's default.
- */
-export function carriedProvider(
+export interface SwitchProvider {
+  provider: SessionProviderView | null | undefined
+  explicitModel?: string
+}
+
+/** Resolve the user's choice before filling in a provider from the current session. */
+export function switchProvider(
   providers: Providers | undefined,
   record: Pick<SessionRecord, 'agentId' | 'provider'>,
   to: Pick<RetrySwitchAgentParams, SwitchTarget>,
   modelIds: ReadonlySet<string>,
-): SessionProviderView | null | undefined {
+  inherit = true,
+): SwitchProvider {
   const { agentId, options = {}, provider } = to
-  if (provider !== undefined || !record.provider || agentId === record.agentId) return provider
-  if (Object.keys(options).some((id) => modelIds.has(id))) return undefined
-  const { providerId, model } = record.provider
+  const current = record.provider
+  // The composer also sends the current provider and model when only the agent changed.
+  const carried =
+    provider && provider.providerId === current?.providerId && provider.model === current.model
+  const named = carried ? undefined : provider?.model.trim() || undefined
+  for (const id of modelIds) {
+    const raw = options[id]
+    if (typeof raw !== 'string') continue
+    const model = (decodeProviderModelChoice(raw)?.modelId ?? raw).trim()
+    if (model) return { provider, explicitModel: named ?? model }
+  }
+  if (!inherit || provider !== undefined || !current || agentId === record.agentId) {
+    return { provider, explicitModel: named }
+  }
+  if (Object.keys(options).some((id) => modelIds.has(id))) return { provider }
+  const { providerId, model } = current
   const usable = providers?.resolveBoundProviderForModelSync?.(agentId, model, providerId)
-  return usable?.providerId === providerId ? usable : undefined
+  return { provider: usable?.providerId === providerId ? usable : undefined }
 }
 
 export function providerName(
