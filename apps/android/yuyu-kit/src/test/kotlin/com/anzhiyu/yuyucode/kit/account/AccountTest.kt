@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.account
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -11,6 +12,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -33,6 +39,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AccountTest {
 
     internal class FakeAccountServer {
@@ -47,6 +54,9 @@ class AccountTest {
         var families = 0
         var refreshes = 0
         val revokes = mutableListOf<String>()
+
+        /** What the next requests to revoke get in place of an answer: a status, or 0 when none gets through. */
+        val revokeFaults = ArrayDeque<Int>()
         var accountId = "account-a"
         var profileName: String? = "Ada"
         val others = mutableListOf(Triple("cli-mac", "desktop", "Mac Studio"))
@@ -120,6 +130,11 @@ class AccountTest {
                     path == "/api/oauth/revoke" -> {
                         val tok = form["token"] ?: ""
                         revokes.add(tok)
+                        when (val fault = revokeFaults.removeFirstOrNull()) {
+                            null -> Unit
+                            0 -> throw java.io.IOException("simulated offline")
+                            else -> return@synchronized fault to """{"error":"server_error","message":"About $tok"}"""
+                        }
                         refreshTokens[tok]?.first?.let { revokedFamilies[it] = "signed_out" }
                         200 to ""
                     }
@@ -381,6 +396,79 @@ class AccountTest {
                 "${AccountService.DEFAULT_REDIRECT_URI}?error=device_limit&state=$state"
             },
         )
+    }
+
+    private class LeavingPhone(test: TestScope) {
+        val server = FakeAccountServer()
+        val secrets = MemorySecretStore()
+        val log = mutableListOf<String>()
+        val account = YuyuAccount(
+            service = server.service(),
+            store = AccountStore(secrets),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            log = { log += it },
+            dispatcher = StandardTestDispatcher(test.testScheduler),
+        )
+        val token get() = AccountStore(secrets).read()?.refreshToken
+
+        /** Signs in and out again, and returns the token of that sign-in. */
+        suspend fun leave(vararg faults: Int): String {
+            account.signIn { server.approve(it) }
+            val token = token!!
+            server.revokeFaults += faults.toList()
+            account.signOut()
+            assertEquals(AccountStatus.PlainSignedOut, account.status.value)
+            assertNull(secrets.read(AccountStore.ITEM_KEY))
+            assertEquals(listOf(token), server.revokes)
+            return token
+        }
+    }
+
+    @Test
+    fun `a sign-out the service was away for is sent once more`() {
+        for (first in listOf(503, 0)) runTest {
+            val phone = LeavingPhone(this)
+            val token = phone.leave(first)
+            advanceTimeBy(1_400)
+            assertEquals(1, phone.server.revokes.size)
+            advanceUntilIdle()
+            assertEquals(listOf(token, token), phone.server.revokes)
+            assertEquals(1, phone.server.revokedFamilies.size)
+        }
+    }
+
+    @Test
+    fun `a sign-out the service refuses is sent once`() {
+        for (status in listOf(400, 408, 429)) runTest {
+            val phone = LeavingPhone(this)
+            phone.leave(status)
+            advanceUntilIdle()
+            assertEquals(1, phone.server.revokes.size)
+        }
+    }
+
+    @Test
+    fun `a sign-out that fails twice is given up and logged without the token`() = runTest {
+        val phone = LeavingPhone(this)
+        val token = phone.leave(0, 500)
+        advanceUntilIdle()
+        assertEquals(listOf(token, token), phone.server.revokes)
+        val line = "Signed out here, but not at the account service:"
+        assertEquals(listOf("$line no answer", "$line 500 server_error"), phone.log)
+    }
+
+    @Test
+    fun `the second try of a sign-out leaves a new sign-in alone`() = runTest {
+        val phone = LeavingPhone(this)
+        val token = phone.leave(503)
+        val status = phone.account.signIn { phone.server.approve(it) }
+        assertTrue(status is AccountStatus.SignedIn)
+        assertEquals(1, phone.server.revokes.size)
+        advanceUntilIdle()
+        assertEquals(listOf(token, token), phone.server.revokes)
+        assertEquals(status, phone.account.status.value)
+        assertTrue(phone.token != null && phone.token != token)
+        assertEquals(1, phone.server.revokedFamilies.size)
     }
 
     @Test

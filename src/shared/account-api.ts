@@ -272,6 +272,17 @@ export class AccountNetworkError extends Error {
   }
 }
 
+/** How long a sign-out waits before it asks a service that was away once more. */
+export const REVOKE_RETRY_DELAY_MS = 1_500
+
+/** Whether the service could not be reached or failed, so that asking again can help. */
+export function isServiceAway(error: unknown): boolean {
+  return (
+    error instanceof AccountNetworkError ||
+    (error instanceof AccountServiceError && error.status >= 500)
+  )
+}
+
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
 /** The longest relay token taken, as long as a relay message carries. */
@@ -498,10 +509,11 @@ export class AccountApi {
   }
 
   /** Signs the client out at the service, revoking the token's whole family (RFC 7009). */
-  async revoke(clientId: string, token: string): Promise<void> {
+  async revoke(clientId: string, token: string, signal?: AbortSignal): Promise<void> {
     await this.request('/api/oauth/revoke', {
       method: 'POST',
       body: new URLSearchParams({ token, token_type_hint: 'refresh_token', client_id: clientId }),
+      signal,
     })
   }
 
@@ -794,11 +806,12 @@ export class AccountApi {
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     try {
+      const timeout = AbortSignal.timeout(timeoutMs)
       response = await this.fetch(`${this.base}${path}`, {
         ...init,
         headers: { accept: 'application/json', ...init.headers },
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       })
     } catch (error) {
       throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)

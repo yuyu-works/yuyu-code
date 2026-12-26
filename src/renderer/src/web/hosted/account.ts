@@ -19,7 +19,9 @@ import {
   clientInfo,
   DEVICE_LIMIT,
   isRevokedRefreshError,
+  isServiceAway,
   retryRefresh,
+  REVOKE_RETRY_DELAY_MS,
   revokedReason,
   signInFailure,
   WEB_CLIENT,
@@ -424,7 +426,8 @@ export class HostedAccount {
 
   /**
    * Forgets the sign-in here at once, then ends it at the service, even when that is away. Whatever
-   * a request of the sign-in still brings back finds it gone and changes nothing.
+   * a request of the sign-in still brings back finds it gone and changes nothing. A service that
+   * failed or could not be reached is asked once more, for which the page has to stay as well.
    */
   async signOut(): Promise<AccountStatus> {
     this.signingOut ??= this.endSignIn().finally(() => {
@@ -444,7 +447,20 @@ export class HostedAccount {
         ? pending.stored
         : (kept ?? stored)
     // A refresh still out revokes the token it brings back, which needs the page to stay for it.
-    await Promise.all([this.revoke(newest.refreshToken), refreshing])
+    await Promise.all([this.revokeSignedOut(newest.refreshToken), refreshing])
+  }
+
+  private async revokeSignedOut(refreshToken: string): Promise<void> {
+    try {
+      await this.api.revoke(WEB_CLIENT, refreshToken).catch(async (error: unknown) => {
+        if (!isServiceAway(error)) throw error
+        await new Promise<void>((resolve) => setTimeout(resolve, REVOKE_RETRY_DELAY_MS))
+        await this.api.revoke(WEB_CLIENT, refreshToken)
+      })
+    } catch (error) {
+      const why = error instanceof AccountServiceError ? `HTTP ${error.status}` : 'no answer'
+      console.warn(`Signed out here, but not at the account service: ${why}`)
+    }
   }
 
   private async revoke(refreshToken: string): Promise<void> {

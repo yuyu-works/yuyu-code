@@ -827,6 +827,80 @@ describe('HostedAccount sign-out', () => {
     expect(emitted).toEqual([SIGNED_OUT])
   })
 
+  describe('from a service that does not end it', () => {
+    const OFFLINE = new AccountNetworkError('Could not reach the service')
+    const answered = (status: number) => new AccountServiceError('server_error', 'about r1', status)
+
+    /** Signs out while the service gives `answers` in turn, null for one that ends the sign-in. */
+    async function leave(answers: (Error | null)[]) {
+      vi.useFakeTimers()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const shared = kept()
+      const service = api({
+        revoke: vi.fn(async () => {
+          const answer = answers.shift()
+          if (answer) throw answer
+        }),
+        exchangeCode: vi.fn(async () => tokens(7)),
+      })
+      const { account } = tab(shared, service, '/')
+      await account.load()
+      const signingOut = account.signOut()
+      await vi.advanceTimersByTimeAsync(1_499)
+      return { shared, service, account, signingOut, warn }
+    }
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it.each([
+      ['a failure', answered(503)],
+      ['no answer', OFFLINE],
+    ])(
+      'asks once more after %s, signed out and with the page kept until then',
+      async (_, first) => {
+        const { shared, service, account, signingOut, warn } = await leave([first, null])
+        expect(revokedBy(service)).toEqual(['r1'])
+        expect(account.status()).toEqual(SIGNED_OUT)
+        expect(shared.record).toBeUndefined()
+        expect(account.leaving).toBe(true)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await signingOut).toEqual(SIGNED_OUT)
+        expect(revokedBy(service)).toEqual(['r1', 'r1'])
+        expect(account.leaving).toBe(false)
+        expect(warn).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each([400, 408, 429])('takes a %i for an answer', async (status) => {
+      const { service, account } = await leave([answered(status)])
+      expect(account.leaving).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(revokedBy(service)).toEqual(['r1'])
+    })
+
+    it('gives up after the second try and logs that without the token', async () => {
+      const { service, signingOut, warn } = await leave([OFFLINE, answered(500)])
+      await vi.advanceTimersByTimeAsync(10_000)
+      await signingOut
+      expect(revokedBy(service)).toEqual(['r1', 'r1'])
+      expect(warn.mock.calls).toEqual([
+        ['Signed out here, but not at the account service: HTTP 500'],
+      ])
+    })
+
+    it('leaves a sign-in made meanwhile alone', async () => {
+      const { shared, service, account, signingOut } = await leave([OFFLINE, null])
+      await signInAgain(shared, service, account)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await signingOut).state).toBe('signed-in')
+      expect(revokedBy(service)).toEqual(['r1', 'r1'])
+      expect(shared.record).toMatchObject({ refreshToken: 'r7' })
+    })
+  })
+
   it.each([
     ['refused', false],
     ['successful', true],

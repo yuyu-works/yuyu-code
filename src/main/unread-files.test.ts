@@ -125,6 +125,15 @@ describe('readJsonFile', () => {
   })
 })
 
+it('keeps parse errors out of the warning for an invalid account file', async () => {
+  const path = accountFile(dir)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, '{"token":refresh-1}')
+  const warn = vi.fn()
+  expect(await readAccount(path, warn)).toBeNull()
+  expect(warn).toHaveBeenNthCalledWith(1, `${path} is invalid; signed out`)
+})
+
 describe('settings.json that could not be read', () => {
   it('stays as it is, whatever changes', async () => {
     const path = join(dir, 'settings.json')

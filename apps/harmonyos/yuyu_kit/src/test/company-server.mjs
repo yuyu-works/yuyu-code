@@ -403,7 +403,8 @@ export class Phone {
     this.session = new AccountSession(this.service(this.server), this.file(this.server), {
       randomToken: (bytes) => randomBytes(bytes).toString('base64url'),
       challenge: async (verifier) => sha256(verifier).toString('base64url'),
-    }, (state) => this.states.push(state), now, this.renewal, (line) => this.logged.push(line));
+    }, (state) => this.states.push(state), now, this.renewal, (line) => this.logged.push(line),
+    (delayMs, run) => { this.clock.after(delayMs, () => { if (process.isAlive) run(); }); });
     this.use(this.server);
   }
 

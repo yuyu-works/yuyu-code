@@ -1,3 +1,6 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeRelayBytes } from './remote/relay'
 import rdVector from './remote/rd-relay-vectors.json'
@@ -47,6 +50,35 @@ it('requests Remote Desktop grants only when supported and keeps them in the nod
   })
   expect(result.token).toBe('kr1.main.signature')
   expect(result.nodeTokens?.[regionId]?.token).toBe(token)
+})
+
+it('aborts a pending revoke and closes the connection to a silent service', async () => {
+  const received = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const server = createServer((request) => {
+    request.socket.once('close', () => closed.resolve())
+    received.resolve()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address')
+    const send = vi.fn<AccountFetch>((url, init) => fetch(url, init))
+    const api = new AccountApi(`http://127.0.0.1:${address.port}`, send)
+    const controller = new AbortController()
+    const result = api
+      .revoke(DESKTOP_CLIENT, 'refresh-1', controller.signal)
+      .catch((error) => error)
+    await received.promise
+    controller.abort()
+    expect(send.mock.calls[0]![1].signal?.aborted).toBe(true)
+    expect(await Promise.race([result, setImmediate()])).toBeInstanceOf(AccountNetworkError)
+    await closed.promise
+  } finally {
+    server.close()
+    server.closeAllConnections()
+  }
 })
 
 describe('AccountApi refresh timeout and error classification', () => {
