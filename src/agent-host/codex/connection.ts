@@ -201,6 +201,7 @@ import type {
   SkillMetadata,
   SkillsListResponse,
   Thread,
+  ThreadBackgroundTerminalsListResponse,
   ThreadGoalSetResponse,
   ThreadItem,
   ThreadItemsListResponse,
@@ -3150,6 +3151,25 @@ export class CodexConnection implements AgentConnection {
     } finally {
       record.sampling = Math.max(0, record.sampling - 1)
       if (onAbort) signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Only a confirmed background command delays a provider change. */
+  async runsUntoldCommands(sessionId: string, signal?: AbortSignal): Promise<boolean> {
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), 5_000)
+    try {
+      const { data } = await this.rpc.request<ThreadBackgroundTerminalsListResponse>(
+        'thread/backgroundTerminals/list',
+        { threadId: sessionId },
+        undefined,
+        signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
+      )
+      return Array.isArray(data) && data.length > 0
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
     }
   }
 
