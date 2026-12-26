@@ -1283,13 +1283,29 @@ it('keeps queued card times and sources on the host', async () => {
   const chat = await h.say('/cancel')
   const { sessions } = h.home.host
   await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+  const phone = h.home.connect({ id: 'phone', name: 'Phone' })
+  await phone.request('sessions.watch', { sessionId: chat })
   await answerCard(h.home, chat, Date.now())
   for (const method of ['sessions.snapshot', 'sessions.open'] as const) {
-    const snapshot = await h.window.request(method, { sessionId: chat })
-    const [answer] = snapshot.session.queue
-    expect(answer).toBeDefined()
-    expect(answer).not.toHaveProperty('source')
-    expect(answer).not.toHaveProperty('madeAt')
+    for (const client of [h.window, phone]) {
+      const snapshot = await client.request(method, { sessionId: chat })
+      const [answer] = snapshot.session.queue
+      expect(answer).toBeDefined()
+      expect(answer).not.toHaveProperty('source')
+      expect(answer).not.toHaveProperty('madeAt')
+    }
+  }
+  const updates = phone.events.flatMap((event) =>
+    event.type === 'session.patches' && event.batch.sessionId === chat
+      ? event.batch.patches.flatMap((patch) =>
+          patch.op === 'session.update' ? (patch.changes.queue ?? []) : [],
+        )
+      : [],
+  )
+  expect(updates.length).toBeGreaterThan(0)
+  for (const item of updates) {
+    expect(item).not.toHaveProperty('source')
+    expect(item).not.toHaveProperty('madeAt')
   }
 })
 
