@@ -379,5 +379,17 @@ struct ApprovalLockGuardTests {
     #expect(upload.contains("lock.canProcessShares"))
     let send = try slice(inbox, from: "host.client.addAttachment(", to: "sendDispatched = true")
     #expect(send.contains("lock.canProcessShares"))
+
+    let responder = try read("YuyuCode/Notifications/BackgroundResponder.swift")
+    let message = try slice(responder, from: "client.checkSend(", to: "went.mark()")
+    #expect(message.contains("AppLock.checkExternal"))
+    let answers = try read("YuyuCode/Notifications/RequestAnswers.swift")
+    let allow = try slice(answers, from: "PushNotice.checkNotificationAllow(", to: "client.respondToPermission(")
+    #expect(allow.contains("AppLock.checkExternal"))
+    for entry in ["func answerOption(", "func answerQuestionText("] {
+      let answer = try slice(answers, from: entry, to: "client.respondToQuestions(")
+      let dispatch = try slice(answer, from: "BackgroundResponder.withHostClient(")
+      #expect(dispatch.contains("AppLock.checkExternal"))
+    }
   }
 }

@@ -104,6 +104,19 @@ final class AppLock {
     }
   }
 
+  nonisolated struct ExternalActionLocked: Error {}
+
+  /// Check again after connecting or refreshing a request, just before the external action.
+  static func checkExternal(questionOption: Bool = false) throws {
+    let enabled = UserDefaults.standard.bool(forKey: unlockKey)
+    let blocked =
+      questionOption
+      ? AppLockState.blocksExternalQuestionOption(appLockEnabled: enabled)
+      : AppLockState.blocksExternalQuestionTextReply(
+        appLockEnabled: enabled, requireBeforeAllowing: UserDefaults.standard.bool(forKey: allowKey))
+    if blocked { throw ExternalActionLocked() }
+  }
+
   /// Whether an answer that allows a request may go: at once, unless the user asked for Face ID first.
   static func mayAllow() async -> Bool {
     guard UserDefaults.standard.bool(forKey: allowKey) else { return true }
