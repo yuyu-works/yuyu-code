@@ -20,7 +20,6 @@ const BAD = [
   '@alex',
   '@alex/',
   'alex/weekly-report',
-  '@Alex/weekly-report',
   '@-alex/report',
   '@alex/report-',
   '@alex/weekly_report',
@@ -70,6 +69,29 @@ describe('the address of a shared listing', () => {
     }
     for (const value of [null, undefined, 7, {}, ['@alex/weekly-report']]) {
       expect(marketplaceAddress(value)).toBeNull()
+    }
+  })
+
+  it('decodes public app links once, after splitting the two path segments', () => {
+    for (const path of ['%40alex/weekly%2Dreport', '@%41lex/weekly-repor%74']) {
+      expect(parseMarketplaceLink(`yuyu://marketplace/${path}`)).toBe('@alex/weekly-report')
+    }
+    expect(marketplaceAddress('@Alex/weekly-report')).toBeNull()
+    expect(parseMarketplaceLink('kettu://marketplace/@Alex/weekly-report')).toBeNull()
+    for (const path of [
+      '%2540alex/report',
+      '@alex/report%',
+      '@alex/%FF',
+      '@alex/%E2%84%AA',
+      '@alex/%2e%2e',
+      '@alex/%2e%2e/@other/report',
+      '@alex/a%2Fb',
+      '@alex/report%00',
+      '@alex/report%3Finstall=1',
+      '@alex/report?enable=1',
+      '@alex/report#install',
+    ]) {
+      expect(parseMarketplaceLink(`yuyu://marketplace/${path}`), path).toBeNull()
     }
   })
 
