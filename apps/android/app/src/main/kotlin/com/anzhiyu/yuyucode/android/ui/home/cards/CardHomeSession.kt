@@ -51,7 +51,7 @@ internal fun CardHomeSession(
     val node = row.node
     val subtitle = listOfNotNull(
         row.subtitle(state.nowMs), (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
-        node.hostState.name.takeUnless { state.grouped },
+        node.hostState.name.takeIf { pinned && !state.grouped },
     ).joinToString(" · ")
     CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
         CardSessionTree(

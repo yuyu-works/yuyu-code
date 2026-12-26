@@ -118,12 +118,11 @@ private fun SectionHeading(
             if (section.running > 0) YuyuStrings.tf("%lld running", section.running) else null,
             if (section.waiting > 0) YuyuStrings.tf("%lld need you", section.waiting) else null,
             YuyuStrings.tf("^[%lld chat](inflect: true) (Home)", section.count),
-            hostName,
         ).joinToString(" · ")
         var creating by remember { mutableStateOf(false) }
         HomeBotHeader(
             info.name, info.agentId, avatar = { BotAvatarView(info.avatar, info.name, 42.dp, host = host, botId = info.id) },
-            detail = homeCountLine(detail, section.running > 0, section.waiting > 0),
+            detail = homeCountLine(detail, section.running > 0, section.waiting > 0), hostName = hostName,
             expanded = expanded, onClick = toggle, gesture = gesture,
             onAdd = if (!online || creating) null else ({
                 creating = true
@@ -157,6 +156,6 @@ private fun SectionHeading(
 
 internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false, reveal: Modifier = Modifier) {
     item(row.key, contentType = "session") {
-        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(horizontal = 12.dp).padding(bottom = 8.dp))
+        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(bottom = 8.dp))
     }
 }

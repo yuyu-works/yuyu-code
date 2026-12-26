@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -97,7 +98,7 @@ internal fun CardHomeControls(
         YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.violet, onClick = ::archive,
     ) else null
 
-    HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier) { close ->
+    HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier, horizontalInset = 12.dp) { close ->
         content(
             { if (!close()) actions.navigate(row.route) },
             if (!single) null else ({ close(); menu = true }),
@@ -114,12 +115,14 @@ internal fun CardHomeControls(
             } else {
                 if (chat != null && bot != null) {
                     DropdownMenuItem(
-                        text = { Text(YuyuStrings.t("Rename chat")) }, enabled = online,
+                        text = { Text(YuyuStrings.t("Rename chat"), color = colors.ink) }, enabled = online,
+                        leadingIcon = { YuyuIconView(YuyuIcon.Edit, tint = colors.ink) },
                         onClick = { menu = false; prompt = ChatPrompt.Rename },
                     )
                     if (chat.isDefaultCandidate && !bot.isDefaultChat(chat)) {
                         DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Set as default chat")) }, enabled = online,
+                            text = { Text(YuyuStrings.t("Set as default chat"), color = colors.ink) }, enabled = online,
+                            leadingIcon = { YuyuIconView(YuyuIcon.Chat, tint = colors.ink) },
                             onClick = {
                                 menu = false
                                 app.launchPersistentAction { host.setBotDefaultChat(bot.id, chat.id).onFailure(::report) }

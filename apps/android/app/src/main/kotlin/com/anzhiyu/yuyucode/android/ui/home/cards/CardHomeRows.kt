@@ -32,6 +32,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
+private val homeMonthDayZh = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
+private val homeMonthDayEn = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
 internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
     if (epochMs <= 0.0) return ""
     val age = nowMs - epochMs.toLong()
@@ -41,7 +44,9 @@ internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
     val day = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
     if (day == today.minusDays(1)) return YuyuStrings.t("Yesterday")
-    val locale = if (YuyuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+    val chinese = YuyuStrings.isChinese()
+    if (day.year == today.year) return day.format(if (chinese) homeMonthDayZh else homeMonthDayEn)
+    val locale = if (chinese) Locale.SIMPLIFIED_CHINESE else Locale.US
     return day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
 }
 

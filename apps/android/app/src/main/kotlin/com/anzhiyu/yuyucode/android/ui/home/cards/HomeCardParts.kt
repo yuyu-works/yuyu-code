@@ -10,24 +10,33 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,7 +138,10 @@ internal fun HomeMarkTile(
             agents.isNotEmpty() -> agents.take(4).forEachIndexed { i, id ->
                 AgentMark(
                     id, size = 15.dp,
-                    modifier = Modifier.offset(if (i % 2 == 0) (-9.5).dp else 9.5.dp, if (i < 2) (-9.5).dp else 9.5.dp),
+                    modifier = Modifier.offset(
+                        x = if (agents.size == 1) 0.dp else if (i % 2 == 0) (-9.5).dp else 9.5.dp,
+                        y = if (agents.size <= 2) 0.dp else if (i < 2) (-9.5).dp else 9.5.dp,
+                    ),
                 )
             }
             else -> AgentMark(agentId, size = 24.dp)
@@ -151,7 +163,7 @@ internal fun HomeMarkTile(
                                 fallbackIcon = YuyuIcon.Message, useTwoToneFolder = false,
                             )
                         } else if (channel.equals("tg", true) || channel.startsWith("tele", true)) {
-                            YuyuIconView(YuyuIcon.Send, size = 12.dp, tint = Color.White)
+                            TelegramPlane()
                         } else {
                             val first = channel.substring(0, channel.offsetByCodePoints(0, 1))
                             Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1)
@@ -162,6 +174,27 @@ internal fun HomeMarkTile(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TelegramPlane() {
+    Canvas(Modifier.size(12.dp)) {
+        val unit = size.minDimension / 12f
+        val plane = Path().apply {
+            moveTo(0.6f * unit, 5.5f * unit)
+            lineTo(11.5f * unit, 1.1f * unit)
+            lineTo(9.5f * unit, 11f * unit)
+            lineTo(5.3f * unit, 7.8f * unit)
+            lineTo(9.4f * unit, 3.3f * unit)
+            lineTo(3.8f * unit, 6.6f * unit)
+            close()
+            moveTo(4.2f * unit, 7.1f * unit)
+            lineTo(4.7f * unit, 10.1f * unit)
+            lineTo(6.1f * unit, 8.9f * unit)
+            close()
+        }
+        drawPath(plane, Color.White)
     }
 }
 
@@ -204,7 +237,8 @@ internal fun HomeCardSubtitle(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 line, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
-                color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = colors.ink3, maxLines = if (stacked && LocalDensity.current.fontScale > 1.3f) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
             tag?.invoke()
@@ -225,16 +259,29 @@ internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) 
     }
 }
 
+internal fun waitingBadgeDiameter(fontScale: Float): Float = 20f * fontScale.coerceIn(1f, 1.3f)
+
 @Composable
 internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
     val colors = Palette.colors
     when {
-        waiting > 0 -> Box(
-            Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp).background(colors.attDot, CircleShape)
-                .semantics { contentDescription = YuyuStrings.tf("%lld need you", waiting) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(waiting.toString(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        waiting > 0 -> {
+            val density = LocalDensity.current
+            val diameter = waitingBadgeDiameter(density.fontScale).dp
+            val textSize = with(density) { (diameter * 0.65f).toSp() }
+            val badge = if (waiting < 10) Modifier.size(diameter)
+                else Modifier.height(diameter).widthIn(min = diameter)
+            Box(
+                badge.background(colors.attDot, CircleShape)
+                    .semantics { contentDescription = YuyuStrings.tf("%lld need you", waiting) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    waiting.toString(), Modifier.padding(horizontal = if (waiting < 10) 0.dp else diameter * 0.23f),
+                    color = Color.White, fontWeight = FontWeight.SemiBold,
+                    fontSize = textSize, lineHeight = textSize, maxLines = 1,
+                )
+            }
         }
         running -> DotMatrix(Modifier.semantics { contentDescription = YuyuStrings.t("Running") })
         unread -> Box(Modifier.size(9.dp).background(colors.control, CircleShape).semantics {
@@ -273,8 +320,12 @@ internal fun HomeStackCard(
 }
 
 @Composable
-private fun ShortenArrow(shortened: Boolean) {
-    Box(Modifier.size(30.dp).background(Palette.colors.subtle, CircleShape), contentAlignment = Alignment.Center) {
+private fun ShortenArrow(shortened: Boolean, standalone: Boolean = false) {
+    val colors = Palette.colors
+    val surface = if (standalone) {
+        Modifier.background(colors.card, CircleShape).border(0.5.dp, colors.lineSubtle, CircleShape)
+    } else Modifier.background(colors.subtle, CircleShape)
+    Box(Modifier.size(30.dp).then(surface), contentAlignment = Alignment.Center) {
         YuyuIconView(
             if (shortened) YuyuIcon.ChevronDown else YuyuIcon.ChevronUp,
             size = 15.dp, tint = Palette.colors.ink2,
@@ -290,7 +341,7 @@ internal fun HomeShortenRow(onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(YuyuStrings.t("Show fewer (Home)"), color = Palette.colors.ink3, fontSize = 14.sp)
-        ShortenArrow(false)
+        ShortenArrow(false, standalone = true)
     }
 }
 
@@ -357,7 +408,8 @@ internal fun HomeDeviceHeader(
                 name, Modifier.weight(1f, false), fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 color = if (offline) colors.ink3 else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (detail.isNotBlank()) {
+            val hideOnline = LocalDensity.current.fontScale > 1.3f && detail == YuyuStrings.t("Online")
+            if (detail.isNotBlank() && !hideOnline) {
                 Text(
                     detail, Modifier.widthIn(max = 138.dp), fontSize = 14.sp,
                     color = if (reconnecting) colors.warning else colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -388,6 +440,42 @@ internal fun homeCountLine(text: String, running: Boolean, waiting: Boolean): An
 }
 
 @Composable
+private fun HomeHostLabel(name: String) {
+    Text(
+        name, Modifier.widthIn(max = 85.dp), color = Palette.colors.ink3, fontSize = 14.sp,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+internal fun botDetailText(full: AnnotatedString, measuredWidth: Int, availableWidth: Int): AnnotatedString {
+    val total = full.text.lastIndexOf(" · ")
+    return if (measuredWidth > availableWidth && total > 0) full.subSequence(0, total) else full
+}
+
+@Composable
+private fun BotDetailLine(detail: AnnotatedString, expanded: Boolean) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 14.sp)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val space = constraints.maxWidth - with(LocalDensity.current) { 12.dp.roundToPx() + 6.dp.roundToPx() }
+        val large = LocalDensity.current.fontScale > 1.3f
+        val shown = if (large) detail else {
+            val width = measurer.measure(detail, style, softWrap = false, maxLines = 1).size.width
+            botDetailText(detail, width, space)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                shown,
+                Modifier.weight(1f, fill = false).clearAndSetSemantics { text = detail },
+                style = style, color = Palette.colors.ink3, maxLines = if (large) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Disclosure(expanded)
+        }
+    }
+}
+
+@Composable
 internal fun HomeBotHeader(
     name: String,
     agentId: String,
@@ -398,6 +486,7 @@ internal fun HomeBotHeader(
     onAdd: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    hostName: String? = null,
     gesture: Modifier? = null,
 ) {
     val colors = Palette.colors
@@ -417,11 +506,9 @@ internal fun HomeBotHeader(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     AgentMark(agentId, size = 14.dp)
+                    if (hostName != null) HomeHostLabel(hostName)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Disclosure(expanded)
-                }
+                BotDetailLine(detail, expanded)
             }
         }
         HeaderEnd(0, 0, YuyuStrings.t("New chat"), onAdd)
@@ -451,7 +538,24 @@ internal fun HomeFolderHeader(
     val top = if (joinTop) 0.dp else 18.dp
     val bottom = if (joinBottom) 0.dp else 18.dp
     val shape = RoundedCornerShape(top, top, bottom, bottom)
-    Box(modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.clip(shape).background(colors.card))) {
+    val surface = when {
+        expanded -> Modifier
+        !joinTop && !joinBottom -> Modifier.cardSurface(shape)
+        else -> Modifier.clip(shape).background(colors.card).drawBehind {
+            // Move shared edges beyond the clip so only the outer outline and the inset divider remain.
+            val stroke = kotlin.math.ceil(0.5.dp.toPx())
+            val inset = stroke / 2
+            val radius = 18.dp.toPx()
+            val start = if (joinTop) -radius else inset
+            val end = if (joinBottom) size.height + radius else size.height - inset
+            drawRoundRect(
+                color = colors.lineSubtle, topLeft = Offset(inset, start),
+                size = Size(size.width - stroke, end - start), cornerRadius = CornerRadius(radius - inset),
+                style = Stroke(stroke),
+            )
+        }
+    }
+    Box(modifier.fillMaxWidth().then(surface)) {
         if (!expanded && joinTop) {
             HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
         }
@@ -472,14 +576,12 @@ internal fun HomeFolderHeader(
                         fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    if (hostName != null) HomeHostLabel(hostName)
                     if (pinned) YuyuIconView(YuyuIcon.Pin, size = 13.dp, tint = colors.ink3, contentDescription = YuyuStrings.t("Pinned"))
                     Text(
                         count.toString(), Modifier.semantics { stateDescription = YuyuStrings.tf("%lld sessions", count) },
                         fontSize = 15.sp, color = colors.ink3,
                     )
-                    if (hostName != null) {
-                        Text(hostName, Modifier.widthIn(max = 85.dp), color = colors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     Disclosure(expanded)
                 }
             }
