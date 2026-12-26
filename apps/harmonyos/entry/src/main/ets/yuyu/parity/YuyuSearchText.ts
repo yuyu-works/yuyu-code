@@ -2,6 +2,7 @@ export interface SearchWords {
   library: string;
   recentSearches: string;
   noResults: string;
+  artifactGone: string;
   needTwo: string;
   indexing: string;
   failed: string;
@@ -18,6 +19,7 @@ export interface SearchWords {
 }
 
 const ZH: SearchWords = {
+  artifactGone: '这份产物已经不在了。',
   library: '资料库', recentSearches: '最近搜索', noResults: '没有找到“%@”',
   needTwo: '输入至少两个字符可搜索对话', indexing: '正在建立索引，结果可能不完整',
   failed: '未能读取，点按重试', offline: '离线，仅搜索本机保存的记录。', loading: '正在搜索…',
@@ -27,6 +29,7 @@ const ZH: SearchWords = {
 };
 
 const EN: SearchWords = {
+  artifactGone: 'This artifact is no longer available.',
   library: 'Library', recentSearches: 'Recent searches',
   noResults: 'No results for “%@”', needTwo: 'Enter two characters to search conversations',
   indexing: 'Indexing, results may be incomplete', failed: 'Could not read. Tap to retry.',
