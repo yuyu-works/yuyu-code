@@ -368,10 +368,13 @@ struct BotChatView: View {
     .onChange(of: botId) {
       switchToChat(chatId)
     }
-    .onChange(of: chatId) { _, next in
-      if currentChatId != next {
-        switchToChat(next)
+    .onChange(of: chatId) { previous, next in
+      // A Bot route follows the main chat. Changing that chat from Home must not take
+      // the other column away from a different conversation picked in the switcher.
+      if currentChatId != previous, app.paths[.home]?.last == .bot(BotRef(hostId: host.id, botId: botId)) {
+        return
       }
+      if currentChatId != next { switchToChat(next) }
     }
     .onChange(of: currentFirstMessageTarget) { _, next in
       firstSendState.syncTarget(to: next)

@@ -1,10 +1,6 @@
 import SwiftUI
 import YuyuKit
 
-extension BotFirstMessageTarget {
-  var draftKey: String { "bot-chat/\(botId)/\(chatId)" }
-}
-
 extension Notification.Name {
   /// A confirmed change, unlike the optimistic archive in the host cache.
   static let botChatRemoved = Notification.Name("botChatRemoved")
@@ -36,9 +32,15 @@ struct BotChatTarget {
     let updated: BotView
     if permanently {
       updated = try await host.deleteBotChat(botId: bot.id, chatId: chat.id)
+      // The computer can keep the last empty chat if another device just closed its sibling.
+      if updated.chats?.contains(where: { $0.id == chat.id && $0.sessionId == chat.sessionId }) == true { return nil }
       dropFirstDraft(for: target, in: app)
     } else {
       updated = try await host.archiveBotChat(botId: bot.id, chatId: chat.id)
+      if updated.chats?.contains(where: { $0.id == chat.id && !$0.archived && $0.sessionId == chat.sessionId }) == true
+      {
+        return nil
+      }
     }
     NotificationCenter.default.post(name: .botChatRemoved, object: target)
     return updated
@@ -147,28 +149,69 @@ struct BotChatTarget {
       } else {
         message = permanently ? String(localized: "Deleted “\(title)”") : String(localized: "Archived “\(title)”")
       }
-      // The computer drops empty slots instead of putting them in the archive.
-      if !permanently, updated.chat(id: live.chat.id)?.archived == true {
-        Self.archived([live.chat.id], of: live.item, message: message, in: app)
+      if !permanently {
+        let undo = UndoArchive(live.chat, after: updated)
+        Self.archived([undo], of: live.item, message: message, in: app)
       } else {
         app.toast = Toast(message: message, action: String(localized: "OK")) {}
       }
     }
   }
 
-  static func archived(_ ids: [String], of item: HostBot, message: String, in app: AppModel) {
-    guard !ids.isEmpty else {
-      app.toast = Toast(message: message, action: String(localized: "OK")) {}
-      return
+  private enum UndoArchive {
+    case restore(String)
+    case reopen(BotChat)
+
+    init(_ chat: BotChat, after reply: BotView) {
+      // The computer removes unused slots instead of keeping them in the archive.
+      if chat.sessionId == nil, chat.kind != .channel, reply.chat(id: chat.id) == nil {
+        self = .reopen(chat)
+      } else {
+        self = .restore(chat.id)
+      }
     }
-    app.toast = Toast(message: message) {
-      Task {
-        for id in ids {
-          do {
-            _ = try await item.host.restoreBotChat(botId: item.bot.id, chatId: id)
-          } catch {
-            item.host.actionError = item.host.words(for: error)
+
+    func apply(to item: HostBot, drafts: DraftStore) async throws -> Bool {
+      let host = item.host
+      let botId = item.bot.id
+      guard host.state.isConnected, let before = host.bot(botId) else { return false }
+      switch self {
+      case .restore(let id):
+        _ = try await host.restoreBotChat(botId: botId, chatId: id)
+      case .reopen(let chat):
+        let source = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: chat.id)
+        let result = try await host.newBotChat(botId)
+        // A new chat request can return somebody else's existing empty chat. Never write over it.
+        guard before.chat(id: result.chatId) == nil, let slot = host.bot(botId)?.chat(id: result.chatId),
+          slot.sessionId == nil, !slot.archived, slot.title.isEmpty
+        else { return false }
+        let next = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: slot.id)
+        if source != next, let draft = drafts.draft(source.draftKey, on: host.id) {
+          guard drafts.draft(next.draftKey, on: host.id) == nil else { return false }
+          await drafts.saveAndFlush(draft, for: next.draftKey, on: host.id)
+          guard drafts.draft(next.draftKey, on: host.id) == draft else { return false }
+          if drafts.draft(source.draftKey, on: host.id) == draft {
+            drafts.remove(source.draftKey, on: host.id)
           }
+        }
+        if !chat.title.isEmpty, host.bot(botId)?.chat(id: slot.id) == slot {
+          _ = try await host.renameBotChat(botId: botId, chatId: slot.id, title: chat.title)
+        }
+      }
+      return true
+    }
+  }
+
+  private static func archived(_ changes: [UndoArchive], of item: HostBot, message: String, in app: AppModel) {
+    let drafts = app.draftStore
+    app.toast = Toast(message: message) { [weak app] in
+      Task {
+        var failed = 0
+        for change in changes {
+          if (try? await change.apply(to: item, drafts: drafts)) != true { failed += 1 }
+        }
+        if failed > 0 {
+          app?.toast = Toast(message: String(localized: "\(failed) failed"), action: String(localized: "OK")) {}
         }
       }
     }
@@ -243,7 +286,7 @@ extension BotChatActions {
     Task {
       defer { busy = false }
       var failed = Set<String>()
-      var undo: [String] = []
+      var undo: [UndoArchive] = []
       var movedMain = false
       for chat in chats {
         guard let target = BotChatTarget(item: item, chat: chat).current else {
@@ -265,7 +308,7 @@ extension BotChatActions {
               continue
             }
             if target.bot.isDefaultChat(chat) { movedMain = true }
-            if operation == .archive, updated.chat(id: chat.id)?.archived == true { undo.append(chat.id) }
+            if operation == .archive { undo.append(UndoArchive(chat, after: updated)) }
           }
         } catch {
           failed.insert(chat.id)
