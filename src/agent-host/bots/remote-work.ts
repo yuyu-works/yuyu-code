@@ -5,6 +5,7 @@ import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import type { BotReceiptJob, FromSession, ToolEntry } from '@shared/thread'
 import { HostError } from '../errors'
 import { hostOutdated } from './webhook-fields'
+import type { WebhookWaitingCall } from './webhook-sessions'
 import { workRequestContent, workRequestInput } from './work-permissions'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
@@ -88,13 +89,14 @@ export async function sendRemoteWork(
   hostId: string,
   sessionId: string,
   text: string,
-  options: { from?: FromSession; now?: boolean },
+  options: { from?: FromSession; now?: boolean; webhookSend?: WebhookWaitingCall['send'] },
 ): Promise<ToolDelivery> {
   const res = await callRemote({
     kind: 'send_session',
     hostId,
     sessionId,
     text,
+    ...(options.webhookSend ? { requestId: options.webhookSend.requestId } : {}),
     ...(options.from ? { from: options.from } : {}),
     ...(options.now ? { now: true } : {}),
   })
@@ -102,7 +104,9 @@ export async function sendRemoteWork(
     // Not a conflict: trying again changes nothing until that computer is updated.
     if (res.code === 'outdated') throw hostOutdated(res.message)
     if (res.code === 'forbidden') throw new HostError('forbidden', res.message)
-    const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
+    const interrupted = res.code === 'offline' || (options.webhookSend && res.code === 'timeout')
+    if (options.webhookSend && res.unsent) options.webhookSend.unsent = true
+    const data = interrupted ? { reason: 'host_offline' } : undefined
     throw new HostError('conflict', res.message, data)
   }
   return parseRemoteToolDelivery(res.data, options.now === true)

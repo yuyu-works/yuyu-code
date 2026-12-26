@@ -1674,12 +1674,13 @@ export class BotManager {
     return this.writeRuntime(snapshot)
   }
 
-  private writeRuntime(snapshot: BotRuntimeState): Promise<void> {
+  private writeRuntime(snapshot: BotRuntimeState, strict = false): Promise<void> {
     const run = () => this.storage.saveRuntime(snapshot)
-    this.runtimeWrite = this.runtimeWrite.then(run, run).catch((error: unknown) => {
+    const write = this.runtimeWrite.then(run, run)
+    this.runtimeWrite = write.catch((error: unknown) => {
       this.deps.log('warn', `Could not save bot runtime state: ${String(error)}`)
     })
-    return this.runtimeWrite
+    return strict ? write : this.runtimeWrite
   }
 
   /** Re-syncs all channel adapters (e.g. after Kettu account sign-in/out). */
@@ -15643,7 +15644,7 @@ export class BotManager {
   async sendToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean } = {},
+    options: { from?: FromSession; now?: boolean; webhookSend?: WebhookWaitingCall['send'] } = {},
   ): Promise<BotRequest> {
     const { request } = await this.deliverToWorkSession(requestId, text, options)
     return request
@@ -15652,7 +15653,12 @@ export class BotManager {
   private async deliverToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean; useToolChannel?: boolean } = {},
+    options: {
+      from?: FromSession
+      now?: boolean
+      useToolChannel?: boolean
+      webhookSend?: WebhookWaitingCall['send']
+    } = {},
   ): Promise<{ request: BotRequest; delivery: ToolDelivery }> {
     await this.load()
     await this.requests.recall([requestId])
@@ -15673,6 +15679,10 @@ export class BotManager {
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     let delivery: ToolDelivery
     try {
+      const sent = options.webhookSend
+      if (sent && (sent.hostId !== request.targetHostId || sent.sessionId !== request.sessionId)) {
+        throw new HostError('conflict', 'The webhook session changed.', { reason: 'host_offline' })
+      }
       if (request.targetHostId === null) {
         if ((options.useToolChannel || options.now) && this.deps.sessions.sendFromTool) {
           delivery = await this.deps.sessions.sendFromTool(
@@ -17090,6 +17100,12 @@ export class BotManager {
         ),
       open: (bot, hook, call, repeatId, options) =>
         this.openWebhookWork(bot, hook, call, repeatId, options),
+      checkSend: async ({ hostId, sessionId, requestId }) => {
+        const answer = await this.callRemote({ kind: 'check_send', hostId, sessionId, requestId })
+        if (!answer.ok) return null
+        const arrived = (answer.data as { arrived?: unknown } | null)?.arrived
+        return typeof arrived === 'boolean' ? arrived : null
+      },
       follow: async (bot, hook, request, call, repeatId, level) => {
         const { status } = request
         const rearmed = this.reworkRearmTokens.get(request)
@@ -17109,6 +17125,7 @@ export class BotManager {
           const data = webhookFollowUp({ ...hook, maxLevel: level }, call.data)
           await this.sendToWorkSession(request.id, data, {
             from: { ...from, webhookCall: call.deliveryId },
+            webhookSend: call.send,
           })
           settleOnce?.(false)
         } catch (error) {
@@ -17134,6 +17151,8 @@ export class BotManager {
           )
           throw error
         }
+      },
+      joined: async (request, repeatId) => {
         // Remember recent redeliveries on the request itself, not only a single key.
         // The session already has the call, so failing to save it must not undo delivery.
         if (repeatId !== null) {
@@ -17216,7 +17235,8 @@ export class BotManager {
         this.saveRuntimeSoon()
         if (this.loaded) this.armWaitExpiry()
       },
-      save: () => this.saveRuntimeNow(),
+      save: (beforeSend) =>
+        beforeSend ? this.writeRuntime(this.runtimeSnapshot(), true) : this.saveRuntimeNow(),
     }
   }
 

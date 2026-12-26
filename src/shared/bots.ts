@@ -3457,6 +3457,8 @@ export type BotRemoteCall =
       tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
+  /** Ask about an earlier send without authorizing a new one. */
+  | { kind: 'check_send'; hostId: string; sessionId: string; requestId: string }
   | ({
       kind: 'send_session'
       hostId: string

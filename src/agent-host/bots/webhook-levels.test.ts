@@ -21,14 +21,19 @@ import {
 } from '@shared/bots'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
+import { PortRequestError } from '@shared/port-rpc'
+import type { HostStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { handleBotRemoteCall } from '../../main/bot-remote-dispatch'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { InstalledBotChannel } from '../plugins/service'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import { Sends } from '../sends'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
@@ -101,7 +106,11 @@ interface FakeTurn {
 }
 
 /** One run of the host on `dir`; a second one on the same folder is a restart. */
-async function startHost(agentId: AgentId = 'codex', steering = false) {
+async function startHost(
+  agentId: AgentId = 'codex',
+  steering = false,
+  transport?: BotManagerDeps['remote'],
+) {
   const modes = [...MODES[agentId]!]
   const modeOf = new Map<string, string>()
   const targets = new Map<string, SessionTarget>()
@@ -252,6 +261,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     onProbe: null as (() => Promise<unknown>) | null,
     probeError: null as { code: string; message: string } | null,
     sendOffline: false,
+    transport,
     sendForbidden: false as boolean | 'forbidden',
     levels: new Map<string, BotGrantLevel>(),
   }
@@ -377,7 +387,10 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
         }
       }
       if (call.kind === 'send_session' && far.sendOffline) {
-        return { ok: false, code: 'offline', message: 'Far is offline.' }
+        return { ok: false, code: 'offline', message: 'Far is offline.', unsent: true }
+      }
+      if (far.transport && (call.kind === 'send_session' || call.kind === 'check_send')) {
+        return far.transport(call)
       }
       if (call.kind === 'send_session' && far.outdated) {
         return { ok: false, code: 'outdated', message: OUTDATED }
@@ -1136,6 +1149,109 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
         ).rejects.toMatchObject({ code: 'forbidden' })
       }
       expect(h.modesFor('from afar')).toEqual([])
+    },
+  )
+
+  const remoteCases = [
+    'received',
+    'timeout',
+    'missing',
+    'older',
+    'taken over',
+    'unsent',
+    'unsent takeover',
+    'moved',
+    'restart',
+  ]
+  it.each(remoteCases)(
+    'checks a remote webhook follow-up after a lost reply (%s)',
+    async (scenario) => {
+      const h = await startHost()
+      const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+      await h.call(webhookId, { step: 'one' }, KEY)
+      await endFar(h, botId)
+      const original = (await h.work(botId))[0]!.id
+      const sends = new Sends(null)
+      const received: string[] = []
+      const attempts: string[] = []
+      const checks: unknown[] = []
+      const version = scenario === 'older' ? '0.2.13' : SINCE_KETTU_0_1_107
+      let disconnected = scenario.startsWith('unsent')
+      let lose = !disconnected
+      h.far.transport = (call) =>
+        handleBotRemoteCall({
+          call,
+          hosts: [{ id: 'far', version } as HostStatus],
+          openHostIds: new Set(disconnected ? [] : ['far']),
+          getAccountContext: async () => {
+            throw new Error('Unexpected account request')
+          },
+          callHost: async (hostId, method, raw) => {
+            if (method === 'sessions.checkSend') {
+              checks.push({ hostId, ...(raw as object) })
+              const { scope, requestId } = raw as { scope: string; requestId: string }
+              return { sent: await sends.ran(scope, requestId) }
+            }
+            if (method !== 'sessions.toolSend') throw new Error(method)
+            const { sessionId, requestId, from } = raw as {
+              sessionId: string
+              requestId: string
+              from: { webhookCall: string }
+            }
+            attempts.push(requestId)
+            const deliver = () =>
+              sends.onceSame(sessionId, requestId, async () => {
+                received.push(from.webhookCall)
+                return { delivered: 'sent' }
+              })
+            if (!lose) return deliver()
+            lose = false
+            if (scenario !== 'missing' && scenario !== 'moved') await deliver()
+            const code = scenario === 'timeout' ? 'timeout' : 'host_restarted'
+            throw new PortRequestError({ code, message: 'Lost reply' })
+          },
+        })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect(await h.call(webhookId, { step: 'two' }, KEY)).toEqual({ status: 'accepted' })
+        await h.bots.webhookSessionsSettled()
+        const delivery = (await h.calls(botId))[0]!
+        const missing = scenario === 'missing' || scenario === 'moved'
+        expect(received).toEqual(disconnected || missing ? [] : [delivery.id])
+        disconnected = false
+        if (scenario === 'taken over' || scenario === 'unsent takeover') h.far.outsideOnly = false
+        if (scenario === 'moved') recordsOf(h).get(original)!.sessionId = 'far-2'
+        let active = h
+        if (scenario === 'restart') {
+          await h.stop()
+          active = await startHost('codex', false, h.far.transport)
+        }
+        await vi.advanceTimersByTimeAsync(15_000)
+        await active.bots.webhookSessionsSettled()
+        const latest = (await active.calls(botId))[0]!
+        if (scenario === 'unsent takeover') {
+          expect(received).toEqual([])
+          expect(h.far.dispatched).toBe(2)
+          expect(latest.outcome).toBe('opened')
+          return
+        }
+        expect(received).toEqual(scenario === 'moved' ? [] : [delivery.id])
+        expect(h.far.dispatched).toBe(1)
+        expect(attempts[0]).toEqual(expect.any(String))
+        const first = attempts[0]
+        expect(attempts).toEqual(scenario === 'missing' ? [first, first] : [first])
+        const originalSend = { hostId: 'far', scope: 'far-1', requestId: first }
+        const cannotCheck = scenario === 'unsent' || scenario === 'older'
+        expect(checks).toEqual(cannotCheck ? [] : [originalSend])
+        if (scenario === 'older' || scenario === 'moved') {
+          expect(latest.status).toBe('accepted')
+          expect(latest.outcome).toBeUndefined()
+          return
+        }
+        expect(latest).toMatchObject({ id: delivery.id, outcome: 'joined', requestId: original })
+      } finally {
+        vi.useRealTimers()
+      }
     },
   )
 

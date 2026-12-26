@@ -3,7 +3,7 @@
 // again for every call and from the webhook's settings of that moment, whether a session may still
 // take one.
 
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import {
   BOT_QUEUE_EXPIRE_MS,
   BOT_QUEUE_MAX,
@@ -67,8 +67,27 @@ export function neverStarted(request: BotRequest): boolean {
   return request.sessionId === null && (request.status === 'failed' || request.status === 'expired')
 }
 
+interface WebhookSend {
+  workId: string
+  hostId: string
+  sessionId: string
+  requestId: string
+  /** Only a failure before dispatch lets the key move to a new session without a receipt. */
+  unsent?: true
+}
+
+function sameTarget(send: WebhookSend, request: BotRequest | undefined): boolean {
+  return (
+    request?.id === send.workId &&
+    request.targetHostId === send.hostId &&
+    request.sessionId === send.sessionId
+  )
+}
+
 /** A call that waits for its session, already rendered as the data the session gets. */
 export interface WebhookWaitingCall {
+  /** Saved before sending so a restart asks the same computer about the same message. */
+  send?: WebhookSend
   deliveryId: string
   at: number
   title: string
@@ -149,6 +168,8 @@ export interface WebhookSessionsHost {
   mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
   assertQueueRoom(bot: Bot, except?: string): void
   assertQuota(bot: Bot, request: BotRequest): Promise<void>
+  checkSend(send: WebhookSend): Promise<boolean | null>
+  joined(request: BotRequest, repeatId: string | null): Promise<void>
   open(
     bot: Bot,
     hook: BotWebhook,
@@ -185,7 +206,7 @@ export interface WebhookSessionsHost {
   ): void
   sameDay(a: number, b: number): boolean
   changed(): void
-  save(): Promise<void>
+  save(beforeSend?: true): Promise<void>
 }
 
 /** A key's hash, different for every Bot and webhook, so equal keys never meet. */
@@ -214,8 +235,18 @@ function parseWaiting(raw: unknown): WebhookWaitingCall | null {
   const { deliveryId, at, title, data } = raw
   if (typeof deliveryId !== 'string' || !deliveryId || typeof at !== 'number') return null
   if (typeof title !== 'string' || typeof data !== 'string') return null
+  let send: WebhookSend | undefined
+  if (raw.send !== undefined) {
+    if (!isRecord(raw.send)) return null
+    const { workId, hostId, sessionId, requestId, unsent } = raw.send
+    if (typeof workId !== 'string' || !workId || typeof hostId !== 'string' || !hostId) return null
+    if (typeof sessionId !== 'string' || !sessionId) return null
+    if (typeof requestId !== 'string' || !requestId) return null
+    send = { workId, hostId, sessionId, requestId, ...(unsent === true ? { unsent } : {}) }
+  }
   return {
     deliveryId,
+    ...(send ? { send } : {}),
     at,
     title,
     data,
@@ -409,7 +440,7 @@ export class WebhookSessions {
     return soonest
   }
 
-  /** Waiting calls are immutable. Count JSON escaping once, including on the first use after load. */
+  /** Count JSON escaping once per call, invalidating the size when a send is attached. */
   private savedBytes(call: WebhookWaitingCall): number {
     let bytes = this.sizes.get(call)
     if (bytes === undefined) {
@@ -689,13 +720,29 @@ export class WebhookSessions {
         continue
       }
       if (bot.paused) return
-      const before = this.host.requestOfCall(hook.id, call.deliveryId)
+      const request = session.requestId ? this.host.request(session.requestId) : undefined
+      const pending = call.send && !call.send.unsent ? call.send : undefined
+      if (pending) {
+        // An idle session alone says nothing about a send whose answer was lost.
+        const arrived = await this.host.checkSend(pending)
+        if (this.host.disposed() || this.isGone(botId, session)) return
+        if (this.host.bot(botId) !== bot || session.waiting[0] !== call) continue
+        if (arrived) {
+          await this.joined(bot, session, call, pending.workId)
+          continue
+        }
+        if (arrived === null || !sameTarget(pending, request)) {
+          this.blocked.add(call)
+          this.retryLater(call)
+          return
+        }
+      }
+      const before = !pending && this.host.requestOfCall(hook.id, call.deliveryId)
       if (before) {
         this.lead(session, before.id)
         this.done(bot, session, call, { outcome: 'opened', requestId: before.id })
         continue
       }
-      const request = session.requestId ? this.host.request(session.requestId) : undefined
       if (request) {
         if (this.host.settling(request)) return
         if (isOpen(request)) {
@@ -718,7 +765,7 @@ export class WebhookSessions {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
           if (fit === 'wait') {
             this.blocked.add(call)
-            if (retrying) this.retryLater(call)
+            if (retrying || pending) this.retryLater(call)
           } else this.blocked.delete(call)
           if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
@@ -760,6 +807,12 @@ export class WebhookSessions {
           }
         }
       }
+      // A key that moved cannot answer for an earlier session. Never open replacement work
+      // while that session may already have taken this call.
+      if (call.send && !call.send.unsent) {
+        this.retryLater(call)
+        return
+      }
       if (!request && this.host.limited(bot)) {
         await this.giveEarlierKeysATurn(botId, call.at, call)
         if (this.host.disposed() || this.isGone(botId, session)) return
@@ -773,6 +826,7 @@ export class WebhookSessions {
   /** Only a caller still awaiting its answer can be refused a place in the Bot's line. */
   private leaveWaiting(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
     if (this.reserved.size && !this.host.hasSlot(bot)) this.waitingForSlot.add(call)
+    if (call.send && !call.send.unsent) return true
     const caller = this.callers.get(call)
     if (!caller) return true
     try {
@@ -842,6 +896,46 @@ export class WebhookSessions {
     this.host.changed()
   }
 
+  /** Record the destination before dispatch. Only an unsent message can change destinations. */
+  private async prepareSend(
+    bot: Bot,
+    session: WebhookKeySession,
+    request: BotRequest,
+    call: WebhookWaitingCall,
+  ): Promise<boolean> {
+    if (call.send && !call.send.unsent) return sameTarget(call.send, request)
+    if (request.targetHostId === null || !request.sessionId) {
+      delete call.send
+      return true
+    }
+    const send: WebhookSend = {
+      workId: request.id,
+      hostId: request.targetHostId,
+      sessionId: request.sessionId,
+      requestId: call.send?.requestId ?? randomUUID(),
+    }
+    call.send = send
+    this.sizes.delete(call)
+    try {
+      await this.host.save(true)
+    } catch {
+      send.unsent = true
+      return false
+    }
+    if (
+      this.host.disposed() ||
+      this.host.bot(bot.id) !== bot ||
+      session.waiting[0] !== call ||
+      session.requestId !== request.id ||
+      !sameTarget(send, this.host.request(request.id)) ||
+      isOpen(request)
+    ) {
+      send.unsent = true
+      return false
+    }
+    return true
+  }
+
   private async follow(
     bot: Bot,
     hook: BotWebhook,
@@ -853,6 +947,13 @@ export class WebhookSessions {
     this.starting.add(call)
     if (this.host.limited(bot)) this.reserved.add(request.id)
     try {
+      if (
+        (request.targetHostId !== null || call.send) &&
+        !(await this.prepareSend(bot, session, request, call))
+      ) {
+        this.retryLater(call)
+        return 'wait'
+      }
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
     } catch (error) {
       if (isHostOutdated(error) || this.isGone(bot.id, session)) {
@@ -864,6 +965,8 @@ export class WebhookSessions {
         this.retryLater(call)
         return 'wait'
       }
+      delete call.send
+      this.sizes.delete(call)
       this.host.log(
         'warn',
         `Webhook ${hook.id}: call ${call.deliveryId} opens a new session, the last one did not take it: ${String(error)}`,
@@ -878,9 +981,21 @@ export class WebhookSessions {
         this.wakeWaiting(true)
       }
     }
+    await this.joined(bot, session, call, request.id)
+    return 'yes'
+  }
+
+  private async joined(
+    bot: Bot,
+    session: WebhookKeySession,
+    call: WebhookWaitingCall,
+    requestId: string,
+  ): Promise<void> {
+    const request = this.host.request(requestId)
+    if (request) await this.host.joined(request, this.repeatIdOf(session, call))
     if (this.isGone(bot.id, session)) {
       this.callers.get(call)?.reject(webhookRemoved())
-      return 'yes'
+      return
     }
     const now = this.host.now()
     const state = this.bots.get(bot.id)
@@ -888,8 +1003,7 @@ export class WebhookSessions {
       const today = state.followUps && this.host.sameDay(state.followUps.at, now)
       state.followUps = { at: now, count: today ? state.followUps!.count + 1 : 1 }
     }
-    this.done(bot, session, call, { outcome: 'joined', requestId: request.id })
-    return 'yes'
+    this.done(bot, session, call, { outcome: 'joined', requestId })
   }
 
   private async open(
