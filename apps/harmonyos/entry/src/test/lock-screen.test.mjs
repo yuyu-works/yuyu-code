@@ -16,7 +16,7 @@ const run = (source, names, result) => {
   return new Function(...Object.keys(names), `${code}\nreturn ${result};`)(...Object.values(names));
 };
 
-async function application(enabled = true, waitForContent = async () => {}, delayMain = false) {
+async function application(enabled = true, waitForContent = async () => {}, delayMain = false, freeform = true) {
   const data = new Map();
   const windows = [];
   const overlays = new Set();
@@ -40,6 +40,7 @@ async function application(enabled = true, waitForContent = async () => {}, dela
     getMainWindow: async () => delayMain ? new Promise(() => {}) : main,
     loadContent(page, done) { main.pages.push(page); done(); },
     async createSubWindowWithOptions(name, options) {
+      if (!freeform && options.modalityType === 1) throw Object.assign(new Error('Unsupported'), { code: 801 });
       const child = {
         name, options,
         on(event, callback) { child[event] = callback; },
@@ -55,7 +56,7 @@ async function application(enabled = true, waitForContent = async () => {}, dela
     },
   };
   const parts = {
-    window: { WindowEventType: { WINDOW_DESTROYED: 7 }, ModalityType: { APPLICATION_MODALITY: 1 } },
+    window: { WindowEventType: { WINDOW_DESTROYED: 7 }, ModalityType: { WINDOW_MODALITY: 0, APPLICATION_MODALITY: 1 } },
     ...model, ...answers, MAIN_WINDOW_KEY: 'main', hilog: { info() {}, warn() {}, error() {} },
     AppStorage: { get: (key) => data.get(key), setOrCreate: (key, value) => data.set(key, value) },
     preferences: { getPreferencesSync: () => ({ getSync: (key, fallback) => key === 'lockEnabled' ? enabled : fallback }) },
@@ -259,4 +260,17 @@ test('The lock screen covers every page (32)', async () => {
 test('The lock screen covers every page (33)', async () => {
   const { windows } = await application();
   assert.equal(windows[0]?.options.modalityType, 1);
+});
+
+test('The lock screen covers every page (35)', async () => {
+  const { lock, main, windows } = await application(true, undefined, false, false);
+  try {
+    assert.equal(main.touchable, false);
+    assert.equal(windows[0]?.visible, true);
+    assert.equal(windows[0].follow, true);
+    assert.equal(windows[0].options.isModal, true);
+    assert.equal(windows[0].options.modalityType, 0);
+  } finally {
+    await lock.unlock('Unlock');
+  }
 });

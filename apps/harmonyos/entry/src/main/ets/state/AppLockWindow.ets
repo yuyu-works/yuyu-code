@@ -1,6 +1,7 @@
 // The main window keeps its pages and editors mounted. Cover it synchronously while the
 // window manager creates the modal child and whenever the app leaves the foreground.
 import { ComponentContent, LevelOrder, window } from '@kit.ArkUI';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { lockBackdrop } from '../components/LockBackdrop';
 
@@ -102,10 +103,18 @@ export class AppLockWindow {
     this.opening = true;
     let child: window.Window | undefined;
     try {
-      child = await this.stage.createSubWindowWithOptions('YuyuAppLock', {
+      const options: window.SubWindowOptions = {
         title: 'Yuyu Code', decorEnabled: false, isModal: true,
         modalityType: window.ModalityType.APPLICATION_MODALITY,
-      });
+      };
+      try {
+        child = await this.stage.createSubWindowWithOptions('YuyuAppLock', options);
+      } catch (err) {
+        // Application modality is only available in freeform mode.
+        if ((err as BusinessError).code !== 801 || generation !== this.generation) throw err as BusinessError;
+        options.modalityType = window.ModalityType.WINDOW_MODALITY;
+        child = await this.stage.createSubWindowWithOptions('YuyuAppLock', options);
+      }
       if (generation !== this.generation) return;
       await child.setFollowParentWindowLayoutEnabled(true);
       await child.setWindowLayoutFullScreen(true);
