@@ -7,6 +7,7 @@ import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { setImmediate as noticeTick } from 'node:timers/promises';
 import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import * as admin from '../main/ets/state/HostAdminProtocol.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
@@ -1033,7 +1034,7 @@ test('notification restore uses supported choices from peers or defaults when th
 test('empty notification sources explain system denial without requesting permission', () => {
   const { store } = notifications(new Map(), {});
   const { HostNotificationSources } = load('components/HostNotificationSources.ets', {
-    scaledFont: n => n, emptyNotificationSnapshot: () => ({ loaded: true, enabled: false }),
+    tabComputers, scaledFont: n => n, emptyNotificationSnapshot: () => ({ loaded: true, enabled: false }),
     notificationController: { refreshPermission: async () => false },
   });
   const page = open(HostNotificationSources, { store, palette: {}, strings: { language: 'en' } });
@@ -1065,7 +1066,7 @@ test('forgetting a pairing clears notification choices for that computer across 
 test('the notification source retries a failed first read once and still opens details on the left', async () => {
   const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
   const { store } = notifications(new Map(), { h1: { permission: true } });
-  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy, scaledFont: n => n });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { tabComputers, ...kit, ...copy, scaledFont: n => n });
   const read = store.refreshHostNotificationState.bind(store);
   const held = Promise.withResolvers();
   let reads = 0;
@@ -1105,8 +1106,8 @@ test('the notification source tracks the detail page, offline state and reconnec
   const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
   const choices = { permission: true, turnEnded: false, errors: false, routines: false, muted: ['s1'] };
   const { store, sent } = notifications(new Map(), { h1: choices });
-  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
-  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', { ...kit, ...copy, SUBSCRIPTION_DATES: false });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { tabComputers, ...kit, ...copy });
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', { tabComputers, ...kit, ...copy, SUBSCRIPTION_DATES: false });
   const tick = () => new Promise(setImmediate);
   const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
   const source = open(NotificationSource, props);
@@ -1413,8 +1414,8 @@ test('a lost notification receipt blocks both the source switch and category wri
   const disk = new Map();
   disk.disconnect = true;
   const { store, sent } = notifications(disk, { h1: { permission: true, turnEnded: true } });
-  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
-  const parts = { ...kit, ...copy, SUBSCRIPTION_DATES: false, scaledFont: n => n };
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { tabComputers, ...kit, ...copy });
+  const parts = { tabComputers, ...kit, ...copy, SUBSCRIPTION_DATES: false, scaledFont: n => n };
   Object.assign(parts, load('theme/HostAdminStrings.ets', parts));
   const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
   const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
@@ -1435,4 +1436,86 @@ test('a lost notification receipt blocks both the source switch and category wri
   assert.equal(sent.length, 1);
   source.aboutToDisappear();
   details.aboutToDisappear();
+});
+
+function notificationAccounts() {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
+  const { store } = openApp(new Map(), { accountSession, relayRegions: { accountChanged() {} } });
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  const host = { id: 'h1', hostKey: 'h1', name: 'Private Mac', platform: 'darwin', route: 'direct', addresses: [], account: 'a' };
+  store.connections.get('h1').accountChanged = () => {
+    if (accountSession.state.reading.account.id === 'a') store.showHost(host, 'connected');
+    else store.showHost(host, 'unreachable', 'other_account');
+  };
+  store.accountChanged();
+  store.sessions = [{ id: 'h1/private-session', hostId: 'h1', title: 'Private title' }];
+  const muted = ['private-session', 'private-id'];
+  const state = { signedIn: true, choices: { permission: true, turnEnded: false, errors: false, muted } };
+  store.mutedSessionsByHost.h1 = muted;
+  store.hostNotificationsByHost.h1 = state;
+  function change() {
+    accountSession.state.reading.account.id = 'b';
+    store.accountChanged();
+  }
+  return { store, state, muted, change };
+}
+
+test('changing accounts clears the notification choices and muted sessions and ignores late replies', async () => {
+  const { store, state, muted, change } = notificationAccounts();
+  store.accountChanged();
+  assert.deepEqual(store.mutedSessionsByHost.h1, muted);
+  const read = Promise.withResolvers();
+  store.clients.get('h1').call = () => read.promise;
+  const loading = store.refreshHostNotifications('h1');
+  const writing = store.setSessionMuted('h1/private-id', false);
+  change();
+  assert.equal(store.hosts[0].connectionReason, 'other_account');
+  assert.deepEqual(store.mutedSessionsByHost, {});
+  assert.deepEqual(store.hostNotificationsByHost, {});
+  const reply = { notificationsState: state, mutedSessions: muted };
+  store.receiveUpdate('h1', reply);
+  read.resolve(reply);
+  await loading;
+  assert.equal(await writing, false);
+  assert.deepEqual(store.mutedSessionsByHost, {});
+  assert.deepEqual(store.hostNotificationsByHost, {});
+});
+
+test('notification rows and detail reject a different account even on a stale click or a failed refresh', async () => {
+  const { store, state, change } = notificationAccounts();
+  const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
+  const parts = {
+    ...kit, ...copy, tabComputers, SUBSCRIPTION_DATES: false, scaledFont: n => n,
+    emptyNotificationSnapshot: () => ({ loaded: true, enabled: true }),
+    notificationController: { refreshPermission: async () => true }, toastFailure() {},
+  };
+  Object.assign(parts, load('theme/HostAdminStrings.ets', parts), load('theme/ProvidersThemesStrings.ets', parts));
+  const { HostNotificationSources } = load('components/HostNotificationSources.ets', parts);
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
+  const calls = [];
+  store.refreshHostNotificationState = async () => { calls.push('read'); throw new Error('offline'); };
+  store.updateHostNotifications = async () => calls.push('write');
+  const props = { store, palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
+  const sources = open(HostNotificationSources, { ...props, openDetails: id => calls.push(id) });
+  const detail = open(HostNotificationsSettingsPage, { ...props, hostId: 'h1' });
+  await noticeTick();
+  assert.match(textOn(detail), /Private title/);
+  const row = controls(sources).find(it => it.label.includes('Private Mac'));
+  const unmute = controls(detail).find(it => it.label.includes('Unmute'));
+  assert.ok(row && unmute);
+  calls.length = 0;
+  change();
+  store.hostNotificationsByHost.h1 = state;
+  row.press();
+  unmute.press();
+  const direct = open(HostNotificationsSettingsPage, { ...props, hostId: 'h1' });
+  await noticeTick();
+  assert.doesNotMatch(textOn(sources) + textOn(detail) + textOn(direct), /Private Mac|Private title|private-id/);
+  assert.match(textOn(sources), /No paired computers/);
+  assert.deepEqual(calls, []);
+  store.hosts = [...store.hosts, { id: 'h2', name: 'Current Mac', signal: 'offline' }];
+  assert.match(textOn(sources), /Current Mac/);
+  assert.doesNotMatch(textOn(sources), /Private Mac/);
+  for (const page of [detail, direct]) page.aboutToDisappear();
 });
