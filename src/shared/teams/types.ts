@@ -46,6 +46,7 @@ export type TeamErrorCode =
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
+  | 'member_has_device'
   | 'sas_mismatch'
   | 'sas_expired'
   | 'check_started'

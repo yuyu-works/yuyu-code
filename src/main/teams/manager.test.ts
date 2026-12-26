@@ -4222,7 +4222,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const ended = {
         summary: {
           myDeviceStatus: 'pending-enroll',
-          lockState: { level: 'alarm', reasonCode: 'code_mismatch' },
+          lockState: {
+            level: 'alarm',
+            reasonCode: when === 'after the approval' ? 'code_mismatch_approved' : 'code_mismatch',
+          },
         },
         myPendingEnrollment: null,
       }
@@ -4267,6 +4270,24 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect((await answered).ok).toBe(true)
     },
   )
+
+  it('says what keeps out a member who said no after the approval', async () => {
+    const { owner, computer, teamId, requestId, approve } = await newComputer('from an open invite')
+    await approve()
+    await computer.syncTeam(server.instanceId, teamId)
+    expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    expect.soft(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('code_mismatch_approved')
+    const again = await computer.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!again.ok) throw new Error(`request failed: ${again.code}`)
+    await owner.syncTeam(server.instanceId, teamId)
+    const blocked = { ok: false, code: 'member_has_device' }
+    const id = again.data.requestId
+    expect.soft(await owner.startSasChallenge(teamId, id)).toEqual(blocked)
+    expect(
+      await owner.approveDeviceRequest({ teamId, requestId: id, method: 'admin-sas' }),
+    ).toEqual(blocked)
+    expect(server.teams.get(teamId)!.requests.get(id)!.challenges).toEqual([])
+  })
 
   it('does not call it a removal when the request that it ended runs out', async () => {
     const { computer, teamId, requestId } = await newComputer('from an open invite')
@@ -4361,7 +4382,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await second.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
     expect(summaryOf(second, teamId)).toMatchObject({
       myDeviceStatus: 'pending-enroll',
-      lockState: { level: 'alarm', reasonCode: 'code_mismatch' },
+      lockState: { level: 'alarm', reasonCode: 'code_mismatch_approved' },
     })
     expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
   })

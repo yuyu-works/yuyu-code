@@ -244,7 +244,9 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
   // Nothing of the team is left here to check again, and asking once more ends these pauses.
-  const isOtherCode = isLocked && detail.summary.lockState.reasonCode === 'code_mismatch'
+  const listed = detail.summary.lockState.reasonCode === 'code_mismatch_approved'
+  const isOtherCode =
+    isLocked && (listed || detail.summary.lockState.reasonCode === 'code_mismatch')
   const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
@@ -533,7 +535,9 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     : isMissing
                       ? t('teamWorkspace.devices.lockedMissingBody')
                       : isOtherCode
-                        ? t('teamWorkspace.devices.otherCodeBody')
+                        ? listed
+                          ? t('teamWorkspace.devices.listedBody')
+                          : t('teamWorkspace.devices.otherCodeBody')
                         : isUnconfirmed
                           ? t('teamWorkspace.devices.unconfirmedBody')
                           : isAlarm

@@ -435,6 +435,12 @@ const isSignInOver = (err: TeamHttpError) =>
 
 type TeamFailure = Extract<TeamActionResult, { ok: false }>
 
+function hasActiveDevice(state: State, accountHex: string): boolean {
+  return [...state.devices.values()].some(
+    (d) => !d.revoked && d.kind <= 2 && d.account === accountHex,
+  )
+}
+
 function mapHttpError(err: TeamHttpError): TeamFailure {
   if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
   if (err.errorCode === 'rekey_pending')
@@ -4933,6 +4939,12 @@ export class TeamManager {
     const { ctx, http, secrets } = team
     const read = await this.readRequest(ctx, http, teamId, requestId)
     if (!read.ok) return read
+    if (read.wire.accountId !== ctx.accountId) {
+      const { state } = this.replayTeamChain(ctx, teamId, team.localState.teamChain)
+      if (hasActiveDevice(state, bytesToHex(read.request.account))) {
+        return { ok: false, code: 'member_has_device' }
+      }
+    }
     const { deviceId } = secrets.device
     const mine = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
     let check = secrets.approverChallenges[requestId]
@@ -5075,7 +5087,8 @@ export class TeamManager {
       await this.saveSecrets(account, teamId, secrets)
     } else {
       const message = 'The user said that the approver has another safety code.'
-      alarm = await this.stopRequest(account, teamId, local, 'code_mismatch', message)
+      const reason = pending.approvalWaits ? 'code_mismatch_approved' : 'code_mismatch'
+      alarm = await this.stopRequest(account, teamId, local, reason, message)
     }
     // Shown before the server is asked, which may take long to give up on.
     const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
@@ -5155,24 +5168,27 @@ export class TeamManager {
     const teamState = teamReplay.state
     const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
     const targetHex = bytesToHex(uuidToBytes(reqAccountId))
-    const existingActiveCount = [...teamState.devices.values()].filter(
-      (d) => !d.revoked && d.kind <= 2 && d.account === targetHex,
-    ).length
+    const isNewMember = !hasActiveDevice(teamState, targetHex)
     const isOwnRequest = reqAccountId === ctx.accountId
 
     // Explicitly enforce approval method vs target account and active device count preconditions.
     if (params.method === 'own-qr' || params.method === 'own-sas') {
-      if (!isOwnRequest || existingActiveCount === 0) {
+      if (!isOwnRequest || isNewMember) {
         return { ok: false, code: 'unauthorized' }
       }
     } else {
       if (
         isOwnRequest ||
-        existingActiveCount > 0 ||
         !isTeamManager(teamState, myAccountHex) ||
         targetHex === teamState.owner
       ) {
         return { ok: false, code: 'unauthorized' }
+      }
+      if (!isNewMember) {
+        return {
+          ok: false,
+          code: params.method === 'admin-sas' ? 'member_has_device' : 'unauthorized',
+        }
       }
     }
 
@@ -5286,9 +5302,8 @@ export class TeamManager {
 
     const signing = toSigningDevice(secrets.device)
     let projectGrantId: string | null = null
-    const isNewMember = existingActiveCount === 0
     try {
-      if (existingActiveCount > 0) {
+      if (!isNewMember) {
         // Own additional device (method 1 or 2): no rotation, lazy backfill TK and all project PKs.
         const built = buildTeamAddOwnDeviceCommit({
           state: teamState,
