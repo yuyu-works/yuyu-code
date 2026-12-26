@@ -1338,6 +1338,10 @@ struct Index {
     this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_library', hostId });
   }
 
+  private canBrowseWorkflowMarket(): boolean {
+    return this.instanceState.initialized && this.instanceState.policy.allowPublicMarketplace;
+  }
+
   private openWorkflowDetail(hostId: string, workflowId: string): void {
     this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_detail', hostId, workflowId });
   }
@@ -3587,6 +3591,12 @@ struct Index {
       WorkflowLibraryPage({
         store: this.store,
         initialHostId: route.hostId ?? '',
+        allowPublicMarketplace: this.canBrowseWorkflowMarket(),
+        onOpenMarketplace: (hostId: string): void => {
+          if (this.topRoute()?.id !== route.id || this.security.locked || !this.canBrowseWorkflowMarket()) return;
+          route.hostId = hostId;
+          this.openMarketplace('discover', 'workflow', hostId);
+        },
         topInset: 0,
         bottomInset: this.bottomInset,
         palette: this.palette(),
