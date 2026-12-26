@@ -76,14 +76,12 @@ function inRanges(code: number, ranges: number[][]): boolean {
   return ranges.some((range: number[]): boolean => code >= range[0] && code <= range[1]);
 }
 
-/** The emoji and the characters that have an emoji form, without the digits. */
-const PICTURE_RANGES: number[][] = [
-  [0xa9, 0xa9], [0xae, 0xae], [0x203c, 0x203c], [0x2049, 0x2049], [0x2122, 0x2122], [0x2139, 0x2139],
-  [0x2194, 0x2199], [0x21a9, 0x21aa], [0x231a, 0x231b], [0x2328, 0x2328], [0x23cf, 0x23cf], [0x23e9, 0x23f3],
-  [0x23f8, 0x23fa], [0x24c2, 0x24c2], [0x25aa, 0x25ab], [0x25b6, 0x25b6], [0x25c0, 0x25c0], [0x25fb, 0x25fe],
-  [0x2600, 0x27bf], [0x2934, 0x2935], [0x2b05, 0x2b07], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55],
-  [0x3030, 0x3030], [0x303d, 0x303d], [0x3297, 0x3297], [0x3299, 0x3299], [0x1f000, 0x1faff],
-];
+const PICTOGRAPH = /[\p{So}\p{Extended_Pictographic}\u{1f3fb}-\u{1f3ff}]/u;
+
+function isPictograph(code: number): boolean {
+  return PICTOGRAPH.test(String.fromCodePoint(code));
+}
+
 /** Chinese characters, which have variants. */
 const IDEOGRAPH_RANGES: number[][] = [
   [0x3005, 0x3007], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xf900, 0xfaff], [0x20000, 0x3ffff],
@@ -92,14 +90,15 @@ const IDEOGRAPH_RANGES: number[][] = [
 const JOINING_RANGES: number[][] = [[0x0620, 0x0dff]];
 
 /** Whether a hidden character is part of how the ones beside it are drawn; 0 stands for none beside it. */
-function joinsNeighbours(before: number, code: number, after: number): boolean {
+function joinsNeighbours(previous: number, before: number, code: number, after: number): boolean {
   if ((code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef)) {
-    // A digit has a variant only as a keycap.
-    return inRanges(before, PICTURE_RANGES) || inRanges(before, IDEOGRAPH_RANGES) || after === 0x20e3;
+    if (inRanges(before, IDEOGRAPH_RANGES)) return true;
+    const keycap = after === 0x20e3 && (before === 0x23 || before === 0x2a || (before >= 0x30 && before <= 0x39));
+    return code === 0xfe0f && (isPictograph(before) || keycap);
   }
   if (code !== 0x200c && code !== 0x200d) return false;
   if (inRanges(before, JOINING_RANGES) && inRanges(after, JOINING_RANGES)) return true;
-  return code === 0x200d && (before === 0xfe0f || inRanges(before, PICTURE_RANGES)) && inRanges(after, PICTURE_RANGES);
+  return code === 0x200d && isPictograph(before === 0xfe0f ? previous : before) && isPictograph(after);
 }
 
 function isBlank(code: number): boolean {
@@ -121,11 +120,14 @@ export function visibleText(text: string): string {
   const source = text.replace(/\r\n/g, '\n');
   let out = '';
   let i = 0;
+  let previous = 0;
   let before = 0;
   while (i < source.length) {
     const code = source.codePointAt(i) ?? 0;
     const size = code > 0xffff ? 2 : 1;
     const left = before;
+    const prior = previous;
+    previous = before;
     before = code;
     if (isBlank(code)) {
       let end = i;
@@ -136,13 +138,14 @@ export function visibleText(text: string): string {
       }
       out += width > LONGEST_BLANK_RUN ? `[␣ ×${end - i}]` : source.substring(i, end);
       i = end;
-    } else if (isHidden(code) && !joinsNeighbours(left, code, source.codePointAt(i + size) ?? 0)) {
+    } else if (isHidden(code) && !joinsNeighbours(prior, left, code, source.codePointAt(i + size) ?? 0)) {
       let count = 0;
       while (i < source.length && source.codePointAt(i) === code) {
         count++;
         i += size;
       }
       out += hiddenMark(code, count);
+      previous = 0;
     } else {
       out += source.substring(i, i + size);
       i += size;

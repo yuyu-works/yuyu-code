@@ -946,3 +946,13 @@ test('read permission keeps extra rawInput parameters in detail when paths are l
   assert.equal(permissionFitsLine(pathsOnly.permission, FOLDER), true);
   assert.equal(isBatchSafePermission(openRequestFromEntry(pathsOnly)), true);
 });
+
+test('pictographs keep emoji selectors while unrelated hidden characters stay visible', () => {
+  for (const symbol of ['ℹ️', '‼️', '↔️', '⌘️', '©️', '🏽️', '#️⃣']) {
+    assert.equal(visibleText(symbol), symbol);
+  }
+  assert.equal(visibleText('a\ufe0f\u20e3'), 'a[U+FE0F]\u20e3');
+  assert.equal(visibleText('a\ufe0f\u200d🔥'), 'a[U+FE0F][U+200D]🔥');
+  assert.equal(visibleText('ℹ️\ufe0f'), 'ℹ️[U+FE0F]');
+  assert.equal(visibleText('↔\ufe01'), '↔[U+FE01]');
+});
