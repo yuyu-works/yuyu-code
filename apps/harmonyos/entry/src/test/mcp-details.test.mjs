@@ -476,6 +476,8 @@ test('MCP instances stop only the displayed running process on the original conn
   const stopped = { id: 'p2', folder: 'Finished', running: false };
   let generation = 1;
   store.hostConnectionGeneration = () => generation;
+  let allowed = true;
+  store.hostWriteGuard = host => () => allowed && host === 'A';
   store.fetchMcpInstances = async () => [running, stopped];
   await page.loadAll();
   assert.match(textOn(page), /Working.*Started.*Last call.*Stops/);
@@ -490,11 +492,18 @@ test('MCP instances stop only the displayed running process on the original conn
   store.requestHost = (...args) => { writes.push(args); return pending.promise; };
   store.fetchMcpInstances = async () => [stopped];
   const stop = controls(page).find(c => c.label === 'Stop').press;
+  allowed = false;
+  stop();
+  assert.equal(writes.length, 0);
+  allowed = true;
   stop();
   stop();
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1' }]);
   assert.equal(writes[0][5], 'noReplay');
+  allowed = false;
+  assert.equal(writes[0][4](), false);
+  allowed = true;
   pending.resolve({});
   await settle();
   assert.ok(!controls(page).some(c => c.label === 'Stop'));
@@ -518,4 +527,84 @@ test('MCP shortcuts reuse the overview switches, access controls and uninstall c
   press(ms.installedUninstall);
   assert.equal(page.uninstallConfirmOpen, true);
   assert.equal(writes.length, 1);
+});
+
+test('MCP project scope shows only the owner’s projects and preserves unlisted paths', () => {
+  const { page, store, writes } = detail();
+  store.projectsForHost = host => {
+    assert.equal(host, 'A');
+    return [{ path: '/work/alpha', name: 'Alpha' }, { path: '/work/beta', name: 'Beta' }];
+  };
+  const expand = () => controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Projects.*All projects/);
+  expand();
+  assert.match(textOn(page), /Alpha.*\/work\/alpha.*Beta.*\/work\/beta/);
+  for (const mode of ['only', 'except']) {
+    page.tab = mode === 'only' ? 'agents' : 'overview';
+    page.displayServer(detail({ projects: { mode, paths: ['/work/beta', '/unlisted'] } }).server);
+    const words = textOn(page);
+    assert.match(words, mode === 'only' ? /Only selected projects/ : /All except selected projects/);
+    assert.match(words, /Beta.*\/work\/beta.*\/unlisted/);
+    assert.doesNotMatch(words, /Alpha/);
+  }
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /适用项目.*除所选项目外全部.*请在电脑上/);
+  assert.deepEqual(writes, []);
+});
+
+test('an empty MCP project selection and unreadable scope are distinct from all projects', () => {
+  const { page, store } = detail({ projects: { mode: 'only', paths: [] } });
+  store.projectsForHost = () => [];
+  controls(page).find(c => c.label.includes('Projects')).press();
+  assert.match(textOn(page), /Only selected projects.*No projects selected/);
+  for (const projects of [{ mode: 'other', paths: [] }, { mode: 'only' }, { mode: 'except', paths: [2] }]) {
+    page.displayServer(detail({ projects }).server);
+    assert.doesNotMatch(textOn(page), /All projects|No projects selected/);
+    assert.match(textOn(page), /Couldn’t read project scope/);
+  }
+  page.alive = false;
+  page.targetChanged();
+  page.displayServer(detail().server);
+  assert.doesNotMatch(textOn(page), /No projects on this computer/);
+});
+
+test('MCP history and running processes open only sessions still known on the owning computer', async () => {
+  const { page, store } = detail();
+  const opened = [];
+  const sessions = new Map(['A/a', 'B/a', 'B/b'].map(id => [id, { id, hostId: id[0], title: 'Review on ' + id }]));
+  store.findSession = id => sessions.get(id);
+  page.onOpenSession = id => opened.push(id);
+  const row = { id: 'p', sessionId: 'a', sharing: 'session', folder: 'Work', running: true };
+  store.fetchMcpInstances = async () => [row, { ...row, id: 'q', sessionId: 'b' }];
+  const call = { serverId: 'test', sessionId: 'a', at: 100, tool: 'run', ms: 2, result: 'error', error: 'Unavailable' };
+  store.fetchMcpCalls = async () => [
+    call, { ...call, sessionId: 'b' }, { ...call, sessionId: 'B/a' },
+    { ...call, sessionId: undefined, app: 'Terminal' }, { ...call, serverId: 'other', tool: 'unrelated' },
+  ];
+  await page.loadAll();
+  const links = () => controls(page).filter(c => c.label.includes('Review on '));
+  assert.equal(links().length, 1);
+  const instance = links()[0].press;
+  instance();
+  assert.deepEqual(opened, ['A/a']);
+  page.tab = 'calls';
+  await page.loadCalls();
+  assert.match(textOn(page), /Review on A\/a.*A session.*Terminal/);
+  assert.doesNotMatch(textOn(page), /Review on B|unrelated/);
+  const source = links().find(c => !c.label.includes('Unavailable')).press;
+  source();
+  controls(page).find(c => c.label.includes('Unavailable')).press();
+  const errorLink = controls(page).find(c => c.label === 'Open in session').press;
+  errorLink();
+  assert.deepEqual(opened, ['A/a', 'A/a', 'A/a']);
+  sessions.delete('A/a');
+  source();
+  assert.equal(links().length, 0);
+  page.hostId = 'B';
+  page.targetChanged();
+  await settle();
+  source();
+  instance();
+  errorLink();
+  assert.equal(opened.length, 3);
 });

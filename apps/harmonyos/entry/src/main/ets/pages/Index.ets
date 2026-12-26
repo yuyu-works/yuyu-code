@@ -3013,9 +3013,11 @@ struct Index {
       McpServerPage({
         store: this.store,
         hostId: route.hostId ?? '',
+        locked: this.security.locked,
         serverId: route.mcpServerId ?? '',
         palette: this.palette(),
         strings: this.strings(),
+        onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
         onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'subSessions') {
