@@ -1551,7 +1551,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect(kinds).toHaveLength(22)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {

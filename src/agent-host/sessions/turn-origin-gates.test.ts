@@ -464,7 +464,7 @@ describe('the Full access tier of delegated work', () => {
   })
 
   it.each(['outside message', 'pending mode', 'turn change'])(
-    'discards a remote reply after a %s',
+    'discards a remote reply on %s',
     async (change) => {
       const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
       const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
@@ -476,9 +476,9 @@ describe('the Full access tier of delegated work', () => {
       const id = sessions.summary('work').botGrantCheck
       expect(id).toBeTruthy()
       if (change === 'outside message') {
-        const from = { sessionId: 'chat', title: 'Other', outside: true }
-        await h.say('work', { kettu: true, source: 'report', from })
-        await vi.waitFor(() => expect(sessions.workReceived('work')).toBe('outside'))
+        const sender = { ...from('chat'), outside: true as const, ceiling: null }
+        expect(await h.tell('work', sender)).toEqual({ delivered: 'steered' })
+        expect(sessions.workReceived('work')).toBe('outside')
       } else if (change === 'pending mode') {
         const { live } = sessions as unknown as { live: Map<string, Live> }
         const mode = live.get('work')!.thread.session.config.find((o) => o.category === 'mode')!
