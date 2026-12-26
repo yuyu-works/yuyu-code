@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
+import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
-import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
+import * as drafts from '../main/ets/state/FileDrafts.ts';
+import * as state from '../main/ets/state/HostFilesState.ts';
+const { HostFilesState } = state;
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -86,20 +88,23 @@ test('a 5000 item listing draws one window and updates the menu, breadcrumbs and
 });
 
 test('a late share failure stays out of the next folder', async () => {
-  const shared = Promise.withResolvers();
-  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
-    openHostDownload: async () => ({ file: {} }), shareLocalDeliverables: () => shared.promise,
-  });
-  const entry = { name: 'notes' };
-  const page = new HostFilesPage.struct();
-  page.getUIContext = () => ({ getHostContext: () => ({}) });
-  page.files = { entries: [entry], download: async () => true };
-  const saving = page.download(entry, 'share');
+  const f = transfers();
+  const page = f.host();
   await settle();
-  page.files.entries = [];
-  shared.resolve(false);
+  f.store.sharing = Promise.withResolvers();
+  const saving = page.download(page.files.entries[0], 'share');
+  await settle();
+  f.reply();
+  await settle();
+  f.reply();
+  await settle();
+  assert.ok(f.ops.includes('share:file.bin'));
+  await page.files.list('/p');
+  f.store.sharing.resolve(false);
   await saving;
   assert.equal(page.localError, '');
+  assert.equal(f.ops.filter(op => op === 'unlink').length, 1);
+  page.aboutToDisappear();
 });
 
 test('local download checks the size on disk and removes a failed temporary file', async () => {
@@ -366,4 +371,214 @@ test('opening a project checks the owner at dispatch and ignores stale or failed
     if (end === 'forbidden') assert.equal(page.errorText(), hostFilesCopy('en').hostForbidden);
     page.aboutToDisappear();
   }
+});
+
+function transfers() {
+  const ops = [];
+  const writes = [];
+  const pending = [];
+  const cancelled = [];
+  let diskSize = 0;
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+    mkdir: async () => {}, open: async () => { diskSize = 0; return { fd: 3 }; },
+    write: async (_, data) => { writes.push(new Uint8Array(data)); diskSize += data.byteLength; return data.byteLength; },
+    fsync: async () => {}, close: async () => ops.push('close'), stat: async () => ({ size: diskSize }),
+    unlink: async () => ops.push('unlink'), rmdir: async () => ops.push('rmdir'),
+  };
+  const client = new HostSessions('mac', 'Mac', async raw => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'file.read') {
+      pending.push({ id, params });
+      return;
+    }
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
+      { path: '/p', entries: [{ path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true }] };
+    client.receive({ type: 'response', id, result });
+  }, () => {}, id => cancelled.push(id));
+  const store = {
+    requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+    onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), projectsForHost: () => [],
+    hostWriteGuard: () => () => store.allowed, allowed: true, textSizeIndex: 2,
+    readProjectFile: async (_, __, path) => ({ path, kind: 'media', mediaSize: 5 }),
+    gitFileDiff: async () => null,
+  };
+  const platform = {
+    fileIo, util: { generateRandomUUID: () => 'id' },
+    shareLocalDeliverables: async (_, files) => {
+      ops.push('share:' + files[0].name);
+      return store.sharing?.promise ?? !store.fail;
+    },
+    saveLocalDeliverables: async (_, files) => {
+      if (store.fail) throw new Error('write');
+      ops.push('save:' + files[0].name);
+      return true;
+    },
+    openLocalDeliverable: async (_, file) => { ops.push('preview:' + file.name); },
+  };
+  const parts = {
+    ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
+    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
+  };
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
+  const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
+  const props = { hostId: 'mac', store, palette: {}, strings: { language: 'en' }, language: 'en',
+    getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }) };
+  const host = () => open(HostFilesPage, props);
+  const preview = () => open(FilePreviewPage, { ...props, projectPath: '/p', relativePath: 'sub/file.bin' });
+  const reply = (result = {}) => {
+    const { id, params } = pending.at(-1);
+    const length = params.offset === 0 ? 3 : 2;
+    client.receive({ type: 'response', id, result: { kind: 'granted', size: 5, mtimeMs: 1,
+      offset: params.offset, length, bytes: Buffer.alloc(length, 7).toString('base64url'), ...result } });
+  };
+  return { host, preview, ops, writes, pending, client, cancelled, store, reply };
+}
+
+for (const action of ['share', 'save', 'preview']) {
+  test('host file ' + action + ' shows progress and removes the temp file at the right time', async () => {
+    const f = transfers();
+    const page = f.host();
+    await settle();
+    const task = page.download(page.files.entries[0], action);
+    await settle();
+    f.reply();
+    await settle();
+    assert.match(textOn(page), /60%/);
+    assert.equal(f.pending[1].params.offset, 3);
+    f.reply();
+    await task;
+    assert.deepEqual(f.writes.map(b => b.length), [3, 2]);
+    assert.ok(f.ops.includes(action + ':file.bin'));
+    assert.equal(f.ops.includes('unlink'), action === 'save');
+    page.aboutToDisappear();
+    await settle();
+    assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+    assert.equal(f.ops.filter(op => op === 'close').length, 1);
+  });
+}
+
+test('cancel stops the pending request and removes the partial file without handing it off', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  const task = page.download(page.files.entries[0], 'share');
+  await settle();
+  f.reply();
+  await settle();
+  controls(page).find(b => b.label === 'Cancel').press();
+  await task;
+  assert.deepEqual(f.cancelled, [f.pending[1].id]);
+  f.reply();
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), '');
+  assert.equal(page.reading, false);
+  page.aboutToDisappear();
+});
+
+for (const action of ['share', 'save']) {
+  test('project preview ' + action + ' streams the original with the project scope', async () => {
+    const f = transfers();
+    const page = f.preview();
+    await settle();
+    const words = hostFilesCopy('en');
+    const item = controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare));
+    item.press();
+    await settle();
+    assert.equal(f.pending[0].params.projectPath, '/p');
+    assert.equal(f.pending[0].params.path, 'sub/file.bin');
+    f.reply();
+    await settle();
+    assert.match(textOn(page), /60%/);
+    f.reply();
+    await settle();
+    assert.ok(f.ops.includes(action + ':file.bin'));
+    page.aboutToDisappear();
+    await settle();
+    assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+  });
+}
+
+test('leaving a project preview cancels the request and ignores its late bytes', async () => {
+  const f = transfers();
+  const page = f.preview();
+  await settle();
+  const download = page.exportFile('save');
+  await settle();
+  page.aboutToDisappear();
+  await download;
+  assert.deepEqual(f.cancelled, [f.pending[0].id]);
+  f.reply();
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(f.writes.length, 0);
+});
+
+test('a permission change or a changed file stops a project export before handoff', async () => {
+  for (const end of ['hostChanged', 'fileChanged', 'not_found', 'forbidden']) {
+    const f = transfers();
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('share');
+    await settle();
+    f.reply();
+    await settle();
+    if (end === 'hostChanged') f.store.allowed = false;
+    f.reply(end === 'fileChanged' ? { mtimeMs: 2 } : { kind: end });
+    await download;
+    assert.equal(page.exportError, end);
+    assert.ok(textOn(page).includes(fileExportError('en', end)));
+    page.language = 'zh-CN';
+    assert.ok(textOn(page).includes(fileExportError('zh-CN', end)));
+    assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+    page.aboutToDisappear();
+  }
+});
+
+test('share and save failures name the failed step and clean up immediately', async () => {
+  for (const action of ['share', 'save']) {
+    const f = transfers();
+    const page = f.host();
+    await settle();
+    f.store.fail = true;
+    const download = page.download(page.files.entries[0], action);
+    await settle();
+    f.reply();
+    await settle();
+    f.reply();
+    await download;
+    assert.equal(page.errorText(), fileExportError('en', action + 'Failed'));
+    assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+    page.aboutToDisappear();
+  }
+});
+
+test('returning from the save picker after leaving cannot truncate the destination', async () => {
+  const picked = Promise.withResolvers();
+  let active = true;
+  const picker = {
+    DocumentSaveOptions: class {},
+    DocumentViewPicker: class { save() { return picked.promise; } },
+  };
+  const { saveLocalDeliverables } = load('components/ArtifactExportHelper.ets', {
+    picker, fileIo: { open: assert.fail, OpenMode: { WRITE_ONLY: 1, TRUNC: 2 } },
+  });
+  const saving = saveLocalDeliverables({}, [{ name: 'report', path: '/tmp/report' }], () => active);
+  active = false;
+  picked.resolve(['file://report']);
+  assert.equal(await saving, false);
+});
+
+test('text sharing uses the preview snapshot and never fetches a newer file or sends a draft', async () => {
+  const f = transfers();
+  f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: '鱼', version: 'v1' });
+  const page = f.preview();
+  await settle();
+  await page.exportFile('share');
+  assert.equal(f.pending.length, 0);
+  assert.equal(new TextDecoder().decode(f.writes[0]), '鱼');
+  assert.ok(f.ops.includes('share:file.bin'));
+  page.aboutToDisappear();
+  await settle();
+  assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
 });

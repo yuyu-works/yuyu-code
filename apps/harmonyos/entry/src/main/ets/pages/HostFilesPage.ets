@@ -1,15 +1,15 @@
 import { common } from '@kit.AbilityKit';
 import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
-import { openLocalDeliverable, saveLocalDeliverables, shareLocalDeliverables } from '../components/ArtifactExportHelper';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
-import { openHostDownload, pickHostUpload } from '../state/HostFileTransfer';
+import type { HostFileAction } from '../state/HostFileTransfer';
+import { HostFileExport, pickHostUpload } from '../state/HostFileTransfer';
 import { HostFilesState } from '../state/HostFilesState';
-import type { FileEditorIO, FileQuestion, HostUpload } from '../state/HostFilesState';
+import type { FileEditorIO, FileQuestion, HostFileDownload, HostFileSink, HostUpload } from '../state/HostFilesState';
 import type { HostFileContent } from '../state/LiveSessions';
 import { gitFilesCopy, GitFilesCopy } from '../theme/GitFilesStrings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -74,11 +74,20 @@ export struct HostFilesPage {
   @State private draft: string = '';
   @State private editing: boolean = false;
   @State private reading: boolean = false;
+  @State private percent: number = -1;
+  private exporter?: HostFileExport;
   @State private localError: string = '';
 
   aboutToAppear(): void { this.openHost(); }
 
+  private closeExports(): void {
+    this.exporter?.close();
+    this.exporter = undefined;
+    this.percent = -1;
+  }
+
   aboutToDisappear(): void {
+    this.closeExports();
     this.files?.close();
     this.files = undefined;
   }
@@ -99,6 +108,7 @@ export struct HostFilesPage {
     const files = new HostFilesState(this.store, this.hostId, (): void => {
       if (files !== this.files) return;
       if (files.loading) {
+        this.closeExports();
         this.naming = false;
         this.localError = '';
         this.reading = false;
@@ -164,7 +174,7 @@ export struct HostFilesPage {
     if (error === 'conflict') return copy.alreadyExists;
     if (error === 'readOnly') return words.hostReadOnly;
     if (error === 'offline') return hostAdminStrings(this.strings.language).hostOfflineNotice;
-    return error ? words.hostFailed : '';
+    return error ? fileExportError(this.strings.language, error) : '';
   }
 
   private async confirm(action: FileQuestion, path: string, reason: string = '',
@@ -206,33 +216,28 @@ export struct HostFilesPage {
       (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
   }
 
-  private async download(entry: HostFsEntry, action: 'preview' | 'save' | 'share'): Promise<void> {
-    const files = this.model();
-    if (files.busy || this.reading || !files.entries.includes(entry)) return;
+  private async download(entry: HostFsEntry, action: HostFileAction): Promise<void> {
+    const files = this.files;
+    if (!files || files.busy || this.reading || !files.entries.includes(entry) || directory(entry)) return;
+    const exporter = this.exporter ?? new HostFileExport();
+    this.exporter = exporter;
+    const current = (): boolean => this.exporter === exporter && files === this.files && files.entries.includes(entry);
     this.localError = '';
     this.reading = true;
     try {
+      const guard = this.store.hostWriteGuard(this.hostId);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const sink = await openHostDownload(context, entry.name);
-      if (!await files.download(entry, sink)) return;
-      if (files !== this.files || !files.entries.includes(entry)) {
-        await sink.discard();
-        return;
-      }
-      if (action === 'preview') await openLocalDeliverable(context, sink.file);
-      else if (action === 'share') {
-        if (!await shareLocalDeliverables(context, [sink.file])) throw new Error('failed');
-      } else {
-        try {
-          await saveLocalDeliverables(context, [sink.file]);
-        } finally {
-          await sink.discard();
-        }
-      }
+      const error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(),
+        (percent: number): void => { if (current()) this.percent = percent; },
+        (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+      if (current()) this.localError = error;
     } catch {
-      if (files === this.files && files.entries.includes(entry)) this.localError = 'failed';
+      if (current()) this.localError = 'offline';
     } finally {
-      if (files === this.files && files.entries.includes(entry)) this.reading = false;
+      if (current()) {
+        this.percent = -1;
+        this.reading = false;
+      }
     }
   }
 
@@ -470,6 +475,14 @@ export struct HostFilesPage {
           palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
           onBack: (): void => this.onBack(),
         });
+        if (this.percent >= 0) {
+          Row({ space: 12 }) {
+            Text(hostFilesCopy(this.strings.language).hostDownloading + ' ' + this.percent + '%')
+              .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+            Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+              .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
+          }.width('100%').padding({ left: 14, right: 14, top: 8 });
+        }
         Column({ space: 10 }) {
           this.Locations();
           if (this.model().uncertain) {
@@ -479,7 +492,7 @@ export struct HostFilesPage {
           if (this.errorText()) {
             Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
           }
-          if (this.model().loading || this.model().busy || this.reading) {
+          if (this.percent < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
               .fontSize(14).fontColor(this.palette.ink2);
           }

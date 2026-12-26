@@ -1,6 +1,6 @@
 import {
   detectHostFolderPlatform, hostFolderCrumbs, hostFolderJoin, hostFolderParent,
-  isValidNewFolderName, MAX_UPLOAD_BYTES,
+  isValidNewFolderName, MAX_UPLOAD_BYTES, utf8Encode,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   FileWritten, HostFolderCrumb, HostFolderPlatform, HostFsEntry, HostFsRoot, HostSummary, Project,
@@ -62,6 +62,90 @@ interface HostChunk {
   length: number;
   bytes: string;
   mtimeMs?: number;
+}
+
+export function downloadFailure(error: Error): string {
+  const reason = (error as CallFailure).code ?? error.message;
+  if (['offline', 'host_offline', 'host_restarted', 'transport'].includes(reason)) return 'offline';
+  if (reason === 'Request timed out' || reason === 'timeout') return 'timeout';
+  if (['not_found', 'forbidden', 'busy', 'fileChanged', 'localWrite', 'hostChanged',
+    'invalidName', 'unknown_method', 'method_not_found'].includes(reason)) return reason;
+  return 'incomplete';
+}
+
+// One range at a time, so cancellation never needs to buffer or finish the rest of the file.
+export class HostFileDownload {
+  cancelled: boolean = false;
+  private stop?: () => void;
+  private readonly allowed: () => boolean;
+  private readonly progress: (percent: number) => void;
+
+  constructor(allowed: () => boolean = (): boolean => true, progress: (percent: number) => void = () => {}) {
+    this.allowed = allowed;
+    this.progress = progress;
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    this.stop?.();
+  }
+
+  private async write(sink: HostFileSink, bytes: Uint8Array): Promise<void> {
+    if (bytes.length && await sink.write(bytes).catch((): number => -1) !== bytes.length) {
+      throw new Error('localWrite');
+    }
+  }
+
+  private async finish(sink: HostFileSink, expected: number): Promise<void> {
+    if (await sink.finish().catch((): number => -1) !== expected) throw new Error('localWrite');
+  }
+
+  // Share the text the reader saw, even if a same-sized edit has since landed on the computer.
+  async writeText(sink: HostFileSink, text: string): Promise<void> {
+    const bytes = utf8Encode(text);
+    await this.write(sink, bytes);
+    if (this.cancelled || !this.allowed()) throw new Error('hostChanged');
+    await this.finish(sink, bytes.length);
+  }
+
+  async receive(client: HostSessions, path: string, projectPath: string | undefined, size: number | undefined,
+    sink: HostFileSink, current: () => boolean = (): boolean => true): Promise<void> {
+    const valid = (): boolean => !this.cancelled && current() && this.allowed();
+    let offset = 0;
+    let stamp: number | undefined;
+    let total = size;
+    do {
+      if (!valid()) throw new Error('hostChanged');
+      const request = client.wire.readRawFile(path, projectPath, offset);
+      this.stop = (): void => client.cancelRequest(request.id);
+      const timer = setTimeout((): void => client.cancelRequest(request.id, 'Request timed out'), 120000);
+      let update: LiveSessionUpdate;
+      try {
+        update = await client.call(request, undefined, valid, 'noReplay');
+      } finally {
+        clearTimeout(timer);
+        this.stop = undefined;
+      }
+      if (!valid()) throw new Error('hostChanged');
+      const chunk = update.result as HostChunk;
+      if (!chunk || chunk.kind !== 'granted') throw new Error(chunk?.kind ?? 'incomplete');
+      if (total === undefined) total = chunk.size;
+      if (!Number.isSafeInteger(total) || total < 0 || chunk.offset !== offset ||
+        typeof chunk.bytes !== 'string') throw new Error('incomplete');
+      if (total !== chunk.size || (offset > 0 && stamp !== chunk.mtimeMs)) throw new Error('fileChanged');
+      stamp = chunk.mtimeMs;
+      const bytes = decodeFlexibleBase64(chunk.bytes);
+      if (!bytes || bytes.length !== chunk.length || offset + bytes.length > total ||
+        (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
+      await this.write(sink, bytes);
+      if (!valid()) throw new Error('hostChanged');
+      offset += bytes.length;
+      this.progress(total === 0 ? 100 : Math.floor(offset / total * 100));
+    } while (offset < total);
+    if (!valid()) throw new Error('hostChanged');
+    await this.finish(sink, total);
+    if (!valid()) throw new Error('hostChanged');
+  }
 }
 
 function validName(name: string, windows: boolean): boolean {
@@ -438,9 +522,10 @@ export class HostFilesState {
     };
   }
 
-  async download(entry: HostFsEntry, sink: HostFileSink): Promise<boolean> {
+  async download(entry: HostFsEntry, sink: HostFileSink, task: HostFileDownload = new HostFileDownload()): Promise<boolean> {
     const visit = this.visit;
-    if (!this.available(entry) || !entry.readable) {
+    if (!this.available(entry) || !entry.readable || entry.kind === 'dir' || entry.targetKind === 'dir' ||
+      entry.targetKind === 'broken') {
       await sink.discard();
       return false;
     }
@@ -449,31 +534,17 @@ export class HostFilesState {
     this.changed();
     let complete = false;
     try {
-      const client = this.store.requireHostClient(this.host);
-      let offset = 0;
-      let stamp: number | undefined;
-      do {
-        const update = await client.call(client.wire.readRawFile(entry.path, undefined, offset));
-        const chunk = update.result as HostChunk;
-        if (!this.current(visit) || chunk.kind !== 'granted' || chunk.size !== entry.size ||
-            chunk.offset !== offset || (offset > 0 && stamp !== chunk.mtimeMs)) return false;
-        stamp = chunk.mtimeMs;
-        const bytes = decodeFlexibleBase64(chunk.bytes);
-        if (!bytes || bytes.length !== chunk.length || offset + bytes.length > chunk.size ||
-            (bytes.length === 0 && chunk.size !== 0)) return false;
-        if (bytes.length > 0 && await sink.write(bytes) !== bytes.length) return false;
-        if (!this.current(visit)) return false;
-        offset += bytes.length;
-      } while (offset < entry.size);
-      complete = await sink.finish() === offset && offset === entry.size && this.current(visit);
-      return complete;
-    } catch {
+      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, entry.size, sink,
+        (): boolean => this.current(visit));
+      complete = true;
+      return true;
+    } catch (error) {
+      if (this.current(visit) && !task.cancelled) this.error = downloadFailure(error as Error);
       return false;
     } finally {
       if (!complete) await sink.discard().catch((): void => {});
       if (this.current(visit)) {
         this.busy = false;
-        if (!complete) this.error = 'incomplete';
         this.changed();
       }
     }
