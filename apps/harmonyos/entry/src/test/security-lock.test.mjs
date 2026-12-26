@@ -650,8 +650,9 @@ test('tools open after device verification while App Lock settings are still una
     if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
   };
   h.store.initialize({});
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets');
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
-    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine,
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine, deviceDisconnectLabel,
   });
   let opened = 0;
   const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
@@ -34,8 +35,9 @@ async function openSurfaces(terminals) {
     terminalRestart: async () => null,
     terminalRename: async () => null,
   };
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
   const Page = pageClass('pages/SurfacesPage.ets', 'SurfacesPage', {
-    ...kit, ...protocol, parseMobileDeviceWireEvent,
+    ...kit, ...protocol, parseMobileDeviceWireEvent, deviceDisconnectLabel,
     emptySecuritySnapshot: () => ({}), writeAppearancePref() {}, loadStoredNumberPref: (_key, fallback) => fallback,
     APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
     securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
