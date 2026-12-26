@@ -21,7 +21,8 @@ import {
 } from '@yuyu/kit';
 import type { TerminalInfoFull } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
-import { parseTerminalWireEvent, terminalWriteUnconfirmed } from '../state/TerminalProtocol';
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
+import { parseTerminalWireEvent, terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -332,9 +333,13 @@ export struct TerminalPage {
       try {
         await this.store.terminalInput(host, terminal, raw, canSend);
       } catch (err) {
-        if (current() && terminalWriteUnconfirmed(err)) {
+        if (!current()) return;
+        if (terminalWriteUnconfirmed(err)) {
           this.inputVersion++;
           this.onWriteUnconfirmed?.();
+        } else if (terminalWriteUnsent(err)) {
+          this.inputVersion++;
+          this.store.showToast(terminalPageText(this.language).notSent);
         }
       }
     };

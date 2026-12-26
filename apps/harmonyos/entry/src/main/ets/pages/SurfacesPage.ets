@@ -34,6 +34,7 @@ import {
   buildTerminalsRevokeAccessParams,
   parseTerminalWireEvent,
   terminalWriteUnconfirmed,
+  terminalWriteUnsent,
 } from '../state/TerminalProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -656,7 +657,8 @@ export struct SurfacesPage {
         unconfirmedCreates.add(host);
         if (current()) this.writeUnconfirmed();
       } else if (current()) {
-        this.store.showToast(err instanceof Error ? err.message : String(err));
+        this.store.showToast(terminalWriteUnsent(err) ? terminalPageText(this.language).notSent
+          : (err instanceof Error ? err.message : String(err)));
       }
     } finally {
       if (current()) this.busy = false;

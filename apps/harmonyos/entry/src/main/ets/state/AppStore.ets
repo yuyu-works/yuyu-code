@@ -14724,9 +14724,22 @@ export class AppStore implements BotGrantLabelStore {
     return parseTerminalInfoList(raw);
   }
 
-  private canWriteTerminal(hostId: string): boolean {
-    return this.foreground && !this.isAppLocked() && this.hostOnline(hostId) &&
-      this.hostById(hostId)?.terminalAllowed === true;
+  private async requestTerminalWrite(hostId: string, method: string, params: Object,
+    canSend: () => boolean): Promise<Object | null> {
+    // Older links also cancel requests that never got past the first-send check.
+    let started = false;
+    try {
+      return await this.requestHost(hostId, method, params, undefined, (): boolean => {
+        started = this.foreground && !this.isAppLocked() && this.hostOnline(hostId) &&
+          this.hostById(hostId)?.terminalAllowed === true && canSend();
+        return started;
+      });
+    } catch (err) {
+      if (!started && err instanceof Error && !(err instanceof HostCallError) && err.message === 'Request cancelled') {
+        throw new Error('offline');
+      }
+      throw err;
+    }
   }
 
   async terminalCreate(
@@ -14740,12 +14753,8 @@ export class AppStore implements BotGrantLabelStore {
     commandText?: string,
     commandRun: boolean = false,
   ): Promise<TerminalInfoFull | null> {
-    const raw = await this.requestHost(
-      hostId,
-      'terminals.create',
-      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun),
-      undefined, (): boolean => this.canWriteTerminal(hostId) && canSend(),
-    );
+    const raw = await this.requestTerminalWrite(hostId, 'terminals.create',
+      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun), canSend);
     return parseTerminalInfoFull(raw);
   }
 
@@ -14755,8 +14764,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async terminalInput(hostId: string, terminalId: string, data: string, canSend: () => boolean): Promise<void> {
-    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data),
-      undefined, (): boolean => this.canWriteTerminal(hostId) && canSend());
+    await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
   async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {

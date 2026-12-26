@@ -716,3 +716,44 @@ test('a late rename cannot overwrite the same terminal id after switching projec
   await pending;
   assert.equal(page.selectedTerminal()?.projectPath, '/next');
 });
+
+test('lost or unreadable terminal replies are uncertain, explicit refusals and unsent requests are not', async () => {
+  const { HostCallError } = await import('../main/ets/state/HostSessions.ts');
+  for (const code of ['transport', 'invalid_message']) {
+    const failure = Object.assign(new Error(code), { code });
+    assert.equal(protocol.terminalWriteUnconfirmed(failure), true, code);
+    assert.equal(protocol.terminalWriteUnconfirmed(new HostCallError(code, 'rejected')), false);
+  }
+  assert.equal(protocol.terminalWriteUnconfirmed(new Error('offline')), false);
+});
+
+test('a cancellation behind an upload is unsent until the terminal first-send guard passes', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp(new Map(), protocol);
+  store.hosts[0].terminalAllowed = true;
+  for (const status of ['queued', 'blocked', 'sent']) {
+    store.clients.get('h1').call = async (_request, _upload, canSend) => {
+      if (status !== 'queued') assert.equal(canSend(), status === 'sent');
+      throw new Error('Request cancelled');
+    };
+    const active = () => status === 'sent';
+    for (const write of [
+      () => store.terminalInput('h1', 't', 'x', active),
+      () => store.terminalCreate('h1', '/p', 80, 24, undefined, active),
+    ]) {
+      await assert.rejects(write(), error => {
+        assert.equal(protocol.terminalWriteUnconfirmed(error), status === 'sent', status);
+        assert.equal(error.message, status === 'sent' ? 'Request cancelled' : 'offline');
+        return true;
+      });
+    }
+  }
+});
+
+test('a terminal write rejected before sending is described as unsent without a recovery read', async () => {
+  const view = surfaces({ create: async () => { throw new Error('offline'); } });
+  await tick();
+  assert.match(view.toasts[0], /not sent/i);
+  assert.equal(view.listed.length, 1);
+  assert.equal(view.created.length, 1);
+});

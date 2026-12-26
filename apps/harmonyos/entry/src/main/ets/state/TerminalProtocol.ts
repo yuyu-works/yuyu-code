@@ -10,6 +10,8 @@ import type {
   TerminalOwnerInfo,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
+import { HostCallError, isUnsentHostRequest } from './HostSessions';
+
 type WireObject = Record<string, unknown>;
 
 function obj(v: unknown): WireObject | undefined {
@@ -78,10 +80,16 @@ export function parseTerminalInfoFull(raw: unknown): TerminalInfoFull | null {
   };
 }
 
+export function terminalWriteUnsent(error: unknown): boolean {
+  return error instanceof Error && isUnsentHostRequest(error);
+}
+
 // HostLink cancels one-shot writes on drop. HostSessions also rejects pending calls on a fresh session.
 export function terminalWriteUnconfirmed(error: unknown): boolean {
-  const reason = error instanceof Error ? error.message : str(error);
-  return reason === 'host_restarted' || reason === 'Request cancelled' || obj(error)?.code === 'host_restarted';
+  if (error instanceof HostCallError || terminalWriteUnsent(error)) return false;
+  const reason = str(obj(error)?.code) || (error instanceof Error ? error.message : str(error));
+  return reason === 'host_restarted' || reason === 'Request cancelled' ||
+    reason === 'transport' || reason === 'invalid_message';
 }
 
 export function parseTerminalInfoList(raw: unknown): TerminalInfoFull[] {

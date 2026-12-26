@@ -54,7 +54,7 @@ import { UsageFormat } from './UsageFormat';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
-import { terminalWriteUnconfirmed } from '../state/TerminalProtocol';
+import { terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
@@ -334,7 +334,8 @@ export struct SessionPanelSheet {
         const list = await this.store.listTerminalsFull(hId, dir).catch((): null => null);
         if (list !== null && current()) this.fullTerminals = list;
       } else {
-        this.store.showToast(err instanceof Error ? err.message : String(err));
+        this.store.showToast(terminalWriteUnsent(err) ? terminalPageText(this.strings.language).notSent
+          : (err instanceof Error ? err.message : String(err)));
       }
     } finally {
       this.surfaceBusy = false;
