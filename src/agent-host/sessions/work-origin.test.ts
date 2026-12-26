@@ -559,6 +559,7 @@ describe('what carries on the current work', () => {
         kind: 'agentTurnCause',
         since: cause === 'known' ? 303 : cause === 'older' ? 299 : undefined,
       })
+      if (cause === 'unknown') h.effect('own', { kind: 'agentTurnCause', since: 303 })
       const earliest = cause === 'known' ? 301 : cause === 'older' ? 299 : undefined
       expect(live.get('own')?.pendingAgentSince).toBe(earliest)
       h.end('own')
@@ -600,6 +601,19 @@ describe('what carries on the current work', () => {
     ).toHaveLength(2)
   })
 
+  it('counts a message that did not come through the app even without a previous turn', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const { records } = h.sessions as unknown as { records: Map<string, SessionRecord> }
+    const session = records.get('own')!
+    delete session.turnOrigin
+    delete session.workOrigin
+    expect(h.sessions.actsForUser('own')).toBe(true)
+    h.effect('own', { kind: 'heardElsewhere' })
+    expect(h.sessions.actsForUser('own')).toBe(false)
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
   it.each(['idle', 'user', 'agent'] as const)(
     'records a message that did not come through the app during %s time',
     async (phase) => {
@@ -609,7 +623,9 @@ describe('what carries on the current work', () => {
       if (phase !== 'user') await h.ended('work')
       if (phase === 'agent') h.effect('work', start)
       const before = await h.sessions.snapshot('work')
+      const save = vi.spyOn(h.file, 'flushWritten')
       h.effect('work', { kind: 'heardElsewhere' })
+      expect(save).toHaveBeenCalled()
       expect(h.sessions.workOrigin('work')).toBe('unattended')
       expect(h.sessions.actsForUser('work')).toBe(false)
       expect(h.sessions.workReceived('work')).toBe('unattended')

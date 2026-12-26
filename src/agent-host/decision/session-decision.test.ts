@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildDecisionFallbackMarkdown, type DecisionOption } from '@shared/decision'
+import { buildDecisionFallbackMarkdown, DECISION_LIMITS, type DecisionOption } from '@shared/decision'
 import { needsYou } from '@shared/session-groups'
 import type { DecisionEntry, GenUiEntry, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -553,6 +553,23 @@ describe('SessionManager decision waiting & queue settlement', () => {
       expect(sessions.workOrigin(id)).toBe(current ? 'continued' : 'unattended')
     },
   )
+
+  it('asks when the first version has fallen out of the card history', async () => {
+    const { sessions, prompts } = createHarness({ decisionUndoGraceMs: 0 })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    await sessions.queue(id, [{ type: 'text', text: 'Choose' }], undefined, undefined, undefined, {
+      source: 'user',
+    })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const { entryId } = sessions.decisionCreated(id, sampleDecisionRequest())!
+    for (let i = 0; i <= DECISION_LIMITS.maxHistory; i++) {
+      sessions.decisionUpdated(id, entryId, sampleDecisionRequest(false, `Choice ${i}`))
+    }
+    await sessions.answerDecision({ sessionId: id, entryId, kind: 'none' })
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(sessions.workOrigin(id)).toBe('unattended')
+  })
 
   it('drops a queued decision_undo prompt when the user manually steers past the reopened card', async () => {
     const h = createHarness({ decisionUndoGraceMs: 15, steering: true })

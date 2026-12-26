@@ -822,6 +822,11 @@ describe('the host files', () => {
     const answer = { id: 'q', at: 5, content: [{ type: 'text', text: 'Yes' }], source: 'answer' }
     const withTime = { ...session, ...origin, ownSince: 0, queue: [{ ...answer, madeAt: 4 }] }
     expect(read(withTime)).toEqual({ version: 1, sessions: [withTime] })
+    const other = { ...answer, source: 'plugin' }
+    expect(read({ queue: [{ ...other, madeAt: 4 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, queue: [other] }],
+    })
     expect(read({ ownSince: 1, stillOwn: true })).toEqual({ version: 1, sessions: [session] })
     for (const bad of [true, '4', null, NaN, Infinity, undefined]) {
       expect(
