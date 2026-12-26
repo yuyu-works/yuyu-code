@@ -1794,6 +1794,10 @@ export class SessionManager {
       save: (live) => this.save(live),
       dropPrepared: (live, params) => this.dropPrepared(live, params),
       holdPendingFirst: (live, first) => this.holdPendingFirst(live, first),
+      revive: (id) => this.revive(id),
+      removeQueuedItem: (live, id) => this.removeQueuedItem(live, id, false),
+      canResume: (id) =>
+        !this.stopped && !this.isSessionArchived(id) && !this.isTeardownPending(id),
       refreshRelease: (from) => this.refreshRelease(from),
       clearPromptPrefix: (record, scheduleSweep) => this.clearPromptPrefix(record, scheduleSweep),
       startFirst: (live, first) => this.startFirst(live, first),
@@ -12168,8 +12172,8 @@ export class SessionManager {
             }
           : null,
       queue: record.queue ?? [],
-      // A queue from before a close or a restart waits until the user resumes it.
-      queuePaused: (record.queue?.length ?? 0) > 0,
+      // Other saved queues wait until the user resumes them.
+      queuePaused: (record.queue?.length ?? 0) > 0 && !record.resumeWorktreeQueue,
       ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
@@ -14192,6 +14196,12 @@ export class SessionManager {
     live.record.updatedAt = session.updatedAt
     if (session.queue.length > 0) live.record.queue = session.queue
     else delete live.record.queue
+    if (
+      live.record.resumeWorktreeQueue &&
+      (session.queuePaused || !session.queue.some((item) => item.unsentEntry))
+    ) {
+      delete live.record.resumeWorktreeQueue
+    }
     if (live.pendingInterSession.length > 0) {
       live.record.pendingInterSession = live.pendingInterSession
     } else {
@@ -18682,19 +18692,15 @@ export class SessionManager {
     this.syncInitialUpstreamTitle(live)
     this.touch(live.id)
     if (prompt && entryId) {
-      if (this.waitsForWorktreeSetup(live)) {
-        live.heldFirst = {
+      if (this.waitsForWorktree(live)) {
+        this.holdForWorktree(live, {
           content: prompt,
           entryId,
           ...(params.device ? { device: params.device } : {}),
           ...(params.user ? { user: true as const } : {}),
           ...(params.source ? { source: params.source } : {}),
           portId,
-        }
-        this.refreshRelease(live)
-      } else if (this.waitsForWorktree(live)) {
-        // 工作树初始化已失败，不再滞留 heldFirst，允许空闲回收正常生效。
-        this.refreshRelease(live)
+        })
       } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
         const finalConfig = live.thread.session.config
         const wanted = wantedStartOptions(changedOptions, finalConfig, [ownConfig, cachedConfig])
@@ -19121,7 +19127,8 @@ export class SessionManager {
       this.touch(live.id)
       const first = live.first
       live.first = null
-      if (first) this.startFirst(live, first)
+      if (first && this.waitsForWorktree(live)) this.holdForWorktree(live, first)
+      else if (first) this.startFirst(live, first)
       return
     }
     // Scoped sessions (routines and Bot work sessions) start in their asking mode before anything is sent.
@@ -19164,17 +19171,7 @@ export class SessionManager {
       await this.letGo(live).catch(() => {})
       throw routineStartCancelled()
     }
-    if (this.waitsForWorktreeSetup(live)) {
-      live.heldFirst = first
-      this.refreshRelease(live)
-      return
-    }
-    if (this.waitsForWorktree(live)) {
-      // Worktree setup already failed; clear the pending first prompt and re-evaluate idle release.
-      this.refreshRelease(live)
-      this.touch(live.id)
-      return
-    }
+    if (this.waitsForWorktree(live)) return this.holdForWorktree(live, first)
     // The first message never goes out with a value the user did not choose. Per-model capability
     // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
     // model/session does not expose at all are not treated as fatal missing options. When the
@@ -19275,6 +19272,13 @@ export class SessionManager {
     )
   }
 
+  private holdForWorktree(live: Live, first: NonNullable<Live['first']>): void {
+    if (this.waitsForWorktreeSetup(live)) live.heldFirst = first
+    else this.worktrees.queueFirst(live, first, 'setup-failed')
+    this.refreshRelease(live)
+    this.touch(live.id)
+  }
+
   /**
    * A new session closed, or stopped by the quit, before its first message went out: the message
    * waits at the front of its paused queue, and the thread says so, as it does for a prompt held
@@ -19291,7 +19295,6 @@ export class SessionManager {
   /** 将尚未发出的首条消息转入暂停队列并补发提示，避免会话提前关闭时静默丢消息。 */
   private holdPendingFirst(live: Live, first: NonNullable<Live['first']>): void {
     if (!live.saved) return
-    const { content, from, kettu, source } = first
     this.emit(live, [
       {
         op: 'entry.add',
@@ -19308,23 +19311,7 @@ export class SessionManager {
         },
       },
     ])
-    const queue = live.thread.session.queue
-    this.update(live, {
-      queue: [
-        {
-          id: randomUUID(),
-          content,
-          at: this.now(),
-          ...(from ? { from } : {}),
-          ...(kettu ? { kettu } : {}),
-          ...(source ? { source } : {}),
-          unsentEntry: first.entryId,
-        },
-        ...queue,
-      ],
-      queuePaused: true,
-    })
-    this.persist(live)
+    this.worktrees.queueFirst(live, first, 'closed')
   }
 
   /** The thread's notice that the agent asks to sign in, as a failed turn adds it. */
@@ -27675,19 +27662,21 @@ export class SessionManager {
   private sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {
     const sent = this.withAnswerNote(live.id, item)
     const { device, approval, kettu, interSessionKind, channel } = item
-    this.sendPrompt(
-      live,
-      item.source,
-      sent.content,
-      sent.from,
-      portId,
-      device,
-      approval,
-      kettu,
-      interSessionKind,
-      language,
-      channel,
-    )
+    if (!this.worktrees.startQueuedFirst(live, item, portId)) {
+      this.sendPrompt(
+        live,
+        item.source,
+        sent.content,
+        sent.from,
+        portId,
+        device,
+        approval,
+        kettu,
+        interSessionKind,
+        language,
+        channel,
+      )
+    }
     this.mayLeaveToUser(live, item)
     if (live.turn) live.turn.took = [item.id]
     this.syncRunningSnapshot()
@@ -46666,11 +46655,19 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live) {
       const stored = this.records.get(sessionId)
-      const count = stored?.pendingInterSession?.length ?? 0
-      if (count > 0 && stored) {
-        delete stored.pendingInterSession
-        this.saveIndex(sessionId)
+      if (!stored) return 0
+      let count = stored.pendingInterSession?.length ?? 0
+      if (!count && !stored.resumeWorktreeQueue) return 0
+      if (stored.resumeWorktreeQueue) {
+        const queue = stored.queue ?? []
+        const kept = keepOwn ? queue.filter(isFromUser) : []
+        count += queue.length - kept.length
+        if (kept.length) stored.queue = kept
+        else delete stored.queue
+        delete stored.resumeWorktreeQueue
       }
+      delete stored.pendingInterSession
+      this.saveIndex(sessionId)
       return count
     }
     const { queue } = live.thread.session

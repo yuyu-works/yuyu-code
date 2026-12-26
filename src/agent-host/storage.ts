@@ -843,6 +843,8 @@ export interface SessionRecord {
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  /** An unpaused queue waiting for worktree setup can resume even after idle release. */
+  resumeWorktreeQueue?: true
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
@@ -2457,6 +2459,11 @@ export function parseSessionsFile(
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
+      ...(item.resumeWorktreeQueue === true &&
+      isRecord(item.worktree) &&
+      item.worktree.pending === true
+        ? { resumeWorktreeQueue: true as const }
+        : {}),
       ...pendingInterSessionOf(item.pendingInterSession),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
