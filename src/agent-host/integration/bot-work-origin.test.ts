@@ -36,6 +36,7 @@ import type { ArtifactServiceDeps } from '../artifacts/service'
 import { isBotToolAllowedForRole } from '../bots/tools'
 import type { ComputerUseDeps } from '../computer/service'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import type { McpToolsDeps } from '../marketplace/mcp-tools'
 import type { MapperEffect } from '../session-updates'
 import { FakeAppServer } from '../testing/fake-app-server'
 import {
@@ -221,7 +222,7 @@ async function setUp(options: SetUp = {}) {
   }
   const tellHome = (id: string) =>
     home.host.botRemoteEvent(botRemoteSessionUpdateEvent(FAR, far.host.sessions.summary(id)))
-  return { home, far, window, farWindow: far.connect(), botId, say, tellHome, startHome }
+  return { home, far, ports, window, farWindow: far.connect(), botId, say, tellHome, startHome }
 }
 
 type Computers = Awaited<ReturnType<typeof setUp>>
@@ -1453,6 +1454,107 @@ describe('Full access for local work under Strict permissions', () => {
     expect(held()).toBe(false)
     expect(sessions.accessTier(id)).toBe('ask')
   })
+})
+
+describe('the grant for app confirmations on another computer', () => {
+  async function remoteWork() {
+    const h = await setUp({ surfaces: true })
+    const { host } = h.far
+    const { sessions } = host
+    const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
+    settings.strictPermissions = true
+    const id = await startWork(h, await h.say('Check'), 'remote', { there: true, prompt: '/cancel' })
+    const answer = vi.spyOn(sessions, 'botWorkFullAccess')
+    const entries = async () => (await sessions.snapshot(id)).entries
+    const write = async (title: string) => {
+      const entry = { layer: 'global', title, description: 'When to use it', body: 'A note.' }
+      await callTool(h.far, id, 'remember', entry)
+      return (await entries()).findLast((item) => item.kind === 'memory' && item.title === title)
+    }
+    return { ...h, id, host, sessions, answer, entries, write }
+  }
+
+  it('writes global memory directly and records each write with just one check', async () => {
+    const h = await remoteWork()
+    for (const title of ['One', 'Two']) {
+      expect(await h.write(title)).toMatchObject({ status: 'written', layer: 'global' })
+    }
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+  })
+
+  it('adds a library MCP server without a waiting card and records the addition', async () => {
+    const h = await remoteWork()
+    const args = { config: 'node example-server.js', everyone: true }
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    const mcp = deps.mcp as unknown as { deps: McpToolsDeps }
+    const put = vi.spyOn(mcp.deps, 'put').mockResolvedValue()
+    vi.spyOn(mcp.deps, 'check').mockResolvedValue({ state: 'checking' })
+    expect(await callTool(h.far, h.id, 'add_mcp_server', args)).toMatchObject({ done: true })
+    expect(put).toHaveBeenCalledOnce()
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_change', action: 'add', outcome: { kind: 'done' } }),
+    )
+  })
+
+  it('records a browser upload after refreshing a check that expired during preparation', async () => {
+    const h = await remoteWork()
+    const upload = {
+      id: 'upload-1',
+      site: 'example.com',
+      url: 'https://example.com/upload',
+      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+    }
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const browser = vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
+      if (request.allowUpload === upload.id) {
+        const value = { files: upload.files, url: upload.url, title: 'Example', snapshot: '' }
+        return { result: { text: 'Uploaded', value } }
+      }
+      clock.mockReturnValue(15_100)
+      return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
+    })
+    try {
+      const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      await callTool(h.far, h.id, 'browser_upload_file', input)
+      expect(browser).toHaveBeenCalledTimes(2)
+      expect(h.answer).toHaveBeenCalledTimes(2)
+      expect(await h.entries()).toContainEqual(
+        expect.objectContaining({ kind: 'control_note', surface: 'browser', event: 'used' }),
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('opens a physical device and records its use without asking', async () => {
+    const h = await remoteWork()
+    const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+    const call = vi.spyOn(h.host, 'deviceCall').mockImplementation(async () => ({
+      result: { text: 'Ready', value: { devices: [phone] } },
+    }))
+    await callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ kind: 'open' }))
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'control_note', surface: 'device', event: 'used' }),
+    )
+  })
+
+  // These tools require a different role or a local Bot before they reach the app gate.
+  it.each(['settings.change', 'extension.install', 'project.register'] as const)(
+    'checks the current grant for %s without widening other gates',
+    async (action) => {
+      const { sessions, id } = await remoteWork()
+      await sessions.withHomeGrant(id, true, async () => {
+        expect(sessions.gate(id, action)).toBe('allow')
+        expect(sessions.actsForUser(id)).toBe(false)
+        expect(sessions.gate(id, 'bot.change')).toBe('default')
+        expect(sessions.gate(id, 'routine.change')).toBe('default')
+        expect(sessions.gate(id, 'marketplace.publish')).toBe('ask')
+        expect(sessions.gate(id, 'marketplace.delete')).toBe('ask')
+        expect(sessions.gate(id, 'device.erase')).toBe('ask')
+      })
+    },
+  )
 })
 
 describe('a child session of work a Bot sent out', () => {
