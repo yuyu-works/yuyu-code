@@ -1222,7 +1222,7 @@ private suspend fun assertSettles(message: String, settled: () -> Boolean) {
     assertTrue(done == true, message)
 }
 
-private class InMemoryDataLaneHarness(
+internal class InMemoryDataLaneHarness(
     val lane: ClientDataLane,
     val hostMux: StreamMux,
     private val closeFn: () -> Unit,
@@ -1230,7 +1230,7 @@ private class InMemoryDataLaneHarness(
     fun close() = closeFn()
 }
 
-private suspend fun createInMemoryDataLaneHarness(
+internal suspend fun createInMemoryDataLaneHarness(
     scope: CoroutineScope,
     routeKind: DataLaneRouteKind = DataLaneRouteKind.P2P,
     onIncoming: (MuxIncomingRequest) -> Unit,

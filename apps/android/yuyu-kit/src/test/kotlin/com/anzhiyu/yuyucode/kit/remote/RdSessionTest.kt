@@ -1,8 +1,17 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -19,6 +28,50 @@ class RdSessionTest {
 
     @Test fun withdrawalAlsoEndsADesktopWhileDisconnected() {
         for (action in listOf("sign-out", "switch", "relay-off")) exercise(action)
+    }
+
+    @Test fun oldHostKeepsControlOnlyForOurPreviousViewer(): Unit = runBlocking {
+        for (own in listOf(true, false)) {
+            val session = RemoteDesktopBinarySession("rd_start", readsReplaces = false)
+            try {
+                withTimeout(5_000L) {
+                    val previous = requireNotNull(session.failBeforeVideo().str("viewerId"))
+                    val controller = if (own) previous else "rd_other"
+                    val current = session.failBeforeVideo(controller)
+                    assertNotEquals(previous, current.str("viewerId"))
+                    assertEquals(if (own) "control" else "view", session.failBeforeVideo().str("mode"))
+                }
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    /** Return the actual control request sent to an old host, without ever going live. */
+    private suspend fun RemoteDesktopBinarySession.failBeforeVideo(controller: String? = null): JsonObject = coroutineScope {
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val path = createInMemoryDataLaneHarness(this) { requests.trySend(it) }
+        try {
+            val opening = async { openPair(path.lane, RemoteDesktopBinaryOpenParams(), owns = true, dialing = true) }
+            val request = requests.receive()
+            val meta = requireNotNull(request.meta)
+            assertFalse("replaces" in meta)
+            val control = request.accept()
+            val video = requests.receive()
+            if (controller != null) {
+                control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                    "type" to "session.ready", "viewerId" to viewerId, "mode" to "view",
+                    "activeController" to jsonObj("viewerId" to controller),
+                )))
+                val ready = events.receive() as RemoteDesktopBinaryInbound.Control
+                assertEquals(controller, (ready.message as RemoteDesktopHostToViewerControl.SessionReady).activeController?.viewerId)
+            }
+            video.reject(HostRpcException("timeout", "Video timed out"))
+            assertFalse(opening.await())
+            meta
+        } finally {
+            path.close()
+        }
     }
 
     private fun exercise(action: String): Unit = runBlocking {

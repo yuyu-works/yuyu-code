@@ -1317,8 +1317,9 @@ class RemoteDesktopBinarySession internal constructor(
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
+                            // An older host may still list our previous viewer as the controller.
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
-                                !(replacing && msg.activeController?.viewerId == viewerToReplace)
+                                msg.activeController?.viewerId != viewerToReplace
                             ) pendingMode = RemoteDesktopMode.VIEW
                             emit(event)
                         }

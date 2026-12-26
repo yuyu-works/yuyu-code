@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopReconnect.Ending
@@ -65,6 +67,7 @@ import com.anzhiyu.yuyucode.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
 import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEndsWithPicture
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
@@ -247,6 +250,7 @@ private class RealRemoteDesktopBinarySessionHandle(
 internal interface RemoteDesktopRemoteTransport {
     fun allowed(route: RemoteDesktopRouteKind?): Boolean = true
     suspend fun readiness(): RemoteChannel.DesktopReadiness = RemoteChannel.DesktopReadiness.READY
+    val connectionState: Flow<ConnectionState> get() = flowOf(ConnectionState.Online)
     val networks: Flow<Long> get() = emptyFlow()
     val sessions: Flow<Int?> get() = emptyFlow()
     val reachState: Flow<HostReach?>
@@ -261,6 +265,7 @@ private class RealRemoteDesktopRemoteTransport(
     private val permission = remote.desktopPermission()
     override fun allowed(route: RemoteDesktopRouteKind?) = permission(route)
     override suspend fun readiness() = remote.desktopReadiness()
+    override val connectionState get() = remote.connectionState
     override val networks get() = remote.desktopNetwork
     override val sessions get() = remote.computerLiveConnection
     override val reachState: Flow<HostReach?> get() = remote.reachState
@@ -1197,6 +1202,8 @@ internal class RemoteDesktopSessionController(
         }
 
         sessionJob = scope.launch {
+            // Stay cancellable until the channel can send open instead of queuing it.
+            remote?.connectionState?.first { it == ConnectionState.Online }
             val openBuffer = RemoteDesktopOpenEventBuffer()
             var resolvedViewerId: String? = null
 

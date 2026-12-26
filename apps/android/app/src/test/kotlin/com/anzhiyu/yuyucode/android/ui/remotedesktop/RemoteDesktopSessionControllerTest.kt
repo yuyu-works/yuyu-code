@@ -51,6 +51,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
@@ -156,6 +157,7 @@ class RemoteDesktopSessionControllerTest {
     private class FakeRemoteTransport(
         var blockedRdRelay: Boolean = false,
     ) : RemoteDesktopRemoteTransport {
+        override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Online)
         val reachFlow = MutableStateFlow<HostReach?>(null)
         override val reachState: Flow<HostReach?> get() = reachFlow
 
@@ -1407,6 +1409,42 @@ class RemoteDesktopSessionControllerTest {
         put("hardwareEncoder", true)
         put("width", 1920)
         put("height", 1080)
+    }
+
+    @Test
+    fun `closing before the channel is online skips legacy open and closing after send releases it once`() = runTest {
+        for (closeBeforeOnline in listOf(true, false)) {
+            val reply = CompletableDeferred<JsonElement>()
+            val closed = mutableListOf<JsonElement?>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { _, _ -> reply.await() }
+                .handle("remoteDesktop.close") { _, params ->
+                    closed.add(params["viewerId"])
+                    JsonNull
+                }
+            val h = createHarness(channel = channel)
+            try {
+                val transport = requireNotNull(h.transport)
+                h.controller.start()
+                runCurrent()
+                transport.connectionState.value = ConnectionState.Reconnecting
+                transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                assertEquals(0, channel.count("remoteDesktop.open"))
+
+                if (closeBeforeOnline) h.controller.closeAndRelease()
+                transport.connectionState.value = ConnectionState.Online
+                runCurrent()
+                assertEquals(if (closeBeforeOnline) 0 else 1, channel.count("remoteDesktop.open"))
+                if (!closeBeforeOnline) h.controller.closeAndRelease()
+                reply.complete(legacyOpen("late"))
+                runCurrent()
+                if (closeBeforeOnline) assertTrue(closed.isEmpty())
+                else assertEquals(listOf(JsonPrimitive("late")), closed)
+            } finally {
+                h.tearDown()
+            }
+        }
     }
 
     @Test
