@@ -817,6 +817,7 @@ public actor RemoteChannel: HostChannel {
 
   /// 更新当前是否处于仅蜂窝网络状态（不触发重连，供首次启动同步系统网络路径状态）。
   public func setCellularOnly(_ cellularOnly: Bool) {
+    if cellularOnly && !self.cellularOnly { cancelComparison() }
     self.cellularOnly = cellularOnly
   }
 
@@ -1608,6 +1609,29 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// Select origins only. Each dial still resolves its endpoint and grant against current policy.
+  private func carrierOrigins(current: HostReach, excluding: String?, standby: HostReach?) async -> [String] {
+    guard let hostRelay = host.relay, let access = relay else { return [] }
+    let origins: [String]
+    if let regions = access.regions {
+      let plan = await regions.rankedPlan(
+        for: host.id, hostRelay: hostRelay, includeOfficial: access.canUseOfficial, excluding: excluding,
+        routePreference: host.relayRoutePreference, awaitingToken: true)
+      guard plan.mode == .auto else { return [] }
+      var available: [String] = []
+      for endpoint in plan.endpoints {
+        if endpoint.sendsToken, await regions.excludes(endpoint.origin, comparing: true) { continue }
+        available.append(endpoint.origin)
+      }
+      origins = available
+    } else {
+      let cloud = access.canUseOfficial && hostRelay.mayUseOfficial(main: access.main)
+        ? Relay.relays(for: hostRelay, main: access.main, last: host.lastRelay) : []
+      origins = cloud + hostRelay.ownEndpoints(main: access.main).map(\.url)
+    }
+    return times.carriers(origins, current: current.pathKey, standby: standby?.pathKey, at: timing.now())
+  }
+
   /// Builds the relay dial route for this round, combining allowed cloud relay tiers and all
   /// enabled self-hosted own relays (dialed strictly without any account token), honoring host
   /// routing policy and per-host route override. With `onlyInDoubt` it takes only relays that the
@@ -2219,7 +2243,7 @@ public actor RemoteChannel: HostChannel {
     if pings?.checking == nil { endCheck() }
     let now = timing.now()
     if pings?.foundBacklog == true { compareSoon(compareSchedule.backlogDelay(at: now)) }
-    if let since = pings?.heldUpSince, let session, foreground, !inUse,
+    if let since = pings?.heldUpSince, let session, foreground, !inUse, !cellularOnly,
       session.features.contains(PathTrial.feature), times.question(session.reach.pathKey, at: now)
     {
       compareSoon(compareSchedule.worseDelay(since: since, at: now))
@@ -2390,11 +2414,14 @@ public actor RemoteChannel: HostChannel {
     if let comparison {
       guard failing || isEarlyCompare else { return false }
       let current = connection
+      let unanswered = pingedAt
       comparison.draining = comparison.draining || failing
       comparison.skip()
       await withCheckedContinuation { comparison.waiters.append($0) }
       if moved != nil || connection != current { return true }
-      if !failing { return false }
+      // The old round may have been limited to a manual pick or a doubtful path.
+      // Retry without that restriction only for the very same unanswered heartbeat.
+      guard failing || (isEarlyCompare && pingedAt == unanswered) else { return false }
     }
     if !failing, !isEarlyCompare, !changedNetwork, !asked {
       let current = connection
@@ -2439,9 +2466,10 @@ public actor RemoteChannel: HostChannel {
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let currentOrigin: String? = if case .relay(let origin, _, _, _) = current { origin } else { nil }
     let (effectivePolicy, currentTier) = await effectivePolicyAndTier(for: currentOrigin)
-    let automatic = !suspect && !picked && !switched && preferredOrigin == nil && currentTier == nil
-    var backlogMs = automatic && !again ? pings?.backlogMs(times, at: timing.now()) ?? 0 : 0
-    let mayTry = automatic && session.features.contains(PathTrial.feature)
+    let automatic = !suspect && !picked && !switched && preferredOrigin == nil && effectivePolicy.mode == .auto
+    let paired = pairing == nil && pendingHost?.isPending != true && !discardingPairing
+    var backlogMs = automatic && paired && !again ? pings?.backlogMs(times, at: timing.now()) ?? 0 : 0
+    let mayTry = automatic && paired && foreground && !cellularOnly && session.features.contains(PathTrial.feature)
     let failbackReady = ContinuousClock.now - lastMoveAt >= timing.failbackCooldown
     let lockedOnPreferred = !suspect && current.isRelay && preferredOrigin != nil && currentOrigin == preferredOrigin
     let preferOfficialOverOwn =
@@ -2459,7 +2487,15 @@ public actor RemoteChannel: HostChannel {
       candidates.append(
         Candidate { (try await connect(address), .direct(address)) })
     }
-    if case .relay(let origin, _, _, _) = current {
+    let kept = standby?.isStanding == true ? standby : nil
+    if mayTry, backlogMs > 0 {
+      let origins = await carrierOrigins(current: current, excluding: currentOrigin, standby: kept?.reach)
+      for origin in origins {
+        if let route = await relayRoute(comparing: round.relays, excluding: currentOrigin, onlyOrigin: origin) {
+          candidates.append(Candidate(open: route))
+        }
+      }
+    } else if case .relay(let origin, _, _, _) = current {
       if !lockedOnPreferred {
         if !suspect, effectivePolicy.mode == .priority, let currentTier {
           if currentTier > 0, !again {
@@ -2478,20 +2514,23 @@ public actor RemoteChannel: HostChannel {
           {
             candidates.append(Candidate(open: sameTierRoute))
           }
-        } else if let route = await relayRoute(comparing: round.relays, excluding: origin, onlyInDoubt: again, beating: toBeat) {
+        } else if let route = await relayRoute(
+          comparing: round.relays, excluding: origin, onlyInDoubt: again, beating: toBeat)
+        {
           candidates.append(Candidate(open: route))
         }
       }
     } else if standby == nil, let route = await relayRoute(comparing: round.relays, onlyInDoubt: again) {
       candidates.append(Candidate(open: route))
     }
-    let kept = standby?.isStanding == true ? standby : nil
     guard !candidates.isEmpty || kept != nil, let key = try? deviceKey() else { return false }
     var beside: Candidate?
     if mayTry, backlogMs == 0, times.inQuestion(current.pathKey, at: timing.now()) {
       if let address = session.address, dialableAddresses.contains(address) {
         beside = Candidate { (try await connect(address), .direct(address)) }
-      } else if let currentOrigin, let route = await relayRoute(comparing: round.relays, besideSession: true, onlyOrigin: currentOrigin) {
+      } else if let currentOrigin,
+        let route = await relayRoute(comparing: round.relays, besideSession: true, onlyOrigin: currentOrigin)
+      {
         beside = Candidate(open: route)
       }
     }

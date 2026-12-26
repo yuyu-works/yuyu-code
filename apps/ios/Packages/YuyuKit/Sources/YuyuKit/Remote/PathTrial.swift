@@ -55,6 +55,22 @@ final class PaddedPings: Sendable {
   }
 }
 
+extension PathTimes {
+  /// Keep relay order among equal rates. The standby competes without another dial.
+  func carriers(_ origins: [String], current: String, standby: String?, at now: Instant) -> [String] {
+    let least = (pace(current, at: now) ?? 0) * Self.carryRatio
+    var seen = Set<String>()
+    var eligible: [(origin: String, rate: Double)] = []
+    for origin in origins where seen.insert(origin).inserted {
+      let key = "relay \(origin)"
+      guard key != current, key != standby else { continue }
+      let rate = pace(key, at: now) ?? 0
+      if mayTry(key, at: now) || rate >= least { eligible.append((origin, rate)) }
+    }
+    return eligible.sorted { $0.rate > $1.rate }.prefix(PathTrial.maxRegionCandidates).map(\.origin)
+  }
+}
+
 /// Measurements before hello, or on the existing standby. Never send these pings on the session.
 enum PathTrial {
   typealias Pause = @Sendable (Duration) async throws -> Void
@@ -68,6 +84,7 @@ enum PathTrial {
   static let timedGapMs: Duration = .milliseconds(100)
   static let timedMs: Duration = .seconds(6)
   static let maxTrials = 2
+  static let maxRegionCandidates = 2
 
   static func behind(_ pong: JSONValue) -> Double? {
     guard let ms = pong["behind"]?.numberValue, ms.isFinite, ms >= 0 else { return nil }
@@ -227,7 +244,7 @@ enum PathTrial {
     if backlog {
       let untried = paths.map(\.ref).filter { times.mayTry($0.key, at: at) }
       let best = times.rank(untried, at: at).prefix(maxTrials)
-      selected = paths.filter { best.contains($0.ref) }
+      selected = Array(paths.lazy.filter { best.contains($0.ref) }.prefix(maxTrials))
     } else {
       selected = paths.filter {
         times.unsure($0.ref.key, at: at) && (beside != nil || times.beats($0.ref, from: current, steady: $0.ref, at: at))
