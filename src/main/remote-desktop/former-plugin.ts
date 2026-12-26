@@ -4,7 +4,11 @@
 
 import { rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { REMOTE_DESKTOP_ID, type RemoteDesktopSettings } from '@shared/remote-desktop'
+import {
+  REMOTE_DESKTOP_ID,
+  remoteDesktopSwitch,
+  type RemoteDesktopSettings,
+} from '@shared/remote-desktop'
 import type { SettingsFile } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { SettingsStore } from '../settings'
@@ -15,20 +19,23 @@ interface Registry {
 
 const registryFile = (dir: string): string => join(dir, 'registry.json')
 
-/** The registry in `dir`, or null where there is none that reads. */
+/** An absent registry has no plugins. Null means the registry could not be read. */
 async function readRegistry(dir: string): Promise<Registry | null> {
   const read = await readJsonFile(registryFile(dir))
-  return read.kind === 'ok' ? (read.value as Registry | null) : null
+  if (read.kind === 'missing') return {}
+  return read.kind === 'ok' && read.value && typeof read.value === 'object'
+    ? (read.value as Registry)
+    : null
 }
 
 /**
  * Whether the plugin was in use: the registry in `dir` has it installed and switched on, and its
- * files are there. Where that cannot be told it was not, as only the user may let the computer be
- * controlled from another.
+ * files are there. An unreadable registry returns null so the switch stays off with a notice.
  */
-export async function formerPluginWasOn(dir: string): Promise<boolean> {
+export async function formerPluginWasOn(dir: string): Promise<boolean | null> {
   const registry = await readRegistry(dir)
-  const entry = registry?.plugins?.[REMOTE_DESKTOP_ID] as
+  if (!registry) return null
+  const entry = registry.plugins?.[REMOTE_DESKTOP_ID] as
     { installed?: unknown; enabled?: unknown } | undefined
   if (!entry?.installed || !entry.enabled) return false
   return stat(join(dir, REMOTE_DESKTOP_ID)).then(
@@ -42,8 +49,9 @@ export async function formerPluginWasOn(dir: string): Promise<boolean> {
  * could not be read.
  */
 export function settledRemoteDesktop(settings: SettingsFile): RemoteDesktopSettings {
-  const { remoteDesktop, remoteDesktopVersion } = settings
-  return remoteDesktopVersion === 1 ? remoteDesktop : { ...remoteDesktop, enabled: false }
+  return remoteDesktopSwitch(settings) === undefined
+    ? { ...settings.remoteDesktop, enabled: false }
+    : settings.remoteDesktop
 }
 
 /**
