@@ -119,7 +119,15 @@ import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 
-const Thread = lazySoon(() => import('./thread').then((m) => ({ default: m.Thread })))
+// Remember idle preloads too, so a warm session skips the skeleton on its first render.
+let threadSettled = false
+const Thread = lazySoon(async () => {
+  try {
+    return { default: (await import('./thread')).Thread }
+  } finally {
+    threadSettled = true
+  }
+})
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -259,7 +267,8 @@ function SessionBody({
   )
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
-  const renderersReady = useRenderersReady()
+  const [threadReady, setThreadReady] = useState(() => threadSettled)
+  const renderersReady = useRenderersReady() && threadReady
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -299,7 +308,9 @@ function SessionBody({
 
   useEffect(() => {
     preloadRenderers()
-    void Thread.preload().catch(() => {})
+    // On failure let the lazy part retry and surface any error.
+    const ready = (): void => setThreadReady(true)
+    void Thread.preload().then(ready, ready)
     void focusSession(sessionId)
   }, [sessionId])
 
