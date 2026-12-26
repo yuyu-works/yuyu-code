@@ -6,6 +6,8 @@ import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsDate, usa
 import { formatCountForLanguage } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { UsageSubscriptionPanel } from './UsageSubscriptionPanel';
+import type { SaveSubscription } from '../state/UsageSubscriptions';
 import { PageTitleBar } from './PageTitleBar';
 import { YuyuButton } from './YuyuControls';
 import { UsageLimitsRings, usageLimitsColor } from './UsageLimitsRings';
@@ -23,6 +25,8 @@ export struct UsageLimitsAccountPage {
   @Prop hostsCount: number = 1;
   @Prop today: number | null = null;
   @Prop refreshing: boolean = false;
+  @Prop subscriptionDates: boolean = false;
+  onSaveSubscription: SaveSubscription = async () => [];
   @Prop refreshFailed: boolean = false;
   @State private windows: UsageLimitsCardWindow[] = [];
   onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
@@ -49,6 +53,16 @@ export struct UsageLimitsAccountPage {
       return usageLimitsText(this.language, `Read ${date} on ${host.hostName}`, `${date} 由 ${host.hostName} 读取`);
     }
     return usageLimitsText(this.language, `Read ${date}`, `读取于 ${date}`);
+  }
+
+  private stoppedUsage(): string {
+    const intro = usageLimitsText(this.language, 'Usage is unavailable while the plan is stopped.', '停了以后读不到额度。');
+    const last = this.card?.readAt;
+    if (last == null) return intro;
+    const values = this.windows.map(item => usageLimitsWindowName(item.limit, this.language) + ' ' +
+      formattedPlanPercent(item.percent, this.displayMode, item.reached)).join(' · ');
+    const date = usageLimitsReadAt(last, this.now, this.language);
+    return intro + ' ' + usageLimitsText(this.language, `Last read ${date}`, `上次读取于 ${date}`) + ' · ' + values;
   }
 
   private resetNote(): string {
@@ -97,7 +111,15 @@ export struct UsageLimitsAccountPage {
                 enabledState: !this.refreshing && this.card.places.some(place => place.connected),
                 onTap: () => this.onRefresh() }).width(116);
             }.width('100%');
-            if (this.windows.length > 0) {
+            if (this.subscriptionDates && (this.card.subscription || this.card.loginRequired || this.card.limitsError)) {
+              UsageSubscriptionPanel({ card: this.card, language: this.language, now: this.now, palette: this.palette,
+                textSizeIndex: this.textSizeIndex, refreshing: this.refreshing, onRefresh: () => this.onRefresh(),
+                onSave: this.onSaveSubscription });
+            }
+            if (this.subscriptionDates && this.card.subscription?.stoppedAt !== undefined) {
+              Text(this.stoppedUsage()).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2)
+                .padding(14).width('100%').backgroundColor(this.palette.card).borderRadius(16);
+            } else if (this.windows.length > 0) {
               Row({ space: 18 }) {
                 UsageLimitsRings({ windows: this.windows, palette: this.palette, ringSize: 128,
                   showRemaining: this.displayMode === 'left',
@@ -170,8 +192,10 @@ export struct UsageLimitsAccountPage {
                   .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line }).accessibilityGroup(true);
                 }, (window: UsageLimitsCardWindow): string => `${window.limit.window}:${window.percent}:${window.reached}:${this.displayMode}:${this.now}`);
               }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
-            } else {
-              Text(this.card.state === 'failed' ? usageLimitsText(this.language, "Couldn't read the plan usage.", '无法读取计划用量。') :
+            } else if (!this.subscriptionDates || this.card.balances.length === 0) {
+              Text(this.subscriptionDates && (this.refreshing || this.card.state === 'reading') ?
+                usageLimitsText(this.language, 'Reading…', '正在读取…') :
+                this.card.state === 'failed' ? usageLimitsText(this.language, "Couldn't read the plan usage.", '无法读取计划用量。') :
                 usageLimitsText(this.language, 'Not read yet', '尚未读取'))
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }

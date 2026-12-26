@@ -167,6 +167,7 @@ async function fixture(t, config = {}) {
     onReceive: raw => f.received.push(JSON.parse(raw)),
   }, undefined, config.peers);
   f.link = link;
+  f.dial = dial;
   f.request = (id, method = 'sessions.prompt') => link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
   t.after(() => link.close());
   const id = encodeBase64Url(hostKey.publicKey);
@@ -2311,4 +2312,204 @@ test('changed relay settings keep a dropped relay behind the others', async t =>
   f.link.relayChanged();
   await until(() => f.connected.length === 2);
   assert.equal(f.current.path, RELAY_URL);
+});
+
+const lossy = { key: 'lossy', relay: true };
+const steady = { key: 'steady', relay: true };
+
+function trips(times, path, ms, count, extra = 0) {
+  for (let i = 1; i <= count; i++) times.sample(path.key, ms, ms + (i % 5 === 0 ? extra : 0));
+}
+
+test('the first slow answer still counts after a faster check and expires after an hour', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  assert.equal(times.score(lossy), null);
+  trips(times, steady, 300, 20);
+  trips(times, lossy, 230, 10, 400);
+  assert.equal(times.score(lossy), 132.5);
+  trips(times, lossy, 230, 5, 400);
+  assert.equal(times.score(lossy), 312.5);
+  trips(times, lossy, 230, 60, 400);
+  assert.equal(times.score(lossy), 372.5);
+  assert.deepEqual(rankPaths([lossy, steady], times), [steady, lossy]);
+  now += 3600001;
+  assert.equal(times.score(lossy), 132.5);
+  assert.deepEqual(rankPaths([lossy, steady], times), [lossy, steady]);
+});
+
+test('delayed answers replace overlapping jitter and leave short direct paths cheap', () => {
+  const times = new PathTimes();
+  const near = { key: 'near', relay: false };
+  trips(times, near, 5, 20, 205);
+  assert.equal(times.score(near), (1.75 + 41) / 1.2);
+  trips(times, lossy, 230, 19, 400);
+  times.sample(lossy.key, 630);
+  assert.equal(times.score({ ...lossy, penaltyMs: 30 }), 402.5);
+  times.sample(steady.key, 300);
+  assert.equal(times.score(steady), 325.5);
+  trips(times, steady, 300, 19);
+  assert.equal(times.score(steady), 202.5);
+});
+
+test('a timed path distinguishes frequent stalls from two outliers and forgets a short trial sooner', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  times.answers(lossy.key, [300, 900, 310, 900, 900]);
+  times.answers(steady.key, [...Array(18).fill(300), 900, 900]);
+  assert.equal(times.score(lossy), 1274.5);
+  assert.equal(times.score(steady), 202.5);
+  times.answers(steady.key, [300, 300, 4300]);
+  assert.equal(times.score(steady), 4202.5);
+  now += 300000;
+  assert.equal(times.unsure(steady.key), true);
+  assert.equal(times.unsure(lossy.key), false);
+});
+
+test('a return needs a larger gain for thirty minutes unless the new path worsens', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  trips(times, lossy, 230, 20);
+  times.sample(steady.key, 160);
+  assert.equal(times.doubt(steady, lossy), false);
+  times.moved(steady.key, lossy.key, false);
+  assert.equal(shouldMove(lossy, steady, times, false), false);
+  assert.equal(shouldMove(lossy, steady, times, true), true);
+  now += 1800000;
+  assert.equal(shouldMove(lossy, steady, times, false), true);
+  times.moved(steady.key, lossy.key, false);
+  times.began(lossy.key);
+  trips(times, lossy, 230, 60, 400);
+  trips(times, steady, 300, 20);
+  assert.equal(shouldMove(lossy, steady, times, false), true);
+  times.settled(lossy.key);
+  assert.equal(shouldMove(lossy, steady, times, false), false);
+});
+
+test('a network change drops demand, trial rates and return costs and replaces the old median', () => {
+  const times = new PathTimes();
+  trips(times, lossy, 100, 20, 400);
+  times.sample(lossy.key, 800);
+  trips(times, steady, 300, 20);
+  times.carries(lossy.key, 18000);
+  times.needs(20000);
+  times.moved(lossy.key, steady.key, true);
+  assert.equal(shouldMove(steady, lossy, times, false), false);
+  times.networkChanged();
+  assert.equal(times.score(lossy), 35);
+  assert.equal(times.pace(lossy.key), null);
+  assert.equal(shouldMove(steady, lossy, times, false), true);
+  times.sample(lossy.key, 240);
+  assert.equal(times.rtt(lossy.key), 240);
+  times.sample(lossy.key, 220);
+  assert.equal(times.rtt(lossy.key), 230);
+});
+
+test('a backlog needs 50 percent more capacity or a minute before an untried route', async () => {
+  const { shouldCarry } = await import('../main/ets/protocol/PathTimes.ts');
+  const times = new PathTimes();
+  const candidate = { key: 'untried', relay: true };
+  const carry = ms => shouldCarry(lossy, [steady, candidate], times, ms);
+  times.sample(candidate.key, 300);
+  times.carries(lossy.key, 20000);
+  times.carries(steady.key, 29000);
+  assert.equal(carry(59999), null);
+  assert.equal(carry(60000), candidate);
+  times.carries(steady.key, 30000);
+  assert.equal(carry(0), steady);
+  times.carries(lossy.key, 512 * 1024);
+  times.carries(steady.key, 1024 * 1024);
+  assert.equal(carry(0), null);
+});
+
+test('only the negotiated trial answers precede hello on the prepared encrypted channel', async t => {
+  const f = await fixture(t, {
+    features: ['standby', 'bytes', 'path-trial'],
+    onPing: round => {
+      const ping = round.messages.at(-1);
+      return round.send({ type: 'pong', ...(ping.pad ? { pad: 'x'.repeat(ping.pad) } : {}) });
+    },
+  });
+  f.link.networkChanged(false);
+  const current = f.link.connection;
+  assert.equal(current.supportsPathTrial, true);
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(f.link.host, f.link.key, [{
+    key: 'direct lan', kind: 'direct', delay: 0, dial: () => f.dial('direct'),
+  }]);
+  const round = f.rounds.at(-1);
+  assert.deepEqual(round.messages, []);
+  await candidate.openTrial();
+  let answered = false;
+  await candidate.padded.ask(1, current.trialClosed, () => { answered = true; });
+  await until(() => answered);
+  assert.deepEqual(round.messages, [{ type: 'ping', pad: 1 }]);
+  assert.ok(candidate.receivedBytes > 0);
+  const bytes = candidate.receivedBytes;
+  await candidate.connectPrepared({ resume: current.resumeCursor });
+  assert.equal(round.messages.filter(message => message.type === 'hello').length, 1);
+  assert.ok(candidate.receivedBytes > bytes);
+  assert.equal(candidate.resumeCursor.received, 0);
+});
+
+test('only nonnegative numeric behind reaches ordinary pings and padded standby replies never acknowledge them', async t => {
+  const f = await fixture(t, { direct: true, onPing: () => {} });
+  await until(() => f.link.standby?.isStandby);
+  const current = f.link.connection;
+  assert.equal(current.supportsPathTrial, false);
+  const heard = [];
+  t.mock.method(current.pings, 'pong', (_at, behind) => { heard.push(behind); });
+  for (const behind of [0, -1, '300', null, undefined, 25000]) await f.current.send({ type: 'pong', behind });
+  await until(() => heard.length === 6);
+  assert.deepEqual(heard, [0, undefined, undefined, undefined, undefined, 25000]);
+  const standby = f.link.standby;
+  await standby.ping(5000, null, false);
+  const sent = standby.pendingPingAt;
+  assert.ok(sent > 0);
+  t.mock.method(standby.padded, 'receive');
+  await f.standby.send({ type: 'pong', pad: 'late' });
+  await until(() => standby.padded.receive.mock.callCount() === 1);
+  assert.equal(standby.pendingPingAt, sent);
+  await f.standby.send({ type: 'pong' });
+  await until(() => !standby.isPingPending);
+});
+
+test('a trial queued behind a standby heartbeat cannot send after cancellation', async t => {
+  const { CancelController } = await import('../main/ets/transport/Transport.ts');
+  const blocked = gate();
+  const f = await fixture(t, {
+    direct: true, features: ['standby', 'path-trial'],
+    onPing: async round => { if (round.hello?.standby === 'join') await blocked.promise; },
+  });
+  t.after(() => blocked.resolve());
+  await until(() => f.link.standby?.isStandby);
+  const standby = f.link.standby;
+  const heartbeat = standby.ping(5000, null, false);
+  await until(() => f.standby.messages.at(-1)?.type === 'ping');
+  const cut = new CancelController();
+  const sent = standby.padded.ask(1, cut.signal).catch(() => {});
+  await new Promise(setImmediate);
+  cut.abort();
+  blocked.resolve();
+  await heartbeat;
+  await sent;
+  assert.equal(f.standby.messages.filter(message => message.pad).length, 0);
+});
+
+test('a trial rejects a welcome before hello even when its host is authenticated', async t => {
+  const f = await fixture(t, { features: ['standby', 'path-trial'] });
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(f.link.host, f.link.key, [{
+    key: 'direct lan', kind: 'direct', delay: 0, dial: () => f.dial('direct'),
+  }]);
+  await candidate.openTrial();
+  await f.rounds.at(-1).send({
+    type: 'welcome', protocol: 4, features: ['path-trial'], device: { id: 'phone' },
+    host: { name: 'Desktop', platform: 'linux', version: '1' }, addresses: [], resume: 'session',
+  });
+  await until(() => candidate.failure !== null);
+  assert.equal(candidate.failure?.message, 'Unexpected message before hello');
+  assert.equal(candidate.resumeCursor, undefined);
 });

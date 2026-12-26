@@ -2700,6 +2700,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // this computer reads the other inputs of a command. Both answers change with
   // `market.keysChanged`.
   'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
+  'market.confirmPluginKeys': { params: { serverId: string; now: string[] }; result: void }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -5733,6 +5734,7 @@ export const HOST_METHODS = [
   'market.search',
   'market.keys',
   'market.heldKeys',
+  'market.confirmPluginKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',

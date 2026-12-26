@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Edit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import { canPairTwoWay } from '@shared/remote/two-way'
@@ -185,8 +186,8 @@ function DeviceAccess({ device, online }: { device: PairedDevice; online: boolea
               name={name}
               description={
                 linked
-                  ? t('hosts.twoWay.both', { self, target: device.name })
-                  : t('hosts.twoWay.upgrade', { self, target: device.name })
+                  ? t('hosts.twoWay.both', { self, target: markHidden(device.name) })
+                  : t('hosts.twoWay.upgrade', { self, target: markHidden(device.name) })
               }
             />
           }
@@ -208,7 +209,7 @@ function DeviceAccess({ device, online }: { device: PairedDevice; online: boolea
           {t('hosts.twoWay.permissions')}
           {status && (
             <span className="block" role="status">
-              {t(`hosts.twoWay.result.${status}`, { name: device.name })}
+              {t(`hosts.twoWay.result.${status}`, { name: markHidden(device.name) })}
             </span>
           )}
         </GroupNote>
@@ -454,7 +455,7 @@ function DeviceName({ device }: { device: PairedDevice }) {
             onKeyDown={onKeyDown}
           />
         ) : (
-          <span className="k-name">{device.name}</span>
+          <span className="k-name">{markHidden(device.name)}</span>
         )}
         {!editing && (
           <IconAction
@@ -516,7 +517,7 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
             <AlertDialogTitle>
               {own
                 ? t('remote.web.removeTitle')
-                : t('remote.device.remove.title', { name: device.name })}
+                : t('remote.device.remove.title', { name: markHidden(device.name) })}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {own
