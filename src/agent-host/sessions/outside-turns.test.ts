@@ -106,8 +106,9 @@ async function setup(
     /** What becomes of a message sent into its turn, when it does not just take it. */
     steers: null as (() => Promise<'promptRequired'>) | null,
     end: null as (() => void) | null,
-    /** Has its provider turn the prompt away for now, so it is sent again. */
+    /** Has its provider turn the prompt away for now, so it is sent again, or for good. */
     busy: null as (() => void) | null,
+    fail: null as (() => void) | null,
     target: null as {
       update: (update: SessionUpdate) => void
       apply: (output: MapperOutput) => void
@@ -178,6 +179,7 @@ async function setup(
         agent.prompts.push({ text: textOf(blocks), mode: agent.mode })
         agent.end = () => resolve({ stopReason: 'end_turn' as const, tokens: null, models: [] })
         agent.busy = () => reject(new Error('Too many concurrent requests'))
+        agent.fail = () => reject(new Error('The model does not exist'))
       })
     },
     steer: async (_id: string, blocks: { text?: string }[]) => {
@@ -351,6 +353,14 @@ async function setup(
     release,
     ask,
   }
+}
+
+/** Work a webhook gave the Bot. */
+const WEBHOOK_WORK = {
+  origin: 'bot_work' as const,
+  bot: { botId: 'bot-1', role: 'work' as const, sourceKind: 'webhook' as const },
+  botWorkPermission: { level: 'read' as const },
+  botOutsideOnly: true as const,
 }
 
 /** Long enough for what must not happen to have happened. */
@@ -1318,6 +1328,43 @@ describe('an agent that leaves full access only between its turns', () => {
   })
 })
 
+describe('a message that did not run', () => {
+  /** What the owner's composer gets back of it. */
+  const returned = async (
+    over: Partial<SessionRecord> = {},
+    sender?: { from?: FromSession; channel?: FromChannel },
+  ) => {
+    const h = await setup(ASK, over)
+    const content = [{ type: 'text' as const, text: 'Ship it' }]
+    await h.sessions.queue(CHAT, content, undefined, undefined, undefined, sender)
+    await h.reached('Ship it')
+    h.agent.fail!()
+    await failed(h)
+    return h.sessions.takeReturned(CHAT).map((message) => message.content)
+  }
+  const call = {
+    sessionId: '',
+    title: 'Deploys',
+    report: false,
+    outside: true,
+    webhookCall: 'c-1',
+  } as const
+
+  it.each([
+    ['someone in a channel', {}, { channel: { channelKey: 'c', title: 'Chat', access: 'act' } }],
+    ['a webhook', WEBHOOK_WORK, { from: call }],
+  ] as const)(
+    "never goes to the owner's composer when it is from %s",
+    async (_who, over, sender) => {
+      expect(await returned(over, sender)).toEqual([])
+    },
+  )
+
+  it('goes back to it when the owner wrote it', async () => {
+    expect(await returned()).toEqual([[{ type: 'text', text: 'Ship it' }]])
+  })
+})
+
 describe('a level the owner sets while the agent still takes another setting', () => {
   const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
     ({
@@ -1570,17 +1617,7 @@ describe("the owner's commands", () => {
   })
 
   it.each([
-    [
-      'a webhook call',
-      { outside: true, webhookCall: 'call-1' },
-      ASK,
-      {
-        origin: 'bot_work' as const,
-        bot: { botId: 'bot-1', role: 'work' as const, sourceKind: 'webhook' as const },
-        botWorkPermission: { level: 'read' as const },
-        botOutsideOnly: true as const,
-      },
-    ],
+    ['a webhook call', { outside: true, webhookCall: 'call-1' }, ASK, WEBHOOK_WORK],
     ["a shared app's work", { access: 'ask', role: 'member' }, FULL, {}],
   ] as const)('stay as typed in %s', async (_what, over, mode, sessionOver) => {
     const h = await setup(mode, sessionOver)

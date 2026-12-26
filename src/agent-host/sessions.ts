@@ -36968,11 +36968,11 @@ export class SessionManager {
    * the host still holds; a retried message's were released when it first went.
    */
   private giveBack(live: Live, turn: Pick<Turn, 'entryId' | 'written' | 'portId'>): void {
-    // Only what the user wrote goes back to a composer: never Kettu's own message, a card's answer
-    // or another session's message.
+    // Only what the user wrote goes back to a composer: never Kettu's own message, a card's answer,
+    // another session's message or what someone wrote in a chat channel.
     if (turn.entryId === null) return
     const sent = live.thread.byId[turn.entryId]
-    if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from)) return
+    if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from || sent.channel)) return
     this.returnToComposer(live, turn.written, turn.portId)
   }
 
