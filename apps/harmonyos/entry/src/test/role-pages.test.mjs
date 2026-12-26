@@ -131,6 +131,26 @@ test('a lost save reply can be reconciled after the role page is rebuilt', async
   assert.equal(next.editing, false);
 });
 
+test('a refusal after a rebuild shows the host reason and keeps a 32 KB body for editing', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  const body = '🌐'.repeat(8192);
+  all(page, 'TextArea')[0].onChange[0](body);
+  const write = Promise.withResolvers();
+  page.store.requestHost = async (_, method) => method === 'roles.save' ? write.promise :
+    { roles: [user], rolesDir: '/roles' };
+  press(page, 'Save');
+  await settle();
+  const next = rebuild(page);
+  write.reject(new HostCallError('invalid_params', 'The file exceeds 32 KB including the title.'));
+  await settle();
+  assert.match(textOn(next), /The file exceeds 32 KB including the title/);
+  assert.equal(next.draft.body, body);
+  assert.equal(next.busy, false);
+  assert.match(textOn(rebuild(next)), /including the title/);
+});
+
 for (const cause of ['offline', 'Request timed out', 'Request cancelled']) {
   test('role writes with no confirmed outcome report uncertainty for ' + cause, async () => {
     const page = manage();
