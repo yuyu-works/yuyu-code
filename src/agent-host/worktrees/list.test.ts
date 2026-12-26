@@ -41,6 +41,11 @@ describe('isUnknownWorktreeListZError', () => {
     expect(isUnknownWorktreeListZError(failResult(129, "error: unknown option `-z'\n"))).toBe(true)
   })
 
+  it('requires exit code 129 even when a fatal error also mentions unknown switch z', () => {
+    const stderr = "fatal: repository unavailable\nerror: unknown switch 'z'\n"
+    expect(isUnknownWorktreeListZError(failResult(128, stderr))).toBe(false)
+  })
+
   it('rejects unrelated errors, other flags, and transport failures', () => {
     expect(isUnknownWorktreeListZError(okResult(''))).toBe(false)
     expect(

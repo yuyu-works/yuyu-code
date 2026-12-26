@@ -30,7 +30,7 @@ interface LegacyBinaryEntry {
 
 /** True only when `git worktree list --porcelain -z` failed because Git does not recognize `-z`. */
 export function isUnknownWorktreeListZError(result: ExecResult): boolean {
-  if (result.failure !== null || result.code === null || result.code === 0) return false
+  if (result.failure !== null || result.code !== 129) return false
   return UNKNOWN_Z_SWITCH_RE.test(result.stderr)
 }
 
