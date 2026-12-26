@@ -241,6 +241,7 @@ const PASSED_ON_IN = [
   'sessions.ts deliverCrossHostReport',
   'sessions.ts deliverWorkflowReport',
   'sessions.ts drainInterSessionSync',
+  'sessions.ts followAgentTurn',
   'sessions.ts queue',
   'sessions.ts reportTurn',
   'sessions.ts sendPrompt',

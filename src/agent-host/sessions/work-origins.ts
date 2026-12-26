@@ -17,6 +17,10 @@ import type { Live } from './live'
 /** What a turn begins with that the session's agent starts by itself. */
 export const BY_AGENT: TurnPrompt = { kettu: true, own: false, source: 'agent' }
 
+function agentPrompt(since?: number): TurnPrompt {
+  return since === undefined ? BY_AGENT : { ...BY_AGENT, source: 'own_task', madeAt: since }
+}
+
 /** Sets an origin kept with a session; true when it now counts as less trusted than it did. */
 function setOrigin(
   record: SessionRecord,
@@ -48,7 +52,7 @@ export class SessionWorkOrigins {
    * what that has received; `joins` when they reach a turn already running. What gets less trusted
    * is written at once: wait for `live.originSaved` before the agent gets them.
    */
-  noteWorkOrigin(live: Live, prompts: readonly TurnPrompt[], options?: { joins?: boolean }): void {
+  noteWorkOrigin(live: Live, prompts: readonly TurnPrompt[], options?: { joins?: boolean }): boolean {
     this.noteAskedBy(live, prompts, options)
     // A subagent works for its session's turn.
     const record = this.rootRecordOf(live.record)
@@ -89,6 +93,7 @@ export class SessionWorkOrigins {
       told = this.host.deps.botWorkReceived?.(record.id, record.bot, received)
     }
     if (lowered || told) this.saveOrigin(live, record, lowered, told)
+    return holds
   }
 
   /**
@@ -126,6 +131,40 @@ export class SessionWorkOrigins {
     if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.ownSince = this.host.now()
   }
 
+  /** A prompt crossing the start of an agent turn and the agent's answer share one turn. */
+  agentTurn(live: Live, phase: 'started' | 'joined', since?: number): void {
+    live.agentTurn = phase === 'started'
+    live.pendingAgentSince = live.agentTurn ? since : undefined
+    const { turn } = live
+    if (turn && !turn.byAgent && !turn.ended) {
+      this.joinAgentTurn(live, since, phase === 'joined' || !turn.promptDispatched)
+    }
+  }
+
+  /** A new cause joins the same turn, even when it is still waiting to open. */
+  agentTurnCause(live: Live, since?: number): void {
+    if (!live.agentTurn) return
+    if (!live.turn?.byAgent) {
+      const first = live.pendingAgentSince
+      live.pendingAgentSince =
+        first === undefined || since === undefined ? undefined : Math.min(first, since)
+    }
+    if (live.turn && !live.turn.ended) {
+      this.joinAgentTurn(live, since, !live.turn.promptDispatched)
+    }
+  }
+
+  takeAgentPrompt(live: Live): TurnPrompt {
+    const prompt = agentPrompt(live.pendingAgentSince)
+    delete live.pendingAgentSince
+    return prompt
+  }
+
+  private joinAgentTurn(live: Live, since: number | undefined, mayFollowEarlier: boolean): void {
+    const holds = this.noteWorkOrigin(live, [agentPrompt(since)], { joins: true })
+    if (!holds && mayFollowEarlier) this.joinTurnBefore(live)
+  }
+
   /**
    * Counts what the agent does from now on as its own, as in a turn it starts: the answer to what
    * the turn was asked is out, and no message set off the rest.
@@ -138,9 +177,7 @@ export class SessionWorkOrigins {
       origin: record.workOrigin,
       stillOwn: record.ownSince !== undefined,
     }
-    this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
-    // What it goes on with may be left from the turn before, as by one that was stopped.
-    this.joinTurnBefore(live)
+    this.joinAgentTurn(live, undefined, true)
     root.workOriginAsked = asked
   }
 
@@ -277,7 +314,7 @@ export class SessionWorkOrigins {
   }
 
   /** The running turn goes on with the one before it too, and counts as no more trusted. */
-  joinTurnBefore(live: Live): void {
+  private joinTurnBefore(live: Live): void {
     const { record } = live
     const joined = leastTrusted(record.workOrigin, live.workOriginBefore)
     if (setOrigin(record, 'workOrigin', joined)) this.saveOrigin(live, record, true, undefined)

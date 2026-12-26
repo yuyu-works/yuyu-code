@@ -717,6 +717,8 @@ export interface Live {
   held: string | null
   /** The agent runs a turn of its own, which shows as the session's once no other turn runs. */
   agentTurn: boolean
+  /** Earliest task of a turn that cannot open until the current one ends. */
+  pendingAgentSince?: number
   /** Prevents concurrent auto-steering while the session is waiting on background work. */
   autoSteering: boolean
   /** Set while it is a prepared session, not yet in the index. */

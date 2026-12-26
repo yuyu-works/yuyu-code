@@ -14568,6 +14568,9 @@ export class SessionManager {
         this.update(live, { suggestion: text })
         break
       }
+      case 'agentTurnCause':
+        this.workOrigins.agentTurnCause(live, effect.since)
+        break
       case 'agentTurn':
         this.agentTurn(live, effect)
         break
@@ -31136,19 +31139,12 @@ export class SessionManager {
    */
   private agentTurn(live: Live, effect: Extract<MapperEffect, { kind: 'agentTurn' }>): void {
     if (effect.phase === 'started' || effect.phase === 'joined') {
-      // A prompt that crossed it joins it, and its turn ends the two as one.
-      live.agentTurn = effect.phase === 'started'
-      const { turn } = live
-      if (turn && !turn.byAgent && !turn.ended) {
-        this.workOrigins.noteWorkOrigin(live, [BY_AGENT], { joins: true })
-        // One the agent began before it got the prompt goes on with what the turn before left.
-        if (effect.phase === 'joined' || !turn.promptDispatched)
-          this.workOrigins.joinTurnBefore(live)
-      }
+      this.workOrigins.agentTurn(live, effect.phase, effect.since)
       this.followAgentTurn(live)
       return
     }
     live.agentTurn = false
+    delete live.pendingAgentSince
     if (live.unansweredCancel?.byAgent) live.unansweredCancel = null
     const turn = live.turn
     if (!turn?.byAgent || turn.ended) return
@@ -31168,7 +31164,7 @@ export class SessionManager {
    */
   private followAgentTurn(live: Live): void {
     if (!live.agentTurn || live.turn || live.closing) return
-    this.openTurn(live, [BY_AGENT], this.now(), [], null, null, true)
+    this.openTurn(live, [this.workOrigins.takeAgentPrompt(live)], this.now(), [], null, null, true)
   }
 
   /**
