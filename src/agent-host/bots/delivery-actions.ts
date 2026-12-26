@@ -77,11 +77,7 @@ export interface DeliveryActionsHost {
   persistRequests(): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
   isStoppingSession(hostId: string | null, sessionId: string): boolean
-  sendDeliveryAction(
-    requestId: string,
-    text: string,
-    undoDelivery: () => Promise<void>,
-  ): Promise<void>
+  sendDeliveryAction(requestId: string, text: string, undoDelivery: () => boolean): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
   requestHasWorktree(request: BotRequest): boolean
   removeWorkWorktree(
@@ -356,16 +352,17 @@ export class DeliveryActions {
       await this.host.syncRemoteDelivery(request)
       if (text) {
         // Undo the choice before a visible send rollback is saved and shown.
-        const undoDelivery = async () => {
-          if (this.host.requests.get(request.id) === request && request.delivery === next) {
-            request.delivery = delivery
-            await this.host.syncRemoteDelivery(request).catch(() => {})
-          }
+        const undoDelivery = () => {
+          if (this.host.requests.get(request.id) !== request || request.delivery !== next)
+            return false
+          request.delivery = delivery
+          return true
         }
         try {
           await this.host.sendDeliveryAction(request.id, text, undoDelivery)
         } catch (error) {
-          await undoDelivery()
+          // Cancellation can keep its result while still carrying this failed choice.
+          if (undoDelivery()) await this.settleDelivery(request)
           throw error
         }
       }
