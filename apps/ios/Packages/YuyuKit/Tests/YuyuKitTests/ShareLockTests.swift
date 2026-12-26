@@ -5,43 +5,77 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
-  @Test @MainActor func sharedUploadsBoundConcurrencyAndRetryTheSameFile() async throws {
+  @Test @MainActor func sharedUploadsBoundConcurrency() async {
+    let queue = SharedUploadQueue()
+    var active = 0
+    var maximum = 0
+    var finished = 0
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      for _ in 0..<20 {
+        queue.enqueue {
+          active += 1
+          maximum = max(maximum, active)
+          await Task.yield()
+          active -= 1
+          finished += 1
+          if finished == 20 { done.resume() }
+        }
+      }
+    }
+    #expect(maximum <= 4)
+  }
+
+  @Test @MainActor func busyUploadRetriesTheOriginalUntilTheMessageGoes() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let source = root.appending(path: "photo")
     let bytes = Data([0, 7, 1])
     try bytes.write(to: source)
-    let queue = SharedUploadQueue()
-    var active = 0
-    var maximum = 0
-    var attempts = 0
-    var finished = 0
-    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-      for index in 0..<20 {
-        queue.enqueue {
-          active += 1
-          maximum = max(maximum, active)
-          await Task.yield()
-          active -= 1
-          if index == 0 {
-            attempts += 1
-            // The first attempt met a busy host. Retry from the same original.
-            queue.enqueue {
-              attempts += 1
-              #expect((try? Data(contentsOf: source)) == bytes)
-              finished += 1
-              if finished == 20 { done.resume() }
-            }
-          } else {
-            finished += 1
-            if finished == 20 { done.resume() }
-          }
-        }
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    let store = DraftStore(folder: folder, inbox: inbox)
+    let share = PendingShare(
+      destination: .session(hostId: "desk", sessionId: "s"), text: "", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    store.save(SessionDraft(text: "", sharedFiles: share.draftFiles), for: "s", on: "desk")
+    store.flushNow()
+    try FileManager.default.removeItem(at: source)
+    let ref = try #require(store.draft("s", on: "desk")?.sharedFiles.first)
+    let original = store.sharedURL(ref, on: "desk")
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+    let tile = UUID()
+    var failed = false
+    var result: YuyuKit.Attachment?
+    for busy in [true, false] {
+      await DraftAttachmentImagePipeline.run(
+        id: tile, memory: memory, load: { try Data(contentsOf: original) },
+        prepare: { PreparedImage(thumb: "", width: 1, height: 1, bytes: $0, mimeType: "image/jpeg", scaled: false) },
+        canContinue: { true }, onPrepared: { _ in },
+        upload: { prepared in
+          #expect(prepared.bytes == bytes)
+          if busy { throw HostRequestError(code: "busy", message: "busy") }
+          return YuyuKit.Attachment(id: "remote", type: "image", name: "photo.jpg")
+        }, onUploaded: { result = $0 },
+        onFailed: { failed = ($0 as? HostRequestError)?.code == "busy" })
+      if busy {
+        #expect(failed && result == nil)
+        #expect(try Data(contentsOf: original) == bytes)
       }
     }
-    #expect(maximum <= 4)
-    #expect(attempts == 2)
+    let record = try #require(result)
+    let item = SessionDraft.Item(attachment: record, sharedFile: ref)
+    let ready = SessionDraft(text: "", items: [item])
+    let held = SessionDraft.Held(text: "", comments: [], items: [item], surfaces: [])
+    for draft in [ready, SessionDraft(text: "", held: [held]), ready] {
+      store.save(draft, for: "s", on: "desk")
+      store.flushNow()
+      #expect(DraftStore(folder: folder, inbox: inbox).draft("s", on: "desk") == draft)
+      #expect(try Data(contentsOf: original) == bytes)
+    }
+    store.remove("s", on: "desk")
+    store.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: original.path))
   }
 
   @Test(arguments: ["desk", "laptop"])
@@ -90,7 +124,7 @@ struct ShareLockTests {
     let original = try #require(retry.newSessionDraft()?.draft.sharedFiles.first)
     #expect(try Data(contentsOf: retry.sharedURL(original, on: "desk")) == Data("A".utf8))
     let uploaded = SessionDraft.Item(
-      attachment: Attachment(id: "a", type: "image", name: "same.jpg"), sharedFile: original)
+      attachment: YuyuKit.Attachment(id: "a", type: "image", name: "same.jpg"), sharedFile: original)
     retry.saveNewSession(SessionDraft(text: "A", items: [uploaded]), on: "desk")
     retry.flushNow()
     let ready = reopen()

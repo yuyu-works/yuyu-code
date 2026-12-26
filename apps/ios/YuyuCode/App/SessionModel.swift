@@ -357,7 +357,7 @@ final class SessionModel {
       && held.isEmpty && pendingSend == nil && !rewinding && !puttingBack && !queueEdit.isEditing
   }
 
-  @ObservationIgnored private var adoptingFirstDraft = false
+  @ObservationIgnored private var movingDraftContent = false
 
   /// The store has already moved the complete draft. Do not save intermediate changes while
   /// restoring its tiles and text into the live composer.
@@ -365,8 +365,8 @@ final class SessionModel {
     guard canAdoptFirstDraft, target.hostId == host.id, host.app?.draftStore === store,
       let saved = store.adoptFirstDraft(from: target, into: id)
     else { return false }
-    adoptingFirstDraft = true
-    defer { adoptingFirstDraft = false }
+    movingDraftContent = true
+    defer { movingDraftContent = false }
     attachments.restore(saved)
     draft = saved.text
     return true
@@ -374,7 +374,7 @@ final class SessionModel {
 
   /// Keeps what the box holds and the messages held on disk, so they outlive the app.
   private func keepDraft(immediate: Bool = false) {
-    guard !adoptingFirstDraft else { return }
+    guard !movingDraftContent else { return }
     if !hasDraftContent { pendingSend = nil }
     host.keepDraft(currentSessionDraft(), for: id, immediate: immediate)
   }
@@ -1482,7 +1482,10 @@ final class SessionModel {
     textOverride: String? = nil,
     options: String? = nil
   ) -> HeldMessage {
-    // Emptying the box drops it.
+    // The caller immediately puts this message into held. Saving the empty box before then
+    // would remove a shared original that the message still owns.
+    movingDraftContent = true
+    defer { movingDraftContent = false }
     let before = pendingSend
     let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     let taking = attachments.take(disposition: attachmentDisposition)
@@ -1505,6 +1508,8 @@ final class SessionModel {
 
   /// Puts messages back into the box, ahead of anything written since.
   private func putBack(_ messages: [HeldMessage], because error: (any Error)? = nil) {
+    movingDraftContent = true
+    held.removeAll { gone in messages.contains { $0.id == gone.id } }
     for message in messages.reversed() {
       let restored = message.restoreText ?? message.text
       if !restored.isEmpty {
@@ -1514,7 +1519,11 @@ final class SessionModel {
       comments = message.comments + comments
       if let switchTo = message.switchTo, switchingTo == nil { pick(switchTo) }
     }
-    guard let error else { return }
+    movingDraftContent = false
+    guard let error else {
+      keepDraft(immediate: true)
+      return
+    }
     if let primary = messages.first, messages.count == 1 {
       pendingSend = primary.send.failed(with: error)
       pendingSwitch = primary.switchTo?.agentId
@@ -1927,7 +1936,6 @@ final class SessionModel {
     default:
       // What waits behind it was written to follow it.
       let back = held.filter { $0.id == message.id || $0.isWaiting }
-      held.removeAll { gone in back.contains { $0.id == gone.id } }
       putBack(back, because: error)
     }
     return false
@@ -1982,7 +1990,6 @@ final class SessionModel {
         try await host.client.respondToPermission(
           id, requestId: plan.requestId, optionId: plan.option.id, note: plan.note)
       } catch {
-        held.removeAll { $0.id == message.id }
         putBack([message])
         fail(error, notSent: true)
         return
@@ -2023,7 +2030,6 @@ final class SessionModel {
             await persistDraftNow()
             continue
           case .unknown:
-            held.removeAll { $0.id == next.id }
             putBack([next], because: HostRequestError(code: "host_restarted", message: ""))
             await persistDraftNow()
             continue
