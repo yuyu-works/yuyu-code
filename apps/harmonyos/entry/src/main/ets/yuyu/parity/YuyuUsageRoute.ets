@@ -444,7 +444,7 @@ export struct YuyuUsageRoute {
         exporting: this.exporting, onExport: (file: UsageFile): void => { void this.share(file); },
       });
     }.width('100%').height('100%')
-    .bindSheet(this.target !== null, this.Sheet, { height: SheetSize.LARGE, dragBar: false,
+    .bindSheet(this.target !== null, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
       onWillDismiss: (action: DismissSheetAction): void => { if (!this.busy) action.dismiss(); },
       onDisappear: (): void => this.dismiss(), backgroundColor: this.palette.card });
   }
