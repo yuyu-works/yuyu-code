@@ -54,3 +54,16 @@ test('the workflow library only reports empty after a successful read', () => {
   assert.ok(!textOn(page).includes(empty));
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
 });
+
+test('workflow rows keep computer order and count only that computer’s uses', () => {
+  const page = library(['file', 'official', 'community'].map(source => ({
+    id: source, name: 'Example ' + source, source, approval: 'approved', hostId: 'A', problems: [],
+    enabled: source !== 'official', workflow: { steps: [], name: 'Example ' + source, description: '' },
+  })));
+  page.store.tasks = ['A', 'B', 'A'].map(hostId => ({ hostId, workflowId: 'file' }));
+  assert.match(textOn(page), /Example file.*Used 2 times.*Example official.*Off.*Example community/);
+  page.searchText = 'community';
+  assert.ok(!textOn(page).includes('Example file'));
+  page.searchText = 'missing';
+  assert.match(textOn(page), /No matching workflows/);
+});
