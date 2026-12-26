@@ -96,6 +96,7 @@ function harness(
   start: MarketServer[] = [github()],
   insight: McpServerInsight = INSIGHT,
   options?: {
+    canCheck?: boolean
     directSwitch?: boolean
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
@@ -113,7 +114,8 @@ function harness(
   const tools = new McpTools({
     servers: () => servers,
     insight: (id) => (id === insight.serverId ? insight : null),
-    lastCheck: () => null,
+    lastCheck: () => ({ state: 'needs-sign-in' }),
+    canCheck: () => options?.canCheck ?? true,
     check: async (server) => {
       checks.push(server.id)
       checkedServers.push(server)
@@ -196,6 +198,25 @@ function harness(
 }
 
 describe('reading the library', () => {
+  it.each([github(), github({ spec: CATALOG.spec })])(
+    'keeps the last result available without starting a $spec.type check in read-only mode',
+    async (server) => {
+      const h = harness([server], INSIGHT, { canCheck: false })
+      const input = { server: server.name }
+      const result = await h.tools.call(CALLER, CHECK_MCP_SERVER, input)
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(READ_MCP_SERVER)
+      const last = { check: { state: 'needs-sign-in' } }
+      const read = await h.tools.call(CALLER, READ_MCP_SERVER, input)
+      expect(read.structuredContent).toMatchObject(last)
+      expect((await h.tools.call(CALLER, LIST_MCP_SERVERS, {})).structuredContent).toMatchObject({
+        servers: [last],
+      })
+      expect(h.checks).toEqual([])
+      expect(h.asked).toEqual([])
+    },
+  )
+
   it('lists, reads and checks without asking', async () => {
     const h = harness()
     expect(text(await h.tools.call(CALLER, LIST_MCP_SERVERS, {}))).toContain('github "GitHub"')

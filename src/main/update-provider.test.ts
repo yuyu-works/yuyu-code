@@ -117,6 +117,7 @@ interface CheckOptions {
   channel?: UpdateChannel
   rolloutSeed?: string
   manual?: boolean
+  resumeVersion?: string
   readyVersion?: string | null
   sourcesJson?: Buffer
   cachedList?: SignedSourceList | null
@@ -181,6 +182,7 @@ function createProviderHarness(
       channel: () => options.channel ?? 'stable',
       rolloutSeed: () => options.rolloutSeed ?? '0123456789abcdef0123456789abcdef',
       manual: () => options.manual ?? false,
+      resumeVersion: () => options.resumeVersion,
       readyVersion: () => options.readyVersion ?? null,
       now: () => 1_700_000_000_000,
       fetch: options.fetch,
@@ -347,6 +349,22 @@ describe('checking the sources in auto mode', () => {
 })
 
 describe('signed channel policy, rollout bucketing, circuit-breaker, and beta discovery', () => {
+  it.each([
+    ['0.1.82', '0.1.82'],
+    ['0.1.83', '0.1.81'],
+  ])('resumes only the requested version when %s is at zero rollout', async (version, expected) => {
+    const sourcesJson = signedSourcesPayload({
+      stable: { version, fallbackVersion: '0.1.81', rolloutPercent: 0, paused: false },
+      beta: { version: null, paused: false },
+      blockedVersions: [],
+    })
+    const result = await check('0.1.81', served({ [KETTU]: version }), {
+      resumeVersion: '0.1.82',
+      sourcesJson,
+    })
+    expect(result.version).toBe(expected)
+  })
+
   it('enforces local rollout bucketing without bypassing onto GitHub, while manual checks bypass rollout', async () => {
     const seed = '11111111111111111111111111111111'
     const bucket = rolloutBucket(seed, '0.2.0')

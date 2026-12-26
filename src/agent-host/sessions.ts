@@ -1153,7 +1153,7 @@ import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
-import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
+import { assertHeldToRead, assertReadHold, assertRunHold, mcpReadHold } from './sessions/read-hold'
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
@@ -43338,6 +43338,12 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const config = await this.toolConfig(record)
     return this.starterRankFromConfig(record.agentId, config)
+  }
+
+  canCheckMcpServer(sessionId: string): boolean {
+    const record = this.toolRecord(sessionId)
+    const held = mcpReadHold(this, this.deps, this.live, (id) => this.isReadOnlyOrPlanMode(id))
+    return !!record && !held(record) && !this.hasAncestor(record, held)
   }
 
   /** Whether the session's current effective permission mode is read-only or plan. */

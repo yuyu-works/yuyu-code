@@ -2096,6 +2096,10 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      canCheck: ({ sessionId, external }) =>
+        external
+          ? this.sessions.turnLevel(sessionId) !== 'read'
+          : this.sessions.canCheckMcpServer(sessionId),
       check: (server, project) =>
         this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
       failedCalls: (serverId, limit) => this.mcpCalls.list({ serverId, failed: true, limit }),

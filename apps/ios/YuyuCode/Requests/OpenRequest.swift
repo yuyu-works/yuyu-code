@@ -91,7 +91,8 @@ enum OpenRequest: Identifiable, Hashable {
   /// Identifies both the request and a digest of its current content so in-place updates on the
   /// same request reset `DockScroll` progress and re-lock Allow until scrolled to the bottom.
   var scrollKey: String {
-    DockScrollKey.make(requestKey: drawerKey, content: self)
+    if case .permission(let tool) = self { return tool.permissionReviewKey }
+    return DockScrollKey.make(requestKey: drawerKey, content: self)
   }
 
   /// When the host stops waiting for it, in its milliseconds, where it says.

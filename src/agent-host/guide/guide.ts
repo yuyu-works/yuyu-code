@@ -626,7 +626,7 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
-          "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
+          'list_mcp_servers and read_mcp_server show past checks. check_mcp_server runs one. ' +
             `add_mcp_server and switch_mcp_servers act only when asked (below Full access, adding asks).${topicSuffix('mcp')}`,
         ]
       : []),

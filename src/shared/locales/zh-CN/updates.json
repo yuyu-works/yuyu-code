@@ -4,6 +4,8 @@
   "close": "关闭",
   "app": {
     "ready": "Kettu {{version}} 已就绪",
+    "missed": "更新没装上",
+    "missedNote": "再重启一次即可完成更新",
     "readyNote": "会话会自动恢复",
     "readyRow": "需要重启 · 会话会自动恢复",
     "waiting_other": "等 {{count}} 个会话完成",

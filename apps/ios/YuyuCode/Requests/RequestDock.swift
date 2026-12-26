@@ -70,7 +70,7 @@ struct RequestDock: View {
               Text("\(askedBy) asks you", tableName: "Yuyu")
             } else if case .permission(let tool) = request {
               Button {
-                shown = OpenedSubject(requestKey: request.drawerKey, subject: AskedSubject(tool, folder: folder))
+                shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
                 headline.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
                   .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineRoom = $0 }
@@ -93,7 +93,7 @@ struct RequestDock: View {
           if askedBy != nil {
             if case .permission(let tool) = request {
               Button {
-                shown = OpenedSubject(requestKey: request.drawerKey, subject: AskedSubject(tool, folder: folder))
+                shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
                 headline
                   .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -123,21 +123,24 @@ struct RequestDock: View {
     .environment(\.requestFoldGate, foldGate)
     .onChange(of: request.drawerKey) { _, currentKey in
       foldGate.reset(keeping: currentKey)
+    }
+    .onChange(of: request.scrollKey) { _, currentKey in
       if let shown, !shown.matches(currentRequestKey: currentKey) {
         self.shown = nil
       }
     }
     .drawer(item: $shown) { opened in
       let liveAnswers =
-        (opened.subject.isIncomplete || opened.answered) && opened.matches(currentRequestKey: request.drawerKey)
+        (opened.subject.isIncomplete || opened.answered)
+          && opened.matches(currentRequestKey: answerer.currentKey(for: request))
         ? request.answers(answerer, drafts: drafts).guarded(
-          for: opened, currentKey: { request.drawerKey }, dismiss: { self.shown = nil })
+          for: opened, currentKey: { answerer.currentKey(for: request) }, dismiss: { self.shown = nil })
         : []
       SubjectDrawer(
         subject: opened.subject,
         fileDiffs: opened.fileDiffs,
         answers: liveAnswers,
-        stillCurrent: { opened.matches(currentRequestKey: request.drawerKey) },
+        stillCurrent: { opened.matches(currentRequestKey: answerer.currentKey(for: request)) },
         onStale: { self.shown = nil }
       ) {
         self.shown = nil
@@ -295,7 +298,7 @@ struct RequestDock: View {
   /// Shows all of a request that is not allowed on the line itself.
   private var openMissing: (() -> Void)? {
     guard request.isMissing, case .permission(let tool) = request else { return nil }
-    return { shown = OpenedSubject(requestKey: request.drawerKey, subject: AskedSubject(tool, folder: folder)) }
+    return { shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder)) }
   }
 
   /// Opens all of a request in place of allowing it, when neither the line nor its card shows it.
@@ -307,7 +310,7 @@ struct RequestDock: View {
       return false
     }
     shown = OpenedSubject(
-      requestKey: request.drawerKey, subject: subject, answered: true,
+      requestKey: request.scrollKey, subject: subject, answered: true,
       fileDiffs: tool.fileDiffs(folder: folder))
     return true
   }

@@ -1,6 +1,6 @@
 // The MCP tools of Kettu's MCP service: an agent lists the servers of Kettu's MCP library on the
 // host its session runs on, reads one's tools and recent errors, checks one, and adds a server or
-// turns servers on or off for the user. Reading and checking never ask. In Full access, adding and
+// turns servers on or off for the user. Only reads run in read-only mode. In Full access, adding and
 // switching apply directly and leave a line in the thread. In every other mode adding a server
 // waits for the user's answer in a card, since a new server runs with the user's own permissions
 // for every agent, and switching existing library servers or tools applies directly with inline
@@ -61,7 +61,7 @@ export const READ_MCP_SERVER = 'read_mcp_server'
 export const CHECK_MCP_SERVER = 'check_mcp_server'
 export const ADD_MCP_SERVER = 'add_mcp_server'
 export const SWITCH_MCP_SERVERS = 'switch_mcp_servers'
-/** Allowed when the agent starts: Kettu's own card is the only ask. */
+/** The host enforces checks at call time and handles its own cards for changes. */
 export const MCP_TOOL_NAMES = [
   LIST_MCP_SERVERS,
   READ_MCP_SERVER,
@@ -135,15 +135,15 @@ export const MCP_TOOLS: Tool[] = [
     title: 'Check an MCP server',
     description:
       'Starts or connects to one library server as an agent would, lists its tools and says ' +
-      "whether it works: connected, needs the user to sign in, or why it failed. Only Kettu's " +
-      'check of the server; it changes nothing.',
+      'whether it works. This can run a command or connect with saved credentials. In read-only ' +
+      'mode, use read_mcp_server for the last result.',
     inputSchema: {
       type: 'object',
       properties: { server: SERVER_ARG },
       required: ['server'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
   {
     name: ADD_MCP_SERVER,
@@ -265,6 +265,8 @@ export interface McpToolsDeps {
   insight(serverId: string): McpServerInsight | null
   /** The server's last check, or null when it was never checked. */
   lastCheck(serverId: string): McpCheck | null
+  /** Whether the caller may start or connect to a server in this turn. */
+  canCheck(caller: Caller): boolean
   /** Checks the server, or joins the check already going; `project` is a folder to start it in. */
   check(server: MarketServer, project?: string): Promise<McpCheck>
   /** The server's failed calls, newest first. */
@@ -500,6 +502,11 @@ export class McpTools {
         case READ_MCP_SERVER:
           return await this.read(this.serverOf(fields(input, ['server'])))
         case CHECK_MCP_SERVER:
+          if (!this.deps.canCheck(caller)) {
+            throw new Refusal(
+              'This turn can only read the last check. Use read_mcp_server or list_mcp_servers.',
+            )
+          }
           return await this.runCheck(caller, this.serverOf(fields(input, ['server'])), deadline)
       }
       if (!MCP_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)

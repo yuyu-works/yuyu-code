@@ -7,6 +7,12 @@ import { backSteps } from '../main/ets/state/BackSteps.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
 import * as pageText from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
+import { teamStepText } from '../main/ets/yuyu/YuyuTeamStepText.ts';
+import { TeamJoinFlow, teamJoinCard } from '../main/ets/yuyu/YuyuTeamJoin.ts';
+import { TeamFlows } from '../main/ets/yuyu/YuyuTeamFlows.ts';
+import { TeamLetInFlow } from '../main/ets/yuyu/YuyuTeamLetIn.ts';
+import { TeamInviteFlow } from '../main/ets/yuyu/YuyuTeamInvite.ts';
+import { TeamRevokeFlow } from '../main/ets/yuyu/YuyuTeamRevoke.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
 
@@ -39,7 +45,9 @@ export class Pages {
     };
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
-      ...kit, ...instanceText, ...teamText, ...pageText, backSteps, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
+      ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
+      TeamRevokeFlow, teamJoinCard, teamStepText, takeTeamInvite: () => null, canScanQr: () => false, backSteps,
+      TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,
@@ -49,9 +57,11 @@ export class Pages {
       openTeam: note('open the team'), showComputers: note('show the computers'),
       backToMyComputers: note('back to my computers', true), copyPlainText: note('copy'),
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
-      accountSession: { cancel: note('cancel the sign-in') },
+      accountSession: { state: this.account, cancel: note('cancel the sign-in') },
       instanceStore: {
         switchInstance: note('switch to', { ok: true }),
+        activeInstance: () => this.instance.activeInstance, listInstances: () => this.instance.instances,
+        isPersonalAllowed: () => true,
         recheckActiveCompanyServer: note('check the server', Promise.resolve()),
         policyForInstance: () => ({ clientUpgradeRequired: false, policyBlocked: false }),
       },
@@ -64,6 +74,7 @@ export class Pages {
     this.load('components/TeamParts.ets');
     this.load('components/CompanyServerHome.ets');
     this.load('components/TeamPauseNote.ets');
+    this.load('pages/TeamStepPage.ets');
     this.load('pages/TeamHomePage.ets');
     this.load('pages/TeamPage.ets');
     this.load('theme/ProjectStrings.ets', 'projectStrings');

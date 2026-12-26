@@ -4270,7 +4270,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ 想立即运行 %2$@ 上的一个定时任务"
+            "value": "%1$@ 想现在跑 %2$@ 上的一个定时任务"
           }
         }
       }
@@ -10010,10 +10010,16 @@
     },
     "A run finishes, or Routines pause near a plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A run ended, or routines are on hold near a plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一次运行结束，或定时任务在套餐限额附近暂停"
+            "value": "一次运行结束，或定时任务因套餐额度快用完而先停着"
           }
         }
       }
@@ -10273,7 +10279,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一轮对话或定时任务失败"
+            "value": "一轮对话失败或定时任务没跑成"
           }
         }
       }
@@ -10283,7 +10289,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一轮、会话启动或定时任务的运行失败"
+            "value": "一轮对话失败、会话未能启动或定时任务没跑成"
           }
         }
       }
@@ -15140,20 +15146,32 @@
     },
     "At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "剩余 0% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前暂停，重置后再运行。"
+            "value": "剩余 0% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前先停着，额度恢复后接着跑。"
           }
         }
       }
     },
     "At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用到 100% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前暂停，重置后再运行。"
+            "value": "用到 100% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前先停着，额度恢复后接着跑。"
           }
         }
       }
@@ -35881,10 +35899,16 @@
     },
     "It is off, so nothing runs.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This routine is off and won’t run on schedule."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已关闭，所以不会运行。"
+            "value": "任务关着，不会按计划跑。"
           }
         }
       }
@@ -42966,7 +42990,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接近套餐限额"
+            "value": "额度快用完了"
           }
         }
       }
@@ -42976,7 +43000,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接近套餐限额，%@ 恢复"
+            "value": "额度快用完了，%@ 恢复"
           }
         }
       }
@@ -45495,10 +45519,16 @@
     },
     "No runs yet. Run now tries it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No runs yet. Tap “Run now” to try it."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还没有运行。立即运行可以先试一次。"
+            "value": "还没跑过。点「现在跑」可以先试一次。"
           }
         }
       }
@@ -51505,10 +51535,16 @@
     },
     "Paused near plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold near the plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "临近套餐上限已暂停"
+            "value": "额度快用完了，先停着"
           }
         }
       }
@@ -51555,20 +51591,32 @@
     },
     "Paused · near plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold · Near the plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已暂停 · 接近套餐限额"
+            "value": "先停着 · 额度快用完了"
           }
         }
       }
     },
     "Paused · plan limit reached": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold · Plan limit reached"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已暂停 · 套餐限额已用完"
+            "value": "先停着 · 额度用完了"
           }
         }
       }
@@ -58882,13 +58930,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent is within 10% of a plan limit."
+            "value": "Routines run on your computers while Yuyu Code is open there. They go on hold when less than 10% of the agent’s plan limit remains and resume when it resets."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体离套餐限额不到 10% 时，定时任务会暂停。"
+            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐额度剩下不到 10% 时，定时任务会先停着，恢复后接着跑。"
           }
         }
       }
@@ -59100,17 +59148,23 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即运行"
+            "value": "现在跑"
           }
         }
       }
     },
     "Run now · %@": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By hand · %@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即运行 · %@"
+            "value": "手动 · %@"
           }
         }
       }
@@ -59170,7 +59224,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即运行定时任务"
+            "value": "现在跑定时任务"
           }
         }
       }
@@ -61925,10 +61979,16 @@
     },
     "Sent by %@ · Run now": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent by %@ · By hand"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由 %@ 发送 · 立即运行"
+            "value": "由 %@ 发送 · 手动"
           }
         }
       }
@@ -64691,10 +64751,16 @@
     },
     "Skipped %lld times · Paused near plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %lld times · On hold near the plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已跳过 %lld 次 · 临近套餐上限已暂停"
+            "value": "已跳过 %lld 次 · 额度快用完了，先停着"
           }
         }
       }
@@ -78959,10 +79025,16 @@
     },
     "When a turn or a Routine fails": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When a turn or a routine fails"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当一轮对话或定时任务失败时"
+            "value": "当一轮对话失败或定时任务没跑成时"
           }
         }
       }
@@ -84255,7 +84327,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即运行定时任务"
+            "value": "现在跑定时任务"
           }
         }
       }
@@ -90417,10 +90489,16 @@
     },
     "Failed turns, paused routines, and reached plan limits": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed turns, routines on hold, and reached plan limits"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一轮对话失败、定时任务暂停或用到套餐限额"
+            "value": "一轮对话失败、定时任务先停着或套餐额度用完"
           }
         }
       }
@@ -97008,7 +97086,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$lld 次完成 · %2$lld 次失败"
+            "value": "%1$lld 次完成 · %2$lld 次没跑成"
           }
         }
       }
@@ -98144,7 +98222,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近 %1$lld 次运行：%2$lld 次完成，%3$lld 次失败"
+            "value": "最近 %1$lld 次运行：%2$lld 次完成，%3$lld 次没跑成"
           }
         }
       }
@@ -105994,7 +106072,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连续失败 %1$lld 次：%2$@"
+            "value": "连着 %1$lld 次没跑成：%2$@"
           }
         }
       }
@@ -106486,7 +106564,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "失败：%@"
+            "value": "没跑成：%@"
           }
         }
       }
@@ -106685,10 +106763,16 @@
     },
     "It hasn’t run yet. Run now tries it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No runs yet. Tap “Run now” to try it."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还没运行过。可以点“立即运行”试试。"
+            "value": "还没跑过。点「现在跑」可以先试一次。"
           }
         }
       }
@@ -107035,20 +107119,32 @@
     },
     "Paused near the plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold near the plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接近套餐限额，已暂停"
+            "value": "额度快用完了，先停着"
           }
         }
       }
     },
     "Paused near the plan limit until %@": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold until %@ · Near the plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接近套餐限额，暂停到 %@"
+            "value": "额度快用完了，先停着，%@ 恢复"
           }
         }
       }
@@ -107125,10 +107221,16 @@
     },
     "Run by you · %@": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By hand · %@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你手动运行 · %@"
+            "value": "手动 · %@"
           }
         }
       }
@@ -107248,7 +107350,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接近套餐限额，已跳过。"
+            "value": "额度快用完了，已跳过。"
           }
         }
       }
@@ -107338,7 +107440,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务“%1$@”失败了。请找出原因并修复。\n\n它收到的提示词：\n%2$@\n\n停止的原因：\n%3$@"
+            "value": "定时任务“%1$@”没跑成。请找出原因并修复。\n\n它收到的提示词：\n%2$@\n\n停止的原因：\n%3$@"
           }
         }
       }
@@ -107758,7 +107860,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "到 %1$@ · %2$@"
+            "value": "%1$@ 恢复 · %2$@"
           }
         }
       }
@@ -111584,7 +111686,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。"
+            "value": "定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }
