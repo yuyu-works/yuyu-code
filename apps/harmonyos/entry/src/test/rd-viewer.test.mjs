@@ -1356,3 +1356,41 @@ test('a ready message naming the previous controller still allows a claim on an 
   f.control('session.ready', { mode: 'view', activeController: { viewerId: 'previous' }, activeDisplayIndex: 0 });
   assert.equal(f.messages.at(-1).type, 'session.takeOver');
 });
+
+const lostViewer = 'rd_0123456789abcdef';
+for (const [scenario, controller, demoted, modern, expected] of [
+  ['own old viewer', lostViewer, false, false, 'control'],
+  ['another viewer', 'rd_123456789abcdef0', false, false, 'view'],
+  ['explicit demotion', lostViewer, true, false, 'view'],
+  ['host handles replacement', lostViewer, false, true, 'view'],
+]) {
+  test('the controller before video setup fails determines the next request: ' + scenario, async t => {
+    const f = fixture(t);
+    f.choices.lostId = lostViewer;
+    f.choices.replaces = lostViewer;
+    f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
+    offerLane(t, () => ({
+      async openStream(target, { meta }) {
+        if (target.channel === 'rd/video') throw new Error('connection gone');
+        return {
+          onData(receive) {
+            const viewerId = meta.viewerId;
+            receive(encodeRemoteDesktopControlMessage({ type: 'session.ready', mode: 'view', viewerId,
+              activeController: { viewerId: controller }, activeDisplayIndex: 0 }));
+            if (demoted) receive(encodeRemoteDesktopControlMessage({ type: 'mode.changed', mode: 'view', viewerId }));
+          },
+          consume() {}, onEnd() {}, onClose() {},
+        };
+      },
+      close() {},
+    }));
+    await f.start(true);
+    assert.equal(f.state.lost, true);
+    const next = await binary(t, f.choices, modern);
+    assert.equal(next.meta.mode, expected);
+    assert.equal(next.meta.replaces, modern ? lostViewer : undefined);
+    assert.equal(next.choices.lostId, expected === 'control' ? lostViewer : '');
+    next.control('session.ready', { mode: 'view', activeController: { viewerId: lostViewer }, activeDisplayIndex: 0 });
+    assert.equal(next.messages.some(message => message.type === 'session.takeOver'), expected === 'control');
+  });
+}

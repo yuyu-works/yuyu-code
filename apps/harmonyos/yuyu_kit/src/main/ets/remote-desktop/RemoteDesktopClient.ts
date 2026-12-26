@@ -72,6 +72,7 @@ export interface RemoteDesktopSink {
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onClose: (error?: Error, hasLine?: boolean) => void;
   attaching?: (id: string, replacing: boolean) => void;
+  canReclaim?: (ready: DesktopEvent) => boolean;
   keepViewOnly?: () => void;
   preferred?: RdNode;
   decoderQueueDepth: () => number;
@@ -262,7 +263,8 @@ export class RemoteDesktopBinarySession {
         // The host may never have seen this candidate. Keep naming the same viewer until both streams open.
         meta.takeOver = undefined;
         if (modern && meta.replaces === undefined) meta.replaces = id;
-        if (pending.demoted || pending.controls.some(e => e.type === 'session.ready' && e.mode !== 'control')) {
+        if (pending.demoted || pending.controls.some(e =>
+          e.type === 'session.ready' && e.mode !== 'control' && !sink.canReclaim?.(e))) {
           meta.mode = 'view';
           if (!pending.demoted) sink.keepViewOnly?.();
         }

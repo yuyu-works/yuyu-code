@@ -349,6 +349,7 @@ export class RemoteDesktopViewer {
             this.replacing = replacing;
             choices.replaces = choices.replaces ?? id;
           },
+          canReclaim: ready => this.canReclaim(ready),
           keepViewOnly: () => {
             if (this.closed) return;
             this.locked = true;
@@ -486,6 +487,12 @@ export class RemoteDesktopViewer {
     else if (e.type === 'remoteDesktop.notice') this.control({ ...e, type: 'notice' });
   }
 
+  // An old host can still see our lost viewer in control while its replacement opens.
+  private canReclaim(e: DesktopEvent): boolean {
+    return e.type === 'session.ready' && e.mode === 'view' && !this.locked && !this.replacing &&
+      !!this.choices.lostId && record(e.activeController)?.viewerId === this.choices.lostId;
+  }
+
   private mode(mode: RemoteDesktopMode, e: DesktopEvent): void {
     this.revision++;
     const owner = record(e.activeController);
@@ -495,14 +502,11 @@ export class RemoteDesktopViewer {
     this.state.owner = this.state.control ? '' :
       name(operator?.agentName) || name(owner?.agentName) || name(owner?.deviceName);
     if (!this.state.control) this.keys.clear();
-    const reclaim = mode === 'view' && !this.locked && !this.replacing && e.type === 'session.ready' &&
-      !!this.choices.lostId && owner?.viewerId === this.choices.lostId;
+    const reclaim = this.canReclaim(e);
     this.choices.lostId = '';
     if (!reclaim) this.choices.viewOnly = !this.state.control;
     if (this.legacy) this.client?.legacyMode(this.id, this.state.control ? 'control' : 'view');
     this.publish();
-    // The computer notices a lost connection later than this side does, and until then the lost
-    // desktop holds control.
     this.reclaim = reclaim && !this.legacy && !this.binary;
     if (reclaim && !this.reclaim) this.setMode('control', true);
   }
