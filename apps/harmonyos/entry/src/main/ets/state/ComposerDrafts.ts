@@ -41,15 +41,25 @@ export interface DraftOptions {
   summarize?: boolean;
 }
 
+export interface DraftShare {
+  id: string;
+  fileIds: string[];
+}
+
 export interface SessionDraft {
+  /** A write may succeed even when its flush fails. Match retries by inbox item. */
+  importedShares?: DraftShare[];
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
+  /** Still in the draft, but the host no longer holds these attachments. */
+  expiredFileIds?: string[];
   /** A shared session may already exist on the computer. */
   shareUnconfirmed?: boolean;
+  shareSend?: PendingSend;
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
@@ -198,6 +208,12 @@ export function decodeDraft(encoded: string): SessionDraft {
   const value = JSON.parse(encoded) as SessionDraft;
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
+      value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
+        !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
+    (value.expiredFileIds !== undefined && (!Array.isArray(value.expiredFileIds) ||
+      value.expiredFileIds.some((id: string): boolean => typeof id !== 'string' ||
+        !value.attachments?.some((record: AttachmentRecord): boolean => record.id === id)))) ||
     (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
       value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
@@ -214,6 +230,7 @@ export function decodeDraft(encoded: string): SessionDraft {
     options: savedOptions(value.options),
     held: value.held.map(saved),
     pending: savedSend(value.pending),
+    shareSend: savedSend(value.shareSend),
     outgoing: value.outgoing?.map(saved),
   });
 }

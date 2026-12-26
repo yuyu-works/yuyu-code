@@ -49,6 +49,15 @@ function stagedPath(uri: string): string {
     fileUri.getUriFromPath(path) === uri ? path : '';
 }
 
+export function stagedShareFileExists(uri: string): boolean {
+  try {
+    const path = stagedPath(uri);
+    return !!path && fileIo.accessSync(path);
+  } catch {
+    return false;
+  }
+}
+
 function validShare(share: PendingSystemShare): boolean {
   const p = share.payload;
   if (!Array.isArray(p.items) || !Array.isArray(p.fileItems)) return false;
