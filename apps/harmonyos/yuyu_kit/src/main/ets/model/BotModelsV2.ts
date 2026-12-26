@@ -688,6 +688,7 @@ export interface BotGrantAsk {
   level: BotGrantLevel;
   expiresAt: number;
   registerProjectOnly?: boolean;
+  unregisterProjectOnly?: boolean;
   ssh?: BotGrantSshAsk;
 }
 
@@ -1165,6 +1166,7 @@ export interface BotTargetAccessEntry {
   requestedProjectName?: string;
   requestedFolder?: boolean;
   registerProjectOnly?: boolean;
+  unregisterProjectOnly?: boolean;
   availableProjects: BotTargetAccessProjectItem[];
   existingProjects: string[];
   reason: string;

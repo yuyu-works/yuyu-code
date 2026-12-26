@@ -37,7 +37,7 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh,
+  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, UnreadableWorkflow, WorkflowEntry, WorkflowFile, WorkflowRefresh,
   WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply, WorktreeFailure, WorktreeHold, WorktreeInspection,
   WorktreeSavedCommits,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -544,6 +544,7 @@ export interface LiveSessionUpdate {
   routineRunPage?: RoutineRunPage;
   botRoutines?: BotRoutineSummary[];
   workflows?: WorkflowEntry[];
+  unreadableWorkflows?: UnreadableWorkflow[];
   workflowEntry?: WorkflowEntry;
   workflowFile?: WorkflowFile;
   workflowRefresh?: WorkflowRefresh;
@@ -5491,8 +5492,10 @@ export class LiveSessions {
       return {};
     }
     if (request.method === 'workflows.list') {
-      const workflows = parseWorkflowList(result, this.hostId);
-      return Array.isArray(result) && workflows.length === result.length ? { workflows } : {};
+      if (!Array.isArray(result)) return {};
+      const unreadableWorkflows: UnreadableWorkflow[] = [];
+      const workflows = parseWorkflowList(result, this.hostId, unreadableWorkflows);
+      return { workflows, unreadableWorkflows };
     }
     if (request.method === 'workflows.read') {
       const workflowFile = parseWorkflowFile(result, this.hostId);

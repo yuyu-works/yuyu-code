@@ -975,6 +975,7 @@ function parseBotGrantAsk(value: unknown): BotGrantAsk | undefined {
     level: parseGrantLevel(raw.level, 'read'),
     expiresAt: num(raw.expiresAt, 0),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     ssh,
   };
 }
@@ -2414,6 +2415,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),

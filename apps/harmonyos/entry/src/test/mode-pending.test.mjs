@@ -1278,3 +1278,19 @@ test('confirming a Bot proposal directly verifies Allow for write and SSH execut
     assert.equal(calls.length, 1);
   }
 });
+
+test('neither a saved grant button nor a quick answer can confirm sidebar removal', async () => {
+  const { store, calls } = openApp();
+  const id = 'h1/s';
+  const botTargetAccess = { id: 'e', unregisterProjectOnly: true, requestedProjectPath: '/work/a' };
+  const entry = { id: 'e', kind: 'bot_target_access', botTargetAccess };
+  store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+  const ask = { kind: entry.kind, requestId: 'e', fullSessionId: id, botTargetAccess };
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_once'));
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_permanent'));
+  await assert.rejects(store.answerPendingBotAsk(ask, true));
+  assert.equal(calls.length, 0);
+  await store.answerPendingBotAsk(ask, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].params.decision, 'decline');
+});

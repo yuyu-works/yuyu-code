@@ -26,6 +26,7 @@ import type {
   SessionSummary,
   StepPick,
   TaskStartInput,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowPace,
   WorkflowStep,
@@ -1070,6 +1071,8 @@ export struct NewSessionPage {
   private reconcileWorkflowChoice(): void {
     if (!this.selectedWorkflowId || !this.store.workflowsLoadedByHost[this.hostId] ||
       this.store.workflowsErrorByHost[this.hostId] || this.selectedWorkflow() !== undefined) return;
+    if (this.store.unreadableWorkflows.some((row: UnreadableWorkflow): boolean =>
+      row.hostId === this.hostId && (row.id === undefined || row.id === this.selectedWorkflowId))) return;
     const path = this.project()?.path ?? '';
     if (this.store.projectWorkflow(this.hostId, path) === this.selectedWorkflowId) {
       this.store.projectWorkflow(this.hostId, path, '');

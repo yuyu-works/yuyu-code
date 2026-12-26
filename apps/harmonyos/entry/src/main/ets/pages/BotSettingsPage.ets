@@ -112,6 +112,7 @@ import {
   BotSshLevelPill,
   saveBotExportZip,
 } from '../components/BotV2Parts';
+import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { MarkdownText } from '../components/MarkdownText';
@@ -963,6 +964,7 @@ export struct BotSettingsPage {
 
   private grantAskTitle(ask: BotGrantAsk): string {
     const s = botV2Strings(this.lang());
+    if (ask.unregisterProjectOnly === true) return botRemovalTitle(this.lang());
     if (ask.ssh !== undefined) return s.sshAccessAskTitle;
     if (ask.registerProjectOnly === true) {
       const target = (ask.projectName ?? '').length > 0 ? ask.projectName! : ask.hostName;
@@ -972,6 +974,7 @@ export struct BotSettingsPage {
   }
 
   private grantAskSubtitle(ask: BotGrantAsk): string {
+    if (ask.unregisterProjectOnly === true) return botRemovalSummary(ask, this.lang());
     const s = botV2Strings(this.lang());
     if (ask.ssh !== undefined) {
       return `${ask.ssh.alias} · ${sshLevelTitle(ask.ssh.level, this.lang())}`;
@@ -1961,7 +1964,7 @@ export struct BotSettingsPage {
               Text(this.grantAskSubtitle(ask))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.att)
-                .maxLines(1)
+                .maxLines(ask.unregisterProjectOnly === true ? 5 : 1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .layoutWeight(1)
@@ -1981,7 +1984,7 @@ export struct BotSettingsPage {
           .borderRadius(14)
           .border({ width: 0.5, color: this.palette.attRing })
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `ga-${ask.id}`);
+        }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
       }
 
       // Place & SSH grants card

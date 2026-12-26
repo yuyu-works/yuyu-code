@@ -45,6 +45,7 @@ import type {
   WaitingView,
   WorkflowApproval,
   WorkflowDefinition,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowFile,
   WorkflowHandIn,
@@ -276,6 +277,10 @@ function parseLocalesMap(value: unknown): Record<string, WorkflowLocale> {
   return locales;
 }
 
+function positiveLimit(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -326,6 +331,8 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     description: str(raw.description),
     locales: parseLocalesMap(raw.locales),
     sendBackLimit: Math.max(1, Math.round(num(raw.sendBackLimit, 3))),
+    maxRounds: positiveLimit(optNum(raw.maxRounds)),
+    maxDurationMinutes: positiveLimit(optNum(raw.maxDurationMinutes)),
     steps,
   };
 }
@@ -386,11 +393,65 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   return entry;
 }
 
-export function parseWorkflowList(value: unknown, hostId: string): WorkflowEntry[] {
+// Library entries must be complete. Stored task snapshots use the more tolerant decoder above.
+function validWorkflowStep(step: WireObj): boolean {
+  const tools = asObj(step.tools);
+  if (str(step.id).length === 0 || typeof step.name !== 'string' || typeof step.prompt !== 'string' ||
+    typeof step.by !== 'string' || typeof step.handIn !== 'string' || typeof step.youReview !== 'boolean' ||
+    !Array.isArray(step.outcomes) || !Array.isArray(step.reviewOf) ||
+    !Array.isArray(tools?.skills) || !Array.isArray(tools?.mcp)) return false;
+  for (const item of step.outcomes) {
+    const outcome = asObj(item);
+    if (outcome === undefined || typeof outcome.name !== 'string' || !Array.isArray(outcome.to) ||
+      strArray(outcome.to).length !== outcome.to.length ||
+      (outcome.end != null && typeof outcome.end !== 'string') ||
+      (outcome.limit != null && positiveLimit(optNum(outcome.limit)) === undefined)) return false;
+  }
+  return true;
+}
+
+function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEntry | undefined {
+  if (raw === undefined || str(raw.id).trim().length === 0 || typeof raw.name !== 'string' ||
+    typeof raw.source !== 'string' || typeof raw.hash !== 'string' || typeof raw.approval !== 'string' ||
+    !Array.isArray(raw.problems) || asObj(raw.pins) === undefined ||
+    (raw.enabled != null && typeof raw.enabled !== 'boolean')) return undefined;
+  for (const problem of raw.problems) {
+    const p = asObj(problem);
+    if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') return undefined;
+  }
+  if (raw.workflow != null) {
+    const wf = asObj(raw.workflow);
+    if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
+      typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
+      positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
+      (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
+      (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
+      !Array.isArray(wf.steps) || wf.steps.length === 0) return undefined;
+    for (const item of wf.steps) {
+      const step = asObj(item);
+      if (step === undefined || !validWorkflowStep(step)) return undefined;
+    }
+  } else if (raw.problems.length === 0) {
+    return undefined;
+  }
+  return parseWorkflowEntry(raw, hostId);
+}
+
+export function parseWorkflowList(value: unknown, hostId: string, unreadable: UnreadableWorkflow[] = []): WorkflowEntry[] {
   const out: WorkflowEntry[] = [];
-  for (const item of asArr(value)) {
-    const parsed = parseWorkflowEntry(item, hostId);
-    if (parsed !== undefined) out.push(parsed);
+  const list = asArr(value);
+  for (let index = 0; index < list.length; index++) {
+    const raw = asObj(list[index]);
+    const parsed = parseLibraryEntry(raw, hostId);
+    if (parsed !== undefined) {
+      out.push(parsed);
+    } else {
+      const id = str(raw?.id);
+      unreadable.push({
+        index, hostId, name: str(raw?.name), source: parseWorkflowSource(raw?.source),
+        id: /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : undefined,
+      });
+    }
   }
   return out;
 }
@@ -414,7 +475,7 @@ export function parseApprovedWorkflow(value: unknown): ApprovedWorkflow | undefi
 export function parseWorkflowFile(value: unknown, hostId: string): WorkflowFile | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
-  const entry = parseWorkflowEntry(raw.entry, hostId);
+  const entry = parseLibraryEntry(asObj(raw.entry), hostId);
   if (entry === undefined) return undefined;
   const file: WorkflowFile = { entry };
   if (typeof raw.text === 'string') file.text = raw.text;
