@@ -2862,12 +2862,13 @@ export class LiveSessions {
   botMemoryProposals(botId: string): LiveSessionRequest {
     return this.request('bots.memoryProposals', { botId: identifier(botId) });
   }
-  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean): LiveSessionRequest {
+  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean, digest?: string): LiveSessionRequest {
     return this.request('bots.answerMemoryProposal', {
       botId: identifier(botId),
       sessionId: identifier(sessionId),
       entryId: identifier(entryId),
       decision: remember ? 'remember' : 'skip',
+      digest: remember ? digest : undefined,
     });
   }
   sendBotMain(

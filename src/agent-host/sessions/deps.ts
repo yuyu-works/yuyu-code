@@ -454,6 +454,7 @@ export interface SessionMemoryDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    verify?: (current: MemoryEntry | null) => void,
   ): Promise<{ entry: MemoryEntry; undo: string | null }>
   remove(
     scope: MemoryScope,

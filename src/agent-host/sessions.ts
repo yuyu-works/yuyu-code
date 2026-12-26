@@ -8,6 +8,7 @@ import {
   type NoticeTemplates,
   type MessageTemplate,
 } from '@shared/message-templates'
+import type { BotMemoryReview } from './bots/memory-proposals'
 import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
@@ -5049,6 +5050,7 @@ export class SessionManager {
     entryId: string,
     decision: MemoryDecision,
     device?: FromDevice,
+    review?: BotMemoryReview,
   ): Promise<void> {
     const memory = this.deps.memory
     this.recordOf(sessionId)
@@ -5088,13 +5090,17 @@ export class SessionManager {
       }
       const by: MemorySource = { agentId: live.record.agentId, sessionId }
       let memoryId = entry.memoryId
+      if (review && (scope.layer !== 'bot' || scope.botId !== review.botId)) {
+        throw invalidParams(t('session.waiting.memoryProposal.review'))
+      }
+      const verify = review?.checkDraft(entry)
       if (entry.action === 'forget') {
         if (memoryId === null) throw invalidParams(t('session.waiting.memoryProposal.noForget'))
         await memory.remove(scope, memoryId, by)
       } else {
         if (entry.draft === null) throw invalidParams(t('session.waiting.memoryProposal.noDraft'))
         const id = entry.action === 'update' ? memoryId : null
-        memoryId = (await memory.save(scope, id, entry.draft, by)).entry.id
+        memoryId = (await memory.save(scope, id, entry.draft, by, verify)).entry.id
       }
       const changes = { status: 'accepted' as const, memoryId, ...from }
       this.emit(live, [{ op: 'entry.update', id: entryId, changes }])

@@ -54,6 +54,7 @@ export const templateRoots = {
     'bot.channel.noTestResult',
     'project.noProject',
     'session.busy',
+    'session.waiting.memoryProposal.review',
     'session.botWork.readOnly',
     'session.subagent.noPrompt',
     'session.projectArchived',
