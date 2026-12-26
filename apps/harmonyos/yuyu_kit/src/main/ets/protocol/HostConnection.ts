@@ -809,12 +809,13 @@ export class HostConnection {
     }
     const params = objectValue(value.params);
     const source = objectValue(params?.source);
-    const isAttachmentUpload = value.method === 'attachments.add' && source !== null && source.bytes === null;
+    const isSourceUpload = (value.method === 'attachments.add' || value.method === 'files.upload') &&
+      source !== null && source.bytes === null;
     const isBotSpaceUpload = value.method === 'bots.spaceAdd' && params !== null && params.bytes === null;
     if (value.type !== 'request' || typeof value.id !== 'number' || !Number.isSafeInteger(value.id) ||
-      value.id <= 0 || (!isAttachmentUpload && !isBotSpaceUpload)) {
+      value.id <= 0 || (!isSourceUpload && !isBotSpaceUpload)) {
       throw new HostUploadError(
-        'An upload requires attachments.add with source.bytes set to null, or bots.spaceAdd with params.bytes set to null',
+        'An upload requires files.upload or attachments.add with source.bytes set to null, or bots.spaceAdd with params.bytes set to null',
       );
     }
     if (!this.carriesBytes) throw new HostUploadError('Host does not support byte uploads');
@@ -823,7 +824,7 @@ export class HostConnection {
       this.nextStream % 2 !== 1) throw new HostUploadError('Upload stream IDs exhausted');
     const stream = this.nextStream;
     this.nextStream += 2;
-    if (isAttachmentUpload && source !== null) {
+    if (isSourceUpload && source !== null) {
       source.bytes = { $stream: stream };
     } else if (isBotSpaceUpload && params !== null) {
       params.bytes = { $stream: stream };
