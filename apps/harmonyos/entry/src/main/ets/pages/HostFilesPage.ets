@@ -59,6 +59,8 @@ export struct HostFilesPage {
 
   private rows: HostFileRows = new HostFileRows();
   private files?: HostFilesState;
+  @State private filter: string = '';
+  private filteredPath: string = '';
   private selected: HostFsEntry | null = null;
   private access?: FileEditorIO;
   private content?: HostFileContent;
@@ -87,6 +89,8 @@ export struct HostFilesPage {
     this.reviewOpen = false;
     this.reviewItems = [];
     this.files?.close();
+    this.filter = '';
+    this.filteredPath = '';
     this.editing = false;
     this.selected = null;
     this.access = undefined;
@@ -98,7 +102,11 @@ export struct HostFilesPage {
         this.localError = '';
         this.reading = false;
       }
-      this.rows.replace(files.entries);
+      if (this.filteredPath !== files.path) {
+        this.filteredPath = files.path;
+        this.filter = '';
+      }
+      this.filterRows(files);
       this.revision++;
     });
     this.files = files;
@@ -113,6 +121,12 @@ export struct HostFilesPage {
       this.editing = true;
     }
     void files.start();
+  }
+
+  private filterRows(files: HostFilesState): void {
+    const query = this.filter.trim().toLowerCase();
+    this.rows.replace(query.length === 0 ? files.entries :
+      files.entries.filter((entry: HostFsEntry): boolean => entry.name.toLowerCase().includes(query)));
   }
 
   private model(): HostFilesState {
@@ -445,12 +459,25 @@ export struct HostFilesPage {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
               .fontSize(14).fontColor(this.palette.ink2);
           }
+          if (this.model().listed && this.model().entries.length > 0) {
+            TextInput({ text: this.filter, placeholder: hostFilesCopy(this.strings.language).hostFilter })
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+              .placeholderColor(this.palette.ink3).backgroundColor(this.palette.card).borderRadius(12)
+              .cancelButton({ style: CancelButtonStyle.INPUT })
+              .onChange((text: string): void => {
+                this.filter = text;
+                this.filterRows(this.model());
+                this.revision++;
+              });
+          }
           if (this.model().truncated) {
-            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.rows.totalCount())))
+            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.model().entries.length)))
               .fontSize(13).fontColor(this.palette.ink2).width('100%');
           }
           if (this.model().listed && this.rows.totalCount() === 0) {
-            Text(hostFilesCopy(this.strings.language).hostEmpty).fontSize(14).fontColor(this.palette.ink3).padding(24);
+            Text(this.filter.trim() ? hostFilesCopy(this.strings.language).hostNoMatch
+              : hostFilesCopy(this.strings.language).hostEmpty)
+              .fontSize(14).fontColor(this.palette.ink3).padding(24);
           } else if (this.model().listed) {
             this.Listing();
           }
