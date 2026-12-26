@@ -34,10 +34,10 @@ export function SubscriptionDateText({
   const { date, renews } = subscription
   if (!date) return t('subscription.fill')
   const day = (full ? calendarDate : monthDay)(atNoon(date.day))
-  if (date.day < today) return t('subscription.passed', { date: day })
   if (date.source === 'estimated') {
     return t(renews ? 'subscription.estimateRenewal' : 'subscription.estimateExpiry', { date: day })
   }
+  if (date.day < today) return t('subscription.passed', { date: day })
   return t(renews ? 'subscription.renewal' : 'subscription.expiry', { date: day })
 }
 
@@ -95,7 +95,7 @@ function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
       ? t('subscription.left', { count })
       : count === 0
         ? t('subscription.renewsToday')
-        : date.source === 'exact'
+        : date.source !== 'user'
           ? t('subscription.unchecked')
           : null
   const source =
@@ -184,6 +184,7 @@ export function RenewalSwitch({
       <button
         type="button"
         role="switch"
+        aria-label={t('subscription.automatic')}
         className="k-u-qswitch"
         disabled={disabled}
         aria-checked={renews}
@@ -202,16 +203,27 @@ export function SubscriptionLink({
 }) {
   const { t } = useTranslation('usage')
   if (!plan.subscription) return null
-  const harness = plan.target.agent.harnessId
+  const { harnessId: harness, account } = plan.target.agent
+  const googlePlan =
+    (harness === 'antigravity' || harness === 'gemini') &&
+    /^Google AI (Pro|Ultra|Ultra Lite)$/i.test(account?.label.trim() ?? '')
   const url =
     harness === 'claude-code'
       ? 'https://claude.ai/settings/billing'
       : harness === 'codex'
         ? 'https://chatgpt.com/'
-        : null
+        : googlePlan
+          ? 'https://one.google.com/settings'
+          : null
   if (!url) return null
   return (
-    <a href={url} target="_blank" rel="noreferrer" className={primary ? 'k-u-qbtn' : 'k-sub-item'}>
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      title={harness === 'codex' ? t('subscription.chatgptBilling') : undefined}
+      className={primary ? 'k-u-qbtn' : 'k-sub-item'}
+    >
       <Icon icon={ArrowUpRight01Icon} size={14} />
       {t(primary ? 'subscription.renew' : 'subscription.manage')}
     </a>
@@ -221,7 +233,6 @@ export function SubscriptionLink({
 export function SubscriptionControls({
   plan,
   name,
-  scope,
   now,
   away,
   onUsage,
@@ -231,7 +242,6 @@ export function SubscriptionControls({
 }: {
   plan?: AccountPlan
   name: string
-  scope: string
   now: number
   away: boolean
   onUsage?: () => void
@@ -245,7 +255,7 @@ export function SubscriptionControls({
   const [editing, setEditing] = useState(false)
   const dateId = useId()
   const menuId = useId()
-  const edit = useSubscriptionEdit(plan, scope)
+  const edit = useSubscriptionEdit(plan)
   const subscription = plan?.subscription
   const today = localDay(now)
   const disabled = away || edit.busy
@@ -346,6 +356,9 @@ export function SubscriptionControls({
                   </>
                 )}
                 <SubscriptionLink plan={plan} />
+                {plan.target.agent.harnessId === 'codex' && (
+                  <p className="px-2.5">{t('subscription.chatgptBilling')}</p>
+                )}
                 <button
                   type="button"
                   className="k-sub-item"
@@ -385,7 +398,9 @@ export function SubscriptionControls({
         {failed && (
           <div role="alert" className="k-sub-error">
             {failed.length
-              ? t('subscription.failed', { hosts: [...new Set(failed)].join(', ') })
+              ? t(edit.failure?.change ? 'subscription.failed' : 'subscription.recheckFailed', {
+                  hosts: [...new Set(failed)].join(', '),
+                })
               : t('subscription.unavailable')}
             <button
               type="button"

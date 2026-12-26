@@ -276,6 +276,7 @@ export function usePlanQuota(
     ? EMPTY_LIMIT_WAYS
     : selectPlanLimitReads({
         away,
+        subscriptions: SUBSCRIPTION_ACCOUNTS,
         shownHosts,
         readings,
         used,
@@ -392,6 +393,7 @@ export function usePlanQuota(
 
   // Re-read expired windows immediately while staying on the page.
   const expiredRef = useRef<Map<string, string>>(new Map())
+  const expiryWays = SUBSCRIPTION_ACCOUNTS ? onlineWays : planLimitWays
   const expiredTokens = rawCards
     .map((card) => {
       const expired = card.rings
@@ -402,7 +404,10 @@ export function usePlanQuota(
             ring.limit.observedAt < ring.limit.resetsAt,
         )
         .map((ring) => `${ring.limit.window}@${ring.limit.resetsAt}`)
-      return expired.length > 0 ? `${card.key}=${expired.join(',')}` : null
+      if (!expired.length) return null
+      // Account keys can contain both line breaks and the token separator.
+      const key = SUBSCRIPTION_ACCOUNTS ? encodeURIComponent(card.key) : card.key
+      return `${key}=${expired.join(',')}`
     })
     .filter((entry): entry is string => entry !== null)
     .join('\n')
@@ -412,12 +417,13 @@ export function usePlanQuota(
       if (!expiredTokens) expiredRef.current.clear()
       return
     }
-    const waysByKey = planLimitWays()
+    const waysByKey = expiryWays()
     const currentKeys = new Set<string>()
     for (const line of expiredTokens.split('\n')) {
       const sep = line.indexOf('=')
       if (sep <= 0) continue
-      const cardKey = line.slice(0, sep)
+      const key = line.slice(0, sep)
+      const cardKey = SUBSCRIPTION_ACCOUNTS ? decodeURIComponent(key) : key
       const sig = line.slice(sep + 1)
       currentKeys.add(cardKey)
       if (expiredRef.current.get(cardKey) === sig) continue
@@ -433,7 +439,7 @@ export function usePlanQuota(
     for (const key of expiredRef.current.keys()) {
       if (!currentKeys.has(key)) expiredRef.current.delete(key)
     }
-  }, [away, expiredTokens])
+  }, [away, expiredTokens, expiryWays])
 
   const retryCard = useCallback(
     (cardKey: string) => {

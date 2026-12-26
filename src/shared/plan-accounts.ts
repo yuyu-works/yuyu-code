@@ -332,7 +332,9 @@ export type PlanLimitReadAgent = Pick<
   | 'balances'
   | 'providers'
 > &
-  Partial<Pick<AgentStatus, 'balance' | 'signIn'>> & {
+  Partial<
+    Pick<AgentStatus, 'balance' | 'signIn' | 'subscription' | 'credentialExpired' | 'plugin'>
+  > & {
     capabilities: Pick<AgentStatus['capabilities'], 'reports'>
   }
 
@@ -376,6 +378,7 @@ export const planAccountCardKey = (account: string): string => `account:${accoun
  */
 export function selectPlanLimitReads(input: {
   away: boolean
+  subscriptions?: boolean
   shownHosts: readonly PlanLimitReadHostList[]
   readings: ReadonlyMap<string, PlanLimitReadingSnapshot>
   used: Readonly<Record<string, readonly AgentId[]>>
@@ -413,8 +416,19 @@ export function selectPlanLimitReads(input: {
         (account === null ? undefined : input.readings.get(account)?.limits) ?? agent.limits
       const balances = accountBalances(agent)
       const ownBalance = readsOwnBalance(agent)
+      const subscribed =
+        input.subscriptions &&
+        agent.subscription &&
+        !agent.plugin &&
+        !agent.credentialExpired &&
+        agent.signIn !== 'required' &&
+        !paysPerRequest(agent)
       const shown =
-        limits.length > 0 || balances.length > 0 || ownBalance || usedHere.includes(agent.id)
+        subscribed ||
+        limits.length > 0 ||
+        balances.length > 0 ||
+        ownBalance ||
+        usedHere.includes(agent.id)
       if (!shown) continue
       const perRequest = paysPerRequest(agent)
       if (

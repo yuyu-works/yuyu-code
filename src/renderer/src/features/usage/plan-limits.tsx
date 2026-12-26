@@ -2,8 +2,6 @@
 
 import {
   Fragment,
-  lazy,
-  Suspense,
   useCallback,
   useId,
   useMemo,
@@ -40,6 +38,7 @@ import {
   type QuotaSortMode,
 } from '@shared/plan-quota'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { lazyPart, Placeholder } from '@renderer/components/lazy-part'
 import { GlideList } from '@renderer/components/glide-list'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -80,16 +79,8 @@ import type { LimitFacts } from './limits-data'
 import { LimitsPart } from './limits-part'
 import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
-import {
-  AccountMark,
-  formatRowStatus,
-  formatUnit,
-  groupHeadingText,
-  momentText,
-  PlanWindows,
-  QuotaBarRow,
-  RemainingOnlyRow,
-} from './plan-window-rows'
+import { formatRowStatus, formatUnit, groupHeadingText, momentText } from './plan-window-format'
+import { AccountMark, PlanWindows, QuotaBarRow, RemainingOnlyRow } from './plan-window-rows'
 import { quotaRange } from './quota-windows'
 import { SpendResetDialog } from './spend-reset'
 import type {
@@ -99,7 +90,7 @@ import type {
   QuotaWindowItem,
 } from './use-plan-quota'
 
-const SubscriptionControls = lazy(async () => ({
+const SubscriptionControls = lazyPart(async () => ({
   default: (await import('./subscription-controls')).SubscriptionControls,
 }))
 
@@ -873,21 +864,23 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     <div className="k-u-qview">
       {sortable && (
         <span id={sortHintId} className="sr-only">
-          {t('quota.reorderHint')}
+          {t(SUBSCRIPTION_ACCOUNTS ? 'subscription.customHint' : 'quota.reorderHint')}
         </span>
       )}
       <span role="status" className="sr-only">
         {announcement}
       </span>
       {shown.length > 0 &&
-        (hasExternalSections && !urgent ? (
+        (hasExternalSections ? (
           <div className="k-u-qsec">
-            <header className="k-u-qsec__head">
-              <span className="k-u-qsec__title">
-                <b>{t('quota.sections.native')}</b>
-                <span className="k-u-qsec__count k-num">{shown.length}</span>
-              </span>
-            </header>
+            {!urgent && (
+              <header className="k-u-qsec__head">
+                <span className="k-u-qsec__title">
+                  <b>{t('quota.sections.native')}</b>
+                  <span className="k-u-qsec__count k-num">{shown.length}</span>
+                </span>
+              </header>
+            )}
             {nativeGrid}
           </div>
         ) : (
@@ -1086,7 +1079,12 @@ function MergedProvenanceBadge({
         delay={80}
         closeDelay={60}
         render={
-          <span className="k-u-qtier k-u-qtier--merged" tabIndex={0}>
+          <span
+            className="k-u-qtier k-u-qtier--merged"
+            tabIndex={0}
+            onFocus={SUBSCRIPTION_ACCOUNTS ? () => setOpen(true) : undefined}
+            onBlur={SUBSCRIPTION_ACCOUNTS ? () => setOpen(false) : undefined}
+          >
             {t('quota.external.mergedBadge', { count: provenance.length })}
           </span>
         }
@@ -1166,6 +1164,7 @@ function QuotaAccountCard({
     return agent ? isRunnableHarness(agent) : true
   })
   const [spending, setSpending] = useState(false)
+  const [showNames, setShowNames] = useState(false)
   const { ref: sortableRef, isDragging } = useSortable({
     id: card.key,
     index,
@@ -1336,8 +1335,17 @@ function QuotaAccountCard({
             <AccountMark card={card} size={20} />
             <div>
               <div className="k-plan-title">
-                <HoverCard>
-                  <HoverCardTrigger render={<b tabIndex={0} aria-label={nameTooltip} />}>
+                <HoverCard open={showNames} onOpenChange={setShowNames}>
+                  <HoverCardTrigger
+                    render={
+                      <b
+                        tabIndex={0}
+                        aria-label={nameTooltip}
+                        onFocus={() => setShowNames(true)}
+                        onBlur={() => setShowNames(false)}
+                      />
+                    }
+                  >
                     {card.name}
                   </HoverCardTrigger>
                   <HoverCardContent className="whitespace-pre-wrap break-words">
@@ -1387,10 +1395,10 @@ function QuotaAccountCard({
             )}
             {!blocked && footer}
           </div>
-          <Suspense fallback={null}>
+          <Placeholder value={null}>
             <SubscriptionControls
               plan={card.accountPlan}
-              scope={card.key}
+              key={JSON.stringify([card.key, target?.hostId, target?.agent.id])}
               name={card.name}
               now={now}
               away={away}
@@ -1405,7 +1413,7 @@ function QuotaAccountCard({
                 ) : undefined
               }
             />
-          </Suspense>
+          </Placeholder>
         </article>
       </>
     )

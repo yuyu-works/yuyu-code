@@ -87,6 +87,16 @@ describe('subscription accounts', () => {
     expect(showsSubscription(profile('claude-code'), true)).toBe(false)
   })
 
+  it('keeps reported counts across hosts and refuses edits from a legacy host', () => {
+    const old = { hostId: 'old', agent: profile('claude-code') }
+    expect(subscriptionTargets(old, hosts, () => true)).toEqual([])
+    const counted = { hostId: 'two', agent: profile(second.id, { renews: false, routines: 3 }) }
+    const merged = accountPlan([anchor, counted], today)
+    expect(merged.subscription?.routines).toBe(3)
+    expect(merged.subscription?.bots).toBeUndefined()
+    expect(accountPlan([anchor], today).subscription?.routines).toBeUndefined()
+  })
+
   it('merges the displayed hosts before counting and removes stale ring values', () => {
     const stopped = {
       ...local,

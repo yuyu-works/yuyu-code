@@ -256,7 +256,8 @@
     "dayCost_other": "<b>{{requests}}</b> 次请求 · 约 <b>{{cost}}</b>"
   },
   "subscription": {
-    "attention": "个账号要你处理",
+    "chatgptBilling": "在 ChatGPT 官网打开设置，选择账单。",
+    "attention_other": "个账号要你处理",
     "counts": "已停 <b>{{stopped}}</b> · 要登录 <b>{{login}}</b> · 快到期 <b>{{soon}}</b>",
     "needsAction": "要你处理",
     "others": "其余",
@@ -270,8 +271,8 @@
     "detected": "{{time}} 发现的",
     "stoppedOn": "{{date}}停的",
     "today": "今天到期",
-    "soon": "{{count}} 天后到期",
-    "left": "还有 {{count}} 天",
+    "soon_other": "{{count}} 天后到期",
+    "left_other": "还有 {{count}} 天",
     "renewsToday": "今天续费",
     "expiry": "{{date}}到期",
     "renewal": "{{date}}续费",
@@ -304,6 +305,7 @@
     "recheck": "重新检查",
     "more": "{{name}}的更多操作",
     "failed": "以下电脑没能保存更改。{{hosts}}",
+    "recheckFailed": "没能在{{hosts}}上重新检查订阅。",
     "unavailable": "没有在线且登录这个账号的电脑。",
     "ringHint": "按上下方向键查看各账号。",
     "age": "{{ago}}的数",

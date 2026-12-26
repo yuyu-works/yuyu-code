@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SubscriptionChange } from '@shared/agent-subscription'
-import { planAccountKey } from '@shared/plan-accounts'
 import {
   samePlanOwner,
   saveSubscription,
@@ -40,19 +39,18 @@ interface FailedEdit {
 
 /** Keep in-flight edits scoped to this account and computer selection. The host publishes
  * agent.status for successful writes. A void reply never replaces the displayed subscription. */
-export function useSubscriptionEdit(plan: AccountPlan | undefined, scope: string) {
+export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   const anchor = plan?.target
-  const owner = anchor && planAccountKey(anchor.agent)
   const active = useRef<object | null>(null)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<FailedEdit | null>(null)
-  useLayoutEffect(() => {
-    setBusy(false)
-    setFailure(null)
-    return () => {
+  // The editor is keyed by account and computer. Drop late replies on unmount.
+  useLayoutEffect(
+    () => () => {
       active.current = null
-    }
-  }, [scope, owner, anchor?.agent.id, anchor?.hostId])
+    },
+    [],
+  )
 
   async function apply(change?: SubscriptionChange, retry?: PlanTarget[]) {
     if (!SUBSCRIPTION_ACCOUNTS || !anchor || active.current || !stillSignedIn(anchor)) return
@@ -64,8 +62,7 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined, scope: string
     setBusy(true)
     setFailure(null)
     try {
-      const available = targetsFor(anchor)
-      const targets = change ? (retry ?? available) : [anchor]
+      const targets = change ? (retry ?? targetsFor(anchor)) : [anchor]
       if (!targets.length) {
         setFailure({ targets: [], change })
         return

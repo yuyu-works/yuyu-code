@@ -473,6 +473,30 @@ describe('selectPlanLimitReads (#6321)', () => {
     return ways
   }
 
+  it('reads an unused subscription only with account rows enabled and a live sign-in', () => {
+    const agent = makeReadAgent('codex', 'codex', {
+      account: { kind: 'account', label: 'Plus', email: 'example@example.com' },
+      signIn: 'signed-in',
+      subscription: { renews: false },
+    })
+    const select = (subscriptions: boolean, profile = agent) => {
+      const shownHosts = [{ hostId: 'remote', agents: [profile] }]
+      return selectPlanLimitReads({
+        away: false,
+        subscriptions,
+        shownHosts,
+        readings: new Map(),
+        used: {},
+        requested: EMPTY_REQUESTED_PLAN_LIMITS,
+        waysByKey: buildWays(shownHosts),
+      })
+    }
+    expect(select(false).size).toBe(0)
+    expect([...select(true).values()]).toEqual([[{ hostId: 'remote', agentId: 'codex' }]])
+    expect(select(true, { ...agent, signIn: 'required', credentialExpired: true }).size).toBe(0)
+    expect(select(true, { ...agent, subscription: undefined }).size).toBe(0)
+  })
+
   it('reactively enqueues non-OpenCode reporting agents once async page.used arrives and deduplicates subsequent renders', () => {
     const agents: PlanLimitReadAgent[] = [
       makeReadAgent('claude-code', 'claude-code', {

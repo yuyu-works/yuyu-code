@@ -274,6 +274,7 @@
     "dayCost_other": "<b>{{requests}}</b> requests · est. <b>{{cost}}</b>"
   },
   "subscription": {
+    "chatgptBilling": "In ChatGPT, open Settings and select Billing.",
     "attention_one": "account needs attention",
     "attention_other": "accounts need attention",
     "counts": "Stopped <b>{{stopped}}</b> · Sign in <b>{{login}}</b> · Expiring <b>{{soon}}</b>",
@@ -325,6 +326,7 @@
     "recheck": "Check again",
     "more": "More actions for {{name}}",
     "failed": "Couldn’t save on {{hosts}}.",
+    "recheckFailed": "Couldn’t recheck the subscription on {{hosts}}.",
     "unavailable": "No matching account is online.",
     "ringHint": "Use the up and down arrows to inspect accounts.",
     "age": "Read {{ago}}",

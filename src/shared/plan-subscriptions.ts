@@ -76,9 +76,16 @@ export function accountPlan(places: readonly PlanTarget[], today: string): Accou
     expired ??
     places.find(({ agent }) => eligible(agent) && agent.subscription) ??
     places[0]!
+  // Counts belong to an agent. Prefer the affected agent, falling back to a reported
+  // count only when the selected host has not counted its routines or Bots yet.
+  const routines =
+    target.agent.subscription?.routines ?? known.find((s) => s.routines !== undefined)?.routines
+  const bots = target.agent.subscription?.bots ?? known.find((s) => s.bots !== undefined)?.bots
   const subscription = merged && {
     ...target.agent.subscription,
     ...merged,
+    ...(routines !== undefined ? { routines } : {}),
+    ...(bots !== undefined ? { bots } : {}),
     ...(known.some((item) => item.renewsSet) ? { renewsSet: true as const } : {}),
   }
   const attention = stopped
@@ -125,7 +132,7 @@ export function subscriptionTargets(
   const source = hosts
     .find((host) => host.hostId === anchor.hostId)
     ?.agents.find((a) => a.id === anchor.agent.id)
-  if (!source || !samePlanOwner(anchor.agent, source) || !eligible(source)) return []
+  if (!source?.subscription || !samePlanOwner(anchor.agent, source) || !eligible(source)) return []
   const keys = planAccountKeys(hosts.flatMap((host) => host.agents))
   const owner = keys.of(source)
   return hosts.flatMap(({ hostId, agents }) =>
