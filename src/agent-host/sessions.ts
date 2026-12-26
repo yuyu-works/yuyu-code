@@ -1148,7 +1148,6 @@ import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
 import { ImportTitles } from './sessions/import-titles'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
-import { checkHistoryQueue, rereadHistory } from './sessions/reread-history'
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
@@ -11767,11 +11766,7 @@ export class SessionManager {
    * The stored thread, sanitized; with `window`, only from where its recent turns start, unless an
    * edit's cut is still to be made again, which needs the entries after it.
    */
-  private async readThread(
-    record: SessionRecord,
-    window = false,
-    strict = false,
-  ): Promise<StoredThread | null> {
+  private async readThread(record: SessionRecord, window = false): Promise<StoredThread | null> {
     const store = this.deps.threads
     if (!store || !hasReadableStoredThread(record)) return null
     let thread: StoredThread | null
@@ -11785,11 +11780,7 @@ export class SessionManager {
         'warn',
         `Could not read the thread of session ${record.id}: ${(error as Error).message}`,
       )
-      if (strict) throw new HostError('unavailable', t('session.earlierUnreadable'))
       return null
-    }
-    if (strict && thread && !this.isCurrent(record, thread.head)) {
-      throw new HostError('unavailable', t('session.earlierUnreadable'))
     }
     if (!thread || !this.isCurrent(record, thread.head)) return null
     const entries = sanitizePositioned(thread.entries)
@@ -23569,10 +23560,7 @@ export class SessionManager {
     return false
   }
 
-  private holdReason(
-    live: Live,
-    options?: { ignorePromptSubmitHold?: boolean; ignoreHistoryEdit?: boolean },
-  ): string | null {
+  private holdReason(live: Live, options?: { ignorePromptSubmitHold?: boolean }): string | null {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
     if (live.turn || live.agentTurn) return 'turn'
@@ -23589,8 +23577,7 @@ export class SessionManager {
     if (live.detaching) return 'detach'
     if (live.restart) return 'restart'
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
-    if (live.rewinding || (!options?.ignoreHistoryEdit && this.historyEdits.has(live.id)))
-      return 'rewind'
+    if (live.rewinding || this.historyEdits.has(live.id)) return 'rewind'
     if (live.handoff) return 'handoff'
     if (live.switchingBranch || this.branchSwitches.has(live.id)) return 'branch'
     if (this.turnUndos.has(live.id)) return 'turn undo'
@@ -24398,7 +24385,7 @@ export class SessionManager {
   // until a turn or a setting needs it.
 
   /** The live session, brought back from its stored thread when it is not live. */
-  private async revive(sessionId: string, cacheOnly = false): Promise<Live> {
+  private async revive(sessionId: string): Promise<Live> {
     // A session being let go or closed comes back once teardown finishes.
     while (this.releasing.has(sessionId) || this.closing.has(sessionId)) {
       await this.releasing.get(sessionId)
@@ -24408,7 +24395,7 @@ export class SessionManager {
     if (live) return live
     let reviving = this.reviving.get(sessionId)
     if (!reviving) {
-      reviving = this.runRevive(sessionId, cacheOnly)
+      reviving = this.runRevive(sessionId)
         .then((revived) => {
           this.refreshRelease(revived)
           return revived
@@ -24419,23 +24406,24 @@ export class SessionManager {
     return reviving
   }
 
-  private async runRevive(sessionId: string, cacheOnly: boolean): Promise<Live> {
+  /**
+   * Its subagents come back with it, so an update the agent sends about one adds to the thread it
+   * has rather than starting it again.
+   */
+  private async runRevive(sessionId: string): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
     if (folder) await this.worktreeRemovals.get(pathKey(folder, this.deps.platform))
-    const stored = this.live.has(sessionId)
-      ? null
-      : await this.readThread(rootRecord, true, cacheOnly)
+    // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
+    const tree = [rootRecord]
+    const threads = await Promise.all(
+      tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record, true))),
+    )
     const existing = this.live.get(sessionId)
     if (existing) return existing
     const record = this.recordOf(sessionId)
-    if (cacheOnly) {
-      const cached = this.makeLive(record, true, 'closed')
-      if (stored) this.fill(cached, stored)
-      this.runningTurns.takeBack(cached)
-      return cached
-    }
+    const stored = threads[0]
     if (
       !stored ||
       isEmptyStoredThread(
@@ -24488,11 +24476,14 @@ export class SessionManager {
       return live
     }
     const outside = await this.outsideState(record)
-    if (!this.live.has(sessionId) && this.records.has(sessionId)) {
-      const filled = this.makeLive(record, true, 'closed')
-      this.fill(filled, stored)
-      this.runningTurns.takeBack(filled)
-    }
+    tree.forEach((item, i) => {
+      const stored = threads[i]
+      if (stored && !this.live.has(item.id) && this.records.has(item.id)) {
+        const filled = this.makeLive(item, true, 'closed')
+        this.fill(filled, stored)
+        this.runningTurns.takeBack(filled)
+      }
+    })
     const live = this.live.get(sessionId)!
     if (outside === 'held') {
       this.update(live, { heldOutside: true })
@@ -24502,81 +24493,6 @@ export class SessionManager {
       this.replays.refuseStopped(live)
     }
     return live
-  }
-
-  async rereadHistory(sessionId: string): Promise<void> {
-    this.assertRegistered(sessionId)
-    const record = this.recordOf(sessionId)
-    const current = this.live.get(sessionId)
-    checkHistoryQueue(record, current)
-    if (!this.sharedOutside(record) || this.isArchived(record) || record.rewound) {
-      throw new HostError('restricted', t('session.reloadUnsupported'))
-    }
-    if (
-      this.historyEdits.has(sessionId) ||
-      this.turnUndos.has(sessionId) ||
-      this.branchSwitches.has(sessionId) ||
-      this.isTeardownPending(sessionId) ||
-      this.reviving.has(sessionId) ||
-      this.outsideSyncing.has(sessionId) ||
-      this.releasing.has(sessionId) ||
-      this.closing.has(sessionId) ||
-      (current && this.holdsAgent(current))
-    )
-      throw new HostError('busy', t('session.reloadBusy'))
-
-    const release = this.beginExclusiveReservation(this.historyEdits, sessionId)
-    try {
-      const live = await this.revive(sessionId, true)
-      await this.notingTail.get(sessionId)
-      await this.ensureWhole(live)
-      const origins = await this.keptOrigins(sessionId)
-      await rereadHistory(
-        live,
-        {
-          deps: this.deps,
-          idle: () =>
-            this.isLiveCurrent(sessionId, live) &&
-            !this.isArchived(record) &&
-            !this.isTeardownPending(sessionId) &&
-            this.holdsWholeThread(live) &&
-            !this.userActions.has(sessionId) &&
-            this.holdReason(live, { ignoreHistoryEdit: true }) === null,
-          replace: async (entries, images) => {
-            this.keepReplacedUpstreamSent(live)
-            live.replaying = true
-            try {
-              this.emit(live, [{ op: 'thread.reset' }])
-              live.keeper = null
-              this.emit(
-                live,
-                entries.map((entry) => ({ op: 'entry.add', entry })),
-              )
-              for (const image of images) this.applyEffect(live, image)
-            } finally {
-              live.replaying = false
-              live.replayWorkflowResults = null
-              live.replayPlanItems = null
-            }
-            live.historyTo = live.nextPos
-            live.historyGeneration++
-            this.flushPatches(live)
-            this.touch(sessionId)
-            this.checkpoint(live, { final: true })
-            return live.lastWrite
-          },
-        },
-        origins,
-      )
-      this.saveIndex(sessionId)
-    } finally {
-      release()
-      const live = this.live.get(sessionId)
-      if (live && this.isLiveCurrent(sessionId, live)) {
-        this.refreshRelease(live)
-        this.resumeDeferredDispatch(live)
-      }
-    }
   }
 
   /** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */
