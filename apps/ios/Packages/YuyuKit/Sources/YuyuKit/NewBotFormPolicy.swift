@@ -208,6 +208,22 @@ public enum NewBotFormPolicy {
     return nil
   }
 
+  /// Returns false only for a proposal that has already been handled.
+  @discardableResult
+  @MainActor public static func createAndOpen(
+    action: OriginAction = .createAndAnswer,
+    create: () async throws -> String,
+    open: (String) -> Void,
+    answerOrigin: @escaping @MainActor (String) async -> Void
+  ) async rethrows -> Bool {
+    guard action != .block else { return false }
+    let id = try await create()
+    open(id)
+    // The proposal host may be asleep. Its reply must outlive the form.
+    if action == .createAndAnswer { Task { await answerOrigin(id) } }
+    return true
+  }
+
   public struct OriginCardAnswer: Hashable, Sendable {
     public var hostId: String
     public var sessionId: String
@@ -311,14 +327,33 @@ public enum NewBotFormPolicy {
     )
   }
 
-  /// Returns true when the originating `bot_change` card in `entries` is still awaiting an answer.
-  public static func isOriginCardStillOpen(entries: [ThreadEntry], entryId: String) -> Bool {
-    entries.contains {
-      if case .botChange(let change) = $0 {
-        return change.id == entryId && change.outcome == nil
-      }
-      return false
+  public enum OriginAction: Sendable {
+    case createAndAnswer, createOnly, block
+  }
+
+  /// A cached conversation can outlive its subscription. Ask the origin once before relying on it.
+  @MainActor public static func originAction(
+    entries: [ThreadEntry]?, entryId: String, isWatched: Bool, hostNow: @autoclosure () -> Double,
+    fetch: () async -> ThreadEntry?
+  ) async -> OriginAction {
+    if !isWatched || entries == nil, let fresh = await fetch() {
+      return originAction(entries: [fresh], entryId: entryId, hostNow: hostNow())
     }
+    guard let entries else { return .createAndAnswer }
+    return originAction(entries: entries, entryId: entryId, hostNow: hostNow())
+  }
+
+  /// Expiry ends the proposal, not the draft. A decision elsewhere still takes precedence.
+  public static func originAction(entries: [ThreadEntry], entryId: String, hostNow: Double) -> OriginAction {
+    for case .botChange(let change) in entries where change.id == entryId && change.action == .create {
+      switch change.outcome {
+      case .expired: return .createOnly
+      case nil:
+        return change.expiresAt > 0 && change.expiresAt <= hostNow ? .createOnly : .createAndAnswer
+      default: return .block
+      }
+    }
+    return .block
   }
 
   /// Pops the next queued full-access confirmation that still matches `currentHomeId`, skipping

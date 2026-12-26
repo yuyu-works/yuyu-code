@@ -282,7 +282,7 @@ final class SessionModel {
       host: host, sessionId: id,
       failed: { [weak self] in self?.fail($0) },
       isOpenRequest: { [weak self] in self?.isOpenRequest(requestId: $0) ?? false },
-      isOpenEntry: { [weak self] in self?.isOpenEntry($0) ?? false }
+      currentRequest: { [weak self] id in self?.requests.first { $0.id == id } }
     )
   }
 

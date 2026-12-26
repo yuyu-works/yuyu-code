@@ -8,6 +8,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { i18n } from '@renderer/lib/i18n'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import type { BotRequest, BotRequestStatus } from '@shared/bots'
 import type { BotReceiptJob } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -102,6 +104,13 @@ export function JobState({
       <span className="ks-botst" data-tone="done">
         <Glyph icon={outcome?.kind === 'merged' ? GitMergeIcon : Tick02Icon} size={13} />
         {pr ? t('delivery.steps.prNumber', { number: pr }) : t('receipt.status.done')}
+      </span>
+    )
+  }
+  if (request && interruptedRoutineId(request)) {
+    return (
+      <span className="ks-botst" data-tone="muted">
+        {i18n.t('routines:run.interrupted')}
       </span>
     )
   }
