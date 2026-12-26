@@ -27,6 +27,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { chooseMcpKeySource } from '../yuyu/YuyuMarketText';
 
 function copyClipboardText(text: string): void {
   try {
@@ -66,7 +67,8 @@ export struct McpImportSheet {
     const next: EditableImportDraft[] = [];
     for (let i = 0; i < this.rows.length; i++) {
       const row = this.rows[i];
-      const defaultSource = row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
+      const defaultSource = row.differentKeys?.length ? undefined :
+        row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
       next.push({
         id: row.id,
         selected: this.initialSelectedIds.includes(row.id),
@@ -103,9 +105,12 @@ export struct McpImportSheet {
   private canSubmit(): boolean {
     if (this.submitting || this.selectedCount() === 0) return false;
     for (let i = 0; i < this.drafts.length; i++) {
-      if (this.drafts[i].selected && !isValidMcpServerName(this.drafts[i].name.trim())) {
-        return false;
-      }
+      const draft = this.drafts[i];
+      if (!draft.selected) continue;
+      const row = this.rows[i];
+      if (!row || row.id !== draft.id || !isValidMcpServerName(draft.name.trim())) return false;
+      if (row.differentKeys?.length && (!draft.sourceId ||
+        !row.sources.some((source: McpDiscoverySourceFull): boolean => source.id === draft.sourceId))) return false;
     }
     return true;
   }
@@ -210,6 +215,11 @@ export struct McpImportSheet {
               .width('100%')
               .alignItems(VerticalAlign.Top);
 
+              if (row.differentKeys?.length && !this.draftAt(idx)?.sourceId) {
+                Text(chooseMcpKeySource(this.lang))
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.palette.warning);
+              }
               if (row.sources.length > 0) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(row.sources, (src: McpDiscoverySourceFull) => {
@@ -226,7 +236,7 @@ export struct McpImportSheet {
                         if (cur === undefined) return;
                         this.updateDraft(idx, {
                           id: cur.id,
-                          selected: cur.selected,
+                          selected: cur.selected || (row.differentKeys?.length ?? 0) > 0,
                           name: cur.name,
                           sourceId: src.id,
                           another: cur.another,

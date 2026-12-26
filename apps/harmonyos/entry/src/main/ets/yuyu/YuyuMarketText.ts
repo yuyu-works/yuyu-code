@@ -5,6 +5,10 @@ export function customizeMcpImport(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '自定义服务器名称和密钥来源' : 'Customize server names and key sources';
 }
 
+export function chooseMcpKeySource(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '密钥不同，请选择来源。' : 'Keys differ. Choose a source.';
+}
+
 /** Marks a long description shown in English for want of a translation. */
 export function yuyuEnglishOriginal(language: string): string {
   return language.toLowerCase().startsWith('zh') ? 'EN 原文' : 'EN';
