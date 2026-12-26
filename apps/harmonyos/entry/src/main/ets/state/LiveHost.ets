@@ -155,6 +155,13 @@ export interface PairingWrite {
   committed?: () => void;
 }
 
+// Older builds put the review id in the live record. A surviving reminder cannot
+// distinguish a cancelled save from a failed cleanup, so keep that key inactive.
+interface LegacyPairing extends PairedHost {
+  review?: string;
+  needsPairing?: boolean;
+}
+
 function pendingQuery(review?: string): asset.AssetMap {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode('yuyu.pending-pairing.v1'));
@@ -265,8 +272,9 @@ export class LiveHost {
       utf8Decode(row.get(asset.Tag.ALIAS) as Uint8Array).substring(REVIEW_PREFIX.length));
     const stored: StoredHosts = { hosts: [], unreadable: [], copied: [], copyProblem: '', reviews };
     for (const row of rows) {
+      let host: LegacyPairing;
       try {
-        stored.hosts.push(storedHost(row));
+        host = storedHost(row) as LegacyPairing;
       } catch {
         const id = storedHostId(row, scopeKey);
         stored.unreadable.push(id);
@@ -276,7 +284,21 @@ export class LiveHost {
         } catch (error) {
           stored.copyProblem = (error as Error).message;
         }
+        continue;
       }
+      if (host.needsPairing) continue;
+      if (host.review && reviews.includes(host.review)) {
+        // Mark only the exact old record before the reminder can be acknowledged.
+        // A new pairing replaces it normally, without deleting an ambiguous old key.
+        const query = assetQuery(storedHostId(row, scopeKey), scopeKey);
+        query.set(asset.Tag.DATA_LABEL_NORMAL_2, row.get(asset.Tag.DATA_LABEL_NORMAL_2) as Uint8Array);
+        const disabled: asset.AssetMap = new Map();
+        host.needsPairing = true;
+        disabled.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+        await serializeHostWrite(() => asset.update(query, disabled));
+        continue;
+      }
+      stored.hosts.push(host);
     }
     return stored;
   }

@@ -2459,3 +2459,25 @@ test('the same group code covers the remaining members after an individual match
     f.store.closePairingSheet();
   }
 });
+
+test('an older pending record stays inactive after review and a second restart', async () => {
+  const f = pairedFixture();
+  const unfinished = await f.LiveHost.beginPairingReview();
+  const completed = await f.LiveHost.beginPairingReview();
+  f.put(travel.id, JSON.stringify({ ...travel, review: unfinished }));
+  f.put(desk.id, JSON.stringify({ ...desk, review: completed }));
+  await f.LiveHost.clearPairingReview(completed);
+  const restart = f.restart();
+  await restart.store.restoreHosts();
+  assert.deepEqual(restart.connected, [desk.name]);
+  assert.deepEqual(restart.store.pairingReviews, [unfinished]);
+  await restart.store.reviewedPairings();
+  const second = restart.restart();
+  await second.store.restoreHosts();
+  assert.deepEqual(second.store.pairingReviews, []);
+  assert.deepEqual(second.connected, [desk.name]);
+  assert.equal(second.secret(desk.id)[0], 9);
+  assert.equal(second.secret(travel.id)[0], 9);
+  await second.repair(travel);
+  assert.deepEqual((await second.LiveHost.loadPairedHosts()).hosts.map(h => h.id).sort(), [desk.id, travel.id].sort());
+});
