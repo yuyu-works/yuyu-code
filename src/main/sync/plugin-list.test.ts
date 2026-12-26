@@ -308,3 +308,15 @@ it.each([true, false])('recognizes an older spelling with a second entry: %s', a
   await b.sync.sync()
   expect(gateway.live('acc', 'plugins')).toEqual([])
 })
+
+it('remembers an unsynced uninstall when the rest of the list is lost', async () => {
+  const { a, b, id, settle } = await pair()
+  await a.host().install(SHIP_KIT)
+  await settle()
+  await a.host().plugins.uninstall(id)
+  await a.restart()
+  await writeFile(a.list, '{"version":1,"plugins":{')
+  await settle()
+  for (const each of [a, b]) expect(await each.names()).toEqual(['ship-kit'])
+  expect(b.removed).toEqual([id])
+})

@@ -48,7 +48,8 @@ import { SKILL_NAME } from '@shared/marketplace'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
-import { JsonFile, type LogFn, type Migration } from '../storage'
+import { JsonFile, type JsonFileSaveOptions, type LogFn, type Migration } from '../storage'
+import { forgetReinstalled } from './uninstalled'
 import {
   parseActions,
   parseBotChannels,
@@ -1006,7 +1007,56 @@ export function emptyPluginsFile(): PluginsFile {
 }
 
 export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsFile> {
-  return new JsonFile<PluginsFile>({
+  const removals = new JsonFile<{ version: 1; ids: string[] }>({
+    file: path.join(userDataPath, 'state', 'plugin-uninstalls.json'),
+    version: 1,
+    migrations: {},
+    parse: ({ ids }) =>
+      Array.isArray(ids) && ids.every((id) => typeof id === 'string')
+        ? { version: 1, ids }
+        : 'invalid uninstall list',
+    empty: () => ({ version: 1, ids: [] }),
+    log,
+  })
+
+  // Older hosts keep removals in the list itself. A readable list takes precedence over a
+  // stale copy, particularly after an undo or a reinstall on an earlier version.
+  class PluginList extends JsonFile<PluginsFile> {
+    private copied?: string[]
+
+    override async load(): Promise<PluginsFile> {
+      const file = await super.load()
+      if (this.status === 'newer') return file
+      const { ids } = await removals.load()
+      if (ids.length && (this.status === 'corrupt' || this.status === 'missing')) {
+        file.uninstalled = [...new Set([...ids, ...(file.uninstalled ?? [])])]
+      }
+      this.copied = ids
+      this.copyRemovals(forgetReinstalled(file))
+      return file
+    }
+
+    private copyRemovals(file: PluginsFile): void {
+      const previous = this.copied
+      if (!previous || this.readOnly) return
+      const ids = file.uninstalled ?? []
+      if (ids.length === previous.length && ids.every((id, i) => id === previous[i])) return
+      this.copied = [...ids]
+      removals.save({ version: 1, ids: this.copied })
+    }
+
+    override save(file: PluginsFile, options?: JsonFileSaveOptions): void {
+      this.copyRemovals(file)
+      super.save(file, options)
+    }
+
+    override async flushWritten(): Promise<boolean> {
+      const results = await Promise.all([super.flushWritten(), removals.flushWritten()])
+      return results.every(Boolean)
+    }
+  }
+
+  return new PluginList({
     file: path.join(userDataPath, 'state', 'kettu-plugins.json'),
     version: PLUGINS_VERSION,
     migrations: PLUGINS_MIGRATIONS,

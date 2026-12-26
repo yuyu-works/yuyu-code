@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { isSameRevision, lostPlugins, mayStillExist } from './deletions'
+import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
 import { matchPluginIds, otherPluginEntry, pluginAt } from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
@@ -2944,7 +2944,7 @@ export class ConfigSyncManager {
       // cloud's side is known, so defaults and same-named files cannot overwrite it.
       let first = await this.readLocal(round.state)
       // Asked after reading, which may be what finds a file damaged and moves it aside.
-      if (await this.forgetLostContent(round.state)) {
+      if (await this.forgetLostContent(round.state, first.exported)) {
         round.hasForgotten = true
         first = await this.readLocal(round.state)
       }
@@ -3178,7 +3178,10 @@ export class ConfigSyncManager {
    * deleted. Forget the affected items so they can come back from the cloud. Keep the baseline
    * of settings we can recover, so concurrent edits can still be compared.
    */
-  private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
+  private async forgetLostContent(
+    state: PersistedSyncState,
+    local: ExportedSyncItems,
+  ): Promise<boolean> {
     const losses = await this.options.adapter.losses?.()
     if (!losses) return false
     const { knownLosses: known, lastSyncAt } = state
@@ -3231,6 +3234,8 @@ export class ConfigSyncManager {
       return gone.has('settings.json') ? itemId === PREFS_ITEM : SINGLETON_ITEM_IDS.has(itemId)
     }
     for (const [key, entry] of Object.entries(state.items)) {
+      // An explicit uninstall still has a baseline even when the list of installations was lost.
+      if (wasUninstalled(entry.record, local)) continue
       if (!isKept(entry.record.itemId)) delete state.items[key]
     }
     state.lastSyncAt = null

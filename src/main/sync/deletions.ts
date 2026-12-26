@@ -57,6 +57,13 @@ export function mayStillExist(
   return layer !== 'bot' || !items[`optional\0bot-persona:${botId}`]?.record.deleted
 }
 
+export function wasUninstalled(
+  { domain, itemId }: Pick<Tracked['record'], 'domain' | 'itemId'>,
+  { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
+): boolean {
+  return domain === 'plugins' && !!uninstalledPlugins?.includes(canonicalPluginId(itemId))
+}
+
 /**
  * Tells whether a plugin that is not here was lost rather than uninstalled, which the agent host
  * notes of each one. The first one is logged.
