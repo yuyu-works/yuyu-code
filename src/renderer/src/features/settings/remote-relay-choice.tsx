@@ -1,6 +1,7 @@
 // Settings › Remote access › Relay: unified sortable multi-relay combination and failover card
 // (with legacy 2-switch fallback for older remote hosts that do not advertise `multiRelay`).
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
@@ -1797,18 +1798,16 @@ function LegacyOwnRelayState({ own }: { own: OwnRelayReport | null }) {
   const connection = own?.connection ?? fallback
   if (!own) {
     return (
-      <>
-        <span aria-hidden className="k-dot" data-tone="bad" />
+      <Badge variant="error" className="h-auto whitespace-normal">
         {t('remote.relay.own.state.noKey')}
-      </>
+      </Badge>
     )
   }
   if (!connection || connection.state === 'connecting') {
     return (
-      <>
-        <span aria-hidden className="k-dot" />
+      <Badge variant="neutral" className="h-auto whitespace-normal">
         {t('remote.relay.own.state.connecting')}
-      </>
+      </Badge>
     )
   }
   if (connection.state === 'connected') {
@@ -1817,10 +1816,9 @@ function LegacyOwnRelayState({ own }: { own: OwnRelayReport | null }) {
     if (own.pinned) parts.push(t('remote.relay.own.state.pinned'))
     else if (own.version) parts.push(t('remote.relay.own.state.version', { version: own.version }))
     return (
-      <>
-        <span aria-hidden className="k-dot" data-tone="ok" />
+      <Badge variant="success" className="h-auto whitespace-normal">
         {parts.join(' · ')}
-      </>
+      </Badge>
     )
   }
   const text =
@@ -1828,10 +1826,9 @@ function LegacyOwnRelayState({ own }: { own: OwnRelayReport | null }) {
       ? t('remote.relay.state.conflict')
       : t(`remote.relay.own.state.${errorGroup(connection.error)}`)
   return (
-    <span className="k-relay-bad">
-      <span aria-hidden className="k-dot" data-tone="bad" />
+    <Badge variant="error" className="h-auto whitespace-normal">
       {text}
-    </span>
+    </Badge>
   )
 }
 

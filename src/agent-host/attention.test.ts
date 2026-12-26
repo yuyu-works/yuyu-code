@@ -11,6 +11,7 @@ import type {
 } from '@shared/thread'
 import {
   allowOnceOption,
+  hasEditChanges,
   liveQuickOptions,
   replySummary,
   requestParts,
@@ -525,6 +526,33 @@ describe('a request in a notification', () => {
     expect(
       allowOnceOption(files('edit', file), options, FOLDER, { requireEditChanges: true }),
     ).toBeNull()
+  })
+
+  it.each([
+    { instructions: 'Fix spelling' },
+    { toolSummary: 'Update file' },
+    { kind: 'edit' },
+    { command: 'replace' },
+    { uri: 'file:///work/app/a.ts' },
+    { old_path: 'a.ts', new_path: 'b.ts' },
+    { file: { path: 'a.ts', overwrite: true } },
+    { edits: [{ replace_all: false, start_line: 3 }] },
+    { paths: ['a.ts'], content: '' },
+  ])('ignores edit metadata %j', (payload) => {
+    const entry = { ...files('edit', 'a.ts'), rawInput: JSON.stringify(payload) }
+    expect(hasEditChanges(entry, FOLDER)).toBe(false)
+  })
+
+  it.each([
+    { file: { path: 'a.ts', content: 'new' } },
+    { files: [{ path: 'a.ts', content: '\n' }] },
+    { old_string: '  ', new_string: '\t' },
+    { edits: [{ oldValue: 1, newValue: 0 }] },
+    { value: false },
+  ])('recognizes edit content %j without offering quick approval', (payload) => {
+    const entry = { ...files('edit', 'a.ts'), rawInput: JSON.stringify(payload) }
+    expect(hasEditChanges(entry, FOLDER)).toBe(true)
+    expect(allowOnceOption(entry, options, FOLDER, { requireEditChanges: true })).toBeNull()
   })
 
   it('omits Allow once on Bot edit notifications across path aliases, flags, descriptions, and real change payloads', () => {
