@@ -44,7 +44,7 @@ import type {
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
   parseDeviceJoin, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
@@ -727,6 +727,14 @@ export interface HostFolderListing {
 }
 
 export type LiveProject = Project;
+
+export interface ProjectRemovalImpact {
+  sessionCount: number;
+  archivedCount: number;
+  runningCount: number;
+  activeIds: string[];
+  signature: string;
+}
 
 export interface ProjectUpdatePatch {
   name?: string | null;
@@ -3798,6 +3806,63 @@ export class LiveSessions {
     }
     this.summaryCache = nextCache;
     return out;
+  }
+
+  // Match the desktop's primary path, explicit folder owner, then the first project using the folder.
+  // Use the full list: Home omits archived children and can show the same Bot work in several places.
+  projectRemovalImpact(projects: Project[], path: string, platform: string): ProjectRemovalImpact {
+    const key = (value: string): string => normalizeBotProjectPath(value, platform);
+    const primary = new Map<string, Set<string>>();
+    const folders = new Map<string, string>();
+    for (const project of projects) {
+      const owner = key(project.path);
+      const paths = new Set<string>();
+      for (const folder of project.folders ?? []) {
+        const folderKey = key(folder);
+        paths.add(folderKey);
+        if (!folders.has(folderKey)) folders.set(folderKey, owner);
+      }
+      primary.set(owner, paths);
+    }
+    const target = key(path);
+    const belongs = (session: SessionSummary): boolean => {
+      if (session.scratch || !session.projectPath) return false;
+      const folder = key(session.projectPath);
+      if (primary.has(folder)) return folder === target;
+      const explicit = text(this.summaries.get(session.id)?.projectOwner);
+      const owner = explicit ? key(explicit) : '';
+      if (primary.get(owner)?.has(folder)) return owner === target;
+      return (folders.get(folder) ?? owner) === target;
+    };
+    const all = this.allSummaries();
+    const members: string[] = [];
+    const activeIds: string[] = [];
+    let archivedCount = 0;
+    let runningCount = 0;
+    all.forEach((session: SessionSummary): void => {
+      if (session.prepared) return;
+      let root = session;
+      if (root.origin === 'subagent') {
+        const seen = new Set<string>();
+        while (root.origin === 'subagent' && root.parentId && !seen.has(root.id)) {
+          seen.add(root.id);
+          const parent = all.get(root.parentId);
+          if (!parent) break;
+          root = parent;
+        }
+      }
+      if (root.origin === 'task' || root.origin === 'routine') return;
+      if (!belongs(session) && (root === session || !belongs(root))) return;
+      const archived = this.isArchived(session.id, all);
+      if (archived) archivedCount++;
+      else if (session.origin !== 'subagent') {
+        activeIds.push(this.hostId + '/' + session.id);
+        if (session.phase === 'running' || session.phase === 'background') runningCount++;
+      }
+      members.push(JSON.stringify([session.id, session.createdAt, archived]));
+    });
+    return { sessionCount: members.length, archivedCount, runningCount, activeIds,
+      signature: JSON.stringify([Array.from(primary.get(target) ?? []).sort(), members.sort()]) };
   }
 
   /** The session as it is now, without its entries. The thread kept here stays as it is. */

@@ -567,7 +567,7 @@ import type {
   ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
-  ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
+  ProjectRemovalImpact, ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
 import { matchPluginLink, parsePluginLinkResult } from './PluginPanelProtocol';
 import type { PluginLinkTarget, PluginLinkResult } from './PluginPanelProtocol';
@@ -3231,6 +3231,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, prev);
       return false;
     }
+  }
+
+  projectRemovalImpact(hostId: string, path: string): ProjectRemovalImpact | undefined {
+    const client = this.clients.get(hostId);
+    if (!client || !client.wire.sessionListReady || this.failedListHosts.includes(hostId) ||
+      !this.projectsLoadedHosts[hostId] || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
+    return client.wire.projectRemovalImpact(this.hostProjectsByHost[hostId] ?? [], path,
+      this.hostById(hostId)?.platform ?? '');
+  }
+
+  async readProjectRemovalLists(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    const reads: Promise<void>[] = [];
+    if (!this.projectsLoadedHosts[hostId]) {
+      reads.push(this.readProjectList(hostId, client).then((): void => {}, (): void => {}));
+    }
+    if ((!client.wire.sessionListReady || this.failedListHosts.includes(hostId)) &&
+      (this.listRequests.get(hostId) ?? 0) === 0) reads.push(this.loadHostList(hostId, client));
+    await Promise.all(reads);
   }
 
   async removeProject(hostId: string, projectPath: string, current?: () => boolean): Promise<boolean> {

@@ -157,7 +157,9 @@ interface RemoveProjectTarget {
   hostId: string;
   projectPath: string;
   projectName: string;
+  signature: string;
   sessionCount: number;
+  archivedCount: number;
   runningCount: number;
 }
 
@@ -747,7 +749,7 @@ export struct HomeSessionsTab {
   private removalScope(hostId: string, project: Project): string {
     return JSON.stringify([this.store.workflowOwner(), accountSession.sessionGeneration, securityLock.lockCount,
       this.store.hostPairingKey(hostId), this.store.hostConnectionGeneration(hostId),
-      project.path, project.name, project.folders, project.archivedAt]);
+      project.path, project.name, project.archivedAt]);
   }
 
   private currentRemoval(target: RemoveProjectTarget): boolean {
@@ -759,42 +761,76 @@ export struct HomeSessionsTab {
 
   private async beginRemoveProject(item: HomeProjectRowModel): Promise<void> {
     if (item.project === undefined) return;
-    await this.prepareRemoval(item.hostId, item.project, item.nodes, item.line.kind === 'running' ? item.line.nodes.length : 0);
+    await this.prepareRemoval(item.hostId, item.project);
   }
 
-  private async prepareRemoval(hostId: string, project: Project, nodes: HomeNode[], runningCount: number): Promise<void> {
+  private async prepareRemoval(hostId: string, project: Project): Promise<void> {
     if (this.removeTarget || this.removingProject || securityLock.snapshot().locked) return;
     // Only the most recent selection may present a confirmation after reading running work.
     const target: RemoveProjectTarget = {
       request: ++this.removalRequest, scope: this.removalScope(hostId, project),
-      hostId, projectPath: project.path, projectName: project.name, sessionCount: nodes.length, runningCount,
+      hostId, projectPath: project.path, projectName: project.name,
+      signature: '', sessionCount: 0, archivedCount: 0, runningCount: 0,
     };
     if (!this.currentRemoval(target)) return;
-    const sessionIds: string[] = [];
-    for (const node of nodes) {
-      if (node.session !== undefined) sessionIds.push(node.session.id);
-    }
-    if (sessionIds.length > 0) {
-      const work: RunningWork[] = await this.store.fetchRunningWork(hostId, sessionIds);
+    let impact = this.store.projectRemovalImpact(hostId, project.path);
+    if (!impact) {
+      this.store.showToast(this.lang() === 'zh-CN' ? '项目和会话还没读全，正在重新读取。' :
+        'The project and session lists are incomplete. Reading them again.');
+      await this.store.readProjectRemovalLists(hostId);
       if (!this.currentRemoval(target)) return;
+      impact = this.store.projectRemovalImpact(hostId, project.path);
+      if (!impact) return;
+    }
+    if (impact.activeIds.length > 0) {
+      const work: RunningWork[] = await this.store.fetchRunningWork(hostId, impact.activeIds);
+      if (!this.currentRemoval(target)) return;
+      const latest = this.store.projectRemovalImpact(hostId, project.path);
+      if (!latest) {
+        this.store.showToast(this.lang() === 'zh-CN' ? '会话还没读全，请稍后重试。' :
+          'The session list is incomplete. Try again shortly.');
+        await this.store.readProjectRemovalLists(hostId);
+        return;
+      }
       const active = work.filter(w => w.turn || w.waiting > 0 || w.commands.length > 0 ||
         w.tasks.length > 0 || w.subagents.length > 0);
-      target.runningCount = Math.max(runningCount, active.length);
+      if (latest.signature === impact.signature) target.runningCount = active.length;
+      impact = latest;
     }
+    target.signature = impact.signature;
+    target.sessionCount = impact.sessionCount;
+    target.archivedCount = impact.archivedCount;
+    target.runningCount = Math.max(target.runningCount, impact.runningCount);
     this.removeTarget = target;
   }
 
   private async confirmRemoveProject(target: RemoveProjectTarget): Promise<void> {
     if (this.removeTarget?.request !== target.request || this.removingProject) return;
-    const current = (): boolean => this.removeTarget?.request === target.request && this.currentRemoval(target);
+    const current = (): boolean => this.removeTarget?.request === target.request && this.currentRemoval(target) &&
+      this.store.projectRemovalImpact(target.hostId, target.projectPath)?.signature === target.signature;
+    if (!current()) {
+      this.removeTarget = null;
+      if (this.currentRemoval(target)) {
+        const project = this.store.hostProjectsByHost[target.hostId]?.find(p => p.path === target.projectPath);
+        if (project) await this.prepareRemoval(target.hostId, project);
+      }
+      return;
+    }
     this.removingProject = true;
-    const ok = current() && await this.store.removeProject(target.hostId, target.projectPath, current);
+    const ok = await this.store.removeProject(target.hostId, target.projectPath, current);
     this.removingProject = false;
     if (this.removeTarget?.request !== target.request) return;
     this.removeTarget = null;
     if (!ok) {
       this.store.showToast(projectStrings(this.lang()).couldNotRemoveProject, '', undefined, 'alert');
     }
+  }
+
+  private removalSummary(target: RemoveProjectTarget): string {
+    const count = target.sessionCount;
+    if (this.lang() === 'zh-CN') return '将移除 ' + count + ' 个会话，其中 ' + target.archivedCount + ' 个已归档。';
+    return 'This removes ' + count + (count === 1 ? ' session' : ' sessions') +
+      ', including ' + target.archivedCount + ' archived.';
   }
 
   private openWorktreeSettingsFor(hostId: string, projectPath: string, projectName: string): void {
@@ -1918,6 +1954,11 @@ export struct HomeSessionsTab {
           .fontColor(this.palette.ink)
           .width('100%');
 
+        Text(this.removalSummary(target))
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink)
+          .width('100%');
+
         Text(projectStrings(this.lang()).removeProjectFolderStays.replace('{host}', this.store.hostById(target.hostId)?.name ?? target.hostId))
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink2)
@@ -2317,7 +2358,7 @@ export struct HomeSessionsTab {
             if (match !== undefined) {
               void this.beginRemoveProject(match);
             } else {
-              void this.prepareRemoval(target.hostId, target.project, [], 0);
+              void this.prepareRemoval(target.hostId, target.project);
             }
           },
         });
@@ -2404,7 +2445,9 @@ export struct HomeSessionsTab {
 
       // Remove project confirmation modal
       if (this.removeTarget !== null) {
-        this.RemoveProjectModal(this.removeTarget);
+        ForEach([this.removeTarget], (target: RemoveProjectTarget) => {
+          this.RemoveProjectModal(target);
+        }, (target: RemoveProjectTarget): string => String(target.request))
       }
     }
     .width('100%')
