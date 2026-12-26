@@ -162,8 +162,8 @@ export struct SshConfigImportSheet {
           .onClick(() => this.onClose())
       }
       .width('100%')
-      if (this.model.uncertain) {
-        Text(sshImportText(this.lang).uncertain)
+      if (this.model.notSent || this.model.uncertain) {
+        Text(this.model.notSent ? sshImportText(this.lang).notSent : sshImportText(this.lang).uncertain)
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
           .padding(12).width('100%').borderRadius(12).backgroundColor(this.palette.warningTint)
       }

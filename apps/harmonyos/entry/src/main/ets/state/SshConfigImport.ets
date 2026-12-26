@@ -1,5 +1,6 @@
 import { activeSshVaultServers } from '@yuyu/kit';
 import type { SshVaultFullSnapshot } from '@yuyu/kit';
+import { isUnsentHostRequest } from './HostSessions';
 import { discoverSshConfig, fetchSshVault, importSshServers } from './SshVaultProtocol';
 import type { SshImportCandidate, SshVaultRpcCaller } from './SshVaultProtocol';
 import { isUnknownMethodError } from '../yuyu/YuyuServerCopy';
@@ -38,6 +39,7 @@ export class SshConfigImport {
   available: boolean = false;
   failure: string = '';
   uncertain: boolean = false;
+  notSent: boolean = false;
   candidates: SshImportCandidate[] = [];
   nonAsciiHosts: string[] = [];
   selected: number[] = [];
@@ -63,6 +65,7 @@ export class SshConfigImport {
     this.skipped = [];
     if (loading) return;
     this.uncertain = false;
+    this.notSent = false;
     this.selected = [];
     this.candidates = [];
     this.nonAsciiHosts = [];
@@ -75,6 +78,7 @@ export class SshConfigImport {
     if (this.phase === 'sending') this.uncertain = true;
     this.importUnsupported = false;
     this.phase = 'offline';
+    this.notSent = false;
     this.selected = [];
   }
 
@@ -83,6 +87,7 @@ export class SshConfigImport {
     if (this.receipt && snapshot && this.finish(snapshot)) return true;
     const seq = ++this.requests.sequence;
     this.phase = 'loading';
+    this.notSent = false;
     this.failure = '';
     this.selected = [];
     try {
@@ -146,6 +151,7 @@ export class SshConfigImport {
     const submitted = this.candidates.filter((item, i) => this.selected.includes(i) && !this.added(i));
     this.phase = 'checking';
     this.uncertain = false;
+    this.notSent = false;
     this.skipped = [];
     try {
       const before = aliases(await fetchSshVault(rpc));
@@ -156,6 +162,11 @@ export class SshConfigImport {
       this.receipt = { before, submitted, skipped: result.skipped };
     } catch (error) {
       if (seq !== this.requests.sequence) return false;
+      if (isUnsentHostRequest(error as Error)) {
+        this.notSent = true;
+        this.phase = 'ready';
+        return false;
+      }
       this.available = !isUnknownMethodError(error);
       this.importUnsupported = !this.available && this.phase === 'sending';
       this.uncertain = this.available && this.phase === 'sending';

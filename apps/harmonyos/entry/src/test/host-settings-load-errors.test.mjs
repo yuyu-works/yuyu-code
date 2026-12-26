@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
@@ -30,6 +30,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  isUnsentHostRequest,
   ...kit,
   ...serverCopy,
   ...artifactsProtocol,
@@ -771,6 +772,29 @@ test('SSH keeps skipped hosts and their reasons on the sheet', async () => {
   assert.match(textOn(page), /web.*已经有了.*invalid.*名字、地址或端口电脑不收/);
   page.lang = 'en';
   assert.match(textOn(page), /Already added/);
+});
+
+test('SSH distinguishes a local refusal from a lost import reply', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  client.send = async raw => {
+    if (JSON.parse(raw).method === 'sshVault.importServers') throw new Error('offline');
+    return send(raw);
+  };
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.match(textOn(page), /Import request was not sent/);
+  assert.doesNotMatch(textOn(page), /may have gone through/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /导入请求没有发出去/);
+  assert.doesNotMatch(textOn(page), /不知道导进去没有/);
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, '导入 1 台');
+  assert.match(textOn(page), /不知道导进去没有/);
+  assert.doesNotMatch(textOn(page), /导入请求没有发出去/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
 });
 
 test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
