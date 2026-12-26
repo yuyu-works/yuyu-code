@@ -9,14 +9,48 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeChild
+import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.android.ui.home.HomeProject
+import com.anzhiyu.yuyucode.kit.model.BotSessionChildren
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 
+internal fun HostUiState.botChildren() = BotSessionChildren(sessions.filterNot { isSessionArchived(it.id) })
+
+internal fun HomeNode.withBotChildren(index: BotSessionChildren): HomeNode {
+    val id = session?.id ?: return this
+    return copy(
+        children = index.rows(id).map { HomeChild(session = it.session, level = it.level, subagents = it.agents) },
+        subagents = index.agents(id),
+    )
+}
+
+internal class CardWorkIndex(private val source: CardHomeDispatch) {
+    private val children = mutableMapOf<String, BotSessionChildren>()
+    private fun enrich(row: CardHomeRow): CardHomeRow {
+        val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
+        val node = row.node.withBotChildren(tree)
+        return row.copy(node = node, running = if (node.running) 1 else 0, fresh = node.isUnread, waiting = node.requestsCount)
+    }
+    val byBot = source.byBot.mapValues { (_, rows) -> rows.map(::enrich) }
+    val byProject = source.byProject.mapValues { (_, rows) -> rows.map(::enrich) }
+
+    fun projectRows(item: HomeProject): List<CardHomeRow> {
+        val enriched = byProject[item.id].orEmpty().associateBy { it.key }
+        return source.projectRows(item).map { row ->
+            if (row.batch.isEmpty()) enriched.getValue(row.key)
+            else row.copy(batch = row.batch.map { enriched.getValue(it.key) })
+        }
+    }
+}
+
 /** Use the same owner resolution, archive filtering and session keys as Home. */
 @Composable
-internal fun rememberDispatchedRows(app: AppModel): CardHomeDispatch {
+internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
     val hosts by app.state.collectSliceAsState { it.hosts }
     val pairs = collectKeyedHostStates(hosts)
     return remember(pairs) {
@@ -28,7 +62,7 @@ internal fun rememberDispatchedRows(app: AppModel): CardHomeDispatch {
             if (!host.isPairedBotHomeHost || !state.isPairedBotHomeHost) emptyList()
             else state.bots.map { HomeBotItem(host, state, it) }
         }
-        CardHomeDispatch(snapshot, bots, Questions(emptyList()))
+        CardWorkIndex(CardHomeDispatch(snapshot, bots, Questions(emptyList())))
     }
 }
 

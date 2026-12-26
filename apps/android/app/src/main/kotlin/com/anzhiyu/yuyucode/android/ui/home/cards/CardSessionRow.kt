@@ -14,13 +14,10 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
-import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.home.*
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.kit.model.BotView
-import com.anzhiyu.yuyucode.kit.model.LastTurn
-import com.anzhiyu.yuyucode.kit.model.StepState
 
 internal fun HomeNode.asker() =
     session?.takeIf { it.isWaitingUser } ?: askingSubagent ?: children.firstNotNullOfOrNull { it.asking }
@@ -35,7 +32,8 @@ internal fun nodeSubtitle(node: HomeNode, requests: RequestStore.Snapshot, now: 
         key = node.stableListKey,
         title = node.title,
         agent = node.session?.agentId.orEmpty(),
-        route = AppRoute.Session(SessionRef(node.host.id, node.parentId)),
+        route = if (node.isTask) AppRoute.Task(TaskRef(node.host.id, node.parentId))
+            else AppRoute.Session(SessionRef(node.host.id, node.parentId)),
         node = node,
         waiting = node.requestsCount,
         request = when {
@@ -77,13 +75,17 @@ internal fun CardSessionRow(
     val pinned = node.pinnedAt != null
     val pinLabel = YuyuStrings.t(if (pinned) "Unpin" else "Pin")
     fun pin() {
+        if (!host.isOnline) return
         if (session != null) host.togglePinSession(session.id, !pinned)
         if (task != null) host.togglePinTask(task.id, !pinned)
     }
     fun unread() {
+        if (!host.isOnline) return
         if (session != null) host.markSessionUnread(session.id, !session.isUnread)
+        if (task != null) host.markTaskUnread(task.id, !task.unread)
     }
     fun archive() {
+        if (!host.isOnline) return
         if (session != null) handleArchiveSessionRequest(app, host, session) { ask = it }
         if (task != null) {
             host.archiveTask(task.id)
@@ -93,45 +95,43 @@ internal fun CardSessionRow(
         }
     }
     val interactive = online && chosen == null
-    SwipeRevealRow(
-        itemKey = node.stableListKey, openedKey = swipe.value, onOpenedKeyChange = { swipe.value = it },
-        actionWidth = 62.dp,
-        leadingActions = if (!interactive) emptyList() else buildList {
-            add(SwipeRowAction(if (pinned) YuyuIcon.Unpin else YuyuIcon.Pin, pinLabel, colors.usageOrange, onClick = ::pin))
-            if (session != null) add(
-                SwipeRowAction(
-                    YuyuIcon.CheckDouble, YuyuStrings.t(if (session.isUnread) "Read (mark read)" else "Unread"),
-                    colors.control, onClick = ::unread,
-                ),
-            )
-        },
-        trailingActions = if (!interactive) emptyList() else listOf(
-            SwipeRowAction(YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.info, onClick = ::archive),
-            SwipeRowAction(YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { delete = true }),
+    val readLabel = YuyuStrings.t(if (node.ownUnread) "Read (mark read)" else "Unread")
+    HomeCardSwipe(
+        key = node.stableListKey, opened = swipe,
+        leading = if (!interactive) emptyList() else listOf(
+            SwipeRowAction(if (node.ownUnread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = ::unread),
+            SwipeRowAction(if (pinned) YuyuIcon.Unpin else YuyuIcon.Pin, pinLabel, colors.usageOrange, onClick = ::pin),
         ),
-    ) { revealed, close ->
+        archive = if (!interactive) null else SwipeRowAction(
+            YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.violet, onClick = ::archive,
+        ),
+        delete = if (!interactive) null else SwipeRowAction(
+            YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { delete = true },
+        ),
+    ) { close ->
         Box {
-            val agent = session?.agentId ?: task?.steps?.firstNotNullOfOrNull { it.agentId }.orEmpty()
-            val failed = session?.endedReason == LastTurn.Reason.FAILED || session?.endedReason == LastTurn.Reason.LIMIT
-            HomeSessionCard(
+            val agent = session?.agentId?.takeIf { it.isNotBlank() } ?: bot?.agentId
+                ?: task?.steps?.firstNotNullOfOrNull { it.agentId }.orEmpty()
+            CardSessionTree(
+                node = node,
                 title = node.title,
                 subtitle = listOfNotNull(nodeSubtitle(node, requests, now), suffix).joinToString(" · "),
-                agentId = agent,
+                agent = agent,
                 unread = node.isUnread,
                 waiting = if (node.needsYou) node.requestsCount.coerceAtLeast(1) else 0,
                 running = node.running,
-                failed = failed && !node.running,
+                nowMs = now,
+                dispatchedBy = bot,
+                onSession = { onNavigate(AppRoute.Session(SessionRef(host.id, it))) },
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,
-                mark = { HomeMarkTile(agent, botAvatar = bot?.avatar, botName = bot?.name.orEmpty()) },
-                onClick = {
-                    when {
-                        revealed || swipe.value != null -> { close(); swipe.value = null }
+                onOpen = {
+                    if (!close()) when {
                         chosen != null -> onSelect()
                         session != null -> onNavigate(AppRoute.Session(SessionRef(host.id, session.id)))
                         task != null -> onNavigate(AppRoute.Task(TaskRef(host.id, task.id)))
                     }
                 },
-                onLongClick = if (chosen == null) ({ menu = true }) else null,
+                onLongClick = if (chosen == null) ({ close(); menu = true }) else null,
             )
             if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                 if (session != null) HomeSessionContextMenuItems(
@@ -142,6 +142,7 @@ internal fun CardSessionRow(
                     onDelete = { delete = true },
                 )
                 if (task != null) {
+                    ListMenuItem(readLabel, online) { menu = false; unread() }
                     ListMenuItem(pinLabel, online) { menu = false; pin() }
                     ListMenuItem(YuyuStrings.t("Archive"), online) { menu = false; archive() }
                     ListMenuItem(YuyuStrings.t("Delete…"), online) { menu = false; delete = true }

@@ -11,7 +11,6 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
-import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -91,12 +90,14 @@ internal fun BotListChatRow(
     owner: HomeBotItem,
     chat: BotChat,
     byId: Map<String, SessionSummary>,
+    node: HomeNode,
     requests: RequestStore.Snapshot,
     now: Long,
     swipe: MutableState<String?>,
     enabled: Boolean,
     protectedChat: Boolean,
     chosen: Boolean?,
+    onSession: (String) -> Unit,
     onClick: () -> Unit,
     onChange: (ChatChange) -> Unit,
 ) {
@@ -104,7 +105,6 @@ internal fun BotListChatRow(
     val state = owner.hostState
     val main = bot.isDefaultChat(chat)
     val session = byId[chat.sessionId]
-    val node = remember(owner, session) { HomeNode(owner.host, state, session) }
     val unread = chat.unread == true || node.isUnread
     val channel = chat.channel?.channelKey?.let { key ->
         state.botChannels.firstOrNull { it.channelKey == key }?.displayShortLabel ?: key.substringAfterLast(':')
@@ -121,33 +121,35 @@ internal fun BotListChatRow(
     val readLabel = YuyuStrings.t(if (unread) "Mark as read" else "Mark as unread")
     val readChange = if (unread) ChatChange.Read else ChatChange.Unread
     val interactive = enabled && chosen == null
-    SwipeRevealRow(
-        itemKey = chat.id, openedKey = swipe.value, onOpenedKeyChange = { swipe.value = it }, actionWidth = 62.dp,
-        leadingActions = if (interactive && session != null && !chat.archived) listOf(
-            SwipeRowAction(YuyuIcon.CheckDouble, readLabel, colors.control, onClick = { onChange(readChange) }),
+    HomeCardSwipe(
+        key = chat.id, opened = swipe,
+        leading = if (interactive && session != null && !chat.archived) listOf(
+            SwipeRowAction(if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = { onChange(readChange) }),
+            SwipeRowAction(
+                if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
+                YuyuStrings.t(if (session.isPinned) "Unpin" else "Pin"), colors.usageOrange,
+                onClick = { if (owner.host.isOnline) owner.host.togglePinSession(session.id, !session.isPinned) },
+            ),
         ) else emptyList(),
-        trailingActions = if (interactive && !protectedChat) listOf(
-            SwipeRowAction(if (chat.archived) YuyuIcon.Undo else YuyuIcon.Archive, actionLabel, colors.info, onClick = { onChange(action) }),
-            SwipeRowAction(YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { onChange(ChatChange.Delete) }),
-        ) else emptyList(),
-    ) { revealed, close ->
+        archive = if (!interactive || protectedChat) null else SwipeRowAction(
+            if (chat.archived) YuyuIcon.Undo else YuyuIcon.Archive, actionLabel, colors.violet, onClick = { onChange(action) },
+        ),
+        delete = if (!interactive || protectedChat) null else SwipeRowAction(
+            YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { onChange(ChatChange.Delete) },
+        ),
+    ) { close ->
         Box {
-            HomeSessionCard(
+            CardSessionTree(
+                node = node,
                 title = if (main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
                 subtitle = if (session == null || chat.archived) formatShortAgo(chat.updatedAt, now) else nodeSubtitle(node, requests, now),
-                agentId = agent, mark = { HomeMarkTile(agent, channel) },
+                agent = agent, channel = channel, nowMs = now, onSession = onSession,
                 unread = unread && !chat.archived,
                 running = node.running && !chat.archived,
                 waiting = if (chat.archived) 0 else node.requestsCount,
-                failed = node.stoppedReason != null && !node.running,
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,
-                onClick = {
-                    if (revealed || swipe.value != null) {
-                        close()
-                        swipe.value = null
-                    } else onClick()
-                },
-                onLongClick = if (interactive) ({ menu = true }) else null,
+                onOpen = { if (!close()) onClick() },
+                onLongClick = if (interactive) ({ close(); menu = true }) else null,
             )
             if (menu) DropdownMenu(true, { menu = false }) {
                 fun dispatch(change: ChatChange) { menu = false; onChange(change) }

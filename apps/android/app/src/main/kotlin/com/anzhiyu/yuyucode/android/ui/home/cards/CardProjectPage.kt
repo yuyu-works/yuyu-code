@@ -98,7 +98,7 @@ private fun CardProjectPage(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onSwitch: (String?) -> Unit,
-    dispatch: CardHomeDispatch,
+    dispatch: CardWorkIndex,
     onBatch: (HomeBotItem) -> Unit,
 ) {
     val language = LocalLanguageVersion.current

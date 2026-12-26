@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -290,7 +292,7 @@ internal fun ListConfirmDialog(
         onDismissRequest = onDismiss,
         containerColor = Palette.colors.card,
         title = { Text(title, color = Palette.colors.ink) },
-        text = { Text(detail, color = Palette.colors.ink2) },
+        text = { Text(detail, Modifier.verticalScroll(rememberScrollState()), color = Palette.colors.ink2) },
         dismissButton = { TextButton(onClick = onDismiss) { Text(YuyuStrings.t("Cancel")) } },
         confirmButton = {
             TextButton(enabled = enabled, onClick = onConfirm) { Text(action, color = Palette.colors.danger) }

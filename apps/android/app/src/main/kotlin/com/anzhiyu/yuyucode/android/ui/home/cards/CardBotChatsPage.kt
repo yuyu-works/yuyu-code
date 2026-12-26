@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.*
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.bots.BotPageScreen
@@ -144,6 +145,13 @@ private fun BotLists(
     }
     val byId = remember(state.sessions) { state.sessions.associateBy { it.id } }
     val chats = remember(bot) { bot.allChats.distinctBy { it.id } }
+    val nodes = remember(owner, chats) {
+        val tree = state.botChildren()
+        chats.associate { chat ->
+            val base = HomeNode(host, state, byId[chat.sessionId])
+            chat.id to if (chat.archived) base else base.withBotChildren(tree)
+        }
+    }
     val active = remember(chats) { chats.filterNot { it.archived } }
     val archived = remember(chats) { chats.filter { it.archived } }
     val main = bot.defaultChat?.id
@@ -161,21 +169,22 @@ private fun BotLists(
     var rename by remember { mutableStateOf<BotChat?>(null) }
     var deleting by remember { mutableStateOf(listOf<BotChat>()) }
     val current = if (tab == ChatTab.Archived) archived else active
-    val shown = remember(current, byId, query, bot, language) {
+    val shown = remember(current, byId, nodes, query, bot, language) {
         val needle = query.trim()
         current.filter { chat ->
             needle.isEmpty() || chatDisplayTitle(chat, bot, byId).contains(needle, true) ||
+                (chat.sessionId != null && nodes.getValue(chat.id).matches(needle)) ||
                 (chat.id == main && YuyuStrings.t("Main chat").contains(needle, true)) ||
                 chatPreviewText(chat, byId).contains(needle, true) || chat.channel?.chatTitle?.contains(needle, true) == true
         }.sortedByDescending { it.updatedAt }
     }
-    val chatSections = remember(shown, main, byId, now) {
+    val chatSections = remember(shown, main, nodes, now) {
         sessionListSections(shown.map { chat ->
-            val session = byId[chat.sessionId]
+            val node = nodes.getValue(chat.id)
             SessionListEntry(
                 chat, ProjectSessionOrder.day(chat.updatedAt, now),
-                !chat.archived && session?.isWaitingUser == true,
-                !chat.archived && session?.isWorking == true,
+                !chat.archived && node.needsYou,
+                !chat.archived && node.running,
                 main = !chat.archived && chat.id == main,
             )
         })
@@ -193,8 +202,9 @@ private fun BotLists(
         })
     }
     val workTab = tab == ChatTab.Dispatched
-    val chosen = shown.filter { it.id in selected && it.id != protectedId }
-    val chosenWork = workSections.values.flatten().filter { it.key in selected }
+    val selection = remember(selected) { selected.toSet() }
+    val chosen = remember(shown, selection, protectedId) { shown.filter { it.id in selection && it.id != protectedId } }
+    val chosenWork = remember(workSections, selection) { workSections.values.flatten().filter { it.key in selection } }
     val count = if (workTab) chosenWork.size else chosen.size
     fun select(enabled: Boolean) {
         selecting = enabled
@@ -293,7 +303,10 @@ private fun BotLists(
                 }
                 cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->
                     BotListChatRow(
-                        owner, chat, byId, requests, now, swipe,
+                        owner, chat, byId, nodes.getValue(chat.id), requests, now, swipe,
+                        onSession = { sid ->
+                            onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
+                        },
                         enabled = online && !busy, protectedChat = chat.id == protectedId,
                         chosen = if (selecting) chat.id in selected else null,
                         onClick = {
@@ -352,7 +365,7 @@ private fun BotLists(
     if (deleting.isNotEmpty()) {
         ListConfirmDialog(
             if (deleting.size == 1) YuyuStrings.t("Delete chat?") else YuyuStrings.tf("Delete %lld chats?", deleting.size),
-            deleting.take(3).joinToString("\n") { YuyuStrings.tf("This permanently deletes “%@”.", chatDisplayTitle(it, bot, byId)) },
+            deleting.joinToString("\n") { YuyuStrings.tf("This permanently deletes “%@”.", chatDisplayTitle(it, bot, byId)) },
             YuyuStrings.t("Delete"), online && !busy, { deleting = emptyList() },
         ) {
             change(ChatChange.Delete, deleting)
