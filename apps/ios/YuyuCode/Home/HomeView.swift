@@ -329,7 +329,10 @@ struct HomeView: View {
     ForEach(shown) { line in
       let item = line.item
       let key = item.bot.chatsFoldKey(on: item.host.id)
-      let open = !line.preview.rows.isEmpty && app.folds.isOpen(key: key, defaultOpen: line.preview.plan.opensByItself)
+      let open =
+        (!line.preview.rows.isEmpty || line.dispatch.count > 0)
+        && app.folds.isOpen(
+          key: key, defaultOpen: line.preview.plan.opensByItself || line.running.work > 0 || line.dispatch.waiting > 0)
       let shortened = app.folds.isShortened(key: key)
       HomeBotRow(
         line: line, open: open, toggle: { fold(key, open: !open) },
@@ -348,7 +351,9 @@ struct HomeView: View {
       .plainRow()
       if open {
         HomeBotChats(
-          item: item, list: line.preview, shortened: shortened,
+          item: item, list: line.preview, dispatch: line.dispatch, workRunning: line.running.work,
+          showWork: { app.open(.botPanel(BotPanelRoute(hostId: item.host.id, botId: item.bot.id, tab: .tasks))) },
+          shortened: shortened,
           toggle: { fold(key, open: true, shortened: !shortened) }, actions: chatActions,
           showAll: { showingChats = item }
         ) {
@@ -388,16 +393,16 @@ struct HomeView: View {
             botWork(row)
           }
         }
-        if item.preview?.stack(shortened: shortened) != nil {
-          HomeMoreRow(count: item.nodes.count, dim: item.host.isOffline) { item.openProjectPage(in: app) }.plainRow()
-        }
-        if item.preview?.plan.canShorten == true {
-          Button {
-            fold(item.foldKey, open: true, shortened: !shortened)
-          } label: {
-            Text(shortened ? "Show more" : "Show fewer", tableName: "Yuyu")
-              .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-          }.buttonStyle(.plain).homeCardInsets().plainRow()
+        if let preview = item.preview {
+          HomePreviewTail(
+            preview: preview, title: Text("All \(item.nodes.count) sessions", tableName: "Yuyu"),
+            shortened: shortened, dim: item.host.isOffline,
+            agent: { row in
+              row.nodes.first?.session?.agentId ?? row.nodes.first?.task?.agents.first
+            },
+            name: { $0.nodes.first?.title ?? "" },
+            toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
+            open: { item.openProjectPage(in: app) })
         }
       }
     }

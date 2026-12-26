@@ -4,6 +4,9 @@ import YuyuKit
 struct HomeBotChats: View {
   let item: HostBot
   let list: HomePreview<BotChat>
+  let dispatch: HomeDispatch
+  let workRunning: Int
+  let showWork: () -> Void
   let shortened: Bool
   let toggle: () -> Void
   let actions: BotChatActions
@@ -18,16 +21,15 @@ struct HomeBotChats: View {
       )
       .plainRow()
     }
-    if let stack = list.stack(shortened: shortened) {
-      HomeMoreRow(count: list.rows.count, dim: item.host.isOffline, hiddenRunningCount: stack.running, open: showAll)
-        .plainRow()
-    }
-    if list.plan.canShorten {
-      Button(action: toggle) {
-        Text(shortened ? "Show more" : "Show fewer", tableName: "Yuyu")
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-      }.buttonStyle(.plain).homeCardInsets().plainRow()
-    }
+    HomePreviewTail(
+      preview: list, title: Text("All \(list.rows.count) chats", tableName: "Yuyu"), shortened: shortened,
+      dim: item.host.isOffline, dispatch: dispatch, workRunning: workRunning,
+      agent: { chat in
+        let id = chat.sessionId.flatMap { item.host.summary($0)?.agentId }
+        return id?.isEmpty == false ? id : item.bot.agentId
+      },
+      name: { $0.shownTitle(in: item.bot, on: item.host) }, toggle: toggle,
+      open: list.stack(shortened: shortened) == nil ? showWork : showAll)
   }
 }
 

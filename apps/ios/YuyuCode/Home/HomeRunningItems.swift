@@ -23,7 +23,9 @@ extension RunningNowItem {
 }
 
 extension HomeRunning {
-  @MainActor static func build(in app: AppModel, snapshot: HomeProjectsSnapshot, hosts: [HostModel]) -> HomeRunning {
+  @MainActor static func build(in app: AppModel, snapshot: HomeProjectsSnapshot, hosts: [HostModel]) -> (
+    HomeRunning, [String: HomeDispatch]
+  ) {
     let items = RunningNowItem.items(in: app).compactMap { $0.group == .running ? $0.homeItem : nil }
     let hostIds = Set(hosts.map(\.id))
     var nodes = Set(snapshot.allFlatEditableItems.lazy.flatMap(\.nodes).map(\.id))
@@ -33,8 +35,9 @@ extension HomeRunning {
       let rows = HomeProject.rows(for: host, shownBotIds: app.shownProjectBotIds)
       nodes.formUnion(rows.lazy.flatMap(\.nodes).map(\.id))
     }
-    return HomeRunning(
+    let running = HomeRunning(
       items: items, hosts: Set(app.hosts.map(\.id)),
       bots: Set(app.hosts.flatMap { host in host.bots.map { "\(host.id)/\($0.id)" } }), nodes: nodes)
+    return (running, HomeDispatch.collect(in: app, listed: nodes))
   }
 }
