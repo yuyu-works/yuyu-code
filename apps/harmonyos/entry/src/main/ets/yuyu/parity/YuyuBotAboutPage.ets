@@ -72,8 +72,11 @@ export struct YuyuBotAboutPage {
       this.menuOpen = false;
       return;
     }
-    this.facts = botAboutFacts(bot, this.store.channelsForHost(this.hostId), this.store.routines,
-      this.store.routinesLoadedByHost[this.hostId] === true, this.language);
+    const cached = this.store.routinesLoadedByHost[this.hostId] === true && !this.store.routinesErrorByHost?.[this.hostId];
+    const local = this.readings.find((item: BotAboutRead): boolean =>
+      item.hostId === this.hostId && item.botId === this.botId)?.routines;
+    this.facts = botAboutFacts(bot, this.store.channelsForHost(this.hostId),
+      cached ? this.store.routines : local ?? [], cached || local !== undefined, this.language);
     this.waiting = this.store.botPageWaitingCount(bot);
     this.working = this.store.botPageActiveCount(bot);
     if (!this.waiting && !this.working) {
@@ -90,6 +93,7 @@ export struct YuyuBotAboutPage {
   private readLabel(): string {
     switch (this.profile.state) {
       case 'reading': return projectStrings(this.language).readingDots;
+      case 'unsupported': return botAboutWords(this.language).unsupported;
       case 'failed': return botAboutWords(this.language).failed;
       case 'offline': return botStrings(this.language).offline;
       case 'empty': return botV2Strings(this.language).botNotFound;
