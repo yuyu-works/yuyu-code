@@ -90,7 +90,19 @@ final class RemoteDesktopStream {
 
   private(set) var phase: Phase = .connecting
   private(set) var routeKind: RemoteDesktopRouteKind?
-  private(set) var rdNodeName: String?
+  private(set) var currentNode: RDNode?
+  var rdNodeName: String? { currentNode?.name }
+
+  private struct NodeChange {
+    let target: RDNode
+    let previous: RDNode?
+    let preference: RelayPreference?
+    let original: RelayPreference
+  }
+
+  @ObservationIgnored private var askingToSwitch = false
+  @ObservationIgnored private var nodeChange: NodeChange?
+  private(set) var previousNode: RDNode?
   private(set) var pendingNodeName: String?
   @ObservationIgnored private var nodeApproval: CheckedContinuation<Bool, Never>?
   /// The user would rather not go through a node, which holds until they have the desktop opened anew.
@@ -412,6 +424,8 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
+    nodeChange = nil
+    previousNode = nil
     generation += 1
     reconnection.stop()
     messagesTask?.cancel()
@@ -427,6 +441,8 @@ final class RemoteDesktopStream {
   /// Retries opening a fresh viewer stream after a failure, restriction, or host-side close.
   func reconnect(bypassBackoff: Bool = true) {
     reconnection.stop()
+    nodeChange = nil
+    previousNode = nil
     requiresManualRetry = false
     isNodeDeclined = false
     guard started else {
@@ -465,6 +481,7 @@ final class RemoteDesktopStream {
     guard started else { return }
 
     if !active {
+      if askingToSwitch { resolveNodeApproval(false) }
       stopScrollGlide()
       releaseInput()
       gate.lost()
@@ -1041,13 +1058,69 @@ final class RemoteDesktopStream {
     host.isOnBlockedRdRelay
   }
 
+  var availableNodes: [RDNode] {
+    guard let account = host.app?.account, account.desktopNode(for: host) != nil else { return [] }
+    return account.desktopNodes
+  }
+
+  func selectNode(_ selected: RDNode?) {
+    guard phase == .live, let app = host.app, let target = selected ?? availableNodes.first,
+      availableNodes.contains(where: { $0.sameRoute(as: target) })
+    else { return }
+    let choice = selected.map { RelayPreference.official(id: $0.id) } ?? .automatic
+    guard let currentNode, !currentNode.sameRoute(as: target) else {
+      app.setPreferredRelay(choice)
+      if routeKind == .lanDirect || routeKind == .direct || routeKind == .p2p {
+        notice = Notice(
+          code: .unknown, rawCode: "direct", message: RemoteDesktopText.string("Connected directly. No node is needed."),
+          isOwn: true)
+      }
+      return
+    }
+    switchNode(to: target, preference: choice)
+  }
+
+  func returnToPreviousNode() {
+    guard phase.isEnded, let previousNode else { return }
+    switchNode(to: previousNode, preference: nil)
+  }
+
+  /// Keep watching the old route until the user agrees. Only a picture commits the new preference.
+  private func switchNode(to target: RDNode, preference: RelayPreference?) {
+    guard !askingToSwitch, nodeChange == nil, started, sceneActive, terms == currentTerms,
+      let app = host.app, host.remote != nil, availableNodes.contains(where: { $0.sameRoute(as: target) })
+    else { return }
+    let gen = generation
+    let change = NodeChange(
+      target: target, previous: currentNode, preference: preference, original: app.account.preferredRelay)
+    askingToSwitch = true
+    Task {
+      defer { askingToSwitch = false }
+      guard await approveNode(target, generation: gen, switching: true),
+        generation == gen, started, sceneActive, terms == currentTerms, host.remote != nil
+      else { return }
+      guard availableNodes.contains(where: { $0.sameRoute(as: target) }) else {
+        notice = Notice(
+          code: .unknown, rawCode: "node_unavailable", message: RemoteDesktopText.string("Couldn’t switch nodes."),
+          isOwn: true)
+        return
+      }
+      nodeChange = change
+      previousNode = nil
+      requiresManualRetry = false
+      isNodeDeclined = false
+      reconnection.stop()
+      openStream(bypassBackoff: true)
+    }
+  }
+
   /// Store just the last consent, bound to this sign-in, signed node and policy generation.
-  private func approveNode(_ node: RDNode, generation gen: Int) async -> Bool {
+  private func approveNode(_ node: RDNode, generation gen: Int, switching: Bool = false) async -> Bool {
     guard generation == gen, started, sceneActive, !Task.isCancelled,
       let account = host.app?.account, let id = account.signedInId.value,
       account.relayOn, !account.officialNodesOnly
     else { return false }
-    return await approveSponsoredNode(node, account: account, id: id) {
+    return await approveSponsoredNode(node, account: account, id: id, askAgain: switching) {
       let accepted = await withTaskCancellationHandler {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
           guard !Task.isCancelled, generation == gen, started, nodeApproval == nil else {
@@ -1075,7 +1148,7 @@ final class RemoteDesktopStream {
 
   /// The other ways go on without the node.
   func declineNode() {
-    isNodeDeclined = true
+    if !askingToSwitch { isNodeDeclined = true }
     resolveNodeApproval(false)
   }
 
@@ -1092,7 +1165,7 @@ final class RemoteDesktopStream {
     let gen = generation
     teardownActiveSession(closeRemoteViewer: true)
 
-    if !reconnection.isActive {
+    if !reconnection.isActive, nodeChange == nil {
       terms = currentTerms
       toldNotices.removeAll()
       hasRenderedFrame = false
@@ -1128,8 +1201,9 @@ final class RemoteDesktopStream {
       let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
         await self?.approveNode(node, generation: gen) ?? false
       }
+      let route = nodeChange.map { RemoteDesktopBinarySession.Route.switching(to: $0.target) } ?? lastRoute
       let session = RemoteDesktopBinarySession.open(
-        via: remote, params: params, after: lastRoute, approveNode: isNodeDeclined ? nil : approveNode,
+        via: remote, params: params, after: route, approveNode: isNodeDeclined ? nil : approveNode,
         isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
       clipboard = RemoteDesktopClipboardShare()
@@ -1166,7 +1240,7 @@ final class RemoteDesktopStream {
     case .phase(let nextPhase, let route):
       if let route {
         routeKind = route
-        rdNodeName = route == .rdRelay ? binarySession?.rdNodeName : nil
+        currentNode = route == .rdRelay ? binarySession?.route?.node : nil
       }
       if !hasRenderedFrame { phase = nextPhase == .p2p ? .connectingP2p : .connecting }
 
@@ -1338,6 +1412,14 @@ final class RemoteDesktopStream {
     generation += 1
     teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
     clearNumbers()
+    if let change = nodeChange {
+      nodeChange = nil
+      previousNode = change.previous
+      requiresManualRetry = true
+      reconnection.stop()
+      show(self)
+      return
+    }
     guard started, sceneActive, reconnection.ended(ending) else {
       if hasRenderedFrame || ending == .over { requiresManualRetry = true }
       show(self)
@@ -1687,6 +1769,14 @@ final class RemoteDesktopStream {
     gotPicture = true
     hasRenderedFrame = true
     lastRoute = binarySession?.route
+    if let change = nodeChange {
+      nodeChange = nil
+      if let preference = change.preference, currentNode?.sameRoute(as: change.target) == true,
+        terms == currentTerms, let app = host.app, app.account.preferredRelay == change.original
+      {
+        app.setPreferredRelay(preference)
+      }
+    }
     firstFrameWatchdog.markFirstFrameReceived()
     reconnection.pictureCame()
   }
@@ -1804,7 +1894,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     resolveNodeApproval(false)
     routeKind = nil
-    rdNodeName = nil
+    currentNode = nil
     openTask?.cancel()
     openTask = nil
     binaryTask?.cancel()
@@ -2144,11 +2234,13 @@ final class RemoteDesktopStream {
 }
 
 /// Both desktop and window viewing require consent for this account and signed node generation.
-func approveSponsoredNode(_ node: RDNode, account: AccountModel, id: String, ask: () async -> Bool) async -> Bool {
+func approveSponsoredNode(
+  _ node: RDNode, account: AccountModel, id: String, askAgain: Bool = false, ask: () async -> Bool
+) async -> Bool {
   guard !Task.isCancelled, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly else {
     return false
   }
-  if isSponsoredNodeApproved(node, account: account, id: id) { return true }
+  if !askAgain, isSponsoredNodeApproved(node, account: account, id: id) { return true }
   let owner = account.pairingAccount
   guard await ask(), !Task.isCancelled, owner.isCurrent, account.signedInId.value == id,
     account.relayOn, !account.officialNodesOnly

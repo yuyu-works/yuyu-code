@@ -584,7 +584,13 @@ struct RemoteDesktopView: View {
     }
   }
 
-  private func endedButtons(retryLabel: LocalizedStringKey) -> some View {
+  @ViewBuilder private func endedButtons(retryLabel: LocalizedStringKey) -> some View {
+    if let previous = stream.previousNode {
+      stateText(Text("Couldn’t switch nodes.", tableName: "Yuyu"))
+      if stream.availableNodes.contains(where: { $0.sameRoute(as: previous) }) {
+        cardButton(Text("Return to \(previous.name)", tableName: "Yuyu")) { stream.returnToPreviousNode() }
+      }
+    }
     HStack(spacing: 12) {
       cardButton(Text("Close"), action: disconnectAndClose)
       cardButton(Text(retryLabel), prominent: true) { stream.reconnect(bypassBackoff: true) }
