@@ -81,7 +81,7 @@
 }
 .fa-file {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: calc(10px * var(--spacing-scale));
   min-width: 0;
   padding: 8px 10px;
@@ -112,19 +112,22 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .fa-file__text small {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(3px * var(--spacing-scale));
   font-size: var(--text-small);
   color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .fa-file__text small svg {
   flex: none;
@@ -132,6 +135,11 @@
 }
 .fa-file__sep {
   margin: 0 3px;
+}
+.fa-file__path {
+  min-width: 0;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 .fa-file__more {
   margin: 0;

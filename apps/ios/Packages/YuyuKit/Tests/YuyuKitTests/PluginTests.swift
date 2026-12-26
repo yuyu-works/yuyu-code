@@ -71,6 +71,21 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
 }
 
 @Suite struct PluginDecoding {
+  @Test func heldUpdateChecksPackageAndAccessConsent() throws {
+    func held(_ fields: [String: Any]) throws -> PluginHeldUpdate {
+      var raw: [String: Any] = ["revision": "new", "script": false, "foundAt": 1, "permissions": []]
+      raw.merge(fields) { _, value in value }
+      return try JSONDecoder().decode(PluginHeldUpdate.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+    #expect(try held(["updateToken": "package"]).requiresDesktopUpdate)
+    #expect(try held(["native": true]).requiresDesktopUpdate)
+    #expect(try held(["permissions": ["future.permission"]]).requiresDesktopUpdate)
+    #expect(try held(["servers": [["name": "new"]]]).requiresDesktopUpdate)
+    #expect(try held(["allows": [["kind": "new"]]]).requiresDesktopUpdate)
+    #expect(try !held(["script": true]).requiresDesktopUpdate)
+    #expect(try !held(["permissions": ["sessions.content"]]).requiresDesktopUpdate)
+  }
+
   @Test func readsAnInstalledPluginWithItsSettingsAndState() throws {
     let plugin: InstalledYuyuPlugin = try installed(extra: [
       "values": ["team": "ENG", "notify": false], "secretsSet": ["token"], "scriptState": "idle",
