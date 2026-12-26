@@ -7127,6 +7127,23 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it('queues an early keyframe behind the ack and limits on a replacement video port', async () => {
+    const { service, handle, replace } = await start()
+    try {
+      handle.emitVideo(picture('key', 1))
+      const next = replace()
+      const key = picture('key', 2)
+      handle.emitVideo(key)
+      expect((await next).sent).toEqual([
+        ack,
+        { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 },
+        { type: 'lane.data', data: key },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()
     try {
