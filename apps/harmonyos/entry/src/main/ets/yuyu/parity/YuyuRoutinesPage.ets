@@ -59,6 +59,7 @@ export struct YuyuRoutinesPage {
   onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
   onDuplicate: (hostId: string, routineId: string) => void = () => {};
   onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
+  @Prop @Watch('dismissMenu') actionGeneration: number = 0;
 
   @State private view: RoutinesView = routinesView([], [], '', []);
   @State private menuOpen: boolean = false;
@@ -124,6 +125,11 @@ export struct YuyuRoutinesPage {
     this.menuOpen = true;
   }
 
+  private dismissMenu(): void {
+    this.menuOpen = false;
+    this.menuKey = '';
+  }
+
   private current(): RoutineCard | undefined {
     return this.view.rows.find((row: RoutineCard): boolean => row.key === this.menuKey);
   }
@@ -144,8 +150,11 @@ export struct YuyuRoutinesPage {
     if (!row) return [];
     const c = routineCopy(this.language);
     const enabled = row.routine.enabled;
+    const generation = this.actionGeneration;
     return row.actions.map((action: RoutineAction): PopEntry => {
-      const tap = (): void => this.perform(row.key, action, enabled);
+      const tap = (): void => {
+        if (generation === this.actionGeneration) this.perform(row.key, action, enabled);
+      };
       if (action === 'run') return PopEntry.row(c.runNow, 'play', tap).enabled(row.canRun);
       if (action === 'toggle') return PopEntry.row(enabled ? c.turnOff : c.turnOn, 'power', tap).enabled(row.host.online);
       if (action === 'duplicate') return PopEntry.row(c.duplicate, 'copy', tap).enabled(row.host.online);
