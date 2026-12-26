@@ -9,6 +9,7 @@ import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { device, manager, removeDevices } from './sync/test-devices'
 import { beginDaemonPairing, type DaemonRetry } from './daemon-retry'
+import { DeviceKeyDecryptionError } from './remote-identity'
 import type { RemoteHostDeps } from './remote-host'
 import { deviceId } from '@shared/remote/device'
 import { pairingLink } from '@shared/remote/pairing'
@@ -152,6 +153,9 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  deviceKey?: RemoteHostDeps['deviceKey']
+  resetDeviceKey?: RemoteHostDeps['resetDeviceKey']
+  devicePlatform?: RemoteHostDeps['devicePlatform']
   computerLive?: RemoteHostDeps['computerLive']
   devices?: RemoteHostDeps['devices']
   account?: () => string | null
@@ -173,11 +177,14 @@ function createRemoteHost(options?: {
     newIdentity: vi.fn(async () => {}),
     relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
     newRelayKey: vi.fn(async () => {}),
-    deviceKey: vi.fn(async () => ({
-      privateKey: Buffer.alloc(32, 7).toString('base64'),
-      plainText: false,
-    })),
-    devicePlatform: vi.fn(async () => 'macOS 27.0'),
+    resetDeviceKey: options?.resetDeviceKey,
+    deviceKey:
+      options?.deviceKey ??
+      vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+    devicePlatform: options?.devicePlatform ?? vi.fn(async () => 'macOS 27.0'),
     hostsKnown: options?.hostsKnown ?? vi.fn(async () => false),
     hostName: () => 'Test Host',
     devices:
@@ -1832,5 +1839,89 @@ describe('RemoteHost account pairing requests (#10809)', () => {
     child.config.onExit?.(false)
     expect(events[1]).toEqual({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
     await host.stop()
+  })
+})
+
+describe('outbound device key recovery', () => {
+  const key = (byte: number) => ({
+    privateKey: Buffer.alloc(32, byte).toString('base64'),
+    plainText: false,
+  })
+  const active = () => true
+
+  it('retries after unlock and starts the waiting client with the original device id', async () => {
+    const deviceKey = vi
+      .fn(async () => key(7))
+      .mockRejectedValueOnce(new DeviceKeyDecryptionError('old'))
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host, hostsChanged } = createRemoteHost({
+      deviceKey,
+      resetDeviceKey,
+      hostsKnown: async () => true,
+    })
+    await host.setEnabled(false)
+    expect(host.deviceKeyFailed).toBe(true)
+    expect(host.deviceId).toBeNull()
+    hostsChanged.mockClear()
+    expect(await host.recoverDeviceKey(active)).toBe('recovered')
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).toBe(
+      await deviceId((await importKeyPair(new Uint8Array(32).fill(7))).publicKey),
+    )
+    expect(fakeHosts.instances[0]?.init).toMatchObject({
+      device: { privateKey: key(7).privateKey },
+    })
+    expect(hostsChanged).toHaveBeenCalled()
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('restarts an inbound-only process once with the new device and the same host', async () => {
+    const deviceKey = async () => {
+      throw new DeviceKeyDecryptionError('old')
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({ deviceKey, resetDeviceKey })
+    await host.setEnabled(true)
+    expect(fakeHosts.instances[0]?.init).not.toHaveProperty('device')
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+    const reset = () => host.recoverDeviceKey(active, failure)
+    expect(await Promise.all([reset(), reset()])).toEqual(['reset', 'failed'])
+    expect(resetDeviceKey).toHaveBeenCalledTimes(1)
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).toBe(
+      await deviceId((await importKeyPair(new Uint8Array(32).fill(12))).publicKey),
+    )
+    expect(fakeHosts.instances[0]?.state).toBe('stopped')
+    expect(fakeHosts.instances[1]?.init).toMatchObject({
+      privateKey: 'host-key',
+      relay: { key: 'relay-key' },
+      device: { privateKey: key(12).privateKey },
+    })
+  })
+
+  it('does not offer a reset on a platform failure or use a stale confirmation', async () => {
+    let broken = true
+    const devicePlatform = async () => {
+      if (broken) throw new Error('platform unavailable')
+      return 'test'
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({
+      deviceKey: async () => {
+        throw new DeviceKeyDecryptionError('old')
+      },
+      resetDeviceKey,
+      devicePlatform,
+    })
+    await host.setEnabled(true)
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    broken = false
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    await host.recoverDeviceKey(active)
+    expect(await host.recoverDeviceKey(active, failure)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
   })
 })

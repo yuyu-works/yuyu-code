@@ -69,7 +69,6 @@ import {
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
-import { importKeyPair } from '@shared/remote/noise'
 import {
   foldedHost,
   parseClientRelayNodes,
@@ -115,7 +114,8 @@ import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
-import type { RemoteIdentity } from './remote-identity'
+import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
+import { deriveDeviceId, readOutboundDevice, type DeviceKeyResult } from './remote-device-key'
 import { UtilityHost } from './utility-host'
 
 const log = createLogger('remote-host')
@@ -206,7 +206,8 @@ export interface RemoteHostDeps {
   /** A listed relay node has no token, or did not take it; new ones are to be had. */
   nodeTokensMissing?(): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
-  deviceKey(): Promise<RemoteIdentity>
+  deviceKey(retry?: boolean): Promise<RemoteIdentity>
+  resetDeviceKey?(failure: DeviceKeyDecryptionError, active: () => boolean): Promise<RemoteIdentity>
   /** The system as this computer's hello names it, such as "macOS 26.1". */
   devicePlatform(): Promise<string>
   /** Whether the data folder lists any host this computer was added to; read once at launch. */
@@ -411,7 +412,8 @@ export class RemoteHost {
   private serving = false
   private identity: RemoteIdentity | null = null
   private device: RemoteIdentity | null = null
-  private deviceFailed = false
+  private deviceFailure: DeviceKeyDecryptionError | true | null = null
+  private loadingDevice: Promise<DeviceKeyResult> | null = null
   private platform = ''
   private launchRead: Promise<void> | null = null
   private hostsRead = false
@@ -538,7 +540,7 @@ export class RemoteHost {
     ) {
       return 'offline'
     }
-    if (!this.device || this.deviceFailed) return 'failed'
+    if (!this.device || this.deviceFailure) return 'failed'
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:two-way', requestId, target }),
       TWO_WAY_TIMEOUT_MS,
@@ -616,7 +618,11 @@ export class RemoteHost {
 
   /** The system cannot decrypt the device key. */
   get deviceKeyFailed(): boolean {
-    return this.deviceFailed
+    return this.deviceFailure !== null
+  }
+
+  get deviceKeyResettable(): boolean {
+    return this.deviceFailure instanceof DeviceKeyDecryptionError
   }
 
   /** Serves devices while the setting is on; the changes apply in the order they come. */
@@ -1874,31 +1880,56 @@ export class RemoteHost {
     })
   }
 
-  /** The device key, loaded once; null when the system cannot decrypt it. */
   private async loadDevice(): Promise<RemoteIdentity | null> {
-    if (this.device) return this.device
-    try {
-      this.device = await this.deps.deviceKey()
-      this.platform = await this.deps.devicePlatform()
-      this.deviceFailed = false
-      this.ownDeviceId = await this.deriveDeviceId(this.device.privateKey)
-    } catch (error) {
-      log.error('Cannot connect to other hosts without the device key', error)
-      this.deviceFailed = true
-      this.ownDeviceId = null
+    if (!this.device && !this.deviceFailure) {
+      this.loadingDevice ??= this.readDevice().finally(() => {
+        this.loadingDevice = null
+      })
+      await this.loadingDevice
     }
-    this.deps.hostsChanged?.()
     return this.device
   }
 
-  private async deriveDeviceId(privateKeyBase64: string): Promise<string | null> {
+  recoverDeviceKey(
+    active: () => boolean,
+    approved?: DeviceKeyDecryptionError,
+  ): Promise<DeviceKeyResult> {
+    const current = () => !this.quitting && active()
+    const run = this.changes.then(async (): Promise<DeviceKeyResult> => {
+      if (!current() || !this.deviceFailure || (approved && approved !== this.deviceFailure))
+        return 'failed'
+      const result = await this.readDevice(current, approved)
+      if (this.device) {
+        // The utility process only takes a device identity at startup.
+        await this.end('stopping')
+        await this.apply()
+      }
+      return result
+    })
+    this.changes = run.then(
+      () => {},
+      () => {},
+    )
+    return run
+  }
+
+  private async readDevice(
+    active?: () => boolean,
+    approved?: DeviceKeyDecryptionError,
+  ): Promise<DeviceKeyResult> {
     try {
-      const raw = Buffer.from(privateKeyBase64, 'base64')
-      if (raw.length !== 32) return null
-      const pair = await importKeyPair(raw)
-      return await derivePublicKeyDeviceId(pair.publicKey)
-    } catch {
-      return null
+      const { identity, platform, reset } = await readOutboundDevice(this.deps, active, approved)
+      this.ownDeviceId = await deriveDeviceId(identity.privateKey)
+      this.device = identity
+      this.platform = platform
+      this.deviceFailure = null
+      return reset ? 'reset' : 'recovered'
+    } catch (error) {
+      log.error('Cannot connect to other hosts without the device key', error)
+      this.deviceFailure = error instanceof DeviceKeyDecryptionError ? error : true
+      return this.deviceFailure === true ? 'failed' : this.deviceFailure
+    } finally {
+      this.deps.hostsChanged?.()
     }
   }
 
@@ -1917,7 +1948,7 @@ export class RemoteHost {
     try {
       this.identity = await this.deps.identity()
       this.failed = false
-      this.ownHostId = await this.deriveDeviceId(this.identity.privateKey)
+      this.ownHostId = await deriveDeviceId(this.identity.privateKey)
     } catch (error) {
       log.error('Remote access cannot start without its key', error)
       this.identity = null

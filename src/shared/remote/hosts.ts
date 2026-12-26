@@ -403,6 +403,8 @@ export interface HostsStatus {
   plainTextKey: boolean
   /** The system cannot decrypt the device key, so no host is connected. */
   keyFailed: boolean
+  /** Only the desktop may offer a reset after a decryption failure. */
+  keyResettable?: boolean
   /**
    * The known hosts of another Kettu account than the one signed in to now, which `hosts` leaves
    * out; absent from a main before accounts were kept.
