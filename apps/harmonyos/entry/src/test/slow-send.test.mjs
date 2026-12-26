@@ -379,7 +379,7 @@ async function actionComposer(h) {
   const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
   const { resolvePromptCacheSnapshot } = await import('../main/ets/state/PromptCacheModel.ts');
   const { ComposerBar } = load('components/ComposerBar.ets', {
-    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot,
+    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot, KeyType: { Down: 0 },
   });
   const { store, fullSessionId: id } = h;
   store.setDraft(id, 'Instead');
@@ -392,6 +392,42 @@ async function actionComposer(h) {
     online: store.isLive(id), canSend: store.canSend(id), items: [], queuedSend: '', strings: { language: 'en' },
   }, actions);
 }
+
+for (const status of ['running', 'awaiting_permission']) {
+  test('Return waits for attachments without stopping a session while ' + status, async t => {
+    const h = await actionSession(t, status === 'running' ? makeSnapshot('s1', { status }) : approvalSnapshot('shown'));
+    const composer = await actionComposer(h);
+    composer.returnToSend = true;
+    composer.items = [{ key: 'upload', name: 'pending.txt' }];
+    composer.onStop = () => h.store.sessionAction(h.fullSessionId, 'cancel');
+    assert.equal(composer.controls().action, 'stop');
+    composer.handleKeyEvent({ type: 0, keyCode: 2054 });
+    await flushMicrotasks();
+    await composer.submit();
+    await flushMicrotasks();
+    assert.deepEqual(h.rpcCalls, []);
+    assert.equal(h.store.loadDraft(h.fullSessionId).text, 'Instead');
+    composer.primaryClick()();
+    await flushMicrotasks();
+    assert.deepEqual(h.rpcCalls.map(call => call.method), ['sessions.cancel']);
+  });
+}
+
+test('Return sends only the current draft, even when the button can send a queued message', async t => {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  const composer = await actionComposer(h);
+  const actions = [];
+  composer.onQueue = async () => { actions.push('queue'); return true; };
+  composer.onSend = async text => { actions.push(text); return true; };
+  composer.thread.queuedMessages = [{ id: 'first', text: 'Queued' }];
+  composer.draft = { ...composer.draft, text: '' };
+  assert.equal(composer.controls().action, 'sendQueued');
+  await composer.submit();
+  assert.deepEqual(actions, []);
+  composer.draft = { ...composer.draft, text: 'Ready' };
+  await composer.submit();
+  assert.deepEqual(actions, ['Ready']);
+});
 
 test('Send actions: Send now from the composer while reconnecting goes into the turn', async t => {
   const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));

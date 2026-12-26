@@ -768,6 +768,8 @@ export struct ComposerBar {
       return;
     }
     const control = this.controls();
+    // Return and voice submit the draft. Only a tap can request a button's other actions.
+    if ((control.action === 'stop' || control.action === 'sendQueued') && shown?.action !== control.action) return;
     const action = shown?.action ?? control.action;
     if (action === 'deny' || action === 'steer') {
       if (!this.hasContent() || !attachmentsReady(this.items)) return;
