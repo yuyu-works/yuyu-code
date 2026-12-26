@@ -71,6 +71,8 @@ class WidgetPlanSnapshotSyncTest {
                 AgentStatus.Subscription(stopped = AgentStatus.Subscription.Stopped(1_100.0))))) {
                 val saved = sync(bad)
                 assertTrue(saved.none { it.percent == 87 || it.limits == a.limits })
+                assertNull(resolveWidgetLimitCard(sampleAccount(host.id, a.id, percent = 87),
+                    PlanLimitDisplayMode.USED, 2000.0, WidgetSnapshotStore.readPlanFile(file).invalidated))
                 assertEquals(listOf(64), saved.mapNotNull {
                     resolveWidgetLimitCard(it, PlanLimitDisplayMode.USED, 2000.0)?.primaryShownPercent
                 })

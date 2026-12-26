@@ -103,6 +103,8 @@ import com.anzhiyu.yuyucode.android.ui.files.FilePreviewPreferencesStore
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateBackend
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateStore
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.android.widget.WidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.WidgetRequest
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
@@ -4290,6 +4292,10 @@ class AppModel(val context: Context) {
                 taskWidgetItems.filterNot { it.waiting }
             ).take(3)
 
+        val unavailableAccounts = if (!subscriptionPlansEnabled) emptySet() else allHosts
+            .flatMap { it.state.value.agents }
+            .filter { it.isListed && it.planUnavailable }
+            .mapNotNull { it.accountKey }.toSet()
         val planHostInputs = allHosts.map { h ->
             buildWidgetPlanHostInput(
                 hostId = h.id,
@@ -4297,6 +4303,7 @@ class AppModel(val context: Context) {
                 authoritative = h.hasAuthoritativeAgents || h.isDeviceForgotten,
                 nowMs = nowMs,
                 formatResetCountdown = ::formatResetCountdown,
+                unavailableAccounts = unavailableAccounts,
             )
         }
         val planDisplayMode = _state.value.planLimitDisplayMode.rawValue

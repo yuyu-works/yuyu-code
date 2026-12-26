@@ -61,6 +61,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentati
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -85,6 +87,7 @@ data class WidgetPlanSnapshot(
     val updatedAt: String = "",
     val accounts: List<WidgetPlanAccount> = emptyList(),
     val displayMode: String = PlanLimitDisplayMode.USED.rawValue,
+    val invalidated: Map<String, Map<String, Double>> = emptyMap(),
 )
 
 @Serializable
@@ -222,7 +225,9 @@ internal fun resolveWidgetLimitCard(
     account: WidgetPlanAccount,
     mode: PlanLimitDisplayMode,
     nowMs: Double,
-): WidgetLimitCardPresentation {
+    invalidated: Map<String, Map<String, Double>> = emptyMap(),
+): WidgetLimitCardPresentation? {
+    if (account.agentId in invalidated[account.hostId].orEmpty()) return null
     val shortTitle = when (account.name) {
         "Google Antigravity" -> "Antigravity"
         "Claude Code" -> "Claude"
@@ -558,6 +563,8 @@ internal data class WidgetPlanHostInput(
     val hostId: String,
     val accounts: List<WidgetPlanAccount>,
     val authoritative: Boolean,
+    val invalidated: Map<String, Double> = emptyMap(),
+    val subscriptions: Boolean = subscriptionPlansEnabled,
 )
 
 /** Outcome of reconciling the persisted [WidgetPlanSnapshot] against currently visible hosts. */
@@ -576,9 +583,14 @@ internal fun buildWidgetPlanHostInput(
     authoritative: Boolean,
     nowMs: Long,
     formatResetCountdown: (Double) -> String,
+    subscriptions: Boolean = subscriptionPlansEnabled,
+    unavailableAccounts: Set<String> = emptySet(),
 ): WidgetPlanHostInput {
+    val invalidated = if (!subscriptions) emptyMap() else agents.filter {
+        it.planUnavailable || it.accountKey?.let(unavailableAccounts::contains) == true
+    }.associate { it.id to (it.limitsReadAt ?: 0.0) }
     val accounts = agents
-        .filter { it.limits.isNotEmpty() }
+        .filter { it.limits.isNotEmpty() && it.id !in invalidated }
         .map { agent ->
             val resolved = WidgetWindowResolver.resolve(
                 limits = agent.limits,
@@ -610,6 +622,8 @@ internal fun buildWidgetPlanHostInput(
         hostId = hostId,
         accounts = accounts,
         authoritative = authoritative,
+        invalidated = invalidated,
+        subscriptions = subscriptions,
     )
 }
 
@@ -646,18 +660,36 @@ internal fun resolveWidgetPlanSnapshot(
     val legacyExisting = existing.accounts.filter { it.hostId.isBlank() }
 
     val merged = ArrayList<WidgetPlanAccount>()
+    val invalidated = mutableMapOf<String, Map<String, Double>>()
     for (host in hosts) {
+        // A successful session can clear the stop before the next quota observation.
+        val blocked = mutableMapOf<String, Double>()
+        if (host.subscriptions) {
+            blocked.putAll(existing.invalidated[host.hostId].orEmpty())
+            for ((id, at) in host.invalidated) {
+                val cached = existingByHost[host.hostId]?.firstOrNull { it.agentId == id }
+                val last = cached?.limits?.maxOfOrNull { it.observedAt } ?: 0.0
+                blocked[id] = maxOf(at, last, blocked[id] ?: 0.0)
+            }
+            for (account in host.accounts) {
+                val since = blocked[account.agentId] ?: continue
+                if (account.agentId !in host.invalidated && account.limits.any { it.observedAt > since }) {
+                    blocked.remove(account.agentId)
+                }
+            }
+            if (blocked.isNotEmpty()) invalidated[host.hostId] = blocked
+        }
         val hostAccounts = when {
             host.authoritative -> host.accounts
             host.accounts.isNotEmpty() -> host.accounts
             else -> existingByHost[host.hostId].orEmpty()
         }
-        merged.addAll(hostAccounts)
+        merged.addAll(hostAccounts.filterNot { it.agentId in blocked })
     }
 
     val finalAccounts = if (
         merged.isEmpty() &&
-        legacyExisting.isNotEmpty() &&
+        legacyExisting.isNotEmpty() && invalidated.isEmpty() &&
         hosts.any { !it.authoritative }
     ) {
         legacyExisting
@@ -675,6 +707,7 @@ internal fun resolveWidgetPlanSnapshot(
         WidgetPlanSnapshot(
             updatedAt = preservedUpdatedAt,
             accounts = finalAccounts,
+            invalidated = invalidated,
             displayMode = displayMode,
         ),
     )
@@ -1008,7 +1041,10 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
     val isDark = context.isNightTheme()
     val mode = PlanLimitDisplayMode.resolve(snapshot.displayMode)
     val nowMs = System.currentTimeMillis().toDouble()
-    val leadHostId = snapshot.accounts.firstOrNull()?.hostId?.takeIf { it.isNotBlank() }
+    val cards = snapshot.accounts.mapNotNull {
+        resolveWidgetLimitCard(it, mode, nowMs, snapshot.invalidated)
+    }.take(3)
+    val leadHostId = cards.firstOrNull()?.hostId?.takeIf { it.isNotBlank() }
 
     Column(
         modifier = GlanceModifier
@@ -1032,7 +1068,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 maxLines = 1,
                 modifier = GlanceModifier.defaultWeight(),
             )
-            if (snapshot.accounts.isNotEmpty()) {
+            if (cards.isNotEmpty()) {
                 Spacer(GlanceModifier.width(6.dp))
                 Box(
                     modifier = GlanceModifier
@@ -1056,7 +1092,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
             }
         }
         Spacer(GlanceModifier.height(8.dp))
-        if (snapshot.accounts.isEmpty()) {
+        if (cards.isEmpty()) {
             Column(
                 modifier = GlanceModifier.fillMaxSize(),
                 verticalAlignment = Alignment.Bottom,
@@ -1078,7 +1114,6 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 )
             }
         } else {
-            val cards = snapshot.accounts.take(3).map { resolveWidgetLimitCard(it, mode, nowMs) }
             cards.forEachIndexed { index, card ->
                 if (index > 0) Spacer(GlanceModifier.height(6.dp))
                 val cardBg = when (card.severity) {
@@ -1487,7 +1522,9 @@ private fun OverviewWidgetContent(
     val isDark = context.isNightTheme()
     val mode = PlanLimitDisplayMode.resolve(plan.displayMode)
     val nowMs = System.currentTimeMillis().toDouble()
-    val cards = plan.accounts.take(3).map { resolveWidgetLimitCard(it, mode, nowMs) }
+    val cards = plan.accounts.mapNotNull {
+        resolveWidgetLimitCard(it, mode, nowMs, plan.invalidated)
+    }.take(3)
     val lead = sessions.topSessions.firstOrNull()
 
     Column(
