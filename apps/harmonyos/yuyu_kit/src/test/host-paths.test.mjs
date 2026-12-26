@@ -167,6 +167,7 @@ async function fixture(t, config = {}) {
     onReceive: raw => f.received.push(JSON.parse(raw)),
   }, undefined, config.peers);
   f.link = link;
+  f.dial = dial;
   f.request = (id, method = 'sessions.prompt') => link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
   t.after(() => link.close());
   const id = encodeBase64Url(hostKey.publicKey);
@@ -2402,4 +2403,95 @@ test('a backlog needs 50 percent more capacity or a minute before an untried rou
   times.carries(lossy.key, 512 * 1024);
   times.carries(steady.key, 1024 * 1024);
   assert.equal(carry(0), null);
+});
+
+test('only the negotiated trial answers precede hello on the prepared encrypted channel', async t => {
+  const f = await fixture(t, {
+    features: ['standby', 'bytes', 'path-trial'],
+    onPing: round => {
+      const ping = round.messages.at(-1);
+      return round.send({ type: 'pong', ...(ping.pad ? { pad: 'x'.repeat(ping.pad) } : {}) });
+    },
+  });
+  const current = f.link.connection;
+  assert.equal(current.supportsPathTrial, true);
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(f.link.host, f.link.key, [{
+    key: 'direct lan', kind: 'direct', delay: 0, dial: () => f.dial('direct'),
+  }]);
+  const round = f.rounds.at(-1);
+  assert.deepEqual(round.messages, []);
+  await candidate.openTrial();
+  let answered = false;
+  await candidate.padded.ask(1, current.trialClosed, () => { answered = true; });
+  await until(() => answered);
+  assert.deepEqual(round.messages, [{ type: 'ping', pad: 1 }]);
+  assert.ok(candidate.receivedBytes > 0);
+  const bytes = candidate.receivedBytes;
+  await candidate.connectPrepared({ resume: current.resumeCursor });
+  assert.equal(round.messages.filter(message => message.type === 'hello').length, 1);
+  assert.ok(candidate.receivedBytes > bytes);
+  assert.equal(candidate.resumeCursor.received, 0);
+});
+
+test('only nonnegative numeric behind reaches ordinary pings and padded standby replies never acknowledge them', async t => {
+  const f = await fixture(t, { direct: true, onPing: () => {} });
+  await until(() => f.link.standby?.isStandby);
+  const current = f.link.connection;
+  assert.equal(current.supportsPathTrial, false);
+  const heard = [];
+  t.mock.method(current.pings, 'pong', (_at, behind) => { heard.push(behind); });
+  for (const behind of [0, -1, '300', null, undefined, 25000]) await f.current.send({ type: 'pong', behind });
+  await until(() => heard.length === 6);
+  assert.deepEqual(heard, [0, undefined, undefined, undefined, undefined, 25000]);
+  const standby = f.link.standby;
+  await standby.ping(5000, null, false);
+  const sent = standby.pendingPingAt;
+  assert.ok(sent > 0);
+  t.mock.method(standby.padded, 'receive');
+  await f.standby.send({ type: 'pong', pad: 'late' });
+  await until(() => standby.padded.receive.mock.callCount() === 1);
+  assert.equal(standby.pendingPingAt, sent);
+  await f.standby.send({ type: 'pong' });
+  await until(() => !standby.isPingPending);
+});
+
+test('a trial queued behind a standby heartbeat cannot send after cancellation', async t => {
+  const { CancelController } = await import('../main/ets/transport/Transport.ts');
+  const blocked = gate();
+  const f = await fixture(t, {
+    direct: true, features: ['standby', 'path-trial'],
+    onPing: async round => { if (round.hello?.standby === 'join') await blocked.promise; },
+  });
+  t.after(() => blocked.resolve());
+  await until(() => f.link.standby?.isStandby);
+  const standby = f.link.standby;
+  const heartbeat = standby.ping(5000, null, false);
+  await until(() => f.standby.messages.at(-1)?.type === 'ping');
+  const cut = new CancelController();
+  const sent = standby.padded.ask(1, cut.signal).catch(() => {});
+  await new Promise(setImmediate);
+  cut.abort();
+  blocked.resolve();
+  await heartbeat;
+  await sent;
+  assert.equal(f.standby.messages.filter(message => message.pad).length, 0);
+});
+
+test('a trial rejects a welcome before hello even when its host is authenticated', async t => {
+  const f = await fixture(t, { features: ['standby', 'path-trial'] });
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(f.link.host, f.link.key, [{
+    key: 'direct lan', kind: 'direct', delay: 0, dial: () => f.dial('direct'),
+  }]);
+  await candidate.openTrial();
+  await f.rounds.at(-1).send({
+    type: 'welcome', protocol: 4, features: ['path-trial'], device: { id: 'phone' },
+    host: { name: 'Desktop', platform: 'linux', version: '1' }, addresses: [], resume: 'session',
+  });
+  await until(() => candidate.failure !== null);
+  assert.equal(candidate.failure?.message, 'Unexpected message before hello');
+  assert.equal(candidate.resumeCursor, undefined);
 });
