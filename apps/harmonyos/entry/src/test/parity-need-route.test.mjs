@@ -726,7 +726,7 @@ test('batch choices omit tools whose names are hidden behind the same long escap
   });
   rows.push(request('h1', 'safe', 'short'));
   const store = { globalNeedItems: () => rows, pendingAsksBySession: {}, overviewResolvedRecords: [],
-    overviewResolutionScope: id => id };
+    overviewResolutionScope: id => id, isCurrentOverviewResolution: item => item.resolutionScope === item.hostId };
   for (const language of ['en', 'zh-CN']) {
     const choices = scope.choosePermissions(store, rows, true, language, () => () => true);
     assert.deepEqual(choices.map(pick => pick.target.requestId), ['short']);
