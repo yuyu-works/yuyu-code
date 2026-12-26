@@ -293,28 +293,6 @@ it('switches at a fresh key over a lossy 230 ms path, ignoring delayed video acr
   s.close()
 })
 
-it('allows a relay to learn a new port on the next ICE check, but still bounds an outage', () => {
-  const s = setup()
-  s.link.relay = true
-  s.link.loss = 0
-  s.connect()
-  s.run(60)
-  expect(s.host.onMedia).toBe(true)
-  const shown = s.shown.length
-  s.link.loss = 1
-  s.advance(6000)
-  expect(s.reasons).toEqual([])
-  s.link.loss = 0
-  s.run(45)
-  expect(s.host.onMedia).toBe(true)
-  expect(s.shown.length).toBeGreaterThan(shown)
-  expect(s.reasons).toEqual([])
-  s.link.loss = 1
-  s.advance(7100)
-  expect(s.reasons).toEqual(['silent'])
-  s.close()
-})
-
 it('returns to video within five seconds of a total outage and starts with a config and key', () => {
   const s = setup()
   s.run(40)
@@ -363,14 +341,16 @@ it('recovers on the same track after a one second outage and resumes after an id
   s.close()
 })
 
-it('resumes on the same track within 500 ms after a three second outage', () => {
+it.each([false, true])('resumes within 500 ms of a 3 s outage (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.connect()
   s.run(90)
   s.link.loss = 1
   s.run(100, 30)
   expect(s.events.at(-1)?.fps).toBe(0)
   expect(s.reasons).toEqual([])
+  expect(s.viewer.viaNode).toBe(relay)
   const restored = s.now()
   const before = s.shown.length
   s.link.loss = 0.1
@@ -497,8 +477,9 @@ it('recovers a completely lost first media key on a still desktop within a secon
   s.close()
 })
 
-it('falls back when pings arrive but missing pictures never recover', () => {
+it.each([false, true])('gives pictures 5 s while pings arrive (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(35)
@@ -560,8 +541,9 @@ it('starts a fresh five second stall deadline when the viewer becomes visible', 
   s.close()
 })
 
-it('still detects four seconds of silence while hidden', () => {
+it.each([false, true])('detects 4 s of silence while hidden (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(30)
@@ -654,8 +636,9 @@ it('keeps old configs out of the decoder and requires a new key to change source
   s.close()
 })
 
-it('stops on missing feedback even if pings continue to reach the viewer', () => {
+it.each([false, true])('stops after 4 s without feedback (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(60)

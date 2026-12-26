@@ -470,6 +470,18 @@ describe('the paired desktop relay path', () => {
       env.udp.supported = true
       env.udp.node = node
       if (action === 'refuse' || action === 'silent') env.udp.answer = action
+      if (action === 'rebind' || action === 'silent') {
+        // Native ICE and loopback I/O keep running. Only a port change simulates media silence.
+        vi.useFakeTimers({
+          toFake:
+            action === 'rebind'
+              ? ['setTimeout', 'clearTimeout', 'performance']
+              : ['setTimeout', 'clearTimeout'],
+        })
+        onTestFinished(() => {
+          vi.useRealTimers()
+        })
+      }
       const { events } = await env.watch()
       // The window numbers the initial config and key from one.
       const frames = () =>
@@ -487,19 +499,42 @@ describe('the paired desktop relay path', () => {
         expect(node.relayCandidates).toEqual(new Set(['host', 'device']))
         expect(node.forwarded()).toBeGreaterThan(0)
       }
-      if (action === 'rebind' || action === 'silent') {
-        if (action === 'rebind') {
-          const keys = env.udp.keys
-          node.rebind()
-          await vi.waitFor(() => expect(node.rebound(), env.viewerLog.join(' ')).toBe(true), {
-            timeout: 6600,
+      if (action === 'rebind') {
+        let keys = env.udp.keys
+        const back = () => env.viewerLog.some((s) => s.includes('back from media'))
+        node.rebind()
+        // The next authenticated ICE check can land on either side of the silence deadline.
+        await vi.advanceTimersByTimeAsync(4100)
+        await vi.waitFor(() => expect(back() || node.rebound(), env.viewerLog.join(' ')).toBe(true))
+        const retry = back()
+        if (retry) {
+          expect(env.viewerLog).toContainEqual(expect.stringContaining('back from media (silent)'))
+          await vi.waitFor(() => {
+            expect(env.udp.keys).toBeGreaterThan(keys)
+            expect(node.closed).toEqual(new Set(['host', 'device']))
           })
-          await vi.waitFor(() => expect(env.udp.keys).toBeGreaterThan(keys), { timeout: 1000 })
-        } else {
-          await vi.waitFor(() => expect(env.udp.messages[1]).toEqual({ type: 'udp' }), {
-            timeout: 5500,
-          })
+          node.closed.clear()
+          env.showFrame(3)
+          await vi.waitFor(() => expect(frames()).toEqual([2, 3, 4]))
+          keys = env.udp.keys
+          // A short first run uses the initial retry delay.
+          await vi.advanceTimersByTimeAsync(30_000)
         }
+        await vi.waitFor(
+          () => {
+            expect(node.rebound(), env.viewerLog.join(' ')).toBe(true)
+            expect(env.udp.keys).toBeGreaterThan(keys)
+          },
+          { timeout: 3000 },
+        )
+        env.showFrame(retry ? 4 : 3)
+        await vi.waitFor(() => expect(frames()).toEqual(retry ? [2, 3, 4, 5] : [2, 3, 4]))
+        expect(switches()).toHaveLength(retry ? 2 : 1)
+        expect(switches().at(-1)).toContain('(node)')
+      }
+      if (action === 'silent') {
+        vi.advanceTimersByTime(5000)
+        await vi.waitFor(() => expect(env.udp.messages[1]).toEqual({ type: 'udp' }))
         env.showFrame(3)
         await vi.waitFor(() => expect(frames()).toEqual([2, 3, 4]), { timeout: 1200 })
         expect(switches()).toHaveLength(1)

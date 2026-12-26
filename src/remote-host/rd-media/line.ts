@@ -17,8 +17,6 @@ import { MTU } from './packet'
 export const MEDIA_CHANNEL = 'rd/media'
 // A fresh key on the reliable stream can take longer than a brief media outage.
 export const MEDIA_SILENCE_MS = 4000
-// A node learns a changed source port only on the next authenticated ICE check (about 4-6 s).
-const NODE_SILENCE_MS = 7000
 const MID = 'v'
 const RTP_HEADER = 12
 const PAYLOAD_TYPE = 96
@@ -330,10 +328,6 @@ export class MediaLine {
 
   get viaNode(): boolean {
     return this.relayed
-  }
-
-  get silenceMs(): number {
-    return this.relayed ? NODE_SILENCE_MS : MEDIA_SILENCE_MS
   }
 
   send(bytes: Uint8Array): void {
