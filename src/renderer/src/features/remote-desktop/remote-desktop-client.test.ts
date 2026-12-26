@@ -2377,6 +2377,58 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
   })
 
+  it('follows keyboard focus within the viewer stage only in windowed mode', () => {
+    const stop = vi.fn()
+    const capture = vi.fn(() => stop)
+    const page = Object.assign(new EventTarget(), {
+      kettu: { remoteDesktop: { systemKeys: { capture } } },
+    })
+    const sidebar = new EventTarget()
+    const input = new EventTarget()
+    const stage = Object.assign(new EventTarget(), {
+      contains: (target: EventTarget | null): boolean => target === input || target === stage,
+    })
+    const doc = Object.assign(new EventTarget(), {
+      hidden: false,
+      hasFocus: () => true,
+      activeElement: sidebar,
+    })
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('document', doc)
+    const windowed = watchSystemKeys(
+      'host',
+      true,
+      'live',
+      'control',
+      vi.fn(),
+      stage as unknown as HTMLElement,
+    )
+    expect(capture).not.toHaveBeenCalled()
+    doc.activeElement = input
+    stage.dispatchEvent(new Event('focusin'))
+    expect(capture).toHaveBeenCalledOnce()
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: stage }))
+    doc.activeElement = stage
+    stage.dispatchEvent(new Event('focusin'))
+    expect(stop).not.toHaveBeenCalled()
+    expect(capture).toHaveBeenCalledOnce()
+    doc.activeElement = sidebar
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: sidebar }))
+    expect(stop).toHaveBeenCalledOnce()
+    windowed?.()
+
+    const fullscreen = watchSystemKeys('host', true, 'live', 'control', vi.fn(), 'fullscreen')
+    expect(capture).toHaveBeenCalledTimes(2)
+    doc.activeElement = input
+    stage.dispatchEvent(new Event('focusin'))
+    doc.activeElement = sidebar
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: sidebar }))
+    expect(capture).toHaveBeenCalledTimes(2)
+    expect(stop).toHaveBeenCalledOnce()
+    fullscreen?.()
+    expect(stop).toHaveBeenCalledTimes(2)
+  })
+
   it('captures system shortcuts only during focused live control and releases held keys', () => {
     const stop = vi.fn()
     const capture = vi.fn<(listener: (event: SystemKeyEvent) => void) => () => void>(() => stop)
@@ -2405,11 +2457,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       message: { type: 'mode.changed', viewerId: 'v-1', mode: 'control', activeController: null },
     })
     focused = true
-    watchSystemKeys('host', false, 'live', 'control', access)?.()
-    watchSystemKeys('host', true, 'paused', 'control', access)?.()
-    watchSystemKeys('host', true, 'live', 'view', access)?.()
+    watchSystemKeys('host', false, 'live', 'control', access, 'fullscreen')?.()
+    watchSystemKeys('host', true, 'paused', 'control', access, 'fullscreen')?.()
+    watchSystemKeys('host', true, 'live', 'view', access, 'fullscreen')?.()
     focused = false
-    const cleanup = watchSystemKeys('host', true, 'live', 'control', access)
+    const cleanup = watchSystemKeys('host', true, 'live', 'control', access, 'fullscreen')
     expect(capture).not.toHaveBeenCalled()
     focused = true
     page.dispatchEvent(new Event('focus'))

@@ -120,7 +120,7 @@ describe('macOS system shortcuts', () => {
     expect(notify).not.toHaveBeenCalled()
   })
 
-  it.each(['blur', 'closed', 'did-start-loading', 'render-process-gone', 'destroyed'])(
+  it.each(['blur', 'closed', 'render-process-gone', 'destroyed'])(
     'stops on %s and removes the other listeners',
     (event) => {
       const { window, capture, child } = setup()
@@ -129,9 +129,22 @@ describe('macOS system shortcuts', () => {
       ;(target as unknown as EventEmitter).emit(event)
       expect(child.kill).toHaveBeenCalledOnce()
       expect(window.listenerCount('blur')).toBe(0)
-      expect(window.webContents.listenerCount('did-start-loading')).toBe(0)
+      expect(window.webContents.listenerCount('did-start-navigation')).toBe(0)
     },
   )
+
+  it('keeps capturing across subframe loads and same-document navigation until a main frame reload', () => {
+    const { window, capture, child } = setup()
+    const page = window.webContents as unknown as EventEmitter
+    capture.update(window, 1, true)
+    page.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    page.emit('did-start-loading')
+    page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(child.kill).not.toHaveBeenCalled()
+    page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(child.kill).toHaveBeenCalledOnce()
+    expect(page.listenerCount('did-start-navigation')).toBe(0)
+  })
 
   it('waits for the old process to close before switching owners', () => {
     const { window, capture, child, launch, notify } = setup()
