@@ -882,6 +882,8 @@ struct BotChangeGrantsSection: View {
     case .mcpTool: String(localized: "Always allow")
     case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
       BotV2Labels.grantLevelTitle(lvl)
+    case .unsupported:
+      String(localized: "Unrecognized grant", table: "Yuyu")
     }
   }
 
@@ -893,34 +895,37 @@ struct BotChangeGrantsSection: View {
       BotMiniTag("Always allow")
     case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
       BotGrantLevelPill(level: lvl, compact: true)
+    case .unsupported:
+      BotMiniTag(verbatim: String(localized: "Unrecognized grant", table: "Yuyu"))
     }
   }
 
   @ViewBuilder private func grantRow(_ grant: BotGrant, wider: Bool) -> some View {
+    let title = Text(verbatim: BotPlaces.cardTitle(grant, on: host, app: app))
+      .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+      .foregroundStyle(Palette.ink)
+    let isProdSsh: Bool = {
+      if case .ssh(let serverId, _, _) = grant {
+        return host.sshServers.first(where: { $0.id == serverId })?.tier == .production
+      }
+      return false
+    }()
     VStack(alignment: .leading, spacing: 2) {
-      HStack(alignment: .top, spacing: 6) {
-        Text(verbatim: BotPlaces.cardTitle(grant, on: host, app: app))
-          .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.ink)
-          .fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 4)
-        HStack(spacing: 4) {
-          if wider {
-            Text("Wider than proposer")
-              .yuyuFont(.scaled(10.5, .semibold, relativeTo: .caption2))
-              .foregroundStyle(Palette.att)
-              .padding(.horizontal, 6)
-              .padding(.vertical, 2)
-              .background(Palette.attTint, in: Capsule())
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .top, spacing: 6) {
+          title.fixedSize()
+          Spacer(minLength: 4)
+          HStack(spacing: 4) {
+            grantRowBadges(grant, wider: wider, isProdSsh: isProdSsh)
           }
-          if case .ssh(let serverId, _, _) = grant,
-            host.sshServers.first(where: { $0.id == serverId })?.tier == .production
-          {
-            Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
-          }
-          grantLevelPill(grant)
+          .fixedSize()
         }
-        .fixedSize()
+        VStack(alignment: .leading, spacing: 3) {
+          title.fixedSize(horizontal: false, vertical: true)
+          BotChipFlow(spacing: 4) {
+            grantRowBadges(grant, wider: wider, isProdSsh: isProdSsh)
+          }
+        }
       }
       if let detail = BotPlaces.cardDetail(grant, on: host, app: app) {
         Text(verbatim: detail)
@@ -929,6 +934,22 @@ struct BotChangeGrantsSection: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+  }
+
+  @ViewBuilder private func grantRowBadges(_ grant: BotGrant, wider: Bool, isProdSsh: Bool) -> some View {
+    if wider {
+      Text("Wider than proposer")
+        .yuyuFont(.scaled(10.5, .semibold, relativeTo: .caption2))
+        .foregroundStyle(Palette.att)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Palette.attTint, in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if isProdSsh {
+      Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
+    }
+    grantLevelPill(grant)
   }
 }
 

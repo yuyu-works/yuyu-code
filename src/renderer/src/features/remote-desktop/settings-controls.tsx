@@ -3,11 +3,12 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { acceleratorKeys, defaultStopShortcut } from '@shared/computer-use'
-import type {
-  RemoteDesktopHostStatus,
-  RemoteDesktopPermissionKind,
-  RemoteDesktopQuality,
-  RemoteDesktopSettings,
+import {
+  remoteDesktopSwitch,
+  type RemoteDesktopHostStatus,
+  type RemoteDesktopPermissionKind,
+  type RemoteDesktopQuality,
+  type RemoteDesktopSettings,
 } from '@shared/remote-desktop'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
 import {
@@ -45,15 +46,18 @@ export function Toggle({
   label: string
   disabled?: boolean
 }) {
-  const checked = useSettingsStore((s) => s.settings.remoteDesktop[setting])
+  const checked = useSettingsStore(({ loaded, settings }) => {
+    if (!loaded || remoteDesktopSwitch(settings) === undefined) return undefined
+    return settings.remoteDesktop[setting]
+  })
   const [error, save] = useSave()
   return (
     <>
       <ControlError error={error} />
       <SettingSwitch
         label={label}
-        checked={checked && !disabled}
-        disabled={disabled}
+        checked={checked === true && !disabled}
+        disabled={disabled || checked === undefined}
         onChange={(on) => save({ [setting]: on })}
       />
     </>

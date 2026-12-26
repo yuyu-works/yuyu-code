@@ -46,6 +46,104 @@ struct BotTypesV2Tests {
     }
   }
 
+  @Test func preservesUnrecognizedGrantsVerbatimAcrossSettingsEdits() throws {
+    let unknownKind: JSONValue = .object([
+      "kind": "database",
+      "dbId": "prod-main",
+      "level": "readonly",
+      "tables": .array(["orders"]),
+    ])
+    let unknownPlaceLevel: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/super",
+      "name": "super",
+      "level": "superuser",
+    ])
+    let unknownSshLevel: JSONValue = .object([
+      "kind": "ssh",
+      "serverId": "srv-1",
+      "name": "prod",
+      "level": "root_tunnel",
+    ])
+    let extraRestrictedFields: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/guarded",
+      "name": "guarded",
+      "level": "write",
+      "denyPaths": .array([".env", "secrets/**"]),
+      "futureFlag": true,
+    ])
+    let editableProject: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/normal",
+      "name": "normal",
+      "level": "read",
+    ])
+
+    let bot = try JSONValue.object([
+      "id": "bot-keep",
+      "name": "Keeper",
+      "grants": .array([
+        unknownKind,
+        unknownPlaceLevel,
+        unknownSshLevel,
+        extraRestrictedFields,
+        editableProject,
+      ]),
+    ]).decode(as: BotView.self)
+
+    #expect(bot.grants?.count == 5)
+    #expect(bot.effectiveGrants.count == 5)
+
+    // Editing the normal grant and encoding BotChanges must keep all four unrecognized grants verbatim.
+    let updatedNormal = BotGrant.project(
+      hostId: "h1", hostName: "Mac", path: "/repo/normal", name: "normal", level: .write)
+    let nextGrants = BotGrant.merging(bot.effectiveGrants, with: [updatedNormal])
+    let encodedChanges = try JSONValue(encoding: BotChanges(grants: nextGrants))
+    guard case .array(let written)? = encodedChanges["grants"] else {
+      Issue.record("Expected grants array in encoded BotChanges")
+      return
+    }
+    #expect(written.count == 5)
+    #expect(written.contains(unknownKind))
+    #expect(written.contains(unknownPlaceLevel))
+    #expect(written.contains(unknownSshLevel))
+    #expect(written.contains(extraRestrictedFields))
+
+    // Removing the normal grant must also preserve all four unrecognized grants verbatim.
+    let afterRemove = bot.effectiveGrants.filter { $0.id != updatedNormal.id }
+    let encodedAfterRemove = try JSONValue(encoding: BotChanges(grants: afterRemove))
+    guard case .array(let keptAfterRemove)? = encodedAfterRemove["grants"] else {
+      Issue.record("Expected grants array after removing normal grant")
+      return
+    }
+    #expect(keptAfterRemove.count == 4)
+    #expect(keptAfterRemove.contains(unknownKind))
+    #expect(keptAfterRemove.contains(unknownPlaceLevel))
+    #expect(keptAfterRemove.contains(unknownSshLevel))
+    #expect(keptAfterRemove.contains(extraRestrictedFields))
+
+    // Adding a duplicate normal grant for the same path/server as an unrecognized grant must not overwrite it.
+    let duplicateGuarded = BotGrant.project(
+      hostId: "h1", hostName: "Mac", path: "/repo/guarded", name: "guarded", level: .full)
+    let duplicateSsh = BotGrant.ssh(serverId: "srv-1", name: "prod", level: .exec)
+    let mergedConflict = BotGrant.merging(bot.effectiveGrants, with: [duplicateGuarded, duplicateSsh])
+    let encodedConflict = try JSONValue(encoding: BotChanges(grants: mergedConflict))
+    guard case .array(let conflictWritten)? = encodedConflict["grants"] else {
+      Issue.record("Expected grants array after conflict merge")
+      return
+    }
+    #expect(conflictWritten.count == 5)
+    #expect(conflictWritten.contains(extraRestrictedFields))
+    #expect(conflictWritten.contains(unknownSshLevel))
+  }
+
   @Test func computesChatLevelsCeilingsAndIdleEligibility() throws {
     let bot = BotView(
       id: "b1", name: "Dev", handle: "dev",

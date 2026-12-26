@@ -1,5 +1,6 @@
 {
   "title": "Remote Desktop",
+  "turnedOff": "Remote Desktop was turned off. Turn it back on to use it.",
   "entry": {
     "open": "Open Remote Desktop",
     "close": "Close remote desktop",

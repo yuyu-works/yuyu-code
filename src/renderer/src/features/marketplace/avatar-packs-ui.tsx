@@ -38,9 +38,11 @@ import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Mark as BotFigureMark } from '@renderer/features/bots/yuyu/monster'
+import { BotPresetGlyph } from '@renderer/features/bots/bot-avatar'
 import { BotRig } from '@renderer/features/bots/bot-rig'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
+import { useDrawnAvatar, useDrawnAvatars } from '@renderer/lib/use-drawn-avatar'
 import {
   avatarPackHostKey,
   EMPTY_AVATAR_PACKS,
@@ -102,6 +104,11 @@ const TINTED_STYLE: Record<BotAvatarPalette, CSSProperties> = {
   } as CSSProperties,
 }
 
+/** The default figure, in place of an image that could not be drawn. */
+function UndrawnAvatar({ size }: { size: number }) {
+  return <BotPresetGlyph preset="fox" palette="fox" size={size} className="size-full" />
+}
+
 function PackAvatarThumb({
   pack,
   avatar,
@@ -160,9 +167,13 @@ function PackAvatarThumb({
     }
     return map
   }, [rigAssetPaths, allAssets, hKey, pack.id])
-  const rigReady = Boolean(avatar.rig) && rigAssetPaths.every((rel) => Boolean(rigAssets?.[rel]))
+  const drawnRigAssets = useDrawnAvatars(rigAssets)
+  const rigReady =
+    Boolean(avatar.rig) && rigAssetPaths.every((rel) => Boolean(drawnRigAssets?.[rel]))
 
-  const src = (state === 'idle' ? pack.previews?.[avatar.id] : cached) ?? pack.previews?.[avatar.id]
+  const idle = useDrawnAvatar(pack.previews?.[avatar.id])
+  const own = useDrawnAvatar(state === 'idle' ? null : cached)
+  const src = own ?? idle
   const style: CSSProperties = {
     ...(avatar.mode === 'tinted'
       ? TINTED_STYLE[avatar.defaultPalette ?? 'indigo']
@@ -178,11 +189,13 @@ function PackAvatarThumb({
       data-paused={state === 'paused' ? 'true' : undefined}
     >
       {rigReady && avatar.rig ? (
-        <BotRig rig={avatar.rig} state={state} animate={animate} assets={rigAssets} />
+        <BotRig rig={avatar.rig} state={state} animate={animate} assets={drawnRigAssets} />
       ) : src ? (
         <span className="kba-pack-live" data-state={state} data-live={animate ? '' : undefined}>
           <img src={src} alt={avatar.name} draggable={false} className="kba-pack-live__img" />
         </span>
+      ) : src === null ? (
+        <UndrawnAvatar size={size} />
       ) : null}
       {showMark && size >= 28 && state !== 'idle' && (
         <span className="kbf" data-state={state} data-marks="">
@@ -254,7 +267,9 @@ function CommunitySampleThumb({
     void ensurePreviewAsset(targetAsset, hostId)
   }, [targetAsset, preloaded, cached, ensurePreviewAsset, hostId])
 
-  const src = preloaded ?? cached ?? previews?.idle
+  const own = useDrawnAvatar(preloaded ?? cached)
+  const idle = useDrawnAvatar(previews?.idle)
+  const src = own ?? idle ?? own
   const style: CSSProperties = {
     ...(sample.mode === 'tinted' ? TINTED_STYLE[sample.palette ?? 'indigo'] : TINTED_STYLE.slate),
     ['--ap-sz' as string]: `${size}px`,
@@ -270,6 +285,8 @@ function CommunitySampleThumb({
         <span className="kba-pack-live" data-state={state} data-live={size >= 32 ? '' : undefined}>
           <img src={src} alt={sample.name} draggable={false} className="kba-pack-live__img" />
         </span>
+      ) : src === null ? (
+        <UndrawnAvatar size={size} />
       ) : (
         <span className="text-caption font-semibold uppercase">{sample.name.slice(0, 2)}</span>
       )}
