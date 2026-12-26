@@ -3,6 +3,7 @@
 // right after a change while it is idle, and otherwise once what it does has ended. An agent that
 // says nothing of the commands it ends with a session is asked, as the next message goes out.
 
+import { harnessOf } from '@shared/agents'
 import type { ProviderAccess } from '../providers/access'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type { SessionRecord } from '../storage'
@@ -31,8 +32,12 @@ export class ProviderReconnects {
 
   /** The session's agent took `launch`, while whose start the provider may have changed. */
   connected(live: Live, launch: SessionProviderLaunchSpec | undefined): void {
-    if (launch?.access) this.used.set(live, launch.access)
-    else this.used.delete(live)
+    // OpenCode refreshes its shared server when the process configuration changes.
+    if (!launch?.access || harnessOf(live.record.agentId) === 'opencode') {
+      this.used.delete(live)
+      return
+    }
+    this.used.set(live, launch.access)
     // The session does not have the connection yet, so there is nothing to let go of here.
     if (this.isOutdated(live) && !this.hasToAsk(live)) this.reconnectOnceIdle(live)
   }
@@ -54,13 +59,29 @@ export class ProviderReconnects {
     }
   }
 
-  /** A message goes out next, which is when an agent that has to be asked is. */
+  /** Check for background commands as the next message goes out. */
   async beforeTurn(live: Live): Promise<void> {
-    if (!live.connection || !this.isOutdated(live) || !this.host.canReopen(live)) return
-    if (this.host.workingSubagents(live).length > 0 || (await this.runsCommands(live))) {
-      this.note(live, 'once nothing runs in it')
-    } else {
-      await this.reconnect(live)
+    const { connection, turn, startSignal } = live
+    if (!connection || !this.isOutdated(live) || !this.host.canReopen(live)) return
+    if (this.host.workingSubagents(live).length > 0) return
+
+    const stop = new AbortController()
+    const cancel = () => stop.abort()
+    const signal = startSignal ? AbortSignal.any([startSignal, stop.signal]) : stop.signal
+    turn?.ends.push(cancel)
+    try {
+      const records = [live.record, ...this.host.subagents(live)]
+      const answers = await Promise.all(
+        records.map(({ acpSessionId }) =>
+          connection.runsUntoldCommands?.(acpSessionId, signal).catch(() => false),
+        ),
+      )
+      if (signal.aborted || live.connection !== connection || !this.isOutdated(live)) return
+      if (answers.includes(true)) this.note(live, 'once nothing runs in it')
+      else await this.reconnect(live)
+    } finally {
+      const index = turn?.ends.indexOf(cancel) ?? -1
+      if (index >= 0) turn?.ends.splice(index, 1)
     }
   }
 
@@ -88,17 +109,6 @@ export class ProviderReconnects {
   private hasToAsk(live: Live): boolean {
     const runtime = this.host.deps.agents.runtime(live.record.agentId)
     return runtime?.connection.runsUntoldCommands !== undefined
-  }
-
-  /** Whether a command runs in the session or in a subagent of it. No answer counts as one. */
-  private async runsCommands(live: Live): Promise<boolean> {
-    const records = [live.record, ...this.host.subagents(live)]
-    const answers = await Promise.all(
-      records.map(({ acpSessionId }) =>
-        live.connection?.runsUntoldCommands?.(acpSessionId).catch(() => true),
-      ),
-    )
-    return answers.includes(true)
   }
 
   /** Whether the provider is reached with something else now. One that is not listed says nothing. */

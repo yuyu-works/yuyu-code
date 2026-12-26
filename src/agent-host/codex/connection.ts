@@ -3154,19 +3154,22 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /** Codex tells of no command a turn leaves running, and ends it as the thread unloads. */
-  async runsUntoldCommands(sessionId: string): Promise<boolean> {
+  /** Only a confirmed background command delays a provider change. */
+  async runsUntoldCommands(sessionId: string, signal?: AbortSignal): Promise<boolean> {
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), 5_000)
     try {
-      const { data } = await this.call<ThreadBackgroundTerminalsListResponse>(
+      const { data } = await this.rpc.request<ThreadBackgroundTerminalsListResponse>(
         'thread/backgroundTerminals/list',
         { threadId: sessionId },
+        undefined,
+        signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
       )
-      return data.length > 0
-    } catch (error) {
-      // A thread that is not loaded runs none, and a Codex without the method never tells.
-      if (isUnsupportedRpcError(error)) return false
-      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) return false
-      throw error
+      return Array.isArray(data) && data.length > 0
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
     }
   }
 

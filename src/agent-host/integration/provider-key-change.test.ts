@@ -9,6 +9,9 @@ import type { AgentId } from '@shared/thread'
 import { ClaudeConnection } from '../claude/connection'
 import type { SdkMessage, UserInput } from '../claude/sdk'
 import type { HostedDriver } from '../driver'
+import { OpenCodeConnection } from '../opencode/connection'
+import type { ServerEvent } from '../opencode/protocol'
+import { FakeServer, recorded, rootOf } from '../opencode/testing'
 import { FakeAppServer, FakeRpcError, threadResponse, turn } from '../testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
@@ -85,10 +88,10 @@ interface Agent {
 /** What the user typed, which follows the app's own notes. */
 const typed = (text: string): string => text.split('\n').at(-1)!
 
-const codex: Agent = {
+const codex = {
   agentId: 'codex',
   endpoints: { responses: 'https://relay.example.com/v1' },
-  async start(starting) {
+  async start(starting?: () => Promise<void>) {
     const upstream = new Upstream()
     // A thread Codex has loaded keeps its key, whatever a `thread/resume` asks for, and one that
     // was never prompted is on no disk to be loaded from.
@@ -161,12 +164,13 @@ const codex: Agent = {
     const host = await startTestHost({ fakeAppServer: server })
     return {
       host,
+      server,
       window: host.connect(),
       upstream,
       connects: (conversation) => connects.filter((id) => id === conversation).length,
     }
   },
-}
+} satisfies Agent
 
 const claude: Agent = {
   agentId: 'claude-code',
@@ -274,7 +278,12 @@ const MODEL: ProviderModel = {
   source: 'custom',
 }
 
-async function addProvider(rig: Rig, agent: Agent, name: string, apiKey: string) {
+async function addProvider(
+  rig: Pick<Rig, 'window'>,
+  agent: Pick<Agent, 'agentId' | 'endpoints'>,
+  name: string,
+  apiKey: string,
+) {
   const { id } = await rig.window.request('providers.create', {
     name,
     endpoints: agent.endpoints,
@@ -290,7 +299,11 @@ async function addProvider(rig: Rig, agent: Agent, name: string, apiKey: string)
   return id
 }
 
-async function openSession(rig: Rig, agent: Agent, providerId: string | null): Promise<string> {
+async function openSession(
+  rig: Pick<Rig, 'host' | 'window'>,
+  agent: Pick<Agent, 'agentId'>,
+  providerId: string | null,
+): Promise<string> {
   const { id } = await rig.window.request('sessions.create', {
     agentId: agent.agentId,
     projectPath: rig.host.project,
@@ -301,7 +314,7 @@ async function openSession(rig: Rig, agent: Agent, providerId: string | null): P
   return id
 }
 
-const queue = (rig: Rig, sessionId: string, text: string) =>
+const queue = (rig: Pick<Rig, 'window'>, sessionId: string, text: string) =>
   rig.window.request('sessions.queue', { sessionId, content: [{ type: 'text', text }] })
 
 const untilAsked = (rig: Rig, text: string, times = 1) =>
@@ -482,4 +495,71 @@ it('signs the first message with a key that came while Codex was starting', asyn
   await created
   await untilAsked(rig, 'first')
   expect(upstream.keysOf('first')).toEqual([NEW_KEY])
+})
+
+it.each(['times out', 'fails'])('uses the new key if a Codex command query %s', async (result) => {
+  const rig = await codex.start()
+  hosts.push(rig.host)
+  const providerId = await addProvider(rig, codex, 'Relay', OLD_KEY)
+  const sessionId = await openSession(rig, codex, providerId)
+  expect(await ask(rig, sessionId, 'first')).toEqual([OLD_KEY])
+  rig.server.on('thread/backgroundTerminals/list', () => {
+    if (result === 'fails') throw new FakeRpcError(-32603, 'internal error')
+    return new Promise(() => {})
+  })
+  await rig.window.request('providers.setKey', { providerId, apiKey: NEW_KEY })
+  await queue(rig, sessionId, 'next')
+  await vi.waitFor(() => expect(rig.upstream.keysOf('next')).toEqual([NEW_KEY]), { timeout: 8000 })
+  await untilAnswered(rig, sessionId, 'next')
+})
+
+it('starts a fresh OpenCode server for an idle session after a key change', async () => {
+  const requests: string[] = []
+  const driver: HostedDriver = {
+    kind: 'hosted',
+    connect: (context) => {
+      const server = new FakeServer()
+      const config = JSON.parse(context.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
+        provider?: Record<string, { options: { apiKey: string } }>
+      }
+      const key = Object.values(config.provider ?? {})[0]?.options.apiKey ?? OWN_ACCOUNT
+      server.on('POST', /\/prompt$/, ({ path }) => {
+        const sessionId = path.split('/')[3]!
+        requests.push(key)
+        const events = recorded('turn')
+        const turn = JSON.parse(
+          JSON.stringify(events).replaceAll(rootOf(events), sessionId),
+        ) as ServerEvent[]
+        queueMicrotask(() => server.push(...turn))
+        return { data: { id: 'msg_' + requests.length, sessionID: sessionId, type: 'user' } }
+      })
+      return new OpenCodeConnection(context, async () => ({
+        api: server.api,
+        version: '2.3.2',
+        exited: new Promise<void>(() => {}),
+        stop: () => {},
+      }))
+    },
+  }
+  const host = await startTestHost({
+    fakeAs: ['opencode'],
+    programVersions: { opencode: '2.3.2' },
+    drivers: { 'opencode-server': driver },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const rig = { host, window }
+  const agent = {
+    agentId: 'opencode',
+    endpoints: { chat: 'https://relay.example.com/v1' },
+  } as const
+  const providerId = await addProvider(rig, agent, 'Relay', OLD_KEY)
+  const sessionId = await openSession(rig, agent, providerId)
+  await queue(rig, sessionId, 'first')
+  await vi.waitFor(() => expect(requests).toEqual([OLD_KEY]))
+  await window.untilStatus(sessionId, 'ready')
+  await window.request('providers.setKey', { providerId, apiKey: NEW_KEY })
+  await host.host.agentProviders.refreshOpenCodeCache(true)
+  await queue(rig, sessionId, 'second')
+  await vi.waitFor(() => expect(requests).toEqual([OLD_KEY, NEW_KEY]))
 })

@@ -1010,7 +1010,7 @@ export interface AgentConnection {
    * Whether commands of the session's earlier turns still run, which end with the session. Only on
    * an agent that has to be asked; the host hears from the others as such work starts and ends.
    */
-  runsUntoldCommands?(sessionId: string): Promise<boolean>
+  runsUntoldCommands?(sessionId: string, signal?: AbortSignal): Promise<boolean>
   /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).

@@ -184,14 +184,13 @@ describe('ProviderReconnects', () => {
       expect(live.releaseAfterIdle).toBeNull()
       expect(host.detachStale).not.toHaveBeenCalled()
       await reconnects.beforeTurn(live)
-      expect(runsUntoldCommands.mock.calls).toEqual([['root'], ['child']])
+      expect(runsUntoldCommands.mock.calls.map(([id]) => id)).toEqual(['root', 'child'])
       expect(host.detachStale).toHaveBeenCalledExactlyOnceWith(live)
     })
 
     it.each([
       ['the session', 'root', true],
       ['a subagent', 'child', true],
-      ['what gave no answer', 'root', new Error('timed out')],
     ])('keeps it while a command runs in %s', async (_, id, answer) => {
       const { live, host, reconnects, running } = asked()
       running.set(id, answer)
@@ -201,6 +200,30 @@ describe('ProviderReconnects', () => {
       running.clear()
       await reconnects.beforeTurn(live)
       expect(host.detachStale).toHaveBeenCalledExactlyOnceWith(live)
+    })
+
+    it('reconnects after a failed query unless another thread confirms a command', async () => {
+      const { live, host, reconnects, running } = asked()
+      running.set('root', new Error('query failed'))
+      running.set('child', true)
+      await reconnects.beforeTurn(live)
+      expect(host.detachStale).not.toHaveBeenCalled()
+      running.delete('child')
+      await reconnects.beforeTurn(live)
+      expect(host.detachStale).toHaveBeenCalledExactlyOnceWith(live)
+    })
+
+    it('stops asking when the turn ends without detaching the connection', async () => {
+      const { live, host, reconnects } = asked()
+      const ends: (() => void)[] = []
+      live.turn = { ends } as Live['turn']
+      live.connection!.runsUntoldCommands = async (_, signal?: AbortSignal) =>
+        new Promise((resolve) => signal?.addEventListener('abort', () => resolve(false)))
+      const pending = reconnects.beforeTurn(live)
+      expect(ends).toHaveLength(1)
+      for (const end of ends.splice(0)) end()
+      await pending
+      expect(host.detachStale).not.toHaveBeenCalled()
     })
 
     it('keeps it while a subagent works', async () => {
