@@ -9,7 +9,14 @@
 
 import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
-import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
+import {
+  fullAccessVerifyPrompt,
+  reconfirmFullChatLevelMessage,
+  sshExecutionAction,
+  sshExecutionMessage,
+  sshExecutionTarget,
+  sshServerChangedText,
+} from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import {
   allBotChats,
@@ -413,18 +420,69 @@ export struct BotSettingsPage {
       const bot = this.bot();
       if (bot === undefined) return;
       const grants = changes.grants !== undefined ? this.grants(bot) : [];
-      const addsFull = changes.grants?.some((next: BotGrant): boolean =>
+      let canSend: (() => boolean) | undefined;
+      const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
         botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
           botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
-      if (addsFull || (changes.chatLevel === 'full' && bot.chatLevel !== 'full')) {
+      if (changes.grants !== undefined || changes.chatLevel !== undefined) {
         const hostId = this.hostId;
+        const generation = this.store.hostConnectionGeneration(hostId);
+        const locks = securityLock.lockCount;
         const before = JSON.stringify(grants);
-        if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
-        const current = this.bot();
-        if (!this.online() || hostId !== this.hostId || current === undefined || current.id !== bot.id ||
-          current.chatLevel !== bot.chatLevel || (addsFull && JSON.stringify(this.grants(current)) !== before)) return;
+        const name = bot.name;
+        const home = this.hostName();
+        const level = bot.chatLevel;
+        const current = (): boolean => {
+          const live = this.bot();
+          return !this.closed && this.online() && !securityLock.isLocked && locks === securityLock.lockCount &&
+            hostId === this.hostId && generation === this.store.hostConnectionGeneration(hostId) &&
+            home === this.hostName() && live !== undefined && live.id === bot.id && live.name === name &&
+            live.chatLevel === level && (changes.grants === undefined || JSON.stringify(this.grants(live)) === before);
+        };
+        const ssh = elevated.filter((g: BotGrant): boolean => g.kind === 'ssh');
+        const keys: string[] = [];
+        const labels: string[] = [];
+        for (const grant of ssh) {
+          const target = sshExecutionTarget(grant, this.store.sshServersForHost(hostId));
+          if (target === undefined) {
+            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
+            return;
+          }
+          keys.push(target.key);
+          labels.push(target.label);
+        }
+        const sameTargets = (): boolean => ssh.every((g: BotGrant, index: number): boolean =>
+          sshExecutionTarget(g, this.store.sshServersForHost(hostId))?.key === keys[index]);
+        if (ssh.length > 0) {
+          const accepted = await new Promise<boolean>((resolve) => {
+            const s = botV2Strings(this.lang());
+            showAppAlert(this.getUIContext(), {
+              title: s.sshLevelLabel,
+              message: sshExecutionMessage(this.lang(), name, home, labels),
+              primaryButton: { value: s.cancel, action: (): void => resolve(false) },
+              secondaryButton: {
+                value: sshExecutionAction(this.lang()),
+                fontColor: this.palette.dangerStrong,
+                action: (): void => resolve(true),
+              },
+            }, (): boolean => current() && sameTargets(), (): void => resolve(false));
+          });
+          if (!accepted || !current() || !sameTargets()) return;
+        }
+        const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && bot.chatLevel !== 'full');
+        if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
+        if (!current() || !sameTargets()) return;
+        if (ssh.length > 0) {
+          const vault = await this.store.getSshVault(hostId);
+          if (!current() || !sameTargets() || ssh.some((g: BotGrant, index: number): boolean =>
+            sshExecutionTarget(g, vault.servers)?.key !== keys[index])) {
+            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
+            return;
+          }
+        }
+        canSend = (): boolean => current() && sameTargets();
       }
-      await this.store.updateBot(this.hostId, this.botId, changes);
+      await this.store.updateBot(this.hostId, this.botId, changes, canSend);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
     }
@@ -570,16 +628,20 @@ export struct BotSettingsPage {
     const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
+    const name = bot.name;
+    const home = this.hostName();
+    const level = bot.chatLevel;
     showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
-      message: s.fullAccessConfirmBody,
+      message: reconfirmFullChatLevelMessage(this.lang(), name, home),
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.patchBot({ chatLevel: 'full' }); },
       },
-    }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId,
+    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.bot()?.id === botId &&
+      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level,
       (): void => this.confirmFullChatLevel());
   }
 
@@ -615,7 +677,9 @@ export struct BotSettingsPage {
   }
 
   private updateGrantSshLevel(bot: BotView, grant: BotGrant, nextLevel: BotSshGrantLevel): void {
+    if (grant.kind !== 'ssh' || grant.level === nextLevel || this.closed || this.bot()?.id !== bot.id) return;
     const all = this.grants(bot);
+    if (JSON.stringify(all) !== JSON.stringify(this.grants(this.bot()!))) return;
     const targetId = botGrantId(grant);
     const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
       botGrantId(g) === targetId ? botGrantWithSshLevel(g, nextLevel) : g);

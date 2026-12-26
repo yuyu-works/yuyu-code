@@ -1246,6 +1246,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
+  private sshVaultReads: Map<string, LiveSessionRequest> = new Map();
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
   private sshLeasesLoadedHosts: Set<string> = new Set();
   private sshLeasesInFlight: Set<string> = new Set();
@@ -6358,39 +6359,41 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
-  async createBot(hostId: string, draft: BotDraft): Promise<BotView> {
-    const client = this.requireBotClient(hostId);
+  async createBot(hostId: string, draft: BotDraft, current?: () => boolean): Promise<BotView> {
+    const client = this.requireHostClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
+    const send = (origami: boolean): Promise<LiveSessionUpdate> => client.call(
+      client.wire.createBot(this.withWireDraftAvatar(draft, origami, supportsPa)), undefined, current, 'noReplay',
+    );
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, supports, supportsPa)));
+      res = await send(supports);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (supports && draft.avatar !== undefined && draft.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
-        this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false, supportsPa)));
-      } else {
-        throw error instanceof Error ? error : new Error(msg);
-      }
+      if (!(error instanceof HostCallError) || error.code !== 'invalid_params' || !supports ||
+        draft.avatar?.kind !== 'preset' || !isInvalidBotAvatarError(error.hostText)) throw error as Error;
+      this.markLegacyBotAvatarHost(hostId);
+      res = await send(false);
     }
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     this.upsertBot(res.botChanged);
     return res.botChanged;
   }
 
-  async updateBot(hostId: string, botId: string, changes: BotChanges): Promise<BotView> {
+  async updateBot(hostId: string, botId: string, changes: BotChanges, current?: () => boolean): Promise<BotView> {
     const client = this.requireBotClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)));
+      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)),
+        undefined, current, current ? 'noReplay' : undefined);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
         this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)));
+        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)),
+          undefined, current, current ? 'noReplay' : undefined);
       } else {
         throw error instanceof Error ? error : new Error(msg);
       }
@@ -6443,14 +6446,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     hostId: string,
     botId: string | null,
     routingMode?: BotRoutingMode,
+    current?: () => boolean,
   ): Promise<BotPersonalState> {
     if (!this.hostSupportsPersonalAgent(hostId)) {
       throw new Error('This computer does not support Personal Assistant yet.');
     }
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.setPersonalBot(botId, routingMode));
+    const allowed = current ?? this.hostWriteGuard(hostId);
+    if (!allowed()) throw new HostRequestNotStarted('offline');
+    const res = await client.call(client.wire.setPersonalBot(botId, routingMode), undefined, allowed, 'noReplay');
     if (res.botPersonalState === undefined) throw new Error('Missing personal agent state');
-    this.applyPersonalState(hostId, res.botPersonalState);
+    if (allowed()) this.applyPersonalState(hostId, res.botPersonalState);
     return res.botPersonalState;
   }
 
@@ -6570,6 +6576,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return undefined;
   }
 
+  botWriteGuard(hostId: string): () => boolean {
+    const paired = this.hostPairingKey(hostId);
+    const allowed = this.hostWriteGuard(hostId);
+    return (): boolean => allowed() && this.hostPairingKey(hostId) === paired;
+  }
+
+  async mayApproveBotChange(full: boolean, creating: boolean = false): Promise<boolean> {
+    if (this.isAppLocked()) return false;
+    const language = this.effectiveAppLanguage();
+    const title = fullAccessVerifyPrompt(language);
+    if (notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+      const prompt = full ? title : yuyuSecurityText(language).promptAllow;
+      return await securityLock.verifySensitiveAction(prompt) === 'success' && !this.isAppLocked();
+    }
+    if (!full) return true;
+    return creating ? securityLock.confirmRoutineFullAccess(title) : securityLock.mayChooseFullAccess(title);
+  }
+
   async answerBotChange(
     fullSessionId: string,
     entryId: string,
@@ -6578,22 +6602,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     createdBotId?: string,
     shown?: string[],
     check?: AnswerCheck,
+    current?: () => boolean,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
     const entry = this.botApproval(fullSessionId, entryId)?.botChange;
-    if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete' &&
-      (entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess))) {
+    let canSend = current;
+    if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete') {
       const before = JSON.stringify(entry);
-      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
-        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
-        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) !== before) {
+      const allowed = this.hostWriteGuard(fullSessionId.split('/')[0]);
+      canSend = (): boolean => allowed() && (current === undefined || current()) &&
+        this.sameSessionConnection(fullSessionId, target) && entry?.outcome === undefined &&
+        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) === before;
+      const full = entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess) === true;
+      if (!await this.mayApproveBotChange(full) || !canSend()) {
         throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       }
     }
     check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
+      undefined, canSend, canSend ? 'noReplay' : undefined,
     );
   }
 
@@ -6821,16 +6850,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.sshServersByHost[hostId] ?? [];
   }
 
+  private receiveSshVault(hostId: string, snapshot: SshVaultSnapshot): void {
+    this.sshVaultReads.delete(hostId);
+    this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(snapshot));
+  }
+
   async getSshVault(hostId: string): Promise<SshVaultSnapshot> {
     const client = this.requireBotClient(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    const request = client.wire.getSshVault();
+    this.sshVaultReads.set(hostId, request);
     try {
-      const res = await client.call(client.wire.getSshVault());
-      const snapshot = res.sshVaultSnapshot ?? emptySshVaultSnapshot();
-      this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(snapshot));
-      return snapshot;
+      const res = await client.call(request, undefined, undefined, 'noReplay');
+      // A push or a newer read may have overtaken a multipart response.
+      if (this.sshVaultReads.get(hostId) !== request || this.clients.get(hostId) !== client ||
+        this.hostConnectionGeneration(hostId) !== generation || !res.sshVaultSnapshot) return emptySshVaultSnapshot();
+      this.receiveSshVault(hostId, res.sshVaultSnapshot);
+      return res.sshVaultSnapshot;
     } catch (error) {
       if (this.isMethodUnavailable(error as Error)) return emptySshVaultSnapshot();
       throw error instanceof Error ? error : new Error(this.fallbackError('load_ssh_vault'));
+    } finally {
+      if (this.sshVaultReads.get(hostId) === request) this.sshVaultReads.delete(hostId);
     }
   }
 
@@ -10639,6 +10680,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botPendingAsks = {};
     this.botWorkRestrictedSessions = {};
     this.sshServersByHost = {};
+    this.sshVaultReads.clear();
     this.sshLeasesByHost = {};
     this.sshLeasesLoadedHosts.clear();
     this.sshLeasesInFlight.clear();
@@ -11038,8 +11080,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.botTargetsChanged === true) {
       void this.refreshBotTargets(hostId);
     }
-    if (update.sshVaultSnapshot !== undefined) {
-      this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(update.sshVaultSnapshot));
+    if (update.sshVaultSnapshot !== undefined && update.ack === undefined) {
+      this.receiveSshVault(hostId, update.sshVaultSnapshot);
     }
     if (update.sshLeases !== undefined) {
       this.sshLeasesByHost = recordSet(this.sshLeasesByHost, hostId, update.sshLeases);
@@ -12555,6 +12597,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   hostConnectionGeneration(hostId: string): number {
     return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
+  }
+
+  hostClockNow(hostId: string): number {
+    return this.clients.get(hostId)?.wire.hostClockNow() ?? Date.now();
   }
 
   sessionComputerState(fullSessionId: string): SessionComputerUseState | null {
@@ -14263,6 +14309,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (): void => this.notifyReadAheadUpdate(),
     );
     client.isAppLocked = (): boolean => this.isAppLocked();
+    client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);
     this.ensureReadAhead(id, client);
@@ -14629,6 +14676,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().removeHost(hostId);
     this.botListsRead.delete(hostId);
     this.sshServersByHost = recordDropKey(this.sshServersByHost, hostId);
+    this.sshVaultReads.delete(hostId);
     this.sshLeasesByHost = recordDropKey(this.sshLeasesByHost, hostId);
     this.sshLeasesLoadedHosts.delete(hostId);
     this.sshLeasesInFlight.delete(hostId);

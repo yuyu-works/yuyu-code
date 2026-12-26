@@ -270,8 +270,8 @@ export function botGrantDisplayName(grant: BotGrant): string {
 }
 
 export function botGrantIsFullAccess(grant: BotGrant): boolean {
-  if (grant.kind === 'ssh' || grant.kind === 'mcp_tool') return false;
-  return grant.level === 'full';
+  if (grant.kind === 'ssh') return grant.level === 'exec';
+  return grant.kind !== 'mcp_tool' && grant.level === 'full';
 }
 
 export function botGrantWithLevel(grant: BotGrant, level: BotGrantLevel): BotGrant {

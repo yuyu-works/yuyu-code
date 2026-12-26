@@ -1773,6 +1773,8 @@ export function parseBotHostTargets(value: unknown): BotHostTarget[] {
       online: bool(obj.online, false),
       isSelf,
       projects,
+      // A partial or missing list cannot establish that a granted project was removed.
+      projectsUnavailable: !Array.isArray(obj.projects) || projects.length !== obj.projects.length,
       extraFolders: parseBotAuthorizedFolders(obj.extraFolders),
       agents,
       load,
