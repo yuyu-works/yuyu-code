@@ -282,11 +282,13 @@ async function setup(
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
     timings: { botModeRetryMs: number }
+    holdReason(live: unknown): string | null
     live: Map<
       string,
       {
         record: SessionRecord
         interSessionTimer: ReturnType<typeof setTimeout> | null
+        botModeRetry?: { failures: number }
         routineScope: unknown
         outsideTurn: unknown
         turn: { markReadOnEnd?: boolean; promptDispatched?: boolean } | null
@@ -2370,6 +2372,7 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
           entry.kind === 'notice' && entry.titleTemplate?.key === 'notice.botModeRetry.title',
       )
       expect(notices).toHaveLength(1)
+      expect(h.inside.live.get(CHAT)!.botModeRetry).toBeUndefined()
     },
   )
 
@@ -2388,9 +2391,10 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await h.reached('What is new?')
     expect(h.modeFor('What is new?')).toBe('plan')
     expect(live.interSessionTimer).toBeNull()
+    expect(live.botModeRetry).toBeUndefined()
   })
 
-  it('cancels the next attempt on shutdown', async () => {
+  it.each(['shutdown', 'stop'])('cancels the next attempt on %s', async (action) => {
     const h = await setup(FULL, own, EVERY_MODE)
     let tries = 0
     vi.spyOn(h.agent.refuses, 'includes').mockImplementation(
@@ -2399,8 +2403,11 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await fromBot(h, 'What is new?')
     const live = h.inside.live.get(CHAT)!
     await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
-    h.sessions.shutdown()
+    expect(h.inside.holdReason(live)).toBeNull()
+    if (action === 'shutdown') h.sessions.shutdown()
+    else expect((await h.sessions.stopFromTool(CHAT)).clearedQueue).toBe(1)
     expect(live.interSessionTimer).toBeNull()
+    expect(live.botModeRetry).toBeUndefined()
   })
 
   it.each([
@@ -2428,6 +2435,22 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await h.idle()
     await settled()
     await goesOnIn(h, wanted)
+  })
+
+  it('restores the earlier choice when the overlapping mode change fails', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    const lower = hold(h)
+    await fromBot(h, 'What is new?')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    h.agent.refuses = [FULL]
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    lower()
+    await expect(picked).rejects.toThrow()
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, 'acceptEdits')
   })
 
   it('is what comes back when the message came in as the agent took it', async () => {
