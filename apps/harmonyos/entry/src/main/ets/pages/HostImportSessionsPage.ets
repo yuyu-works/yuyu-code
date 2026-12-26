@@ -185,9 +185,10 @@ export struct HostImportSessionsPage {
             .backgroundColor(this.palette.controlTint).fontColor(this.palette.control)
             .onClick((): void => { void this.model.refresh(); });
         } else {
-          Text(this.data().interrupted ? this.copy().interrupted : this.copy().note)
+          Text(this.data().notSent ? this.copy().notSent :
+            (this.data().interrupted ? this.copy().interrupted : this.copy().note))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.data().interrupted ? this.palette.warning : this.palette.ink2).width('100%');
+            .fontColor(this.data().notSent || this.data().interrupted ? this.palette.warning : this.palette.ink2).width('100%');
           if (this.data().incomplete) {
             Text(this.copy().incomplete).fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontColor(this.palette.warning).width('100%');

@@ -1,4 +1,4 @@
-import { HostCallError } from './HostSessions';
+import { HostCallError, isUnsentHostRequest } from './HostSessions';
 import { HostStorageClient } from './HostStorageProtocol';
 import type { FoundSession, ImportReceipt, StorageHost } from './HostStorageProtocol';
 
@@ -52,6 +52,7 @@ export class HostImportState {
   sending: boolean = false;
   stopping: boolean = false;
   interrupted: boolean = false;
+  notSent: boolean = false;
   incomplete: boolean = false;
   imported: number = 0;
   total: number = 0;
@@ -72,6 +73,7 @@ export class HostImportState {
     byHost?: Map<string, ImportCopies>): Promise<void> {
     if (hostId === this.hostId && online === this.online && connection === this.connection) return;
     this.epoch++;
+    this.notSent = false;
     if (this.inFlight.length > 0) this.lostReply();
     if (hostId !== this.hostId) {
       if (this.copies.onLate === this.onLate) this.copies.onLate = undefined;
@@ -243,6 +245,7 @@ export class HostImportState {
     if (!chosen.length) return;
     const epoch = this.epoch;
     this.sending = true;
+    this.notSent = false;
     this.stopping = false;
     this.interrupted = false;
     this.imported = 0;
@@ -265,7 +268,18 @@ export class HostImportState {
       try {
         results = await this.client.importBatch(this.hostId, batch);
       } catch (error) {
-        // Only a validation refusal guarantees the entire batch was rejected before writing.
+        if (isUnsentHostRequest(error as Error)) {
+          if (epoch !== this.epoch) {
+            // Leaving the page may already have marked this attempt as unresolved.
+            copies.confirm(batch, attempt);
+            return;
+          }
+          this.inFlight = [];
+          this.notSent = true;
+          this.updateProgress(chosen, end);
+          break;
+        }
+        // Only an explicit validation refusal allows splitting a submitted batch.
         if (!(error instanceof HostCallError && error.code === 'invalid_params')) {
           if (epoch !== this.epoch) return;
           this.lostReply();

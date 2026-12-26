@@ -149,7 +149,7 @@ test('a dropped second batch is reconciled before retry, including forks that ar
   await state.sync('a', false);
   await state.run();
   await state.sync('a', true);
-  second.reject(new Error('offline'));
+  second.reject(new Error('Request cancelled'));
   await pending;
   assert.equal(reads, 2, 'reconnect skipped discovery');
   assert.equal(sends.length, 2, 'batch resent without a user action');
@@ -357,8 +357,57 @@ test('stop also works between individual imports after validation failed', async
   assert.equal(state.imported, 1);
 });
 
+test('an unsent second batch keeps prior progress and every remaining pick until manual retry', async () => {
+  const all = sessions(41);
+  all[20].held = true;
+  const writes = [];
+  let attempts = 0;
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: all };
+    if (++attempts === 2) throw new Error('offline');
+    writes.push(params.items);
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.equal(attempts, 2);
+  assert.deepEqual(writes.map(batch => batch.length), [20]);
+  assert.deepEqual([state.imported, state.total], [20, 41]);
+  assert.deepEqual([...state.selected], all.slice(20).map(row => row.dedupeKey));
+  assert.equal(state.uncertain.size, 0);
+  assert.equal(state.interrupted, false);
+  assert.equal(state.notSent, true);
+  await state.run();
+  assert.equal(state.notSent, false);
+  assert.deepEqual(ids(writes.flat()), all.map(row => row.acpSessionId));
+  assert.equal(writes.flat().filter(item => item.fork).length, 1);
+});
+
+test('a late local refusal clears only its own pending copy', async () => {
+  const refusal = Promise.withResolvers();
+  let attempts = 0;
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: [{ ...session(0), held: true }] };
+    if (++attempts === 1) throw new Error('Request cancelled');
+    return refusal.promise;
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  state.toggle('k0');
+  const retry = state.run();
+  await state.sync('a', false);
+  assert.deepEqual([...state.uncertain.get('k0')], [1, 2]);
+  refusal.reject(new Error('offline'));
+  await retry;
+  assert.deepEqual([...state.uncertain.get('k0')], [1]);
+  assert.equal(attempts, 2);
+});
+
 test('lost replies and other host errors never split or resend a batch', async () => {
-  for (const error of [new Error('offline'), new Error('invalid_params'), new HostCallError('busy', 'invalid_params')]) {
+  for (const error of [new Error('Request cancelled'), new Error('invalid_params'),
+    new HostCallError('busy', 'invalid_params'), new HostCallError('internal', 'offline')]) {
     const all = sessions(3);
     all[1].held = true;
     const sends = [];
@@ -402,7 +451,7 @@ test('a disconnect while splitting leaves only the in-flight copy uncertain', as
     if (!params.items) return { sessions: all };
     sends.push(ids(params.items));
     validateBatch(params.items);
-    if (sends.length === 3) throw new Error('offline');
+    if (sends.length === 3) throw new Error('Request cancelled');
     return ok(params.items);
   } }, silent);
   await state.sync('a', true);

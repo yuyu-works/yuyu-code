@@ -126,7 +126,7 @@ test('a reconnect redraws uncertain copies and requires a manual choice', async 
   assert.match(textOn(page), /Offline/);
   online = true;
   changed('a');
-  reply.reject(new Error('offline'));
+  reply.reject(new Error('Request cancelled'));
   await setImmediate();
   assert.match(textOn(page), /A copy may already exist/);
   assert.equal(controls(page).some(c => c.label.includes('Select all')), false);
@@ -155,7 +155,7 @@ for (const leavePending of [false, true]) {
     button(first, 'Select all').press();
     button(first, 'Import 2').press();
     if (!leavePending) {
-      reply.reject(new Error('offline'));
+      reply.reject(new Error('Request cancelled'));
       await setImmediate();
     }
     first.aboutToDisappear();
@@ -295,7 +295,7 @@ test('a failed reconnect scan still shows the uncertain cleanup result', async (
   dialog.secondaryButton.action();
   online = false;
   changed('a');
-  reply.reject(new Error('offline'));
+  reply.reject(new Error('Request cancelled'));
   online = true;
   changed('a');
   await setImmediate();

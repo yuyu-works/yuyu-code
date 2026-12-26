@@ -7,6 +7,7 @@ import {
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
+import { HostImportState } from '../../../entry/src/main/ets/state/HostImportState.ts';
 import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/HostStorageState.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
@@ -2014,7 +2015,7 @@ test('Git watches forget a folder when its last page closes after host removal',
 
 async function storagePage(t, name, method, result) {
   const f = await connectedAppFixture(t);
-  const parts = { HostStorageState, canClean, formatDiskBytes, scaledFont: n => n,
+  const parts = { HostImportState, HostStorageState, canClean, formatDiskBytes, scaledFont: n => n,
     ...load('theme/HostAdminStrings.ets'), ...load('yuyu/HostStorageStrings.ets') };
   let dialog;
   const page = open(load('pages/' + name + '.ets', parts)[name], {
@@ -2066,4 +2067,27 @@ test('cleanup during a failed move keeps the scan and requires a new confirmatio
   f.confirm();
   await f.delivered(0);
   assert.equal(f.rounds[0].requests.some(r => r.method === 'storage.clean'), false);
+});
+
+test('session import during a failed move keeps ordinary sessions and copies selected', async t => {
+  const sessions = ['ordinary', 'copy'].map(key => ({
+    dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: key === 'copy',
+  }));
+  const f = await storagePage(t, 'HostImportSessionsPage', 'sessions.discoverImportable', { sessions });
+  f.press('Select all');
+  await duringFailedMove(f, () => f.press('Import 2'));
+  const peer = f.rounds[0];
+  const refresh = peer.requests.filter(r => r.method === 'sessions.discoverImportable')[1];
+  if (refresh) await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
+  await until(() => !f.page.model.loading);
+  assert.match(textOn(f.page), /This batch was not sent/);
+  assert.doesNotMatch(textOn(f.page), /A copy may already exist|Some results are unknown/);
+  assert.deepEqual([...f.page.model.selected], ['ordinary', 'copy']);
+  assert.equal(f.page.model.uncertain.size, 0);
+  assert.equal(f.page.model.ready(), true);
+  assert.equal(refresh, undefined);
+  f.page.strings = { language: 'zh-CN' };
+  assert.match(textOn(f.page), /这一批没有发出去/);
+  assert.match(textOn(f.page), /导入 2 条/);
+  assert.equal(f.page.model.inFlight.length, 0);
 });

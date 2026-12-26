@@ -33,6 +33,7 @@ export interface HostStorageStrings {
   large: string;
   copy: string;
   uncertain: string;
+  notSent: string;
   interrupted: string;
   earlier: string;
 }
@@ -75,6 +76,7 @@ const en: HostStorageStrings = {
   large: 'This session is too large to import.',
   copy: 'Open in another tool. Importing creates a copy.',
   uncertain: 'A copy may already exist. Check your session list before selecting this again.',
+  notSent: 'This batch was not sent. Try again when connected.',
   interrupted: 'Some results are unknown. Review the refreshed selection before continuing.',
   earlier: 'Earlier version',
 };
@@ -135,6 +137,7 @@ const zh: HostStorageStrings = {
   large: '会话太大，无法导入。',
   copy: '在别的工具里开着，导入时会新建副本。',
   uncertain: '可能已经导过一份，先去会话列表看看。确认后可重新勾选。',
+  notSent: '这一批没有发出去，请连上电脑后再试。',
   interrupted: '部分结果未确认，请核对刷新后的选择再继续。',
   earlier: '较早的版本',
 };
