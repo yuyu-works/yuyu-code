@@ -37,7 +37,13 @@ import { pageGlide } from '@renderer/lib/row-glide'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import {
+  isAway,
+  isHostOnline,
+  useHostsStore,
+  useOtherHosts,
+  type OtherHost,
+} from '@renderer/stores/hosts'
 import {
   disconnectRemoteDesktopSession,
   isRemoteDesktopSessionAlive,
@@ -80,6 +86,16 @@ function formatDuration(startedAt: number, endedAt: number | null, now: number):
   return rem > 0 ? `${min}m ${rem}s` : `${min}m`
 }
 
+/** Catch up on changes since the sidebar read, once per host on entry or reconnection. */
+function PairedHostStatus({ hostId }: { hostId: string }) {
+  useEffect(() => {
+    const release = retainRemoteDesktopStatusSubscription(hostId)
+    void refreshRemoteDesktopHostStatus(hostId)
+    return release
+  }, [hostId])
+  return null
+}
+
 export function RemoteDesktopHub() {
   const { t } = useTranslation(['remoteDesktop', 'sidebar'])
   const { t: ts } = useTranslation('settings')
@@ -105,28 +121,9 @@ export function RemoteDesktopHub() {
   const [disconnectingLocal, setDisconnectingLocal] = useState(false)
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Subscribe to live status events for online paired hosts while the hub is open.
-  const onlineHostIds = useMemo(
-    () =>
-      otherHosts
-        .filter((host) => !isAway(host.connection))
-        .map((host) => host.id)
-        .sort(),
-    [otherHosts],
-  )
-  const onlineHostKey = onlineHostIds.join(',')
-
-  useEffect(() => {
-    if (!onlineHostKey) return
-    const unsubs: (() => void)[] = []
-    for (const hostId of onlineHostKey.split(',')) {
-      if (!hostId) continue
-      unsubs.push(retainRemoteDesktopStatusSubscription(hostId))
-    }
-    return () => {
-      for (const unsub of unsubs) unsub()
-    }
-  }, [onlineHostKey])
+  const onlineHostIds = otherHosts
+    .filter((host) => isHostOnline(host.connection))
+    .map((host) => host.id)
 
   useEffect(
     () => () => {
@@ -220,6 +217,9 @@ export function RemoteDesktopHub() {
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-hub">
+      {onlineHostIds.map((hostId) => (
+        <PairedHostStatus key={hostId} hostId={hostId} />
+      ))}
       <PageHead page="remoteDesktop" title={t('title')} />
       <div className="k-rd-hub__scroll">
         <div className="k-rd-hub__col">
