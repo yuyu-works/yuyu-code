@@ -64,6 +64,7 @@ export function parseTerminalInfoFull(raw: unknown): TerminalInfoFull | null {
     shell: str(o.shell),
     title: str(o.title),
     busy: o.busy === true,
+    busyKnown: typeof o.busy === 'boolean' ? undefined : false,
     exitCode: exitCode !== undefined ? Math.round(exitCode) : undefined,
     createdAt: num(o.createdAt),
     sessionId: optStr(o.sessionId),

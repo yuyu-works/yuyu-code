@@ -1586,6 +1586,19 @@ describe("Kettu's own setup below Full access (#8694)", () => {
     expect(await h.during('own', () => h.say('own'), look)).toEqual(mine)
   })
 
+  it('limits workflow assignments to a direct owner turn even in Full access', async () => {
+    const h = await setup([
+      record('bot', FULL, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
+      record('routine', FULL, { origin: 'routine' }),
+      record('peer', FULL),
+    ])
+    const owner = (id: string) => () => h.sessions.ownerConfigTurn(id)
+    expect(await h.during('bot', () => h.say('bot'), owner('bot'))).toBe(true)
+    expect(await h.during('bot', () => h.say('bot', { channel: GROUP }), owner('bot'))).toBe(false)
+    expect(await h.during('bot', () => h.tell('bot', from('peer')), owner('bot'))).toBe(false)
+    expect(await h.during('routine', () => h.say('routine'), owner('routine'))).toBe(false)
+  })
+
   it('asks in sessions the owner did not start, also once they write there', async () => {
     const records = [
       record('routine', AUTO, {

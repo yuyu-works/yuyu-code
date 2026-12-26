@@ -255,6 +255,7 @@ export class DualAcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  nextModeOf?: AgentConnection['nextModeOf']
   canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   rewindSession?: (
     sessionId: string,
@@ -379,6 +380,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.taskLog = delegate.taskLog
       ? (sessionId, taskId, options) => delegate.taskLog!(sessionId, taskId, options)
+      : undefined
+    this.nextModeOf = delegate.nextModeOf
+      ? (sessionId) => delegate.nextModeOf!(sessionId)
       : undefined
     this.canForkRewind = delegate.canForkRewind
       ? (sessionId, cwd) => delegate.canForkRewind!(sessionId, cwd)

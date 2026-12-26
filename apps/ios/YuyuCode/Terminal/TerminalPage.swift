@@ -1,16 +1,30 @@
 import YuyuKit
 import SwiftUI
 
-/// A computer's own terminals, whichever folder they started in; a new one starts in its home.
+/// A computer's own terminals, whichever folder they started in; a new one starts in its home, or
+/// in a project's folder when the home is not one.
 struct HostTerminalPage: View {
   let host: HostModel
   @State private var home: String?
+  /// The computer was asked for its home folder, whether or not it said.
+  @State private var asked = false
+  @State private var folder: String?
+
+  /// The computer has said what it needs to for a folder to be chosen.
+  private var ready: Bool { asked && host.known.contains(.projects) }
+  private var start: String? {
+    ready ? TerminalStart.folder(home: home, projects: host.projects, keeping: folder) : nil
+  }
 
   var body: some View {
-    TerminalPage(host: host, cwd: home, whole: true)
+    TerminalPage(host: host, cwd: start, whole: true, home: home, noProject: ready && start == nil)
+      .onChange(of: start, initial: true) { if let start { folder = start } }
       .task(id: host.state.isConnected) {
         guard home == nil, host.state.isConnected else { return }
-        home = (try? await host.client.fsRoots().home) ?? host.projects.first { !$0.missing }?.path
+        let root = try? await host.client.fsRoots().home
+        guard !Task.isCancelled else { return }
+        home = root
+        asked = true
       }
   }
 }
@@ -19,13 +33,18 @@ struct HostTerminalPage: View {
 /// bar above the keyboard. After five minutes away it asks for Face ID before showing again.
 struct TerminalPage: View {
   let host: HostModel
-  /// Where a new terminal starts: the session's project.
+  /// Where a new terminal starts: the session's project, or on the computer's page the folder
+  /// `HostTerminalPage` chose.
   let cwd: String?
   var sessionId: String?
   /// Whether the project is a Git repository, for the mark on its line outside a session.
   var repo = false
   /// Every terminal of the computer, rather than the project's.
   var whole = false
+  /// The computer's home folder, on its own page.
+  var home: String?
+  /// The computer has no project to start a terminal in.
+  var noProject = false
 
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
@@ -41,6 +60,10 @@ struct TerminalPage: View {
   @State private var turnedOff = false
   /// A Take over or Hand back on its way.
   @State private var switching = false
+  /// The terminals this page started in a project's folder because the home folder is not one.
+  @State private var startedElsewhere: Set<String> = []
+  /// Counts the times the page has its terminals read, after which it may start the first one.
+  @State private var arrivals = 0
 
   /// Whose tabs show: the project's folder, or nil for the computer's.
   private var place: String? { whole ? nil : cwd }
@@ -109,7 +132,7 @@ struct TerminalPage: View {
       self.model = model
       await model.reopenIfNeeded()
       if !model.loaded { await model.reload() }
-      openFirst(model)
+      arrivals += 1
       await lock.unlock(automatic: true)
     }
     .onChange(of: host.terminalAllowed) { _, allowed in
@@ -135,8 +158,9 @@ struct TerminalPage: View {
       }
     }
     .onChange(of: canType, initial: true) { model?.canType = canType }
-    .onChange(of: "\(cwd ?? "") \(canType)") {
-      if let model, model.loaded { openFirst(model) }
+    // Not from the task above, which keeps the folder as it was when the page appeared.
+    .onChange(of: "\(cwd ?? "") \(canType) \(arrivals)") {
+      if let model, arrivals > 0 { openFirst(model) }
     }
   }
 
@@ -144,10 +168,16 @@ struct TerminalPage: View {
 
   /// "~/code", where the shown terminal started.
   private var folder: String? {
-    let path = model?.selected(in: place)?.projectPath ?? cwd
-    guard let path else { return nil }
-    guard whole, let cwd, path == cwd || path.hasPrefix(cwd + "/") else { return NewSessionView.shortPath(path) }
-    return "~" + path.dropFirst(cwd.count)
+    (model?.selected(in: place)?.projectPath ?? cwd).map(shortPath)
+  }
+
+  /// A path on the computer, under its home as "~" where the home is known.
+  private func shortPath(_ path: String) -> String {
+    guard whole else { return NewSessionView.shortPath(path) }
+    guard let home, !home.isEmpty, path == home || path.hasPrefix(home + "/") else {
+      return VisibleText.singleLine(path)
+    }
+    return "~" + path.dropFirst(home.count)
   }
 
   /// A terminal opened from a project's page: its folder, and that it belongs to no session.
@@ -170,6 +200,24 @@ struct TerminalPage: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 36)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+  }
+
+  /// Under a terminal's tabs, why it did not start in the home folder, and where it did.
+  private func elsewhereLine(_ path: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      Image(icon: .folder).font(Typography.icon(13)).foregroundStyle(Palette.iconInk)
+      Text(
+        "The home folder is not a project, so this terminal started in \(VisibleText.singleLine(path)).",
+        tableName: "Yuyu"
+      )
+      .font(.footnote)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 9)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
   }
 
@@ -201,6 +249,7 @@ struct TerminalPage: View {
     VStack(spacing: 0) {
       tabs(model, list: list, shown: shown).disabled(lock.locked)
       if sessionId == nil, !whole, let cwd { projectLine(cwd) }
+      if let shown, startedElsewhere.contains(shown.id), !lock.locked { elsewhereLine(shown.projectPath) }
       if let shown, let owner = shown.owner, !lock.locked { ownerLine(shown, owner, model) }
       ZStack {
         if let shown {
@@ -470,6 +519,15 @@ struct TerminalPage: View {
     VStack(spacing: 12) {
       Text(whole ? "No terminal is open." : "No terminal in this project.").font(.subheadline).foregroundStyle(
         .secondary)
+      if noProject {
+        Text(
+          "A terminal opens in a project’s folder, and \(host.displayName) has no project to use.", tableName: "Yuyu"
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 40)
+      }
       if cwd != nil {
         Button {
           guard let cwd else { return }
@@ -492,8 +550,16 @@ struct TerminalPage: View {
   }
 
   private func newTerminal(_ model: TerminalsModel, in project: String) async {
+    if whole {
+      guard host.known.contains(.projects),
+        TerminalStart.folder(home: home, projects: host.projects, keeping: project) == project
+      else { return }
+    }
     let size = TerminalsModel.estimatedSize(width: area.width - 28, height: area.height - 10)
-    await model.create(in: project, cols: size.cols, rows: size.rows)
+    let info = await model.create(in: project, cols: size.cols, rows: size.rows)
+    if let info, let home, SessionLocationInfo.normalizePath(project) != SessionLocationInfo.normalizePath(home) {
+      startedElsewhere.insert(info.id)
+    }
     if whole, let id = model.shownId { model.show(id, in: nil) }
   }
 

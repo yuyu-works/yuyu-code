@@ -76,6 +76,7 @@
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
+    "ownModeNotBack": "The agent did not go back to the mode you picked, so your message was not sent. Send it again, or pick the mode again.",
     "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
     "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
     "messageDropped": {
@@ -280,6 +281,10 @@
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
+    },
+    "levelAfterTurn": {
+      "title": "The stricter level starts after this turn",
+      "description": "{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before."
     },
     "signInNeeded": "{{agent}} needs you to sign in",
     "signedIn": {
@@ -2028,6 +2033,7 @@
     "heldUnapproved": "{{name}} is not as its source wrote it, so it waits for the user to approve it",
     "editedChoose": "You may have edited {{name}}, so the Marketplace version was not put in its place. Open the workflow to choose which one to use.",
     "invalid": "The workflow has problems to fix first",
+    "pinsWriteFailed": "Could not save step assignments. Check that the workflow library is readable and writable.",
     "noSuchStep": "The workflow has no such step for an agent",
     "notGithub": "Give the address of a file on GitHub",
     "notFromGithub": "Only a workflow added from GitHub can be updated",
