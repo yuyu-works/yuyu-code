@@ -107,6 +107,7 @@ import {
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
 import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import { parseKeptSubscription, type KeptSubscription } from './agent-manager/kept-subscription'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
@@ -1076,11 +1077,15 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /** Last observed outside-sync tail when this agent left the session, to detect external edits. */
+  outsideTail?: string
   /**
    * Model API provider the native session ran under; `null` for the agent's official/native
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1103,7 +1108,8 @@ export interface AgentsFile {
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    * `limitsOwner`: hashes of the account the limits are for.
    * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions.
+   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
+   * whether it has stopped.
    */
   agents: Partial<
     Record<
@@ -1118,6 +1124,7 @@ export interface AgentsFile {
         acceptedEmail?: string
         limitsOwner?: LimitsOwner
         usageRefusedAt?: number
+        subscription?: KeptSubscription
       }
     >
   >
@@ -1472,6 +1479,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string'
+const nonBlank = (value: unknown): value is string => isString(value) && value.trim() !== ''
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 const isNullable =
@@ -1608,14 +1616,14 @@ function parseSessionOrder(value: unknown): string[] {
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
-export function queuedItemsOf(value: unknown): QueuedPrompt[] {
+export function queuedItemsOf(value: unknown, onMalformed?: () => void): QueuedPrompt[] {
   if (!Array.isArray(value)) return []
   return value
     .filter(
       (item): item is QueuedPrompt =>
         isRecord(item) && isString(item.id) && isTime(item.at) && isMessageContent(item.content),
     )
-    .flatMap(withFrom)
+    .flatMap((item) => withFrom(item, onMalformed))
 }
 
 export function isMessageContent(value: unknown): value is UserContent[] {
@@ -1634,21 +1642,11 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
   return unsureFrom ? { unsureFrom } : {}
 }
 
-function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
-  const queue = queuedItemsOf(value)
-  return queue.length > 0 ? { queue } : {}
-}
-
-function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPrompt[] } {
-  const pendingInterSession = queuedItemsOf(value)
-  return pendingInterSession.length > 0 ? { pendingInterSession } : {}
-}
-
 /**
  * A queued prompt another session's agent sent keeps whose it is, for its label, and one built
  * from comments keeps their summary, for its row.
  */
-function withFrom(item: QueuedPrompt): QueuedPrompt[] {
+function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
   const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
@@ -1670,6 +1668,22 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
+  if (
+    (channel !== undefined && !parsedChannel) ||
+    (isRecord(channel) && channel.access !== undefined && !parsedChannel?.access) ||
+    (source !== undefined && !isTurnSource(source)) ||
+    (from !== undefined && !parsedFrom) ||
+    (isRecord(from) &&
+      ((from.turnOrigin !== undefined && !parsedFrom?.turnOrigin) ||
+        (from.outside !== undefined && !parsedFrom?.outside) ||
+        (from.access !== undefined && !parsedFrom?.access) ||
+        (from.role !== undefined && !parsedFrom?.role) ||
+        (from.hostId !== undefined && parsedFrom?.hostId === undefined) ||
+        (from.webhookCall !== undefined && !parsedFrom?.webhookCall)))
+  ) {
+    onMalformed?.()
+    return []
+  }
   return [parsedFrom ? { ...rest, from: parsedFrom } : rest]
 }
 
@@ -1683,7 +1697,7 @@ export interface BotTurnRestore {
 function botTurnRestoreOf(value: unknown): { botTurnRestore?: BotTurnRestore } {
   if (!isRecord(value)) return {}
   const { optionId, value: restored, applied } = value
-  if (!isString(optionId) || !isString(restored) || !isString(applied)) return {}
+  if (!nonBlank(optionId) || !nonBlank(restored) || !nonBlank(applied)) return {}
   return { botTurnRestore: { optionId, value: restored, applied } }
 }
 
@@ -1790,9 +1804,11 @@ function cancelledLimitOf(value: unknown): { cancelledLimit?: CancelledLimitWind
 function taskRefOf(value: unknown): { task?: SessionTaskRef } {
   if (
     !isRecord(value) ||
-    !isString(value.taskId) ||
-    !isString(value.stepId) ||
-    !isString(value.roundId)
+    !nonBlank(value.taskId) ||
+    !nonBlank(value.stepId) ||
+    !nonBlank(value.roundId) ||
+    (value.stepMode !== undefined && !isStepMode(value.stepMode)) ||
+    (value.outside !== undefined && value.outside !== true)
   ) {
     return {}
   }
@@ -1829,7 +1845,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
   if (!isRecord(value)) return {}
   const { routineId, runId, trigger, scheduledFor, outside } = value
-  if (!isString(routineId) || !isString(runId) || !isRunTrigger(trigger)) return {}
+  if (!nonBlank(routineId) || !nonBlank(runId) || !isRunTrigger(trigger)) return {}
   if (!isNullable(isTime)(scheduledFor)) return {}
   // A level that is there and does not read is the lowest: without one the run is the owner's own.
   const level = isBotGrantLevel(outside) ? outside : 'read'
@@ -1846,10 +1862,8 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
 
 function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
   if (!isRecord(value) || !isBotGrantLevel(value.level)) return {}
-  const requestedMode =
-    isString(value.requestedMode) && value.requestedMode.trim() !== ''
-      ? value.requestedMode.trim()
-      : undefined
+  if (value.requestedMode !== undefined && !nonBlank(value.requestedMode)) return {}
+  const requestedMode = value.requestedMode?.trim()
   return {
     botWorkPermission: {
       level: value.level,
@@ -1861,8 +1875,12 @@ function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermi
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
-    !isString(value.botId) ||
-    (value.role !== 'main' && value.role !== 'work')
+    !nonBlank(value.botId) ||
+    (value.role !== 'main' && value.role !== 'work') ||
+    (value.requestId !== undefined && !nonBlank(value.requestId)) ||
+    (value.homeHostId !== undefined && value.homeHostId !== null && !nonBlank(value.homeHostId)) ||
+    (value.sourceKind !== undefined && !isBotRequestSourceKind(value.sourceKind)) ||
+    (value.visibility !== undefined && !isBotWorkVisibility(value.visibility))
   ) {
     return {}
   }
@@ -1904,7 +1922,11 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...(isString(item.outsideTail) && item.outsideTail !== ''
+              ? { outsideTail: item.outsideTail }
+              : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]
@@ -2261,14 +2283,15 @@ function sessionFoldersOf(value: unknown): { folders?: string[] } {
 
 function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   if (!isRecord(value)) return null
-  if (!isString(value.hostId) || value.hostId === '') return null
-  if (!isString(value.sessionId) || value.sessionId === '') return null
+  if (!nonBlank(value.hostId) || !nonBlank(value.sessionId)) return null
+  const tools = parseBotToolSet(value.tools)
+  if (value.tools !== undefined && !tools) return null
   const hostName = isString(value.hostName) && value.hostName !== '' ? value.hostName : undefined
   return {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
-    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
+    ...(tools ? { tools } : {}),
   }
 }
 
@@ -2334,6 +2357,69 @@ export function isSessionOrigin(value: unknown): value is SessionRecord['origin'
   )
 }
 
+/** Older sessions may omit a limit. A present one must read or have a conservative fallback. */
+function sessionLimitsOf(item: Record<string, unknown>) {
+  const refs = {
+    ...taskRefOf(item.task),
+    ...routineRefOf(item.routine),
+    ...botRefOf(item.bot),
+    ...botWorkPermissionOf(item.botWorkPermission),
+    ...botTurnRestoreOf(item.botTurnRestore),
+  }
+  // Earlier copies and detached sessions kept the scope of their former Bot work.
+  const botWorkScope = item.origin === 'bot_work' ? item.botWorkScope : undefined
+  const remoteStartedBy = parseRemoteStarter(item.remoteStartedBy)
+  const stepAllowedPaths = parseStepAllowedPaths(item.stepAllowedPaths)
+  const botTools = parseBotToolSet(item.botTools)
+  let badSender = false
+  const onMalformed = () => {
+    badSender = true
+  }
+  const queue = queuedItemsOf(item.queue, onMalformed)
+  const pendingInterSession = queuedItemsOf(item.pendingInterSession, onMalformed)
+  if (
+    badSender ||
+    (item.task !== undefined && !refs.task) ||
+    (item.routine !== undefined && !refs.routine) ||
+    (item.bot !== undefined && !refs.bot) ||
+    (item.botWorkPermission !== undefined && !refs.botWorkPermission) ||
+    (item.botTurnRestore !== undefined && !refs.botTurnRestore) ||
+    (item.botTools !== undefined && !botTools) ||
+    (item.remoteStartedBy !== undefined && !remoteStartedBy) ||
+    (item.startedBy !== undefined && !nonBlank(item.startedBy)) ||
+    (item.stepAllowedPaths !== undefined && !stepAllowedPaths) ||
+    (item.stepPathBase !== undefined && !isPathBases(item.stepPathBase)) ||
+    (botWorkScope !== undefined && !isPermissionScope(botWorkScope)) ||
+    (item.permissionPolicy !== undefined && !isTaskPermissionPolicy(item.permissionPolicy)) ||
+    (item.turnRole !== undefined &&
+      (!isString(item.turnRole) || !BOT_ROLE_ID.test(item.turnRole))) ||
+    (item.startedOutside !== undefined && item.startedOutside !== true) ||
+    (item.botOutsideOnly !== undefined && item.botOutsideOnly !== true) ||
+    (item.routineAllowSubsessions !== undefined &&
+      typeof item.routineAllowSubsessions !== 'boolean')
+  ) {
+    return null
+  }
+  return {
+    ...refs,
+    ...(queue.length ? { queue } : {}),
+    ...(pendingInterSession.length ? { pendingInterSession } : {}),
+    ...(remoteStartedBy ? { remoteStartedBy } : {}),
+    ...(botTools ? { botTools } : {}),
+    ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
+    ...(item.stepPathBase ? { stepPathBase: item.stepPathBase } : {}),
+    ...(botWorkScope ? { botWorkScope } : {}),
+    ...(item.permissionPolicy ? { permissionPolicy: item.permissionPolicy } : {}),
+    ...(item.turnRole ? { turnRole: item.turnRole } : {}),
+    ...(item.startedBy ? { startedBy: item.startedBy } : {}),
+    ...(item.startedOutside ? { startedOutside: true as const } : {}),
+    ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(item.routineAllowSubsessions !== undefined
+      ? { routineAllowSubsessions: item.routineAllowSubsessions }
+      : {}),
+  }
+}
+
 /** Without `damaged`, one session that does not read makes the whole list invalid. */
 export function parseSessionsFile(
   data: Record<string, unknown>,
@@ -2343,8 +2429,10 @@ export function parseSessionsFile(
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
   for (const [index, item] of (data.sessions as unknown[]).entries()) {
+    const limits = isRecord(item) ? sessionLimitsOf(item) : null
     if (
       !isRecord(item) ||
+      !limits ||
       !isString(item.id) ||
       !isAgentId(item.agentId) ||
       !isString(item.acpSessionId) ||
@@ -2363,10 +2451,9 @@ export function parseSessionsFile(
       else damaged.push({ list: 'sessions', value: item })
       continue
     }
-    const taskField = taskRefOf(item.task)
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
     // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
-    const origin = item.origin === 'user' && taskField.task !== undefined ? 'task' : item.origin
+    const origin = item.origin === 'user' && limits.task !== undefined ? 'task' : item.origin
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -2392,26 +2479,13 @@ export function parseSessionsFile(
       ...(item.unseenError === true ? { unseenError: true as const } : {}),
       parentId: item.parentId,
       origin,
-      ...routineRefOf(item.routine),
-      ...taskField,
+      ...limits,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
-      ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
       ...(Array.isArray(item.botDroppedCalls) && item.botDroppedCalls.some(isWebhookCallId)
         ? { botDroppedCalls: item.botDroppedCalls.filter(isWebhookCallId) }
         : {}),
-      ...botTurnRestoreOf(item.botTurnRestore),
-      ...(item.origin === 'bot_work' && isPermissionScope(item.botWorkScope)
-        ? { botWorkScope: item.botWorkScope }
-        : {}),
-      ...(isTaskPermissionPolicy(item.permissionPolicy)
-        ? { permissionPolicy: item.permissionPolicy }
-        : {}),
       ...(item.modeChosen === true ? { modeChosen: true as const } : {}),
-      ...(parseStepAllowedPaths(item.stepAllowedPaths)
-        ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
-        : {}),
-      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(item.turnOrigin === 'outside' &&
       (item.turnCeiling === null || isBotGrantLevel(item.turnCeiling))
         ? { turnCeiling: item.turnCeiling }
@@ -2435,18 +2509,8 @@ export function parseSessionsFile(
                 : ('read' as const),
           }
         : {}),
-      ...(typeof item.turnRole === 'string' && BOT_ROLE_ID.test(item.turnRole)
-        ? { turnRole: item.turnRole }
-        : {}),
-      ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
       ...(item.continued === true ? { continued: true as const } : {}),
-      ...(typeof item.routineAllowSubsessions === 'boolean'
-        ? { routineAllowSubsessions: item.routineAllowSubsessions }
-        : {}),
-      ...botRefOf(item.bot),
-      ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
-      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)
         ? { missingBotTools: item.missingBotTools.filter(isString) }
         : {}),
@@ -2456,8 +2520,6 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
-      ...queueOf(item.queue),
-      ...pendingInterSessionOf(item.pendingInterSession),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
@@ -2487,12 +2549,8 @@ export function parseSessionsFile(
         : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
-      ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...ownerDelegatedFullAccessOf(item),
       ...traeEditGrantOf(item),
-      ...(parseRemoteStarter(item.remoteStartedBy)
-        ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
-        : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...pullRequestsOf(item.pullRequests),
       ...dismissedReferencesOf(item.dismissedReferences),
@@ -2728,6 +2786,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ? entry.acceptedEmail
         : null
     const limitsOwner = limitsOwnerOf(entry.limitsOwner)
+    const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
       limits.length > 0 ||
@@ -2735,7 +2794,8 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       init ||
       apiKey ||
       signIn ||
-      acceptedEmail
+      acceptedEmail ||
+      subscription
     ) {
       agents[id] = {
         account,
@@ -2749,6 +2809,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(limits.length > 0 && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
+        ...(subscription ? { subscription } : {}),
       }
     }
   }

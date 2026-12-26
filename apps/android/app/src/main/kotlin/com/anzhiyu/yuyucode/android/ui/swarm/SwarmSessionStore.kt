@@ -218,6 +218,7 @@ internal fun extractSwarmApproval(
             val permission = botWorkPermission(request.entry)
             if (permission != null) {
                 val base = permissionApproval(permission, request.id, binding.memberName, binding.sessionId, requestedAt)
+                    .copy(workRequest = request)
                 if (syntheticBotWorkToolEntry(request.entry).asksForAccess) {
                     base.copy(approveOptionId = null)
                 } else {
@@ -774,6 +775,7 @@ fun answerSwarmApproval(
         requestId = requestId,
         optionId = optionId,
         allows = approve,
+        request = approval.workRequest ?: approval.permission,
         onFailed = { message -> app.showToast(message) },
         onAnswered = {
             app.requests.invalidateSession(host.id, approval.sessionId)

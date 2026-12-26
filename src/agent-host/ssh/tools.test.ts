@@ -1188,6 +1188,17 @@ describe('SshTools content text output for content-only MCP clients (#6543)', ()
     const structuredServers = (res.structuredContent as { servers: { alias: string }[] }).servers
     expect(structuredServers.map((s) => s.alias)).toEqual(['prod-web-01', 'stage-api-02'])
 
+    prodWithNote.signIn = 'ssh_config'
+    prodWithNote.lastCheck = {
+      status: 'new_host_key',
+      checkedAt: Date.now(),
+      errorCode: 'known_hosts_unreadable',
+    }
+    const checked = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    expect(checked.structuredContent).toMatchObject({
+      servers: [{ fingerprintVerified: false }, { fingerprintVerified: false }],
+    })
+
     const empty = await tools.call(SSH_LIST_SERVERS, { query: 'no-such-host' }, caller)
     expect((empty.content[0] as { text: string }).text).toBe('No managed SSH servers matched.')
     expect(empty.structuredContent).toMatchObject({

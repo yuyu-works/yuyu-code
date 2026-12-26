@@ -9,6 +9,7 @@ import {
 } from '@shared/config-sync'
 import { readJsonFile, UnreadFileError } from '../json-file'
 import { computeSyncChecksum } from './merge'
+import { withOriginalSource } from './plugin-ids'
 import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
 import { writeForSync } from './synced-files'
 
@@ -92,7 +93,7 @@ export function inspectExecutableCandidate(
   }
 
   if (domain === 'plugins') {
-    const plugin = item as Partial<PortablePluginItem>
+    const plugin = withOriginalSource(itemId, item) as Partial<PortablePluginItem>
     const permissions = Array.isArray(plugin.permissions) ? [...plugin.permissions] : []
     const requiresGate =
       Boolean(plugin.hasScript) || Boolean(plugin.hasNativeBinary) || permissions.length > 0

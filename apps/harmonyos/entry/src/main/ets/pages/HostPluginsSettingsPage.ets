@@ -8,6 +8,7 @@ import {
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
+  pluginUpdateNeedsComputer,
   pickMemoryBackendText,
   pickPluginText,
   pluginSettingDescription,
@@ -40,6 +41,7 @@ import {
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
   yuyuPluginHighRisk,
+  yuyuPluginUpdateOnComputer,
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
@@ -478,12 +480,18 @@ export struct HostPluginsSettingsPage {
                   }
 
                   Row({ space: 8 }) {
-                      Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
-                        .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
-                        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                        .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                        .onClick((): void => toastFailure(
-                          this.store.applyHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
+                      if (pluginUpdateNeedsComputer(plugin)) {
+                        Text(yuyuPluginUpdateOnComputer(this.strings.language))
+                          .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+                          .layoutWeight(1);
+                      } else {
+                        Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
+                          .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
+                          .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .onClick((): void => toastFailure(
+                            this.store.applyHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
+                      }
                       Button(hostAdminStrings(this.strings.language).pluginsDeclineUpdate)
                         .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -622,7 +630,7 @@ export struct HostPluginsSettingsPage {
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
-            }, (plugin: InstalledYuyuPlugin): string => `${plugin.id}:${plugin.enabled}:${plugin.held?.revision ?? ''}:${plugin.secretsSet.length}`);
+            }, (plugin: InstalledYuyuPlugin): string => `${plugin.id}:${plugin.enabled}:${plugin.held?.revision ?? ''}:${pluginUpdateNeedsComputer(plugin)}:${plugin.secretsSet.length}`);
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })

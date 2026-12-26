@@ -21,6 +21,7 @@ import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { DataLaneRouteKind } from './data-lane'
 import { HostViewer, type ViewerLane } from './rd-viewer-lane'
+import type { MediaConnection, BackReason } from './rd-media/line'
 import type { ViewerWay } from './rd-viewer-race'
 import { ViewerSession } from './rd-viewer-session'
 
@@ -28,6 +29,7 @@ beforeEach(() => {
   vi.useFakeTimers()
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -86,15 +88,26 @@ class Line implements ViewerLane {
   /** One way, for what its streams carry. */
   delay = RTT / 2
   readonly streams = new Set<Stream>()
+  readonly welcome = { features: ['remote-desktop-media'] }
+  readonly probes: number[] = []
 
   constructor(
     readonly host: Host,
     readonly routeKind: DataLaneRouteKind,
   ) {}
 
-  async answers(): Promise<boolean> {
-    await passing(RTT)
-    return !this.closed && !this.silent
+  // The data lane has no ping IDs. Any pong, including a keepalive, answers the pending question.
+  pong = () => {}
+  async answers(within: number): Promise<boolean> {
+    this.probes.push(performance.now())
+    const rtt = this.host.samples.shift() ?? RTT
+    const answered = await Promise.race([
+      passing(Math.min(rtt, within)).then(() => rtt <= within),
+      new Promise<boolean>((resolve) => {
+        this.pong = () => resolve(true)
+      }),
+    ])
+    return answered && !this.closed && !this.silent
   }
 
   async openStream(target: LaneTarget, meta?: Record<string, unknown>): Promise<MuxStream> {
@@ -126,12 +139,12 @@ class Stream {
   }
 
   /** From the host to the window. */
-  send(bytes: Uint8Array): void {
+  send(bytes: Uint8Array, delay = this.line.delay): void {
     setTimeout(() => {
       if (this.closed) return
       if (this.hear) this.hear(bytes)
       else this.early.push(bytes)
-    }, this.line.delay)
+    }, delay)
   }
 
   onData(listener: (chunk: Uint8Array) => void): void {
@@ -185,6 +198,8 @@ class Host {
   readonly viewers = new Map<string, Viewer>()
   readonly typed: string[] = []
   controller: string | null = null
+  samples: number[] = []
+  rate = false
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   handsOver = false
   /** What it answers every viewer with. */
@@ -241,6 +256,7 @@ class Host {
       width: 64,
       height: 48,
       activeController: this.holder(),
+      ...(this.rate ? { capabilities: ['video.rate'] } : {}),
     })
   }
 
@@ -280,7 +296,13 @@ class Host {
     if (message.type === 'video.ack') viewer.acked.push(message.seq)
     if (message.type === 'session.takeOver') this.promote(viewer, true)
     if (message.type === 'session.ping') {
-      this.say(viewer, { ...message, type: 'session.pong', hostTimeMs: 0 })
+      const { line } = viewer.control
+      line.probes.push(performance.now() - line.delay)
+      const rtt = this.samples.shift() ?? 2 * line.delay
+      viewer.control.send(
+        encodeRemoteDesktopControlMessage({ ...message, type: 'session.pong', hostTimeMs: 0 }),
+        rtt - line.delay,
+      )
     }
     if (message.type === 'input' && message.event.kind === 'key') {
       const { code, action } = message.event
@@ -345,7 +367,12 @@ function open(
   plan: Plan,
   params: RemoteDesktopBinaryViewerOpenParams = {},
   agreed: boolean | ((signal: AbortSignal) => Promise<boolean>) = true,
-  known: { relayed?: boolean; punchFailed?: boolean; readsReplaces?: () => boolean } = {},
+  known: {
+    media?: MediaConnection
+    relayed?: boolean
+    punchFailed?: boolean
+    readsReplaces?: () => boolean
+  } = {},
   hostLeft?: () => Promise<boolean>,
 ) {
   const host = new Host()
@@ -1122,5 +1149,193 @@ describe('a window that comes back', () => {
     const t = await back('another')
     expect(t.host.controller).toBe('another')
     expect(t.of('control')[0]!.message.message).toMatchObject({ mode: 'view' })
+  })
+})
+
+describe('choosing a separate media connection', () => {
+  const media: MediaConnection = { peers: {} as MediaConnection['peers'], stun: [] }
+  function watch(plan: Plan = { direct: { at: 0 } }) {
+    const starts: { at: number; viewer: HostViewer }[] = []
+    let back!: (reason: BackReason) => void
+    let switchNow!: (route: 'direct' | 'node') => void
+    vi.spyOn(HostViewer.prototype, 'openMedia').mockImplementation(function (
+      this: HostViewer,
+      switched: (route: 'direct' | 'node') => void,
+    ) {
+      starts.push({ at: performance.now(), viewer: this })
+      switchNow = switched
+      return new Promise<BackReason>((resolve) => {
+        back = resolve
+      })
+    })
+    const t = open(plan, {}, true, { media })
+    t.host.rate = true
+    return {
+      ...t,
+      starts,
+      back: () => back('silent'),
+      switchNow: (route: 'direct' | 'node' = 'direct') => switchNow(route),
+    }
+  }
+
+  it.each([24, 25])(
+    'keeps the same visibility, delay and retry rules on a node (%i ms)',
+    async (shortest) => {
+      const t = watch({ node: { at: 0 } })
+      t.host.samples = [80, shortest, 50]
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(2500)
+      const line = t.line('node')!
+      expect(line.probes).toEqual([])
+      line.delay = 10
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(1500)
+      expect(line.probes).toHaveLength(3)
+      expect(t.starts).toHaveLength(shortest === 25 ? 1 : 0)
+      if (shortest === 25) {
+        t.switchNow('node')
+        expect(t.log.at(-1)).toMatch(/^switched to media \(node\) after \d+ ms$/)
+        t.back()
+        await passed(29_999)
+        expect(t.starts).toHaveLength(1)
+        await passed(1)
+        expect(t.starts).toHaveLength(2)
+      }
+      t.session.close()
+    },
+  )
+
+  it('opens media after three 2.1 s replies miss the two-second deadlines', async () => {
+    const t = watch()
+    t.host.samples = [2100, 2100, 2100]
+    await passed(7100)
+    expect(t.starts).toHaveLength(1)
+    const probes = t.line('direct')!.probes
+    expect(probes.map((at) => at - probes[0]!)).toEqual([0, 2200, 4400])
+    expect(t.starts[0]!.at - probes[0]!).toBe(6400)
+    t.session.close()
+  })
+
+  it('ignores a keepalive pong during a 300 ms control round trip', async () => {
+    const t = watch()
+    t.host.samples = [300, 300, 300]
+    await until(() => t.of('video').length > 0)
+    const line = t.line('direct')!
+    await passed(5)
+    line.pong()
+    await passed(1500)
+    expect(t.starts).toHaveLength(1)
+    expect(t.starts[0]!.at - line.probes[0]!).toBe(1300)
+    t.session.close()
+  })
+
+  it('ignores a late numbered reply five milliseconds into the next probe', async () => {
+    const t = watch()
+    t.host.samples = [2205, 300, 300]
+    await passed(4000)
+    expect(t.starts).toHaveLength(1)
+    expect(t.starts[0]!.at - t.line('direct')!.probes[0]!).toBe(3000)
+    t.session.close()
+  })
+
+  it('stops probing if the viewer closes before the first answer', async () => {
+    const t = watch()
+    t.host.samples = [2100]
+    await until(() => !!t.line('direct')?.probes.length)
+    const line = t.line('direct')!
+    line.drop()
+    await passed(7100)
+    expect(line.probes).toHaveLength(1)
+    expect(t.starts).toEqual([])
+  })
+
+  it.each([24, 25])(
+    'uses the shortest of three answers (%i ms) only while visible',
+    async (shortest) => {
+      const t = watch()
+      t.host.samples = [80, shortest, 50]
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(2_000)
+      const line = t.line('direct')!
+      expect(line.probes).toEqual([])
+      line.delay = 10
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(1000)
+      expect(line.probes.map((x) => x - line.probes[0]!)).toEqual([0, 280, 480 + shortest])
+      expect(t.starts).toHaveLength(shortest === 25 ? 1 : 0)
+      t.session.close()
+    },
+  )
+
+  it('waits for a picture and a ready H.264 encoder with rate control', async () => {
+    const t = watch({ direct: { at: 0, but: 'dark' } })
+    t.host.rate = false
+    await passed(1500)
+    const [v] = t.viewers()
+    t.host.frame(v!.id, 'key')
+    await passed(1000)
+    t.host.rate = true
+    t.host.ready(v!, 'jpeg')
+    await passed(1000)
+    expect(t.line('direct')!.probes).toEqual([])
+    t.host.ready(v!)
+    await passed(1000)
+    expect(t.starts).toHaveLength(1)
+    t.session.close()
+  })
+
+  it('checks the current encoder again after a codec change during the probes', async () => {
+    const t = watch()
+    await until(() => !!t.line('direct')?.probes.length)
+    const [v] = t.viewers()
+    t.host.ready(v!, 'jpeg')
+    await passed(2000)
+    expect(t.starts).toEqual([])
+    t.host.ready(v!)
+    await passed(1500)
+    expect(t.starts).toHaveLength(1)
+    t.session.close()
+  })
+
+  it('backs off after failed attempts, retries stable media quickly and resets after a minute', async () => {
+    const t = watch()
+    await until(() => t.starts.length === 1)
+    async function run(seconds: number, wait: number) {
+      const n = t.starts.length
+      if (seconds) t.switchNow()
+      await passed(seconds * 1000)
+      t.back()
+      await passed(wait * 1000 - 1)
+      expect(t.starts).toHaveLength(n)
+      await passed(1)
+      expect(t.starts).toHaveLength(n + 1)
+    }
+    await run(10, 3)
+    await run(59, 3)
+    await run(10, 30)
+    await run(0, 60)
+    await run(9, 120)
+    await run(0, 300)
+    await run(60, 3)
+    await run(0, 30)
+    t.session.close()
+    t.back()
+    await passed(301_000)
+    expect(t.starts).toHaveLength(9)
+  })
+
+  it('closes the old viewer and tests the new route after handing over control', async () => {
+    const t = watch({ direct: { failsAt: 50 }, p2p: { at: 6000 }, node: { at: 500 } })
+    await passed(4000)
+    expect(t.starts).toHaveLength(1)
+    await passed(6500)
+    const [first, second] = t.viewers()
+    expect(first!.closed).toBe(true)
+    expect(t.starts.map((x) => x.viewer.id)).toEqual([first!.id, second!.id])
+    expect(t.host.controller).toBe(second!.id)
+    t.type('KeyA')
+    await passed(200)
+    expect(t.host.typed).toEqual(['KeyA press'])
+    t.session.close()
   })
 })

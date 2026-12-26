@@ -640,6 +640,32 @@ describe('createValidators', () => {
     rejects(() => posix['agents.setClaudeSetting']({ agentId: 'claude-code' }))
   })
 
+  it('takes the day a subscription ends and whether it renews, either or both (#1484)', () => {
+    const set = posix['agents.setSubscription']
+    const agentId = 'claude-code~work'
+    for (const change of [
+      { day: '2028-02-29' },
+      // One already past is the user's to enter, and null takes back what they set.
+      { day: '1999-12-31', renews: true },
+      { day: null },
+      { renews: false },
+      { renews: null },
+    ]) {
+      expect(set({ agentId, ...change, x: 1 })).toEqual({ agentId, ...change })
+    }
+    const bad = (change: Record<string, unknown>): void =>
+      rejects(() => set({ agentId, ...change }))
+    bad({})
+    const noDays = ['2027-02-29', '2028-2-9', '2028-02-29T00:00:00Z', ' 2028-02-29', '', 20280229]
+    for (const day of noDays) bad({ day })
+    bad({ renews: 'yes' })
+    // One wrong half stores nothing of the other.
+    bad({ day: '2028-02-29', renews: 1 })
+    rejects(() => set({ day: '2028-02-29' }))
+    // Its log line tells of a mistake without the day.
+    expect(() => set({ agentId, day: '2027-02-29' })).toThrow(/^(?!.*2027).*YYYY-MM-DD/)
+  })
+
   it('takes only a site Settings offers for a Codebuddy Code agent', () => {
     for (const site of ['international', 'china', 'automatic']) {
       expect(

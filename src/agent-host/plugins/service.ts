@@ -538,7 +538,7 @@ export class PluginsService {
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
       accessDigests: (record) => this.baselineAccessDigests(record),
-      idOf: (source) => pluginId(source, this.platform),
+      idOf: (source, file) => this.idOf(source, file.plugins),
       fetch: (source, revision) => this.fetch(source, { revision }),
       verifySync: (source, fetched, item) => {
         if (
@@ -1428,6 +1428,15 @@ export class PluginsService {
     return requires.length > 0 ? { ...plan, requires } : plan
   }
 
+  /** Undo reserves the id and its data for a reinstall of the same source. */
+  private idOf(source: PluginSource, installed: PluginsFile['plugins']): string {
+    if (source.kind !== 'github' || !this.trash.size)
+      return pluginId(source, this.platform, installed)
+    const reserved = { ...installed }
+    for (const [id, { record }] of this.trash) reserved[id] = record
+    return pluginId(source, this.platform, reserved)
+  }
+
   /** Fetches a package and holds it for the user's answer, or for that of the plan it goes with. */
   private async plan(
     asked: PluginSource,
@@ -1436,7 +1445,7 @@ export class PluginsService {
     shown?: readonly ShownPart[],
   ): Promise<PluginPlan> {
     const file = await this.load()
-    const beforeAsked = file.plugins[pluginId(asked, this.platform)]
+    const beforeAsked = file.plugins[this.idOf(asked, file.plugins)]
     const inspect = () =>
       this.fetch(asked, { preview: true, chooseCompatible: platformAware && !beforeAsked })
     const [fetched] = await Promise.all([
@@ -1444,7 +1453,7 @@ export class PluginsService {
       this.deps.recalls?.fresh(),
     ])
     const source = fetched.source ?? asked
-    const id = pluginId(source, this.platform)
+    const id = this.idOf(source, file.plugins)
     const before = file.plugins[id]
     const issues = this.platformIssues(fetched.pkg.contents)
     if (fetched.pkg.contents.platform && !platformAware) {
@@ -1523,7 +1532,8 @@ export class PluginsService {
   /** What an inspected package would add to the plugin in place, or change: see `changedItems`. */
   async changes(token: string): Promise<ChangedItem[]> {
     const plan = this.held(token, this.now())
-    const record = (await this.load()).plugins[pluginId(plan.source, this.platform)]
+    const { plugins } = await this.load()
+    const record = plugins[this.idOf(plan.source, plugins)]
     // One whose files cannot be read counts as holding none of it.
     const files = record && (await readPackageFolder(this.packageDir(record)).catch(() => null))
     return changedItems(record && files ? { contents: record.contents, files } : null, plan.pkg)
@@ -1579,8 +1589,8 @@ export class PluginsService {
     acceptRecall?: string,
   ): Promise<InstalledYuyuPlugin> {
     const plan = this.held(token, asked)
-    const id = pluginId(plan.source, this.platform)
     const file = await this.load()
+    const id = this.idOf(plan.source, file.plugins)
     const before = file.plugins[id]
     if (before?.dir !== plan.replacesDir || plan.digest !== packageDigest(plan.source, plan)) {
       this.plans.delete(token)
@@ -1605,8 +1615,9 @@ export class PluginsService {
   /** Throws `ProgramNeeded` while the program of a package that may be installed is not here. */
   private async expectProgram(plan: Plan, acceptRecall?: string): Promise<void> {
     const { source } = plan
-    const id = pluginId(source, this.platform)
-    const before = (await this.load()).plugins[id]
+    const { plugins } = await this.load()
+    const id = this.idOf(source, plugins)
+    const before = plugins[id]
     await this.refuseRecalled(source, plan, before, acceptRecall)
     await this.shelf.expect(...this.wantedProgram({ id, source, contents: plan.pkg.contents }), [
       before?.program,
