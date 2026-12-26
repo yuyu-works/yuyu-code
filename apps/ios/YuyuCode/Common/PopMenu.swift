@@ -77,18 +77,20 @@ final class PopState {
   fileprivate(set) var from: UUID?
   fileprivate(set) var presentation = UUID()
   fileprivate(set) var frame = CGRect.zero
+  fileprivate(set) var plus: PlusLabel?
   fileprivate(set) var open = false
   /// The way into the rows' further levels, by index.
   fileprivate(set) var level: [Int] = []
 
   nonisolated init() {}
 
-  fileprivate func show(_ items: @escaping () -> [PopItem], from id: UUID, at frame: CGRect) {
+  fileprivate func show(_ items: @escaping () -> [PopItem], from id: UUID, at frame: CGRect, plus: PlusLabel?) {
     self.items = items
     if from != id { level = [] }
     presentation = UUID()
     from = id
     self.frame = frame
+    self.plus = plus
     open = true
   }
 
@@ -99,6 +101,7 @@ final class PopState {
   fileprivate func finishClosing(_ presentation: UUID) {
     guard !open, self.presentation == presentation else { return }
     from = nil
+    plus = nil
     items = { [] }
     level = []
   }
@@ -140,7 +143,11 @@ struct PopButton<Label: View>: View {
       }
       if let primary { primary() } else { toggle() }
     } label: {
-      label
+      if let plus = label as? PlusLabel {
+        plus.face(covered: pop?.from == id)
+      } else {
+        label
+      }
     }
     .simultaneousGesture(
       LongPressGesture(minimumDuration: 0.35).onEnded { _ in
@@ -166,7 +173,11 @@ struct PopButton<Label: View>: View {
 
   private func toggle() {
     guard let pop else { return }
-    if pop.open && pop.from == id { pop.close() } else { pop.show(itemsOnOpen(), from: id, at: frame) }
+    if pop.open && pop.from == id {
+      pop.close()
+    } else {
+      pop.show(itemsOnOpen(), from: id, at: frame, plus: label as? PlusLabel)
+    }
   }
 }
 
@@ -241,6 +252,14 @@ private struct PopOverlay: View {
         .contentShape(bounds)
       }
       .animation(fade) { $0.opacity(expanded ? 1 : 0) }
+      if let plus = pop.plus {
+        // The dismissal surface handles the tap, including while the glass crosses the button.
+        plus.foregroundStyle(.tint)
+          .rotationEffect(.degrees((reduceMotion ? pop.open : expanded) ? 45 : 0))
+          .position(x: button.midX, y: button.midY)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { pop.close() }

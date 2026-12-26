@@ -200,7 +200,7 @@ private struct MarketplacePage: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
-        PopButton(items: addItems) { Image(icon: .plus) }
+        PopButton(items: addItems) { PlusLabel.toolbar }
           .disabled(online.isEmpty)
           .accessibilityLabel("Add")
       }

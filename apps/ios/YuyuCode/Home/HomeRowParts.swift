@@ -188,8 +188,7 @@ struct HomeComputerHeader: View {
           ? Text(verbatim: "") : folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
       if !folded, host.state.isConnected {
         PopButton(items: { HomeAdd.items(on: host, app: app, named: true) }) {
-          Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
-            .frame(width: 44, height: HomeSize.row).contentShape(Rectangle())
+          PlusLabel.home(height: HomeSize.row)
         }
         .buttonStyle(.plain)
         .padding(.trailing, -13)
@@ -257,8 +256,7 @@ struct HomePartHeader: View {
           },
           primary: hosts.count == 1 ? { add(hosts[0]) } : nil
         ) {
-          Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
-            .frame(width: 44, height: HomeSize.part).contentShape(Rectangle())
+          PlusLabel.home(height: HomeSize.part)
         }
         .buttonStyle(.plain)
         .padding(.trailing, -13)
