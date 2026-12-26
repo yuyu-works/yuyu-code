@@ -798,6 +798,8 @@ import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
 import {
   addAgentsPatch,
   disabledAgentsWith,
+  eligibleForDefault,
+  sameHostAccount,
   findLiveAgentStatus,
   harnessKeyForAgent,
   needsInstallAfterTakeBack,
@@ -1626,6 +1628,7 @@ export class AppStore implements BotGrantLabelStore {
   hostDetailsByHost: Record<string, HostDetails> = {};
   readonly importCopiesByHost: Map<string, ImportCopies> = new Map();
   hostSettingsByHost: Record<string, HostSettings> = {};
+  private changingAccounts: Set<string> = new Set<string>();
   hostForwardsByHost: Record<string, UserForwardsStatus> = {};
   hostInboxByHost: Record<string, HostInboxStatus> = {};
   hostDiagnosticsByHost: Record<string, HostDiagnosticsStatus> = {};
@@ -3010,9 +3013,29 @@ export class AppStore implements BotGrantLabelStore {
     return p.isRepository === true || (p.repositories !== undefined && p.repositories.length > 0);
   }
 
+  canSetHostDefaultAgent(hostId: string, agentId: string): boolean {
+    return eligibleForDefault(this.hostRichAgent(hostId, agentId), this.hostSettingsByHost[hostId]);
+  }
+
+  configuredStartAgentId(hostId: string): string {
+    const id = this.hostSettingsByHost[hostId]?.general.defaultAgent ?? '';
+    return id && this.canSetHostDefaultAgent(hostId, id) ? id : '';
+  }
+
   defaultStartAgentForHost(hostId: string): LiveAgent | undefined {
     const list = this.hostAgentsByHost[hostId] ?? [];
-    return list.length > 0 ? list[0] : undefined;
+    const id = this.configuredStartAgentId(hostId);
+    const disabled = this.hostSettingsByHost[hostId]?.disabledAgents ?? [];
+    return list.find((agent: LiveAgent): boolean => agent.id === id) ??
+      list.find((agent: LiveAgent): boolean => !disabled.includes(agent.id));
+  }
+
+  sessionAgentCurrent(hostId: string, agentId: string, explicit: boolean): boolean {
+    if (!this.hostOnline(hostId) || this.changingAccounts.has(hostId) ||
+      this.hostSettingsByHost[hostId]?.disabledAgents?.includes(agentId)) return false;
+    const listed = this.hostAgentsByHost[hostId]?.some((agent: LiveAgent): boolean => agent.id === agentId);
+    const preferred = this.configuredStartAgentId(hostId);
+    return listed === true && (explicit || !preferred || preferred === agentId);
   }
 
   async refreshHostProjects(hostId: string): Promise<void> {
@@ -11982,12 +12005,13 @@ export class AppStore implements BotGrantLabelStore {
   // sessions.prepare answer unknown_method: no config, and the session starts without one.
   async prepareSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {},
-    provider?: SessionProviderView | null): Promise<PreparedSessionInfo | null> {
+    provider?: SessionProviderView | null, current?: () => boolean): Promise<PreparedSessionInfo | null> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
     try {
-      const response = await client.call(client.wire.prepareSession(agentId, path, options, resolvedProvider));
+      const response = await client.call(client.wire.prepareSession(agentId, path, options, resolvedProvider),
+        undefined, current);
       if (response.preparedSessionId === undefined) { return null; }
       return { id: response.preparedSessionId, config: response.preparedConfig ?? [] };
     } catch (error) {
@@ -12013,14 +12037,17 @@ export class AppStore implements BotGrantLabelStore {
 
   async createSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = ''): Promise<string> {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = '',
+    selectionCurrent?: () => boolean): Promise<string> {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
     // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
     const sentDraft = share ? this.loadDraft(key) : undefined;
-    const allowed = shareId ? this.hostWriteGuard(hostId) : undefined;
-    const current = (): boolean => !allowed || (allowed() && share !== undefined &&
-      this.shareTarget(shareId, hostId, path ?? '') === share);
+    const allowed = shareId || selectionCurrent ? this.hostWriteGuard(hostId) : undefined;
+    const current = (): boolean => (!allowed || allowed()) && (!selectionCurrent || selectionCurrent()) &&
+      (!shareId || (share !== undefined &&
+        this.shareTarget(shareId, hostId, path ?? '') === share));
+    if (selectionCurrent && !current()) throw new Error('stale');
     if (shareId && (!current() || sentDraft?.sharedFileIds === undefined || sentDraft.attachmentHost !== hostId ||
       sentDraft.text.trim() !== (promptText ?? '') || sentDraft.options?.projectPath !== path)) throw new Error('stale');
     const client = this.clients.get(hostId);
@@ -12034,7 +12061,7 @@ export class AppStore implements BotGrantLabelStore {
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
     try {
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider, role), undefined, share ? current : undefined,
+        attachments, undefined, worktree, resolvedProvider, role), undefined, allowed ? current : undefined,
         share ? 'noReplay' : undefined);
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
@@ -13476,6 +13503,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
+      this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, host.id);
       this.forgetComposerLists(host.id);
       void this.refreshCommands(host.id);
       void this.refreshAgentOptions(host.id);
@@ -15347,13 +15375,81 @@ export class AppStore implements BotGrantLabelStore {
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async setHostAgentEnabled(hostId: string, agentId: string, enabled: boolean): Promise<void> {
+  hostAccountGuard(hostId: string, agentId: string, open: () => boolean): () => boolean {
+    if (!this.hostOnline(hostId) || !this.clients.has(hostId)) return (): boolean => false;
+    const connected = this.hostWriteGuard(hostId);
+    const target = this.hostRichAgent(hostId, agentId);
+    return (): boolean => open() && connected() &&
+      (!agentId || sameHostAccount(target, this.hostRichAgent(hostId, agentId)));
+  }
+
+  async setHostDefaultAgent(hostId: string, agentId: string, current?: () => boolean): Promise<void> {
+    await this.changeHostAccount(hostId, agentId, 'default', current);
+  }
+
+  async setHostAgentEnabled(hostId: string, agentId: string, enabled: boolean, current?: () => boolean): Promise<void> {
+    await this.changeHostAccount(hostId, agentId, enabled ? 'enable' : 'disable', current);
+  }
+
+  /** Remove only the registration. Never uninstall the harness or trash its folder. */
+  async removeHostAgent(hostId: string, agentId: string, current?: () => boolean): Promise<void> {
+    await this.changeHostAccount(hostId, agentId, 'remove', current);
+  }
+
+  private async changeHostAccount(hostId: string, agentId: string,
+    action: 'enable' | 'disable' | 'default' | 'remove', current?: () => boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const read = await client.call(client.wire.getHostSettings());
-    await client.call(client.wire.updateHostSettings({
-      disabledAgents: disabledAgentsWith(read.hostSettings, agentId, enabled),
-    }));
-    await this.refreshHostAgents(hostId).catch((): void => {});
+    const connected = this.hostWriteGuard(hostId);
+    const valid = this.hostAccountGuard(hostId, agentId, current ?? ((): boolean => true));
+    const target = this.hostRichAgent(hostId, agentId);
+    const original = this.hostSettingsByHost[hostId];
+    if (this.changingAccounts.has(hostId) || !valid() || original?.disabledAgents === undefined ||
+      (action === 'default' && original.general.defaultAgent === undefined)) throw new Error('stale');
+    this.changingAccounts.add(hostId);
+    try {
+      const settings = (await client.call(client.wire.getHostSettings())).hostSettings;
+      if (!valid() || settings?.disabledAgents === undefined) throw new Error('stale');
+      // Re-read even when the id still exists. A sign-in can change without a navigation event.
+      if (agentId) {
+        const list = await client.call(client.wire.listAgents());
+        const fresh = list.richAgents?.find((a: RichAgentStatus): boolean => a.id === agentId);
+        if (!sameHostAccount(target, fresh) || (action === 'default' && !eligibleForDefault(fresh, settings))) {
+          throw new Error('stale');
+        }
+      }
+      const ready = (): boolean => valid() && settings === this.hostSettingsByHost[hostId];
+      if (!ready()) throw new Error('stale');
+      if (action === 'remove') {
+        await client.call(client.wire.removeAgent(agentId, false), undefined, ready, 'noReplay');
+        await client.call(client.wire.getHostSettings());
+      } else {
+        if (action === 'default' && settings.general.defaultAgent === undefined) throw new Error('unsupported');
+        const patch: HostSettingsPatch = action === 'default' ? { general: { defaultAgent: agentId } } :
+          { disabledAgents: disabledAgentsWith(settings, agentId, action === 'enable') };
+        await client.call(client.wire.updateHostSettings(patch), undefined, ready, 'noReplay');
+      }
+      // A settings.changed event can supersede the reply. Verify what is now shown.
+      const actual = this.hostSettingsByHost[hostId];
+      if (!connected() || actual === settings || actual?.disabledAgents === undefined ||
+        (settings.general.defaultAgent !== undefined && actual.general.defaultAgent === undefined)) throw new Error('stale');
+      if (action === 'default') {
+        if (actual.general.defaultAgent !== agentId) throw new Error('stale');
+        return;
+      }
+      if (actual.disabledAgents.includes(agentId) !== (action === 'disable') ||
+        (action === 'remove' && actual.general.defaultAgent === agentId)) throw new Error('stale');
+      // refreshHostAgents is best effort. This operation requires a readable, confirmed list.
+      const after = await client.call(client.wire.listAgents());
+      if (after.richAgents === undefined || !connected()) {
+        throw new Error('stale');
+      }
+      const remaining = after.richAgents.find((a: RichAgentStatus): boolean => a.id === agentId && a.registered !== false);
+      if (action === 'remove' ? remaining !== undefined : remaining?.enabled !== (action === 'enable')) {
+        throw new Error('stale');
+      }
+    } finally {
+      this.changingAccounts.delete(hostId);
+    }
   }
 
   async renameHostAgent(hostId: string, agentId: string, name: string): Promise<void> {
@@ -15378,13 +15474,6 @@ export class AppStore implements BotGrantLabelStore {
   async addHostAgent(hostId: string, harnessId: string, name: string, folder?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.addAgent(harnessId, name, folder ?? null));
-    await this.refreshHostAgents(hostId).catch((): void => {});
-  }
-
-  /** The agent's sessions stay, and so do its program and folder. */
-  async removeHostAgent(hostId: string, agentId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.removeAgent(agentId, false));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 

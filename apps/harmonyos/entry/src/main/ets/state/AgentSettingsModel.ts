@@ -28,6 +28,24 @@ export function disabledAgentsWith(settings: HostSettings | undefined, agentId: 
   return next;
 }
 
+export function eligibleForDefault(agent: RichAgentStatus | undefined, settings: HostSettings | undefined): boolean {
+  return agent !== undefined && settings?.general.defaultAgent !== undefined && settings.disabledAgents !== undefined &&
+    !settings.disabledAgents.includes(agent.id) && agent.registered !== false && agent.enabled && !agent.hidden &&
+    agent.available && agent.installed && !agent.outdated && !agent.uninstalled &&
+    (agent.state === 'ready' || agent.state === 'available') && !agent.credentialExpired &&
+    agent.signIn !== 'expired' && agent.signIn !== 'required' && agent.subscription?.stoppedAt === undefined &&
+    (!agent.officialDisabled || agent.hasUsableProvider === true);
+}
+
+/** A registration can be signed into a different workspace while a native dialog is up. */
+export function sameHostAccount(before: RichAgentStatus | undefined, after: RichAgentStatus | undefined): boolean {
+  return before !== undefined && after !== undefined && before.registered !== false && after.registered !== false &&
+    before.id === after.id && before.name === after.name && before.configDir === after.configDir &&
+    before.signIn === after.signIn && before.account?.id === after.account?.id &&
+    before.account?.email === after.account?.email && before.account?.label === after.account?.label &&
+    before.account?.signedIn === after.account?.signedIn;
+}
+
 const TOKEN_STEPS: number[] = [100000, 128000, 200000, 256000, 272000, 300000, 400000, 500000, 750000, 1000000];
 const PERCENT_STEPS: number[] = [50, 60, 70, 75, 80, 85, 90, 95];
 const RESERVE_STEPS: number[] = [8000, 16000, 32000, 64000, 100000];

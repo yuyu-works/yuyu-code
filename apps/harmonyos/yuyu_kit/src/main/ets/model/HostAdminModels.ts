@@ -177,7 +177,8 @@ export interface HostSettingsGeneral {
   theme: string;
   themeId: string;
   shellPath: string;
-  defaultAgent: string;
+  /** Empty for an explicit null. Older computers omit the setting. */
+  defaultAgent?: string;
   sessionSort: string;
   showAgentInList: boolean;
   lightModel?: HostLightModelConfig;
@@ -881,6 +882,8 @@ export interface AgentSubscriptionInfo {
 
 export interface RichAgentStatus {
   id: string;
+  state?: string;
+  configDir?: string;
   name: string;
   harnessId?: string;
   harnessName?: string;

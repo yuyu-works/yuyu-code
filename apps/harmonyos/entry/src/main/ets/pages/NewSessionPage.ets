@@ -208,6 +208,7 @@ export struct NewSessionPage {
   private mentionGen: number = 0;
 
   private visible: boolean = false;
+  private explicitAgent: boolean = false;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
@@ -321,6 +322,7 @@ export struct NewSessionPage {
       this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
     }
     if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
+    this.explicitAgent = true;
     this.agentId = saved.agentId;
     this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
     const provider = saved.provider;
@@ -373,17 +375,24 @@ export struct NewSessionPage {
   }
 
   private syncAgentsFromStore(): void {
-    const byHost = this.store.hostAgentsByHost;
-    const latest = byHost !== undefined ? byHost[this.hostId] : undefined;
+    if (!this.optionsReady || this.starting || this.shareId || this.modeTab !== 'session') return;
+    const latest = this.store.hostAgentsByHost[this.hostId];
     if (latest === undefined) return;
     this.agents = latest;
-    if ((this.agentId.length === 0 || !latest.some((a: LiveAgent): boolean => a.id === this.agentId)) && latest.length > 0) {
-      const defaultAgentId = this.defaultAgentIdFor(this.hostId);
-      this.agentId = defaultAgentId.length > 0 && latest.some((a: LiveAgent): boolean => a.id === defaultAgentId)
-        ? defaultAgentId
-        : latest[0].id;
-      void this.prepare();
-    }
+    if (this.explicitAgent || this.selectedRole !== null) return;
+    const preferred = this.defaultAgentIdFor(this.hostId);
+    if (preferred === this.agentId) return;
+    this.discardCurrentPrepared(this.hostId);
+    this.agentId = preferred;
+    this.picks = new Map();
+    this.draftProviderSet = false;
+    this.draftProvider = null;
+    void this.prepare();
+  }
+
+  private selectionCurrent(hostId: string, agentId: string): boolean {
+    return this.visible && this.hostId === hostId && this.agentId === agentId &&
+      this.store.sessionAgentCurrent(hostId, agentId, this.explicitAgent || this.selectedRole !== null);
   }
 
   private pickerProjects(): LiveProject[] {
@@ -413,7 +422,7 @@ export struct NewSessionPage {
       this.agents,
       this.store.hostRichAgentsByHost[this.hostId] ?? [],
       this.store.allAgentsByHost[this.hostId] ?? [],
-      this.defaultAgentIdFor(this.hostId),
+      this.store.configuredStartAgentId(this.hostId),
       this.lang(),
       this.store.providersForHost(this.hostId),
       this.store.agentProvidersByHost[this.hostId] ?? {},
@@ -567,6 +576,8 @@ export struct NewSessionPage {
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
     const prevProjectName = this.project()?.name ?? '';
     const prevAgentId = this.agentId;
+    const wasExplicit = this.explicitAgent;
+    this.explicitAgent = false;
     const prevAgentName = this.agents.find((a: LiveAgent): boolean => a.id === prevAgentId)?.name ?? prevAgentId;
 
     this.generation++;
@@ -619,6 +630,8 @@ export struct NewSessionPage {
     void this.store.refreshPluginRefs(id);
     const providersLoad = this.store.refreshHostModelProviders(id);
     try {
+      const settings = !this.shareId && this.store.hostSettingsByHost[id] === undefined
+        ? this.store.refreshHostSettings(id) : undefined;
       const agents = await this.store.availableAgents(id);
       let projects: LiveProject[] = [];
       try {
@@ -627,6 +640,7 @@ export struct NewSessionPage {
         projects = [];
       }
       await providersLoad;
+      await settings;
       if (!this.visible || generation !== this.generation || this.hostId !== id) return;
       const activeProjects = projects.filter((p: LiveProject): boolean => !p.missing && p.archivedAt === undefined);
       this.agents = agents;
@@ -666,7 +680,8 @@ export struct NewSessionPage {
             .replace('{name}', prevProjectName)
             .replace('{host}', targetHostName);
         }
-        this.agentId = preserved.agentId;
+        this.explicitAgent = wasExplicit && preserved.agentId === prevAgentId;
+        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.configuredStartAgentId(id) || preserved.agentId);
         if (preserved.agentMissing && prevAgentName.length > 0) {
           const nextName = agents.find((a: LiveAgent): boolean => a.id === preserved.agentId)?.name ?? preserved.agentId;
           this.agentSwitchNote = nextName.length > 0
@@ -791,7 +806,7 @@ export struct NewSessionPage {
     }
     const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
     const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
-    if (agent !== undefined && agent !== this.agentId) void this.chooseAgent(agent);
+    if (agent !== undefined) void this.chooseAgent(agent);
     this.selectedRole = chooseSessionRole(this.hostId, role);
   }
 
@@ -811,11 +826,15 @@ export struct NewSessionPage {
     const sent = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
     this.discardCurrentPrepared(this.hostId);
     if (host === undefined || agent.length === 0 || this.hasNoModelSources()) return;
+    const ordinary = !this.shareId && this.modeTab === 'session';
+    if (ordinary && !this.selectionCurrent(host.id, agent)) return;
     const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     try {
-      const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart());
+      const current = (): boolean => this.generation === generation && this.selectionCurrent(host.id, agent);
+      const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart(),
+        ordinary ? current : undefined);
       if (prepared === null) return;
-      if (!this.visible || generation !== this.generation) {
+      if (!this.visible || generation !== this.generation || (ordinary && !this.selectionCurrent(host.id, agent))) {
         void this.store.discardSession(host.id, prepared.id);
         return;
       }
@@ -854,7 +873,9 @@ export struct NewSessionPage {
   }
 
   private async chooseAgent(agentId: string): Promise<void> {
-    if (agentId === this.agentId || this.starting) return;
+    if (this.starting) return;
+    this.explicitAgent = true;
+    if (agentId === this.agentId) return;
     this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
@@ -911,6 +932,7 @@ export struct NewSessionPage {
 
   workflowListChanged(): void {
     if (!this.optionsReady || this.shareId) return;
+    if (this.visible) this.syncAgentsFromStore();
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
       this.keepOptions();
@@ -1054,10 +1076,12 @@ export struct NewSessionPage {
   private async start(): Promise<void> {
     if (this.shareId && (!this.visible || !this.optionsReady || !this.shareCurrent() || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
-    if (this.starting || !attachmentsReady(this.tiles()) ||
+    if (!this.optionsReady || this.starting || !attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
+    this.syncAgentsFromStore();
     const host = this.host();
-    if (host === undefined || this.agentId.length === 0) return;
+    const agent = this.agentId;
+    if (host === undefined || agent.length === 0) return;
     if (this.modeTab === 'workflow' ? this.selectedWorkflow() === undefined || !this.prompt.trim() : this.hasNoModelSources()) return;
     this.starting = true;
     this.failed = false;
@@ -1096,9 +1120,10 @@ export struct NewSessionPage {
         return;
       }
       const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole.role.ref : undefined;
-      const id = await this.store.createSession(host.id, this.agentId, projectPath, options,
+      const current = (): boolean => this.selectionCurrent(host.id, agent);
+      const id = await this.store.createSession(host.id, agent, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart(), role, this.shareId);
+        this.providerArgForStart(), role, this.shareId, this.shareId ? undefined : current);
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
       if (this.hostId === host.id && this.preparedId === preparedId) this.preparedId = '';

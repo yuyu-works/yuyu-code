@@ -13,6 +13,9 @@ export interface YuyuAgentText {
   turnOffTitle: string;
   turnOffMessage: string;
   turnOff: string;
+  defaultLabel: string;
+  setDefault: string;
+  removeAccount: string;
   removeTitle: string;
   removeMessage: string;
   compactWindow: string;
@@ -40,10 +43,13 @@ const EN: YuyuAgentText = {
   binary: 'Program path',
   binaryHint: 'Full path on the computer',
   turnOffTitle: 'Turn off {name}?',
-  turnOffMessage: 'Its running sessions will stop: {count}. Its sessions, sign-in and settings stay.',
+  turnOffMessage: 'Running sessions on {host} will stop. History, sign-in and settings will stay.',
   turnOff: 'Turn off',
+  defaultLabel: 'New session default',
+  setDefault: 'Set as default for new sessions',
+  removeAccount: 'Remove from this computer',
   removeTitle: 'Remove {name}?',
-  removeMessage: 'Its sessions stay, and so do its program and folder on the computer.',
+  removeMessage: 'Running sessions for this account on {host} will stop. History, files and the program will stay. You will stay signed in.',
   compactWindow: 'Auto-compact window',
   compactAt: 'Auto-compact at',
   compactReserve: 'Kept free before compacting',
@@ -69,10 +75,13 @@ const ZH: YuyuAgentText = {
   binary: '程序路径',
   binaryHint: '电脑上的完整路径',
   turnOffTitle: '停用{name}？',
-  turnOffMessage: '正在运行的 {count} 个会话会停下。会话记录、登录和设置都会保留。',
+  turnOffMessage: '此账号在「{host}」上运行的会话会停下。会话记录、登录和设置都会保留。',
   turnOff: '停用',
+  defaultLabel: '新会话默认',
+  setDefault: '设为新会话默认',
+  removeAccount: '从这台电脑移除',
   removeTitle: '移除{name}？',
-  removeMessage: '会话记录会保留，电脑上的程序和文件夹也不会删除。',
+  removeMessage: '只从「{host}」移除此账号。正在运行的会话会停下，保留会话记录和文件，不退出登录，也不卸载程序。',
   compactWindow: '自动压缩窗口',
   compactAt: '自动压缩时机',
   compactReserve: '压缩前保留的空间',

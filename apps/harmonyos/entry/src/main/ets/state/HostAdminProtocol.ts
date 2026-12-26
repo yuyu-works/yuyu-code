@@ -230,7 +230,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       theme: str(gen.theme) || 'system',
       themeId: str(gen.themeId),
       shellPath: str(gen.shellPath),
-      defaultAgent: str(gen.defaultAgent),
+      defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
       lightModel: lightObj !== undefined
@@ -340,7 +340,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.theme !== undefined) g.theme = patch.general.theme;
     if (patch.general.themeId !== undefined) g.themeId = patch.general.themeId;
     if (patch.general.shellPath !== undefined) g.shellPath = patch.general.shellPath;
-    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent;
+    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent || null;
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
     if (patch.general.lightModel !== undefined) g.lightModel = patch.general.lightModel;

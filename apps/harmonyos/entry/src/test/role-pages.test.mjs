@@ -303,11 +303,12 @@ function newSession() {
     newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
+    hostAgentsByHost: {}, sessionAgentCurrent: () => true,
     hostSettingsByHost: {}, async createSession(...params) { this.created = params; return 's'; },
   });
   const page = open(NewSessionPage, { store: app, palette: {}, strings: { language: 'en' } });
   Object.assign(page, { hostId: 'mac', hosts: [{ id: 'mac', connection: 'direct' }], prompt: 'go',
-    agents: [{ id: 'pi' }, { id: 'codex~one' }], agentId: 'pi', noProject: true });
+    agents: [{ id: 'pi' }, { id: 'codex~one' }], agentId: 'pi', noProject: true, optionsReady: true });
   return page;
 }
 

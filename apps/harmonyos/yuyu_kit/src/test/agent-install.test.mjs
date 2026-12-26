@@ -117,7 +117,7 @@ function paired(agent, error) {
     cancelHostAgentTask: (_, id) => ask(wire.cancelAgentTask(id)),
     reloadHostEnvironment: () => ask(wire.reloadEnvironment()),
     checkHostAgents: () => ask(wire.checkAgents()),
-    async refreshHostAgents() {}, async refreshHostEnvironment() {},
+    async refreshHostAgents() {}, async refreshHostEnvironment() {}, async refreshHostSettings() {},
     async fetchHostClaudeSettings() {}, async fetchHostAutoCompact() {},
     hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
     hostEnvironmentByHost: {}, textSizeIndex: 2,
@@ -125,7 +125,7 @@ function paired(agent, error) {
     hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
+    canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, configuredStartAgentId: () => '', providersForHost: () => [],
   }.report(agent);
 }
 
@@ -533,7 +533,7 @@ test('a request on the agent page that is refused says why and leaves the page a
     ['agents.uninstall', 'Uninstall', 'Uninstall'],
   ]) {
     for (const error of [refusal, undefined]) {
-      const store = paired(status, error);
+      const store = paired(method === 'agents.uninstall' ? { ...status, registered: false } : status, error);
       const page = show(HostAgentDetailPage, store);
       const before = textOn(page);
       for (const label of labels) await press(page, label);
@@ -763,4 +763,73 @@ test('the limits link passes only the original computer and agent', async () => 
     { onOpenLimits: (...ids) => calls.push(ids) });
   await press(page, 'View limits for this account');
   assert.deepEqual(calls, [['mac', 'claude-code~team']]);
+});
+
+test('account actions stay separate from viewing and uninstall in both layouts', async () => {
+  for (const dates of [false, true]) {
+    const row = { id: 'codex', name: 'Work', state: 'ready', isDefault: true, supportsUninstall: true,
+      account: { id: 'opaque', label: 'Work', email: 'long-account-only-for-testing@example.invalid' } };
+    const store = paired(row);
+    let alert;
+    const changes = [];
+    Object.assign(store, {
+      hostById: () => ({ name: 'Studio' }),
+      hostSettingsByHost: { mac: parseHostSettings({ general: { defaultAgent: null }, disabledAgents: [] }) },
+      configuredStartAgentId: () => '', canSetHostDefaultAgent: () => true,
+      hostAccountGuard: (_, __, open) => open,
+      setHostDefaultAgent: (host, id) => changes.push([host, id]),
+      removeHostAgent: (host, id) => changes.push(['remove', host, id]),
+    });
+    const Page = load('pages/HostAgentDetailPage.ets', { ...parts, SUBSCRIPTION_DATES: dates }).HostAgentDetailPage;
+    const page = open(Page, { store, hostId: 'mac', agentId: 'codex', palette: {}, strings: { language: 'en' },
+      getUIContext: () => ({ showAlertDialog: options => { alert = options; } }) });
+    const action = label => controls(page).find(button => button.label === label);
+    assert.equal(action('Uninstall'), undefined);
+    assert.deepEqual(changes, []);
+    action('Set as default for new sessions').press();
+    await new Promise(setImmediate);
+    assert.deepEqual(changes, [['mac', 'codex']]);
+    const remove = () => action('Remove from this computer').press();
+    remove();
+    assert.match(alert.title + alert.message, /Studio/);
+    assert.match(alert.title + alert.message, /codex/);
+    assert.match(alert.message, /running sessions/i);
+    alert.primaryButton.action();
+    remove();
+    page.hostId = 'pc';
+    alert.secondaryButton.action();
+    assert.equal(changes.length, 1);
+    page.hostId = 'mac';
+    remove();
+    alert.secondaryButton.action();
+    alert.secondaryButton.action();
+    assert.deepEqual(changes.at(-1), ['remove', 'mac', 'codex']);
+    assert.equal(changes.length, 2);
+  }
+});
+
+test('turning off even an idle account requires a current confirmation', async () => {
+  const { AgentSwitch } = load('components/AgentSettingsControls.ets', parts);
+  let alert;
+  const changes = [];
+  const store = paired({ id: 'codex', name: 'Work', state: 'ready' });
+  Object.assign(store, {
+    hostById: () => ({ name: 'Studio' }), hostAccountGuard: (_, __, open) => open,
+    hostSettingsByHost: { mac: parseHostSettings({ general: {}, disabledAgents: [] }) },
+    setHostAgentEnabled: (host, id, enabled) => changes.push([host, id, enabled]),
+  });
+  const toggle = open(AgentSwitch, { store, hostId: 'mac', agentId: 'codex', on: true, agentName: 'Work',
+    language: 'zh-CN', palette: {}, getUIContext: () => ({ showAlertDialog: options => { alert = options; } }) });
+  toggle.choose(false);
+  assert.deepEqual(changes, []);
+  assert.match(alert.title + alert.message, /Studio/);
+  alert.primaryButton.action();
+  toggle.choose(false);
+  toggle.agentId = 'different';
+  alert.secondaryButton.action();
+  assert.deepEqual(changes, []);
+  toggle.agentId = 'codex';
+  toggle.choose(false);
+  alert.secondaryButton.action();
+  assert.deepEqual(changes, [['mac', 'codex', false]]);
 });

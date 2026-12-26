@@ -147,11 +147,19 @@ export struct HostGeneralSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     const all = this.store.hostRichAgentsByHost[this.hostId] ?? [];
-    const out: RichAgentStatus[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].enabled) out.push(all[i]);
+    return all.filter((agent: RichAgentStatus): boolean => this.store.canSetHostDefaultAgent(this.hostId, agent.id));
+  }
+
+  private async saveDefault(agentId: string): Promise<void> {
+    if (!this.canChange()) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    this.changing = true;
+    try {
+      await this.store.setHostDefaultAgent(id, agentId, (): boolean => visit === this.visit && id === this.hostId);
+    } finally {
+      this.changing = false;
     }
-    return out;
   }
 
   private save(request: Promise<HostSettings | undefined>): void {
@@ -356,25 +364,29 @@ export struct HostGeneralSettingsPage {
               Scroll() {
                 Row({ space: 8 }) {
                   Button(providersThemesStrings(this.strings.language).askEachTimeLabel)
+                    .enabled(this.canChange() && this.settings()?.general.defaultAgent !== undefined &&
+                      this.settings()?.disabledAgents !== undefined)
                     .height(32).padding({ left: 12, right: 12 })
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? '#FFFFFF' : this.palette.ink2)
-                    .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
+                    .fontColor(this.store.configuredStartAgentId(this.hostId) === '' ? '#FFFFFF' : this.palette.ink2)
+                    .backgroundColor(this.store.configuredStartAgentId(this.hostId) === '' ? this.palette.control : this.palette.card)
                     .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                     .onClick((): void => {
-                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } }));
+                      toastFailure(this.saveDefault(''), this.strings.language);
                     });
                   ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
-                    Button(agent.name)
+                    Button(agent.name + ' · ' + agent.id)
+                      .enabled(this.canChange())
+                      .accessibilityText(agent.name + ' ' + (agent.account?.email ?? '') + ' ' + agent.id)
                       .height(32).padding({ left: 12, right: 12 })
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
-                      .fontColor(this.settings()?.general.defaultAgent === agent.id ? '#FFFFFF' : this.palette.ink2)
-                      .backgroundColor(this.settings()?.general.defaultAgent === agent.id ? this.palette.control : this.palette.card)
+                      .fontColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? '#FFFFFF' : this.palette.ink2)
+                      .backgroundColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.control : this.palette.card)
                       .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                       .onClick((): void => {
-                        this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } }));
+                        toastFailure(this.saveDefault(agent.id), this.strings.language);
                       });
-                  }, (agent: RichAgentStatus): string => `def-agent-${agent.id}`);
+                  }, (agent: RichAgentStatus): string => `def-agent-${agent.id}-${this.store.hostAdminRevision}`);
                 }
               }
               .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');

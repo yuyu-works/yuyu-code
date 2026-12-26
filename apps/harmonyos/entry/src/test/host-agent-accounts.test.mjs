@@ -1,0 +1,266 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { openApp } from './app-store.mjs';
+
+const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+  ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+});
+const account = (id) => ({
+  id, name: 'Work', state: 'ready', registered: true, isDefault: id === 'codex',
+  account: { id, label: 'Work', email: 'very-long-name-for-testing-only@example.invalid' },
+});
+const [A, B, C] = ['codex', 'codex~b', 'codex~c'];
+const turn = () => new Promise(setImmediate);
+
+async function paired() {
+  const { store } = openApp();
+  const mac = {
+    settings: { general: { defaultAgent: A }, disabledAgents: ['other'], agentOrder: [A, B, C] },
+    agents: [A, B, C].map(account), calls: [], store,
+  };
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const { id, method, params } = JSON.parse(raw);
+    mac.calls.push([method, params]);
+    const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
+    if (method === 'settings.get') {
+      const saved = structuredClone(mac.settings);
+      await mac.wait;
+      return reply(saved);
+    }
+    if (method === 'agents.list') {
+      if (mac.failList) return client.receive({ id, type: 'error', error: { code: 'failed', message: 'offline' } });
+      return reply(mac.agents.map(a => ({ ...a, disabled: mac.settings.disabledAgents.includes(a.id) })));
+    }
+    if (method === 'settings.update') {
+      if (!mac.refuse) Object.assign(mac.settings, params.patch);
+      return reply(mac.settings);
+    }
+    if (method === 'settings.removeAgent') {
+      mac.agents = mac.agents.filter(a => a.id !== params.agentId);
+      mac.settings.disabledAgents = mac.settings.disabledAgents.filter(id => id !== params.agentId);
+      if (mac.settings.general.defaultAgent === params.agentId) mac.settings.general.defaultAgent = null;
+      if (mac.dropRefresh) mac.failList = true;
+      return reply(null);
+    }
+    if (method === 'sessions.prepare' || method === 'sessions.create') {
+      return reply({ id: 'held-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: '/project' });
+    }
+    return reply(null);
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  mac.push = () => client.receive({ type: 'settings.changed', settings: structuredClone(mac.settings) });
+  mac.writes = () => mac.calls.filter(([m]) => m === 'settings.update' || m === 'settings.removeAgent');
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  return mac;
+}
+
+function composer(store) {
+  return Object.assign(new NewSessionPage.struct(), {
+    store, hostId: 'h1', hosts: store.hosts, hostOnline: true, visible: true, strings: { language: 'en' },
+    agents: store.hostAgentsByHost.h1, prompt: 'Test', noProject: true, optionsReady: true,
+  });
+}
+
+test('changing the default reaches ordinary prepare and create without reusing A', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const page = composer(store);
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.preparedId, 'held-' + A);
+  assert.deepEqual(mac.writes(), []);
+  await store.setHostDefaultAgent('h1', B);
+  assert.deepEqual(mac.writes(), [['settings.update', { patch: { general: { defaultAgent: B } } }]]);
+  assert.deepEqual(store.hostSettingsByHost.h1.agentOrder, [A, B, C]);
+  page.syncAgentsFromStore();
+  await turn();
+  await page.start();
+  assert.deepEqual(mac.calls.filter(([m]) => m === 'sessions.prepare' || m === 'sessions.create')
+    .map(([m, p]) => [m, p.agentId, p.preparedId]), [
+    ['sessions.prepare', A, undefined], ['sessions.prepare', B, undefined], ['sessions.create', B, 'held-' + B],
+  ]);
+  assert.equal(page.failed, false);
+});
+
+test('late settings replace an automatic selection, never an explicit choice or draft', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  let release;
+  mac.wait = new Promise(resolve => { release = resolve; });
+  const oldRead = store.refreshHostSettings('h1');
+  const page = composer(store);
+  page.agentId = A;
+  const explicit = composer(store);
+  explicit.agentId = A;
+  await explicit.chooseAgent(A);
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  release();
+  await oldRead;
+  assert.equal(store.defaultStartAgentForHost('h1').id, B);
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, B);
+  explicit.syncAgentsFromStore();
+  assert.equal(explicit.agentId, A);
+  const draft = composer(store);
+  store.draftOptions = () => ({ hostId: 'h1', agentId: A });
+  draft.restoreOptions();
+  draft.syncAgentsFromStore();
+  assert.equal(draft.agentId, A);
+  await explicit.start();
+  await draft.start();
+  assert.deepEqual(mac.calls.filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId), [A, A]);
+});
+
+test('unavailable and unsupported defaults are never labelled or written', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  for (const issue of [{ signIn: 'required' }, { credentialExpired: true }, { registered: false },
+    { hidden: true }, { state: 'failed' }, { subscription: { stopped: { at: 1 } } }]) {
+    mac.agents[1] = { ...account(B), ...issue };
+    await store.refreshHostAgents('h1');
+    assert.equal(store.configuredStartAgentId('h1'), '');
+    assert.equal(store.defaultStartAgentForHost('h1').id, A);
+    await assert.rejects(store.setHostDefaultAgent('h1', B));
+  }
+  mac.agents[1] = account(B);
+  await store.refreshHostAgents('h1');
+  mac.settings.general = {};
+  mac.push();
+  await assert.rejects(store.setHostDefaultAgent('h1', B));
+  assert.deepEqual(mac.writes(), []);
+  mac.settings.general.defaultAgent = null;
+  mac.push();
+  assert.equal(store.configuredStartAgentId('h1'), '');
+  assert.equal(store.defaultStartAgentForHost('h1').id, A);
+  mac.refuse = true;
+  await assert.rejects(store.setHostDefaultAgent('h1', B));
+  mac.refuse = false;
+  await store.setHostDefaultAgent('h1', B);
+  await store.setHostDefaultAgent('h1', '');
+  assert.equal(mac.settings.general.defaultAgent, null);
+});
+
+test('one registration changes at a time, including the base account and the last one', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  await store.setHostAgentEnabled('h1', C, false);
+  assert.deepEqual(mac.settings.disabledAgents, ['other', C]);
+  await store.setHostAgentEnabled('h1', C, true);
+  assert.deepEqual(mac.settings.disabledAgents, ['other']);
+  await store.removeHostAgent('h1', C);
+  assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: C, trash: false }]);
+  assert.equal(store.defaultStartAgentForHost('h1').id, B);
+  await store.removeHostAgent('h1', A);
+  assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: A, trash: false }]);
+  await store.setHostAgentEnabled('h1', B, false);
+  assert.equal(store.configuredStartAgentId('h1'), '');
+  assert.equal(store.defaultStartAgentForHost('h1'), undefined);
+  await store.setHostAgentEnabled('h1', B, true);
+  assert.equal(store.configuredStartAgentId('h1'), B);
+  await store.setHostAgentEnabled('h1', B, false);
+  await store.removeHostAgent('h1', B);
+  assert.equal(store.hostSettingsByHost.h1.general.defaultAgent, '');
+  assert.equal(store.defaultStartAgentForHost('h1'), undefined);
+  assert.deepEqual(mac.settings.disabledAgents, ['other']);
+});
+
+test('confirmation expires on navigation, reconnection or sign-in change and rejects repeated taps', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  let shown = 'h1';
+  const guard = store.hostAccountGuard('h1', C, () => shown === 'h1');
+  shown = 'h2';
+  await assert.rejects(store.removeHostAgent('h1', C, guard));
+  shown = 'h1';
+  const changed = store.hostAccountGuard('h1', C, () => true);
+  mac.agents.reverse();
+  mac.agents[0].account.id = 'replacement';
+  await assert.rejects(store.removeHostAgent('h1', C, changed));
+  mac.agents[0] = account(C);
+  await store.refreshHostAgents('h1');
+  const oldConnection = store.hostAccountGuard('h1', C, () => true);
+  store.connections.get('h1').connectionGeneration = 2;
+  await assert.rejects(store.removeHostAgent('h1', C, oldConnection));
+  let release;
+  mac.wait = new Promise(resolve => { release = resolve; });
+  const first = store.setHostAgentEnabled('h1', C, false);
+  await assert.rejects(store.setHostAgentEnabled('h1', C, false));
+  store.hostOnline = () => false;
+  release();
+  await assert.rejects(first);
+  assert.deepEqual(mac.writes(), []);
+  store.hostOnline = () => true;
+  mac.dropRefresh = true;
+  await assert.rejects(store.removeHostAgent('h1', C));
+  assert.equal(mac.writes().length, 1);
+});
+
+test('a cold composer waits for settings and a queued create checks its selection again', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  store.hostSettingsByHost = {};
+  mac.settings.general.defaultAgent = B;
+  let release;
+  mac.wait = new Promise(resolve => { release = resolve; });
+  Object.assign(store, {
+    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+    restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+  });
+  const page = composer(store);
+  Object.assign(page, { loadRoles() {}, refreshGitSummary() {} });
+  const opening = page.chooseHost('h1', false);
+  await turn();
+  await page.start();
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.prepare' || m === 'sessions.create'), false);
+  release();
+  await opening;
+  await turn();
+  assert.equal(page.preparedId, 'held-' + B);
+  const client = store.clients.get('h1');
+  const call = client.call.bind(client);
+  let allowed;
+  client.call = (req, timeout, verify, replay) => {
+    if (req.method === 'sessions.create') {
+      mac.settings.general.defaultAgent = A;
+      mac.push();
+      allowed = verify();
+      throw new Error('stale');
+    }
+    return call(req, timeout, verify, replay);
+  };
+  await page.start();
+  assert.equal(allowed, false);
+  assert.equal(page.failed, true);
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+});
+
+test('general settings offers only eligible accounts and rechecks the page before writing', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  mac.agents[0].signIn = 'expired';
+  mac.agents[2].subscription = { stopped: { at: 5 } };
+  await store.refreshHostAgents('h1');
+  const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', kit);
+  const page = Object.assign(new HostGeneralSettingsPage.struct(), { store, hostId: 'h1', fresh: true });
+  assert.deepEqual(page.enabledAgents().map(a => a.id), [B]);
+  const wait = Promise.withResolvers();
+  mac.wait = wait.promise;
+  const save = page.saveDefault(B);
+  page.hostId = 'h2';
+  wait.resolve();
+  await assert.rejects(save);
+  assert.deepEqual(mac.writes(), []);
+  page.hostId = 'h1';
+  await page.saveDefault(B);
+  assert.equal(store.configuredStartAgentId('h1'), B);
+});
