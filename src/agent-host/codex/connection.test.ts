@@ -32,6 +32,7 @@ import {
   type SessionTarget,
   type SideTurnSteerHandle,
 } from '../connection'
+import { MappedDriveResolver } from '../mapped-paths'
 import { libraryServers, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -983,6 +984,48 @@ describe('sessions', () => {
     const methods = server.requests.map((request) => request.method)
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
   })
+
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex skill reload (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      server.on('skills/extraRoots/set', () => ({}))
+      server.on('thread/unsubscribe', () => ({}))
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, {
+        canonicalCwd,
+        projectTrusted: true,
+        skillRoots: ['/kettu/a'],
+      })
+      connection.register(sessionId, threadTarget().target)
+      let turns = 0
+      server.on('turn/start', () => {
+        const id = String(++turns)
+        queueMicrotask(() =>
+          server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+        )
+        return { turn: turn(id, 'inProgress') }
+      })
+      await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+      server.on('thread/start', () => threadResponse('other'))
+      await connection.newSession('/other', { skillRoots: ['/kettu/b'] })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+        expect(server.sent('thread/resume')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
 
   it('loads an open thread again before its next turn once another got skills it must not see', async () => {
     const { server, connection } = await connect()
@@ -4369,6 +4412,45 @@ describe('hidden sessions', () => {
 })
 
 describe('side questions', () => {
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex side fork (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, { canonicalCwd })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        const asking = connection.sideQuestion!(
+          sessionId,
+          { question: 'Why?', history: [], options: { projectTrusted: true } },
+          { text: () => {}, step: () => {} },
+          new AbortController().signal,
+        )
+        await until(() => server.sent('turn/start').length === 1)
+        const { threadId } = server.sent('turn/start')[0] as { threadId: string }
+        server.notify('item/completed', {
+          threadId,
+          turnId: 'turn-1',
+          item: { type: 'agentMessage', id: 'm', text: 'Because.', phase: null },
+        })
+        server.notify('turn/completed', { threadId, turn: turn('turn-1', 'completed') })
+        await asking
+        expect(server.sent('thread/fork')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          sandbox: 'read-only',
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
+
   it('forks the thread as it stands, read only, with its tools but none auto-allowed', async () => {
     const { server, connection } = await connect()
     const opened = await connection.newSession('/project')

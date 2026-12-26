@@ -51,6 +51,7 @@ import {
   type SessionTarget,
   steersInEveryWay,
 } from '../connection'
+import { recheckLaunchCwd } from '../mapped-paths'
 import type { HostedContext } from '../driver'
 import { named, t } from '../i18n'
 import { pathKey, samePath } from '../paths'
@@ -242,6 +243,7 @@ interface Turn {
 }
 
 interface Proc {
+  cwd: string
   child: ChildProcess
   rpc: PiRpc
   /** Stops the process as a stop of the agent does: EOF, then its whole tree. */
@@ -1981,13 +1983,19 @@ export class PiConnection implements AgentConnection {
           }),
         )
       }
+      // The session manager checked the first launch. A replacement process needs a fresh
+      // check, and its permission gate must resolve relative paths from the cwd it actually got.
+      const cwd =
+        session.ownerProc && session.options.canonicalCwd
+          ? await recheckLaunchCwd(session.launchCwd, session.cwd)
+          : session.launchCwd
       session.options.signal?.throwIfAborted()
       const launchedAt = performance.now()
       const stop = new AbortController()
       const child = this.context.spawn({
         command: resolvedLaunch.command,
         args: resolvedLaunch.args,
-        cwd: session.launchCwd,
+        cwd,
         env: launchEnv,
         signal: stop.signal,
       })
@@ -1999,6 +2007,7 @@ export class PiConnection implements AgentConnection {
           : {}),
       })
       const proc: Proc = {
+        cwd,
         child,
         rpc: null as unknown as PiRpc,
         stop,
@@ -3456,7 +3465,7 @@ export class PiConnection implements AgentConnection {
     const dialog = { abort, proc, answered: false }
     session.dialogs.set(request.id, dialog)
     try {
-      const permission = await buildPiPermission(payload, session.launchCwd, {
+      const permission = await buildPiPermission(payload, proc.cwd, {
         homeDir: this.homeDir(),
         platform: this.platform,
         canonicalCwd: session.options.canonicalCwd,
@@ -3539,7 +3548,7 @@ export class PiConnection implements AgentConnection {
     let withdrawn = false
     try {
       const homeDir = this.homeDir()
-      const permission = await buildPiPermission(payload, session.launchCwd, {
+      const permission = await buildPiPermission(payload, proc.cwd, {
         homeDir,
         platform: this.platform,
         canonicalCwd: session.options.canonicalCwd,

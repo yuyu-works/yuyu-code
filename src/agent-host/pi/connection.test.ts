@@ -40,6 +40,7 @@ import {
   type SessionTarget,
   type ToolStop,
 } from '../connection'
+import { MappedDriveResolver } from '../mapped-paths'
 import type { HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import {
@@ -933,6 +934,39 @@ describe('a turn', () => {
       images: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }],
     })
   })
+
+  it.each([true, false])(
+    'rechecks the mapped drive when Pi restarts after exit (valid: %s)',
+    async (valid) => {
+      const setup = await connect({ platform: 'win32' })
+      const { connection, spawned } = setup
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, { canonicalCwd })
+      await sessionFile({ ...setup, cwd: canonicalCwd }, sessionId)
+      const first = spawned[0]!
+      first.handlers.prompt = () => {
+        setImmediate(() => first.exit(1))
+        return { disposition: 'started' }
+      }
+      await expect(connection.prompt(sessionId, text('one'))).rejects.toMatchObject({
+        kind: 'closed',
+      })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        const next = connection.prompt(sessionId, text('two'))
+        await until(() => spawned[1]?.sent('prompt').length === 1)
+        spawned[1]!.send({ type: 'agent_start' }, { type: 'agent_settled', aborted: false })
+        await expect(next).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(spawned[1]!.options.cwd).toBe(valid ? cwd : canonicalCwd)
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
 
   it('rejects when pi exits mid-turn, and starts pi again for the next prompt', async () => {
     const setup = await connect()
