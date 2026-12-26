@@ -302,7 +302,13 @@ async function setup(hkMs = 20) {
     }
     await until(() => expect(accepted).toHaveLength(1))
     accepted[0]!.on('data', (data) => (got.server += data.length))
-    return { ask, answer, got, close: () => void page.destroy() }
+    const close = async (): Promise<void> => {
+      // A local destroy reports close while the forward is still in use. Wait for the
+      // other end over the real loopback sockets before timing the relay comparison.
+      page.end()
+      await until(() => expect(got.closed).toBe(true))
+    }
+    return { ask, answer, got, close }
   }
 
   return {
@@ -360,7 +366,7 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
     expect(t.tries()).toBe(before)
     expect(t.connection()).toMatchObject({ relay: MAIN })
 
-    use.close()
+    await use.close()
     // The relay is asked twenty times first what it holds up.
     await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 3_000)
     expect(t.tries()).toBe(before + 1)
@@ -376,7 +382,7 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
       await vi.advanceTimersByTimeAsync(10_000)
       await use.live()
     }
-    use.close()
+    await use.close()
     await vi.advanceTimersByTimeAsync(5 * 60_000)
     // Once, and once more to check a first handshake that was slow.
     expect(t.tries()).toBe(before + 2)
