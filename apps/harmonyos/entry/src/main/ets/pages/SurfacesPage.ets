@@ -92,6 +92,7 @@ export struct SurfacesPage {
   @State private busy: boolean = false;
   @State private terminals: TerminalInfoFull[] = [];
   @State private devices: MobileDeviceInfo[] = [];
+  @State private deviceLoad: 'loading' | 'failed' | 'ready' = 'loading';
   @State private environment: MobileDeviceEnvironment | null = null;
   @State @Watch('selectionChanged') private selectedKind: SelectedSurfaceKind = 'none';
   @State private selectedId: string = '';
@@ -168,6 +169,7 @@ export struct SurfacesPage {
     this.listReady = false;
     this.pendingChanges.clear();
     this.devices = [];
+    this.deviceLoad = 'loading';
     this.environment = null;
     this.openingDeviceId = '';
     this.renamingTerminalId = '';
@@ -302,16 +304,21 @@ export struct SurfacesPage {
 
   private async refreshDevicesList(): Promise<void> {
     const revision = ++this.deviceRevision;
-    const targetHostId = this.hostId;
-    if (targetHostId.length === 0) return;
-    try {
-      const list = await this.store.listMobileDevicesFull(targetHostId);
-      if (revision === this.deviceRevision && this.isOnScreen && this.hostId === targetHostId) {
-        this.devices = list;
-      }
-    } catch {
-      // Ignore transient refresh failures; subsequent live events or manual refresh will resync.
-    }
+    const host = this.hostId;
+    if (!host) return;
+    this.deviceLoad = 'loading';
+    const list = await this.store.listMobileDevicesFull(host).catch((): null => null);
+    if (!this.isOnScreen || revision !== this.deviceRevision || this.hostId !== host) return;
+    if (list !== null) this.devices = list;
+    this.deviceLoad = list === null ? 'failed' : 'ready';
+  }
+
+  private async retryDevices(): Promise<void> {
+    const focus = !this.addSheetOpen && this.selectedKind === 'picker' && this.initialFocus === 'device';
+    const generation = this.pageGeneration;
+    await this.refreshDevicesList();
+    if (focus && this.isOnScreen && this.pageGeneration === generation && this.selectedKind === 'picker' &&
+      this.deviceLoad === 'ready' && !this.openingDeviceId) this.pickDefaultSelection();
   }
 
   private copy(): TerminalDevicesCopy {
@@ -426,6 +433,7 @@ export struct SurfacesPage {
       if (dEv.kind === 'devices.changed' && dEv.devices !== undefined) {
         this.deviceRevision++;
         this.devices = dEv.devices;
+        this.deviceLoad = 'ready';
         if (this.selectedKind === 'device' && this.selectedId !== this.openingDeviceId && !this.selectedDevice()) {
           this.selectedKind = 'picker';
           this.store.showToast(devicePreviewText(this.language).previewReleased);
@@ -531,7 +539,6 @@ export struct SurfacesPage {
     if (applyInitialFocus) this.loading = true;
     this.loadError = '';
     const generation = this.pageGeneration;
-    const revision = ++this.deviceRevision;
     try {
       const opening = openingTerminals.get(this.hostId);
       if (opening !== undefined) {
@@ -541,13 +548,11 @@ export struct SurfacesPage {
       const results = await Promise.all([
         this.store.listTerminalsFull(this.hostId, this.projectPath.length > 0 ? this.projectPath : undefined)
           .catch((): null => null),
-        this.store.listMobileDevicesFull(this.hostId)
-          .catch((): MobileDeviceInfo[] => []),
+        this.refreshDevicesList(),
         this.store.fetchDevicesEnvironment(this.hostId)
           .catch((): MobileDeviceEnvironment | null => null),
       ]);
       if (generation !== this.pageGeneration) return;
-      if (revision === this.deviceRevision) this.devices = results[1];
       if (version !== this.reloadVersion) return;
       if (results[0] === null && (this.checkingWrite || unconfirmedCreates.has(this.hostId))) {
         this.loadError = terminalPageText(this.language).unconfirmed;
@@ -570,11 +575,11 @@ export struct SurfacesPage {
     if (this.initialFocus === 'device') {
       const target = this.initialDeviceId.length > 0
         ? openedDevs.find((d: MobileDeviceInfo): boolean => d.id === this.initialDeviceId) : openedDevs[0];
-      if (target) {
+      if (target && this.deviceLoad === 'ready') {
         this.selectedKind = 'device';
         this.selectedId = target.id;
       } else {
-        if (this.initialDeviceId) this.store.showToast(devicePreviewText(this.language).refreshOwner);
+        if (this.initialDeviceId && this.deviceLoad === 'ready') this.store.showToast(devicePreviewText(this.language).refreshOwner);
         this.selectedKind = 'picker';
         this.selectedId = '';
       }
@@ -684,13 +689,11 @@ export struct SurfacesPage {
       (this.sessionId.includes('/') && !this.sessionId.startsWith(host + '/')) ||
       (device.sessionId && device.sessionId !== session)) return;
     const generation = this.pageGeneration;
-    const revision = ++this.deviceRevision;
     this.openingDeviceId = device.id;
-    this.addSheetOpen = false;
     try {
-      const list = await this.store.listMobileDevicesFull(host);
-      if (generation !== this.pageGeneration) return;
-      if (revision === this.deviceRevision) this.devices = list;
+      await this.refreshDevicesList();
+      if (generation !== this.pageGeneration || this.deviceLoad !== 'ready') return;
+      this.addSheetOpen = false;
       const current = this.devices.find((d: MobileDeviceInfo): boolean => d.id === device.id);
       if (!current || current.state === 'unavailable' || (current.sessionId && current.sessionId !== session)) {
         this.store.showToast(devicePreviewText(this.language).refreshOwner);
@@ -704,6 +707,7 @@ export struct SurfacesPage {
         return;
       }
       this.deviceRevision++;
+      this.deviceLoad = 'ready';
       this.devices = this.devices.filter((d: MobileDeviceInfo): boolean =>
         d.id !== device.id && d.id !== opened.id).concat([opened]);
       this.selectedId = opened.id;
@@ -899,6 +903,20 @@ export struct SurfacesPage {
   }
 
   @Builder
+  private DeviceListStatus() {
+    if (!this.store.hostOnline(this.hostId) || this.deviceLoad === 'failed') {
+      Text(!this.store.hostOnline(this.hostId) ? terminalPageText(this.language).offline
+        : devicePreviewText(this.language).listFailed).fontSize(13.5).fontColor(this.palette.ink2);
+      Button(terminalPageText(this.language).retry)
+        .onClick((): void => { void this.retryDevices(); });
+    } else if (this.deviceLoad === 'loading') {
+      TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
+    } else {
+      Text(this.copy().noOtherDevices).fontSize(13.5).fontColor(this.palette.ink3);
+    }
+  }
+
+  @Builder
   private AddSurfaceSheet() {
     Column({ space: 14 }) {
       Text(this.copy().terminalsAndDevices)
@@ -928,12 +946,8 @@ export struct SurfacesPage {
         .fontColor(this.palette.ink3)
         .width('100%');
 
-      if (this.availableToAddDevices().length === 0) {
-        Text(this.copy().noOtherDevices)
-          .fontSize(13.5)
-          .fontColor(this.palette.ink3)
-          .padding({ top: 6, bottom: 8 })
-          .width('100%');
+      if (!this.store.hostOnline(this.hostId) || this.deviceLoad !== 'ready' || this.availableToAddDevices().length === 0) {
+        this.DeviceListStatus();
       } else {
         Scroll() {
           Column({ space: 8 }) {
@@ -1260,7 +1274,9 @@ export struct SurfacesPage {
             .padding({ top: 16, bottom: 8 })
             .alignItems(HorizontalAlign.Center);
 
-            if (this.pickerDevices().length > 0) {
+            if (!this.store.hostOnline(this.hostId) || this.deviceLoad !== 'ready' || this.pickerDevices().length === 0) {
+              this.DeviceListStatus();
+            } else {
               Column({ space: 8 }) {
                 Text(formatLiveCopy(this.copy().devicesOnHost, 'host', this.hostName()))
                   .fontSize(12.5).fontWeight(600).fontColor(this.palette.ink3).width('100%');
