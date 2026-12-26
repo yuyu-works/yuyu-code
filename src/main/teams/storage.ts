@@ -129,8 +129,11 @@ export interface StoredList<T> {
   entries: T[]
 }
 
-/** What a list withdraws, by its number, and the digest of what that was once it was seen here. */
-export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string }
+/**
+ * The digest can be filled in while absent. Null means the user went on without ever seeing
+ * this version, so the withdrawal must stay tied to its number.
+ */
+export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string | null }
 
 export interface StoredOfflineTeamCache {
   /** What was last read, without invite links or safety codes. */

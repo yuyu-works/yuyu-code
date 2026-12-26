@@ -1005,7 +1005,8 @@ function noteDigests(
     const noted = before?.withdrawals[from]?.entries ?? []
     const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
     list.entries = list.entries.map((entry) => {
-      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
+      const key = resourceKey(entry)
+      const known = seen.find((r) => r.digestHex !== undefined && resourceKey(r) === key)
       return known ? { ...entry, digestHex: known.digestHex } : entry
     })
   }
@@ -1075,7 +1076,11 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
   for (const [from, list] of Object.entries(lists.withdrawals)) {
     list.entries = list.entries.filter((entry) => {
       const { reason, mode, digestHex } = entry
-      if (staysListed(entry) || !digestHex) return true
+      if (staysListed(entry)) return true
+      if (!digestHex) {
+        entry.digestHex = null
+        return true
+      }
       const name = `${from}:${digestHex}`
       if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
       return false

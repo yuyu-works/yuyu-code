@@ -5487,6 +5487,23 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const goOn = (manager: TeamManager, teamId: string) =>
       manager.acceptRolledBack(teamId, rolledBackItems(manager.snapshot().byTeamId[teamId]!))
 
+    async function syncAndAccept(manager: TeamManager, teamId: string) {
+      await manager.syncAllTeams()
+      expect(await goOn(manager, teamId)).toEqual({ ok: true, data: undefined })
+    }
+
+    async function stopVersion(
+      owner: TeamManager,
+      { teamId, resourceId }: { teamId: string; resourceId: string },
+      version: number,
+    ) {
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+    }
+
     it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -5599,11 +5616,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const content = await teamWithContent(owner)
       const { teamId, projectId, resourceId } = content
       await useNewVersion(owner, content, 'bad', projectId)
-      const stopped = await owner.withdrawResourceVersion({
-        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
-        ...{ reason: 'security', mode: 'security-stop' },
-      })
-      expect(stopped.ok).toBe(true)
+      await stopVersion(owner, content, 2)
 
       // The server has all three only as they were before, and then two of them again.
       const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
@@ -5624,39 +5637,90 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
     })
 
-    it('1 tells a stopped version from the next one with its number, even once replaced', async () => {
+    it.each(['seen', 'unseen'])(
+      '1 keeps a stopped version withdrawn across restores (%s on this computer)',
+      async (which) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const computer = which === 'seen' ? owner : earlierCopy()
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        await useNewVersion(owner, content, 'current', projectId)
+        await computer.syncAllTeams()
+
+        const skill = `team:3:${resourceId}`
+        const table = `proj:${projectId}:4:${projectId}`
+        const stops = `team:5:${teamId}`
+        const [, stoppedOne, , itsTable] = lose(teamId, skill, skill, table, table, stops)
+        await computer.syncAllTeams()
+        expect(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+        expect((await goOn(computer, teamId)).ok).toBe(true)
+        expect(summaryOf(computer, teamId)?.lockState.level).toBe('none')
+
+        // Only a computer that read the original can tell the replacement apart.
+        await useNewVersion(computer, content, 'replacement')
+        const withdrawn = which === 'seen' ? null : 'security-stop'
+        expect(contentOf(computer, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn })
+
+        lose(teamId, skill)
+        await syncAndAccept(computer, teamId)
+        stoppedOne!()
+        itsTable!()
+        await syncAndAccept(computer, teamId)
+        expect(await computer.runContent(teamId, projectId)).toMatchObject({
+          resources: [
+            { resource: { version: 2, body: 'original' }, withdrawn: { mode: 'security-stop' } },
+          ],
+        })
+      },
+    )
+
+    it('1 recognizes a stopped version from the content saved by an older app', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
       const { teamId, projectId, resourceId } = content
-      await useNewVersion(owner, content, 'bad', projectId)
-      const stopped = await owner.withdrawResourceVersion({
-        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
-        ...{ reason: 'security', mode: 'security-stop' },
-      })
-      expect(stopped.ok).toBe(true)
-      await useNewVersion(owner, content, 'good', projectId)
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      await owner.syncAllTeams()
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      for (const entry of saved.offlineCache!.withdrawals.team!.entries) delete entry.digestHex
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
 
+      expect((await goOn(owner, teamId)).ok).toBe(true)
+      await useNewVersion(owner, content, 'replacement')
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn: null })
+    })
+
+    it('1 keeps a stop when an older list only blocks new use of the same version', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      const blocked = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'superseded', mode: 'block-new' },
+      })
+      expect(blocked.ok).toBe(true)
+      await stopVersion(owner, content, 2)
       const skill = `team:3:${resourceId}`
       const table = `proj:${projectId}:4:${projectId}`
       const stops = `team:5:${teamId}`
-      const goesBack = async (...records: string[]) => {
-        const giveBack = lose(teamId, ...records)
-        await owner.syncAllTeams()
-        expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
-        return giveBack
-      }
-      const [, stoppedOne, , itsTable] = await goesBack(skill, skill, table, table, stops)
-      await useNewVersion(owner, content, 'good')
-      const shown = { version: 2, withdrawn: null }
-      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
-
-      await goesBack(skill)
-      stoppedOne!()
-      itsTable!()
-      await goesBack()
-      expect((await owner.runContent(teamId, projectId))!.resources).toMatchObject([
-        { entry: { version: 2 }, withdrawn: { mode: 'security-stop' } },
-      ])
+      const records = [skill, table, stops]
+      const [version, activation, , block] = lose(teamId, ...records, stops)
+      await syncAndAccept(owner, teamId)
+      version!()
+      activation!()
+      block!()
+      await syncAndAccept(owner, teamId)
+      lose(teamId, ...records)
+      await syncAndAccept(owner, teamId)
+      version!()
+      activation!()
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ entry: { version: 2 }, withdrawn: { mode: 'security-stop' } }],
+      })
     })
 
     it('1 keeps to the project what was only stopped there, and a stop over a block', async () => {
@@ -5688,6 +5752,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const content = await owner.runContent(teamId, id)
         expect(content!.resources).toMatchObject([{ entry: { version: 2 }, withdrawn }])
       }
+      const shown = owner
+        .snapshot()
+        .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      expect(shown).toMatchObject({
+        version: 2,
+        active: false,
+        withdrawn: { mode: 'security-stop', fromScope: 'project' },
+      })
     })
 
     it('1 goes by the newer lists again once the server has them', async () => {
