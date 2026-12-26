@@ -1197,6 +1197,29 @@ test('rapid notice toggles merge full selections and independent replies cannot 
   assert.deepEqual(page.channelKinds('team'), []);
 });
 
+test('a notice edit during a list refresh survives the read and preserves other choices', async () => {
+  const { page, requests } = pluginPage();
+  const read = Promise.withResolvers();
+  page.store.refreshHostPlugins = async host => {
+    const plugins = await read.promise;
+    page.store.hostPluginsByHost[host] = plugins;
+    return plugins;
+  };
+  const first = page.setChannelKind('team', 'error', true);
+  page.store.hostPluginsByHost.A = [parseInstalledPlugin(pluginWith())];
+  requests[0].resolve(pluginWith({ team: ['error'] }));
+  await noticeTick();
+  await page.setChannelKind('team', 'permission', true);
+  read.resolve([parseInstalledPlugin(pluginWith({ team: ['error', 'routines'] }))]);
+  await noticeTick();
+  assert.equal(requests.length, 2);
+  const kinds = requests[1].args[2].kinds;
+  assert.deepEqual(kinds.slice().sort(), ['error', 'permission', 'routines']);
+  requests[1].resolve(pluginWith({ team: kinds }));
+  await first;
+  assert.deepEqual(page.channelKinds('team'), kinds);
+});
+
 test('notice failures restore confirmed choices and stale replies stay on the old computer', async () => {
   const { page, requests, errors } = pluginPage();
   const first = page.setChannelKind('team', 'planLimits', true);

@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
+import * as limits from '../main/ets/state/UsageLimitsModel.ts';
+import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
+import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+import * as format from '../main/ets/state/UsageLimitsFormat.ts';
+import * as subscription from '../main/ets/state/UsageSubscriptions.ts';
+import * as subscriptionText from '../main/ets/state/UsageSubscriptionText.ts';
+import * as types from '../main/ets/state/UsageTypes.ts';
+import * as stats from '../main/ets/components/UsageStats.ts';
+import * as numbers from '../main/ets/components/UsageFormat.ts';
+import * as filters from '../main/ets/components/UsageFilterState.ts';
+import { usageExport } from '../main/ets/components/UsageExport.ts';
+
+const a = { id: 'a', name: 'Studio', online: true };
+const b = { id: 'b', name: 'Laptop', online: true };
+const now = new Date(2026, 11, 24, 11).getTime();
+const plan = { window: 'five_hour', label: '5h', state: 'ok', usedPercent: 40,
+  observedAt: now, resetsAt: now + 7200000 };
+
+function computer(host, email, percent) {
+  return { id: host.id, name: host.name, connected: true, agents: [{
+    id: 'codex', name: 'Codex', account: { kind: 'account', label: 'Plan', email, tier: 'Pro' },
+    limits: [{ ...plan, usedPercent: percent, observedAt: now + percent }],
+  }] };
+}
+
+async function reading(hosts, fail = '', empty = false) {
+  let state;
+  const feed = new UsageFeed(async (id, method, params) => {
+    if (id === fail) throw Error('private details');
+    if (method === 'usage.status') return { fromComputer: false, unavailable: false, logs: [], recordSince: now };
+    if (method !== 'usage.summary') return null;
+    const row = { day: params.dayStarts.indexOf(params.from), agentId: 'codex', input: id === 'a' ? 35 : 15 };
+    return { days: empty ? [] : [row], models: empty ? [] : [{ ...row, model: 'example' }],
+      projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, first: empty ? null : params.from, clock: [] };
+  }, value => { state = value; }, undefined, () => now);
+  try {
+    feed.open(hosts);
+    await new Promise(resolve => setImmediate(resolve));
+    return state;
+  } finally {
+    feed.close();
+  }
+}
+
+function input(hosts, usage, phase = 'empty') {
+  return { hosts, usage, limits: { cards: [], unreported: [] }, phase, busy: false, failedHosts: [],
+    limitHosts: [], actions: [] };
+}
+
+test('usage distinguishes reading, failure, offline, empty and current figures on both tiles', async () => {
+  const offline = { ...a, online: false };
+  for (const [snapshot, expected] of [
+    [input([a], null, 'reading'), 'reading'],
+    [input([a], await reading([a], a.id), 'failed'), 'failed'],
+    [input([offline], await reading([offline]), 'offline'), 'offline'],
+    [input([a], await reading([a], '', true)), 'empty'],
+  ]) {
+    const board = model.usageBoard(snapshot, '', '', now);
+    assert.equal(board.stats, expected);
+    assert.equal(board.quota, expected);
+  }
+});
+
+test('the feed owns day boundaries, account identity, places and the newest reading', async () => {
+  const hosts = [a, b];
+  const data = input(hosts, await reading(hosts), 'ready');
+  data.limitHosts = [computer(a, 'same@example.invalid', 10), computer(b, 'Same@example.invalid', 80)];
+  data.limits = limits.usageLimitsCards(data.limitHosts);
+  const board = model.usageBoard(data, '', '', now);
+  assert.equal(board.stats, 'ready');
+  assert.equal(board.quota, 'ready');
+  assert.equal(board.today, 50);
+  assert.equal(board.month, 50);
+  assert.equal(board.accounts.length, 1);
+  assert.equal(board.accounts[0], data.limits.cards[0]);
+  assert.equal(board.accounts[0].limits[0].usedPercent, 80);
+  assert.deepEqual(board.accounts[0].places.map(p => p.hostName), ['Studio', 'Laptop']);
+  assert.deepEqual(model.planWindows(board.accounts[0], now), [board.accounts[0].limits[0]]);
+  assert.deepEqual(model.planWindows(board.accounts[0], plan.resetsAt), []);
+  const pending = model.usageBoard(data, 'a', '', now);
+  assert.equal(pending.page, null);
+  assert.equal(pending.stats, 'reading');
+  assert.equal(data.usage.hosts.length, 2);
+  assert.equal(data.limits.cards[0].places.length, 2);
+});
+
+test('one failure keeps the other computer and old hosts cannot offer unsupported actions', async () => {
+  const hosts = [a, b];
+  const data = input(hosts, await reading(hosts, b.id), 'failed');
+  data.failedHosts = ['Laptop'];
+  data.limitHosts = [computer(a, 'work@example.invalid', 90)];
+  data.limits = limits.usageLimitsCards(data.limitHosts);
+  data.actions = [{ hostId: 'a', logs: true, clear: false }];
+  const board = model.usageBoard(data, '', '', now);
+  assert.equal(board.stats, 'ready');
+  assert.equal(board.today, 35);
+  assert.deepEqual(board.page.hostIds, ['a']);
+  assert.equal(board.accounts.length, 1);
+  assert.deepEqual(board.issues.map(row => row.name), ['Laptop']);
+  assert.equal(board.records.length, 1);
+  assert.equal(board.records[0].clear, false);
+  assert.equal(board.records[0].logs, true);
+  assert.equal(board.external.length, 0);
+  assert.equal(model.usageBoard(input(hosts, await reading(hosts, b.id, true), 'failed'), '', '', now).stats, 'failed');
+});
+
+test('custom order keeps hidden positions, uses opaque keys and does not change the feed', () => {
+  const cards = limits.usageLimitsCards([
+    computer(a, 'a@example.invalid', 20), computer(b, 'b@example.invalid', 90),
+  ]).cards;
+  const ids = new Map([[cards[0].key, 'one'], [cards[1].key, 'two']]);
+  const order = model.moveQuota(cards, ids, 'one\nhidden\ntwo', 1, 0);
+  assert.equal(order, 'two\nhidden\none');
+  for (const sort of ['risk', 'custom']) {
+    assert.equal(model.orderedQuota(cards, sort, ids, order, now)[0].hostId, 'b');
+  }
+  assert.equal(cards[0].hostId, 'a');
+});
+
+function usagePage() {
+  const parts = {
+    ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
+    ...types, ...stats, ...numbers, ...filters, usageExport, partsWords,
+    ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+    ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
+    scaledFont: (n, index) => n * (1 + index / 10), MONO_FONT_FAMILY: 'mono',
+    PersistentStorage: { persistProp() {} }, Scroller: class { scrollEdge() {} },
+    setInterval: () => 0, clearInterval() {}, $r: () => 0,
+  };
+  parts.usageChartColors = load('components/UsageCharts.ets', parts).usageChartColors;
+  parts.PopEntry = load('components/PopMenu.ets', parts).PopEntry;
+  for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
+    Object.assign(parts, load('components/' + name + '.ets', parts));
+  }
+  return load('yuyu/parity/YuyuUsagePage.ets', parts).YuyuUsagePage;
+}
+
+function storeFor(hosts, usage) {
+  const limitHosts = hosts.map((host, index) => computer(host, 'same@example.invalid', 20 + index));
+  return {
+    hosts, usage, selectedHostId: 'unchanged', usageLimitHosts: limitHosts, usageLimits: limits.usageLimitsCards(limitHosts),
+    hostOnline: id => hosts.find(host => host.id === id)?.online === true,
+    usageLimitsBusy: false, usageLimitsPhase: 'ready', usageLimitsFailedHosts: [], planLimitDisplayMode: 'used',
+  };
+}
+
+function press(page, label) {
+  const result = controls(page).find(button => button.label.includes(label));
+  assert.ok(result, label + ' in ' + textOn(page));
+  result.press();
+}
+
+test('empty and populated pages build in both languages, including the largest size and live changes', async () => {
+  const Page = usagePage();
+  const usage = await reading([a, b]);
+  for (const language of ['en', 'zh-CN']) {
+    for (const textSizeIndex of [2, 6]) {
+      const props = { language, textSizeIndex, palette: {}, isDark: textSizeIndex === 6 };
+      const w = words.usageWords(language);
+      const empty = open(Page, { ...props, store: storeFor([], null) });
+      assert.ok(textOn(empty).includes(w.noHost));
+      const store = storeFor([a, b], usage);
+      const selected = [];
+      const page = open(Page, { ...props, store, onSelectHost: id => selected.push(id) });
+      const content = textOn(page);
+      assert.ok(content.includes(w.quota));
+      assert.match(content, /Studio · Laptop/);
+      assert.equal(content.split('Studio · Laptop').length, 2);
+      press(page, w.stats);
+      const chart = textOn(page);
+      assert.match(chart, language === 'en' ? /Trend.*Breakdown/s : /趋势.*明细/s);
+      assert.ok(chart.includes(w.export));
+      assert.ok(!chart.includes(w.clear));
+      page.language = language === 'en' ? 'zh-CN' : 'en';
+      assert.ok(textOn(page).includes(words.usageWords(page.language).stats));
+      page.menu = 'hosts';
+      page.entries().find(row => row.name === a.name).action();
+      assert.deepEqual(selected, ['a']);
+      assert.equal(store.selectedHostId, 'unchanged');
+      assert.equal(page.board.page, null);
+      assert.ok(!textOn(page).includes(words.usageWords(page.language).export));
+    }
+  }
+});
+
+test('provider, window, records and export callbacks use the displayed account and contributing hosts', async () => {
+  const store = storeFor([a, b], await reading([a, b], 'b'));
+  const active = { ...plan, observedAt: Date.now(), resetsAt: Date.now() + 7200000 };
+  store.usageLimits.cards[0].limits = [active];
+  store.usageLimits.external = [{ key: 'plugin', title: 'Pool', hostName: 'Studio', hostId: 'a',
+    sourceTitle: 'Source', state: 'ready', limits: [], balances: [], observedAt: null, pooled: null }];
+  const calls = [];
+  const page = open(usagePage(), { store, palette: {}, recordActions: [{ hostId: 'a', logs: true, clear: true }],
+    onOpenCard: card => calls.push(card), onFocusChange: focus => calls.push(focus),
+    onExport: file => calls.push(file), onOpenRecords: (id, action) => calls.push([id, action]) });
+  assert.match(textOn(page), /Pool/);
+  press(page, 'Studio · Laptop');
+  assert.equal(calls.pop(), store.usageLimits.cards[0]);
+  controls(page).find(button => button.label === 'Usage statistics').press();
+  page.focus = calls.pop();
+  assert.equal(page.focus.places.length, 2);
+  assert.match(textOn(page), /Plan window/);
+  page.menu = 'windows';
+  page.entries()[0].action();
+  assert.equal(calls.pop().window, active);
+  page.menu = 'export';
+  page.entries().find(item => item.name === 'JSON').action();
+  const data = JSON.parse(calls.pop().text);
+  assert.equal(data.totals.tokens, 35);
+  assert.equal(data.filters.host, 'Studio');
+  press(page, 'Usage records & logs');
+  press(page, 'Clear record');
+  assert.deepEqual(calls, [['a', 'logs'], ['a', 'clear']]);
+  assert.doesNotMatch(textOn(page), /private details/);
+});
+
+test('a new reading replaces the tap target and a pending account never implies an empty list', async () => {
+  const store = storeFor([a], await reading([a]));
+  let opened;
+  const page = open(usagePage(), { store, palette: {}, onOpenCard: card => { opened = card; } });
+  textOn(page);
+  const next = computer(a, 'same@example.invalid', 72);
+  next.agents[0].name = 'Updated agent';
+  store.usageLimits = limits.usageLimitsCards([next]);
+  press(page, 'Updated agent Studio');
+  assert.equal(opened.limits[0].usedPercent, 72);
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'reading';
+  assert.doesNotMatch(textOn(page), /No plan accounts|Updated agent/);
+  store.usageLimitsPhase = 'failed';
+  store.usageLimitsFailedHosts = ['Studio'];
+  assert.match(textOn(page), /Studio · Couldn't read/);
+  assert.doesNotMatch(textOn(page), /No plan accounts/);
+});

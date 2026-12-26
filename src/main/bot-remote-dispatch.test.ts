@@ -10,6 +10,7 @@ import {
   type BotRemoteCall,
   type BotWorkSessionState,
 } from '@shared/bots'
+import { REMOTE_BOT_CALLS } from './testing/bot-remote-calls'
 import { PortRequestError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
@@ -1565,7 +1566,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(22)
+    expect([...kinds].sort()).toEqual(REMOTE_BOT_CALLS)
+    for (const kind of kinds) expect(allCalls[kind].kind).toBe(kind)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1598,6 +1600,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(results.copy_work_session).toEqual({ ok: true, data: { id: 'copy-1', title: 'Copied' } })
     expect(results.confirm_full_access).toEqual({ ok: true, data: null })
+    expect(rpcCalls.filter((call) => call.method === 'sessions.botWorkFullAccess')).toEqual([
+      {
+        hostId: HOST_ID,
+        method: 'sessions.botWorkFullAccess',
+        payload: { sessionId: 'work-1', id: 'check-1', holds: true },
+      },
+    ])
     expect(results.work_delivery).toEqual({ ok: true, data: { delivery: null } })
     expect(results.session_state).toEqual({
       ok: true,

@@ -481,6 +481,23 @@ function startServer(page) {
   page.srvHost = SSH_ADDED.host;
 }
 
+test('SSH server edits clear the saved credential when None is selected', async () => {
+  let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_LIST, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      if (input.credentialId !== undefined) record.credentialId = input.credentialId || undefined;
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.activeServers()[0]);
+  assert.equal(page.srvCredentialId, SSH_LOGIN.id);
+  await press(page, parts.providersThemesStrings('en').sshNoCredential);
+  await page.saveServer();
+  assert.equal(page.activeServers()[0].credentialId, undefined);
+});
+
 test('SSH server edits keep every group and only replace the first group when requested', async () => {
   const groups = ['team', 'prod', 'east'];
   let record = { ...SSH_DB, groups };
@@ -638,6 +655,50 @@ test('SSH dismiss and page exit both erase credential inputs', async () => {
     assert.ok(page.credSecret.length === 0 && page.credPassphrase.length === 0);
   }
 });
+
+for (const kind of ['server', 'password', 'key', 'agent']) {
+  test(`SSH freezes the ${kind} form until a failed save releases the original fields`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST,
+      'sshVault.upsertCredential': () => answer.promise, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    const server = kind === 'server';
+    if (server) {
+      page.openServerDetail(page.activeServers()[1]);
+      page.srvNote = 'Initial note';
+    } else {
+      startLogin(page);
+      page.credAuthType = kind;
+      if (kind === 'key') page.credPassphrase = 'synthetic-phrase';
+      if (kind === 'agent') page.credSecret = '';
+    }
+    const fields = () => server
+      ? [page.srvAlias, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
+        page.srvTier, page.srvCredentialId]
+      : [page.credLabel, page.credAuthType, page.credAgentProvider, page.credSecret, page.credPassphrase];
+    const original = fields();
+    const inputs = () => [...all(page, 'TextInput'), ...all(page, 'TextArea')];
+    const choices = server ? ['Production', 'Build', 'Delete'] : ['Password', 'Private key', 'SSH agent'];
+    if (kind === 'agent') choices.push(...page.agentProviders());
+    const buttons = controls(page).filter(c => choices.includes(c.label));
+    assert.equal(buttons.length, choices.length);
+    const saving = server ? page.saveServer() : page.saveCredential();
+    await settled();
+    const pending = inputs();
+    const clickable = controls(page).map(c => c.label);
+    for (const input of pending) input.onChange[0]('late input');
+    for (const button of buttons) button.press();
+    answer.resolve(rpcError('invalid_params', REASON));
+    await saving;
+    assert.ok(pending.length > 0 && pending.every(input => input.enabled?.[0] === false));
+    assert.ok(choices.every(label => !clickable.includes(label)));
+    assert.equal(page.deleteServerConfirmOpen, false);
+    assert.deepEqual(fields(), original);
+    assert.ok(inputs().every(input => input.enabled?.[0] !== false));
+    const enabled = controls(page).map(c => c.label);
+    assert.ok(choices.every(label => enabled.includes(label)));
+  });
+}
 
 for (const kind of ['credential', 'server']) {
   test(`SSH a late ${kind} save refreshes the list without closing the next editor`, async () => {
@@ -847,6 +908,58 @@ for (const action of ['delete', 'import', 'toggle', 'trust']) {
     assert.equal(page.loadFailure, null);
   });
 }
+
+test('SSH credential deletion asks by name, allows cancellation and waits for the result', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const answer = Promise.withResolvers();
+    const ids = [];
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.deleteCredential': ({ id }) => {
+      ids.push(id);
+      return answer.promise;
+    } });
+    const page = await openPage(SshServersPage, mac, lang);
+    page.viewMode = 'credentials';
+    const dialogs = [];
+    page.getUIContext = () => ({ showAlertDialog: dialog => dialogs.push(dialog) });
+    const words = parts.providersThemesStrings(lang);
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    assert.ok(dialogs[0].title.includes(SSH_LOGIN.name));
+    assert.ok(dialogs[0].title.includes(words.deleteLabel));
+    dialogs[0].primaryButton.action();
+    dialogs[0].secondaryButton.action();
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    dialogs[1].secondaryButton.action();
+    dialogs[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(ids, [SSH_LOGIN.id]);
+    assert.ok(!controls(page).some(c => c.label === words.deleteLabel));
+    answer.resolve(rpcError('internal', REASON));
+    await settled();
+    await press(page, words.deleteLabel);
+    assert.equal(dialogs.length, 3);
+  }
+});
+
+test('SSH a changed credential or connection invalidates a pending deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  let dialog;
+  page.getUIContext = () => ({ showAlertDialog: value => { dialog = value; } });
+  await press(page, 'Delete');
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, credentials: [{ ...SSH_LOGIN, updatedAt: 124 }] };
+  await page.reloadAll();
+  dialog.secondaryButton.action();
+  await press(page, 'Delete');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  dialog.secondaryButton.action();
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.deleteCredential'));
+});
 
 test('SSH deleting the last login and server leaves an empty list despite an older read failing', async () => {
   const mac = paired({ 'sshVault.get': { ...SSH_VAULT, credentials: [SSH_LOGIN] },
@@ -1753,6 +1866,55 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
     'reconnect reload must update untouched endpointResponses to the new server value',
   );
   assert.equal(page.apiKeyDraft, '');
+});
+
+test('post-pairing setup dismisses silently only when notification settings are unsupported', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
+    notices.length = 0;
+    const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = false;
+    page.onDismiss = () => { dismissed = true; };
+    await page.finish();
+    assert.deepEqual(mac.asked, ['notifications.set']);
+    assert.equal(dismissed, code !== 'permission_denied', code);
+    assert.equal(notices.length, code === 'permission_denied' ? 1 : 0);
+    assert.equal(page.saving, false);
+  }
+});
+
+test('post-pairing notification failures restore the choices and allow retry', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  const choices = { permission: true, turnEnded: false, errors: true };
+  let dismissed = false;
+  const store = {
+    hostById: () => ({ name: 'Studio' }),
+    hostNotificationsByHost: { h1: { choices } },
+    updateHostNotifications: async () => { throw new Error('offline'); },
+  };
+  const page = open(HostAddedSetupSheet, {
+    store, hostId: 'h1', strings: { language: 'en' }, palette: {}, onDismiss: () => { dismissed = true; },
+  });
+  for (const pending of [false, true]) {
+    if (pending) store.updateHostNotifications = async () => undefined;
+    Object.assign(page, { notifyPermission: false, notifyTurnEnded: true, notifyErrors: false });
+    await page.finish();
+    assert.equal(dismissed, false);
+    assert.match(notices.at(-1), /notification/i);
+    assert.deepEqual([page.notifyPermission, page.notifyTurnEnded, page.notifyErrors], [true, false, true]);
+    assert.equal(page.saving, false);
+  }
+  assert.equal(notices.length, 2);
+  store.updateHostNotifications = async () => ({ choices });
+  await page.finish();
+  assert.equal(dismissed, true);
 });
 
 test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {

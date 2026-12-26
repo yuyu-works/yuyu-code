@@ -68,6 +68,7 @@ export interface PhoneReportWords {
   remove: string;
   maskFailed: string;
   photoFailed: string;
+  photoTooLarge: string;
   review: string;
   prepare: string;
   hostFailed: string;
@@ -106,6 +107,7 @@ const EN_REPORT: PhoneReportWords = {
   remove: 'Remove',
   maskFailed: 'The edit failed. The image was removed for your privacy.',
   photoFailed: 'Could not read or edit this screenshot. Try again or remove it.',
+  photoTooLarge: 'This screenshot is too large. Crop it or choose a smaller image.',
   review: 'Check every image before preparing the report.',
   prepare: 'Preview report',
   hostFailed: 'Could not prepare computer logs. Retry or turn them off.',
@@ -144,6 +146,7 @@ const ZH_REPORT: PhoneReportWords = {
   remove: '移除',
   maskFailed: '遮挡失败，已移除这张截图。',
   photoFailed: '无法读取或处理截图，请重试或移除。',
+  photoTooLarge: '截图太大，请裁剪后重试或选择更小的图片。',
   review: '请先逐张检查截图再生成报告。',
   prepare: '预览报告',
   hostFailed: '未能准备电脑日志，请重试或取消附带电脑日志。',
