@@ -658,6 +658,11 @@ export function libraryServers(
     ) {
       continue
     }
+    const mine = already(server)
+    if (mine) {
+      options.handed?.(server, mine.name, 'own')
+      continue
+    }
     const { spec } = server
     if (!filled(server, keys.get(server.id), shell)) {
       options.skipped?.(server, 'key')
@@ -666,11 +671,6 @@ export function libraryServers(
     if (spec.type === 'stdio' && spec.runtime === 'node' && !options.node) continue
     if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) {
       options.skipped?.(server, 'sign-in')
-      continue
-    }
-    const mine = already(server)
-    if (mine) {
-      options.handed?.(server, mine.name, 'own')
       continue
     }
     const keepsSecret = serverSecretKeys(server).length > 0

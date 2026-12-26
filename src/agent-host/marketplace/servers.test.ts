@@ -456,6 +456,19 @@ describe('libraryServers', () => {
       expect(give('cursor', [remote('docs')], { own: [same('docs')] }).list).toEqual([['docs']])
     })
 
+    it("uses the agent's own header variable without asking the session to fill it", () => {
+      const headers = [{ name: 'X-Team', value: '${TEAM}' }]
+      const skipped: string[] = []
+      const { handed, list } = give('codex', [remote('docs', { headers })], {
+        own: [{ ...same('docs'), values: { 'x-team': '${TEAM}' } }],
+        env: {},
+        skipped: (server) => skipped.push(server.name),
+      })
+      expect(skipped).toEqual([])
+      expect(handed).toEqual(['docs own docs'])
+      expect(list).toEqual([])
+    })
+
     it("is Kettu's to run with tools off, held back, or a value or sign-in its own lacks", () => {
       const limited = { ...remote('docs'), toolsOff: ['write'] }
       const own = [same('docs')]
