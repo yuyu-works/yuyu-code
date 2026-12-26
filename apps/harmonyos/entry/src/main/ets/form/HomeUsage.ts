@@ -3,6 +3,7 @@ import { reportedPlans } from '../state/UsageLimitsFeed';
 import { usageLimitsWindows } from '../state/UsageLimitsModel';
 import { parseUsageSummary } from '../state/UsageProtocol';
 import { partsTotal } from '../state/UsageTypes';
+import { cardKey } from './HomeItems';
 import { tightest } from './HomeSnapshot';
 import type { CardLimit, CardSpend, CardWindow, HomeSnapshot } from './HomeSnapshot';
 
@@ -23,13 +24,20 @@ function daily(params: SummaryParams, reply: Object | null): CardSpend {
 
 function plans(host: string, reply: Object | null, now: number): CardLimit[] {
   const limits: CardLimit[] = [];
+  const occurrences: Map<string, number> = new Map();
   for (const card of reportedPlans(host, reply).cards) {
     const windows: CardWindow[] = [];
     for (const item of usageLimitsWindows(card.limits, now).slice(0, 128)) {
       windows.push({ percent: Math.max(0, Math.min(100, item.percent)), reset: item.limit.resetsAt ?? 0,
         reached: item.reached });
     }
-    if (windows.length) limits.push({ host, title: (card.plan || card.name).slice(0, 120), windows });
+    if (!windows.length) continue;
+    // Account keys can contain an email address. Only provider cards have a provider-scoped ID.
+    const source = card.provider ? card.id : card.agentId;
+    const occurrence = occurrences.get(source) ?? 0;
+    occurrences.set(source, occurrence + 1);
+    const key = cardKey(JSON.stringify([host, source, occurrence]));
+    limits.push({ key, host, title: (card.plan || card.name).slice(0, 120), windows });
   }
   return limits;
 }
@@ -106,10 +114,14 @@ export class HomeUsage {
       const limits = this.readings.get(id + '/agents.list')?.limits;
       if (limits !== undefined) data.ready = true;
       for (const item of limits ?? []) {
-        data.limits.push({ host: id, title: details ? item.title : '', windows: item.windows });
+        data.limits.push({ key: item.key, host: id, title: details ? item.title : '', windows: item.windows });
       }
     }
     const now = Date.now();
-    data.limits.sort((a: CardLimit, b: CardLimit): number => tightest(b, now).percent - tightest(a, now).percent);
+    data.limits.sort((a: CardLimit, b: CardLimit): number => {
+      const first = tightest(a, now);
+      const second = tightest(b, now);
+      return Number(second.reached) - Number(first.reached) || second.percent - first.percent;
+    });
   }
 }

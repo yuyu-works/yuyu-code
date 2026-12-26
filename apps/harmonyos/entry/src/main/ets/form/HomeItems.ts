@@ -117,6 +117,7 @@ function displayRows(name: string, source: HomeSnapshot, view: HomeView, id: str
 export function widgetRows(name: string, source: HomeSnapshot, choices: CardChoice[]): HomeSnapshot {
   const data = homeSnapshot();
   data.ready = source.ready;
+  data.displayMode = source.displayMode;
   displayRows(name, source, data, '');
   const seen: Set<string> = new Set();
   const hosts: Set<string> = new Set();

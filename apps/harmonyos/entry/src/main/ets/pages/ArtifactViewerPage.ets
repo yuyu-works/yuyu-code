@@ -34,6 +34,7 @@ import type {
   BotDeliverableArtifact,
   PublishedArtifact,
 } from '@yuyu/kit';
+import { resolveRevisionTarget, RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import {
@@ -114,6 +115,7 @@ export struct ArtifactViewerPage {
   @Prop isDark: boolean = false;
   @Prop initialSheet: string = '';
   @Prop associatedBotId: string = '';
+  @Prop resultSessionId: string = '';
   @Prop @Watch('onArtifactTargetChanged') initialPlace: string = '';
   @Prop openLatest: boolean = false;
   @State private loading: boolean = true;
@@ -157,7 +159,7 @@ export struct ArtifactViewerPage {
   private watchingArtifact: boolean = false;
   onClose: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
-  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
+  onRevise?: (target: RevisionTarget, prompt: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
@@ -265,7 +267,34 @@ export struct ArtifactViewerPage {
     return personalAgentCopy(this.language);
   }
 
-  private revisionTargetBotId(): string {
+  private revisionTarget(): RevisionTarget | undefined {
+    if (!this.onRevise || !this.showPersonalAgentActionBar() ||
+      this.art.deletedAt !== undefined || this.shownVersion <= 0) return undefined;
+    const art = this.art;
+    const host = art.deliverableSourceHostId ?? art.hostId;
+    if (!this.store.isHostConnected(art.hostId) ||
+      this.store.deletedArtifacts.some(a => a.hostId === host && a.id === art.id)) return undefined;
+    if (this.resultSessionId) {
+      if (!art.deliverableSessionId || this.resultSessionId !== art.hostId + '/' + art.deliverableSessionId) {
+        return undefined;
+      }
+      return resolveRevisionTarget(this.store, art.hostId, art.deliverableSessionId, true);
+    }
+    // A proxied deliverable's parent is for access to the file, not proof of authorship.
+    const live = this.store.artifacts.find(a => a.hostId === host && a.id === art.id);
+    const proxy = art.deliverableSourceHostId !== undefined || art.deliverableSessionId !== undefined;
+    if (live?.deletedAt !== undefined || (!proxy && art.sessionId && live && live.sessionId !== art.sessionId)) {
+      return undefined;
+    }
+    return resolveRevisionTarget(this.store, host, live?.sessionId ?? (proxy ? '' : art.sessionId));
+  }
+
+  private revise(): void {
+    const target = this.revisionTarget();
+    if (target && this.onRevise) this.onRevise(target, revisionPrompt(this.displayTitle(), this.language));
+  }
+
+  private forwardBotId(): string {
     if (this.associatedBotId.length > 0 &&
       this.store.botById(this.art.hostId, this.associatedBotId) !== undefined) {
       return this.associatedBotId;
@@ -320,7 +349,7 @@ export struct ArtifactViewerPage {
     };
     return {
       hostId: this.art.hostId,
-      botId: this.revisionTargetBotId(),
+      botId: this.forwardBotId(),
       title: '',
       summary: '',
       deliverables: [shown],
@@ -1263,7 +1292,7 @@ export struct ArtifactViewerPage {
         // With a personal assistant these take the pill's place, and publishing stays in the menu.
         if (this.showPersonalAgentActionBar()) {
           Row({ space: 8 }) {
-            if (this.revisionTargetBotId().length > 0 && this.onAskAssistantToRevise !== undefined) {
+            if (this.revisionTarget() !== undefined) {
               Row({ space: 5 }) {
                 YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink });
                 Text(this.paCopy().resultAskToRevise)
@@ -1283,16 +1312,7 @@ export struct ArtifactViewerPage {
               .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
               .clip(true)
               .accessibilityText(this.paCopy().resultAskToRevise)
-              .onClick((): void => {
-                const targetBotId = this.revisionTargetBotId();
-                if (targetBotId.length > 0 && this.onAskAssistantToRevise !== undefined) {
-                  this.onAskAssistantToRevise(
-                    this.art.hostId,
-                    targetBotId,
-                    revisionPrompt(this.displayTitle(), this.language),
-                  );
-                }
-              });
+              .onClick((): void => this.revise());
             }
 
             Row({ space: 6 }) {

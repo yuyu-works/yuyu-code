@@ -52,6 +52,7 @@ import type {
   WorkflowSuggestionItem,
   WorkflowSuggestionReply,
 } from '@yuyu/kit';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
@@ -548,9 +549,9 @@ export struct StoreThreadEntryView {
   onOpenRoutine?: (hostId: string, routineId: string) => void;
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
-  onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenArtifact?: (artifact: ArtifactSummary, resultSessionId?: string) => void;
   onOpenBotChat?: (hostId: string, botId: string, chatId: string) => void;
-  onAskToRevise?: (prompt: string) => void;
+  onAskToRevise?: (target: RevisionTarget, prompt: string) => void;
   onShowEntry?: (entryId: string) => void;
   onOpenJobSheet?: (request: BotJobSheetRequest) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
@@ -928,12 +929,10 @@ export struct StoreThreadEntryView {
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenArtifact: (art: ArtifactSummary): void => {
-            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art, this.sessionId);
           },
           onOpenArtifactLink: this.onOpenArtifactLink,
-          onAskToRevise: (prompt: string): void => {
-            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
-          },
+          onAskToRevise: this.onAskToRevise,
           onOpenSheet: this.onOpenJobSheet,
         });
       } else if (this.showsReceipts()) {

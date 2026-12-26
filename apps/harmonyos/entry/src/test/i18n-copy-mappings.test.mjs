@@ -13,7 +13,7 @@ import {
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { parseInstalledPlugin } from '../main/ets/state/HostAdminProtocol.ts';
-import { yuyuPluginUpdateOnComputer } from '../main/ets/yuyu/YuyuMarketText.ts';
+import { marketUpdateResult, yuyuPluginUpdateOnComputer } from '../main/ets/yuyu/YuyuMarketText.ts';
 import { parseBotRoutines } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -147,7 +147,7 @@ test('installed search keeps nested plugin names and shows the same review requi
   const find = (id) => summary.items.find((item) => item.id === id);
   assert.deepEqual(plugins.map(({ id }) => find(id)?.name), ['Full', 'Phone', 'Title', 'Both', 'Auto']);
   const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    effectiveHostId: () => 'host', installedSummary: summary,
+    installedState: () => 'ready', effectiveHostId: () => 'host', installedSummary: summary,
     store: { hostPlugins: () => plugins.map(parseInstalledPlugin) },
   });
   for (const language of ['en', 'zh-CN']) {
@@ -167,20 +167,20 @@ test('installed search keeps nested plugin names and shows the same review requi
 });
 
 test('Update All rechecks each available plugin before sending it', async () => {
-  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...kit, marketplaceStrings: () => ({}) });
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...kit, marketUpdateResult, marketplaceStrings: () => ({}) });
   const plugins = ['first', 'second', 'third'].map((id) => ({
     id, name: id, availableUpdate: { revision: 'r2', version: null },
   }));
   let cache = plugins.map(parseInstalledPlugin);
   const applied = [];
   const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    installedSummary: buildInstalledSummary({ plugins }), effectiveHostId: () => 'host',
+    installedState: () => 'ready', installedSummary: buildInstalledSummary({ plugins }), effectiveHostId: () => 'host',
     loadInstalled: async () => {}, strings: { language: 'en' },
     store: {
       hostPlugins: () => cache,
       applyHostPluginUpdate: async (host, plugin) => {
         applied.push([host, plugin.id]);
-        cache = cache.map((p) => p.id === 'second'
+        cache = cache.map((p) => p.id === plugin.id ? { ...p, revision: 'r2', availableUpdate: undefined } : p.id === 'second'
           ? parseInstalledPlugin({ ...p, held: { revision: 'r2', updateToken: 'review' } }) : p);
       },
       showToast: (_text, _icon, _action, kind) => assert.notEqual(kind, 'alert'),
