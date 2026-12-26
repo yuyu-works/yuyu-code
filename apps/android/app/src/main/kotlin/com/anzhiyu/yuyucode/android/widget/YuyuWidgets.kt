@@ -567,6 +567,19 @@ internal data class WidgetPlanHostInput(
     val subscriptions: Boolean = subscriptionPlansEnabled,
 )
 
+/** Coalescing can skip an intermediate stop. Carry its cutoff, not its windows, to the writer. */
+internal fun WidgetPlanHostInput.carryInvalidations(previous: WidgetPlanHostInput?): WidgetPlanHostInput {
+    if (!subscriptions || previous == null || previous.hostId != hostId || previous.invalidated.isEmpty()) return this
+    val cutoffs = invalidated.toMutableMap()
+    for ((id, at) in previous.invalidated) {
+        if (id !in invalidated && accounts.any { it.agentId == id && it.limits.any { limit -> limit.observedAt > at } }) {
+            continue
+        }
+        cutoffs[id] = maxOf(at, cutoffs[id] ?: 0.0)
+    }
+    return copy(invalidated = cutoffs)
+}
+
 /** Outcome of reconciling the persisted [WidgetPlanSnapshot] against currently visible hosts. */
 internal sealed interface WidgetPlanSyncDecision {
     /** Leave the persisted plan snapshot untouched (e.g., cold start before visible hosts load). */

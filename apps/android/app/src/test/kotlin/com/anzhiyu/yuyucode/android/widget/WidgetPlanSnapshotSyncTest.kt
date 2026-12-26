@@ -85,6 +85,21 @@ class WidgetPlanSnapshotSyncTest {
         }
     }
 
+    @Test
+    fun `coalescing the recovery event retains the invalidation until a newer window`() {
+        fun input(agent: AgentStatus, enabled: Boolean = true) =
+            buildWidgetPlanHostInput("one", listOf(agent), false, 2_000L, { "" }, subscriptions = enabled)
+        val active = sampleAgent(limits = listOf(sampleLimit(usedPercent = 87.0)))
+        val expired = active.copy(credentialExpired = true)
+        assertEquals(87, input(expired, false).accounts.single().percent)
+        val combined = input(active).carryInvalidations(input(expired))
+        val previous = WidgetPlanSnapshot(accounts = listOf(sampleAccount("one", percent = 87)))
+        val result = resolveWidgetPlanSnapshot(true, listOf(combined), "used", previous)
+        assertTrue((result as WidgetPlanSyncDecision.Save).snapshot.accounts.isEmpty())
+        val updated = input(active.copy(limits = listOf(sampleLimit().copy(observedAt = 3_000.0))))
+        assertTrue(updated.carryInvalidations(combined).invalidated.isEmpty())
+    }
+
     private class ControlledHostChannel : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 32)
         override val events: Flow<HostEvent> = _events

@@ -226,10 +226,24 @@ class PushTest {
         )
 
         // 覆盖全部推送类型：授权、一轮结束、出错、Routine、需求、套餐限额、更新、同账号设备加入请求
-        val subscriptionOpener = PushOpener(device, mapOf(hostId to hostPublicKey), subscriptions = true)
+        val otherSeed = CryptoPrimitives.randomBytes(32)
+        val otherPublicKey = CryptoPrimitives.ed25519PublicKey(otherSeed)
+        val otherId = Relay.hostId(otherPublicKey)
+        val subscriptionOpener = PushOpener(device,
+            mapOf(hostId to hostPublicKey, otherId to otherPublicKey), subscriptions = true)
         val expiry = sealContent(base("subscription-expiry", "level" to "soon", "key" to "a", "agentId" to "a1"))
         assertNotNull(subscriptionOpener.open(expiry))
         assertNull(subscriptionOpener.open(expiry))
+        fun otherAlert(key: String) = sealContent(base("subscription-expiry",
+            "host" to otherId, "key" to key, "level" to "soon", "agentId" to "b1"), otherSeed)
+        assertNull(subscriptionOpener.open(otherAlert("a")))
+        val otherNotice = requireNotNull(PushNotice.from(requireNotNull(subscriptionOpener.open(otherAlert("b")))))
+        val paired = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = hostPublicKey)
+        val second = KnownHost("Studio", ByteArray(32) { 2 }, signingKey = otherPublicKey)
+        val targets = PushHosts.fromKnownHosts(listOf(paired, second))
+        assertEquals(second.id, targets.host(otherNotice.host)?.appId)
+        assertEquals("b1", otherNotice.agentId)
+        assertNull(PushHosts.fromKnownHosts(listOf(paired, second.copy(wasRemoved = true))).host(otherNotice.host))
         assertNull(PushOpener(device, mapOf(hostId to hostPublicKey), subscriptions = false).open(expiry))
         val turnEnded = opener.open(sealContent(base("turn-ended", "sessionId" to "s-1")))!!
         assertEquals(PushContent.Kind.TurnEnded("s-1"), turnEnded.kind)
