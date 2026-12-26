@@ -24,6 +24,16 @@ export interface HomeReading {
   noForkAgents?: string[];
 }
 
+export type HomeWorkVisibility = 'project' | 'bot_private';
+
+// A missing policy is private. A matching folder by itself never grants project visibility.
+export function isProjectListed(session: SessionSummary, visibility?: HomeWorkVisibility,
+  showWorkInProjects: boolean = false): boolean {
+  if (session.origin === 'user' || session.origin === undefined) return true;
+  if (session.origin !== 'bot_work' || session.scratch || !session.bot) return false;
+  return visibility === undefined ? showWorkInProjects : visibility === 'project';
+}
+
 export interface HomeInput {
   hosts: HostSummary[];
   hostsUnread?: boolean;
@@ -37,6 +47,8 @@ export interface HomeInput {
   // AppStore.bots has already passed through BotChatsOrder at the transport boundary.
   bots: BotView[];
   botSessions?: SessionSummary[];
+  visibilityBySession?: Record<string, HomeWorkVisibility>;
+  shownBotIds?: string[];
   channels?: BotChannelView[];
   swarmBySession?: Record<string, SwarmSidebarMember[]>;
   dustHiddenSessionIds?: string[];
@@ -158,7 +170,8 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
     };
   });
   // allBotChats puts the current default first, even if the original main chat was archived.
-  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort(byActivity));
+  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
+    byActivity(a, b) || b.updatedAt - a.updatedAt));
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
     lines: ordered, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
 }
@@ -193,7 +206,7 @@ export interface HomeStack {
 
 export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | undefined {
   const rest = choice.hidden.concat(block.unplaced ?? []);
-  if (!rest.length || choice.mode === 'closed') return undefined;
+  if (!rest.length || choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
   const sent = block.kind === 'bot' && !choice.hidden.length;
   const stack: HomeStack = {
     kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
@@ -229,7 +242,13 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
   const batches = new Map<string, HomeLine[]>();
   const bots = new Map<string, BotView>();
   const paths = new Set<string>();
-  for (const bot of input.bots) bots.set(bot.hostId + '/' + bot.id, bot);
+  const shown = new Set<string>(input.shownBotIds ?? []);
+  const owners = new Map<string, string>();
+  for (const bot of input.bots) {
+    const key = bot.hostId + '/' + bot.id;
+    bots.set(key, bot);
+    owners.set(bot.id, owners.has(bot.id) ? '' : key);
+  }
   for (const host of input.hosts) {
     for (const project of input.projectsByHost[host.id] ?? []) {
       if (project.archivedAt === undefined) paths.add(homeProjectFoldKey(host.id, project.path));
@@ -241,7 +260,9 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
     const line = workLine(s);
     line.dispatchedBy = bots.get(key);
     const projectKey = homeProjectFoldKey(s.hostId, s.projectPath);
-    if (s.scratch || !paths.has(projectKey)) {
+    const listed = isProjectListed(s, input.visibilityBySession?.[s.id],
+      shown.has(key) || (owners.get(s.bot.botId) === key && shown.has(s.bot.botId)));
+    if (!listed || !paths.has(projectKey)) {
       const loose = work.unplaced.get(key) ?? [];
       loose.push(line);
       work.unplaced.set(key, loose);
@@ -394,7 +415,13 @@ export function homeView(input: HomeInput): HomeView {
     empty: !input.hostsUnread && input.hosts.length > 0 && sections.length === 0 };
 }
 
-export type HomeMode = 'closed' | 'short' | 'full';
+export type HomeMode = 'closed' | 'closedShort' | 'short' | 'full';
+
+export function toggleHomeMode(mode: HomeMode): HomeMode {
+  if (mode === 'closedShort') return 'short';
+  if (mode === 'closed') return 'full';
+  return mode === 'short' ? 'closedShort' : 'closed';
+}
 
 export interface HomeSelection {
   mode: HomeMode;
@@ -415,19 +442,20 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
       line.fresh ? 'new' : 'read' };
   }), max, short);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
-  if (mode === 'closed') return { mode, visible: [], hidden: [], canShorten: false };
+  if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
   const ids = shortened && result.short ? result.short : result.full;
   const listed = new Set<string>(ids);
   const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
   const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
-  return { mode: shortened ? 'short' : 'full', visible, hidden,
+  return { mode, visible, hidden,
     canShorten: result.canShorten, stack: shortened ? result.shortStack : result.fullStack };
 }
 
 // Preserve ties during live updates. The first pass still follows the project's configured order.
 export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
-  if (block.kind === 'pinned' || !previous.length) return;
+  if (block.kind === 'pinned' || !previous.length ||
+    (block.project?.project?.sessionSort ?? 'activity') !== 'activity') return;
   const rank = new Map<string, number>();
   previous.forEach((id: string, index: number): void => { rank.set(id, index); });
   const main = block.bot ? block.lines[0]?.key : undefined;
@@ -435,6 +463,8 @@ export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
     if (a.key === b.key) return 0;
     if (a.key === main) return -1;
     if (b.key === main) return 1;
+    // Idle rows follow the fresh snapshot, including the configured project sort.
+    if (priority(a) === 3 && priority(b) === 3) return 0;
     return byActivity(a, b) || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
   });
 }

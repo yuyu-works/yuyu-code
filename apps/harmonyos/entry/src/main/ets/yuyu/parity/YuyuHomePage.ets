@@ -16,7 +16,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData, HomeRingStep } from './YuyuHomeCards';
-import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder } from './YuyuHomeModel';
+import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeStep, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
@@ -299,7 +299,7 @@ export struct YuyuHomePage {
     if (this.saved(section.key) === 'closed') return rows;
     for (const block of section.blocks) {
       const choice = homeSelection(block, this.saved(block.key), this.maxCount, this.shortCount);
-      const open = choice.mode !== 'closed';
+      const open = choice.mode !== 'closed' && choice.mode !== 'closedShort';
       if (block.kind !== 'pinned') {
         const heading = this.blockTitle(block, open);
         const previous = rows[rows.length - 1]?.heading;
@@ -366,7 +366,7 @@ export struct YuyuHomePage {
       this.onOpenProjectList(block.host.id, block.project?.project?.path ?? null);
       return;
     }
-    this.setMode(block.key, mode === 'closed' ? 'full' : 'closed');
+    this.setMode(block.key, toggleHomeMode(mode));
   }
 
   private toggle(row: HomeRow): void {

@@ -149,7 +149,7 @@ test('short, closed and full are independent for identical paths on different co
 
 test('live messages keep ties still, including the default chat, but attention rises', () => {
   const current = model.homeView(input({ sessions: [
-    session('a', 'first'), session('a', 'last', { updatedAt: now + 1 }),
+    session('a', 'first', { phase: 'running' }), session('a', 'last', { phase: 'running', updatedAt: now + 1 }),
     session('a', 'wait', { phase: 'needs_you' }),
   ] })).sections[0].blocks[0];
   model.retainHomeOrder(current, ['a/first', 'a/wait', 'a/last']);
@@ -188,7 +188,7 @@ test('the project tail takes its marks, names and navigation from the omitted li
 test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
   const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
     bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));
-  const source = input({ bots: [bot], botSessions: work });
+  const source = input({ bots: [bot], shownBotIds: [bot.id], botSessions: work });
   const group = model.homeView(source).sections[0];
   assert.equal(group.running, 2);
   assert.equal(group.blocks[1].lines.length, 1);
@@ -198,7 +198,7 @@ test('a project with only Bot work still opens, counting running sessions inside
   const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
   controls(page).find(c => c.label.includes('3 sessions')).press();
   assert.deepEqual(opened, [['a', 'helper', '/code']]);
-  page.input = input({ bots: [bot], botSessions: work.slice(0, 1) });
+  page.input = input({ bots: [bot], shownBotIds: [bot.id], botSessions: work.slice(0, 1) });
   assert.match(textOn(page), /w1/);
   assert.equal(all(page, 'BotAvatarView').length, 2);
 });
@@ -275,4 +275,60 @@ test('menus drop unsupported writes, keep child archive choices and preserve hos
   assert.ok(!actions.includes('fork') && !actions.includes('delete'));
   assert.ok(actions.includes('archiveAll') && actions.includes('archiveOnly'));
   assert.deepEqual(model.lineActions({ ...folder, host: host('a', { connection: 'offline' }) }, folder.lines[0]), []);
+});
+
+for (const [name, visibility, shown, scratch, expected] of [
+  ['explicit project', 'project', false, false, true],
+  ['private work overrides the Bot', 'bot_private', true, false, false],
+  ['inherited project', undefined, true, false, true],
+  ['private by default', undefined, false, false, false],
+  ['scratch with explicit project', 'project', true, true, false],
+]) {
+  test('work placement: ' + name, () => {
+    const work = session('a', 'dispatch', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' }, scratch });
+    const source = input({ bots: [bot], botSessions: [work],
+      visibilityBySession: visibility ? { [work.id]: visibility } : undefined,
+      shownBotIds: shown ? [bot.id] : undefined });
+    const [chats, folder] = model.homeView(source).sections[0].blocks;
+    assert.equal(folder?.lines.length ?? 0, expected ? 1 : 0);
+    assert.equal(chats.unplaced.length, expected ? 0 : 1);
+    assert.equal(model.isProjectListed(work, visibility, shown), expected);
+  });
+}
+
+test('quiet work returns to recency except for an explicit project ordering', () => {
+  const sessions = [session('a', 'alpha'), session('a', 'beta', { updatedAt: now + 3600000 })];
+  const latest = model.homeView(input({ sessions })).sections[0].blocks[0];
+  model.retainHomeOrder(latest, ['a/alpha', 'a/beta']);
+  assert.deepEqual(latest.lines.map(line => line.title), ['beta', 'alpha']);
+  const named = model.homeView(input({ sessions, projectsByHost: { a: [{ ...project, sessionSort: 'name' }] } }))
+    .sections[0].blocks[0];
+  model.retainHomeOrder(named, ['a/beta', 'a/alpha']);
+  assert.deepEqual(named.lines.map(line => line.title), ['alpha', 'beta']);
+});
+
+test('closing a short group and rebuilding Home restores the short length', () => {
+  const modes = new Map([['project:a//code', 'short']]);
+  const props = { input: input({ sessions: ['aa', 'bb', 'cc'].map(name => session('a', name)) }),
+    onReadMode: key => modes.get(key), onWriteMode: (key, mode) => modes.set(key, mode) };
+  const first = makePage(props);
+  controls(first).find(c => c.label.includes('Code')).press();
+  const next = makePage(props);
+  assert.doesNotMatch(textOn(next), /aa now/);
+  controls(next).find(c => c.label.includes('Code')).press();
+  assert.match(textOn(next), /aa now/);
+  assert.doesNotMatch(textOn(next), /bb now/);
+  assert.equal(modes.get('project:a//code'), 'short');
+});
+
+test('two Bots with the same id inherit only their own visibility', () => {
+  const source = input({ hosts: [host('a'), host('b')], projectsByHost: { a: [project], b: [project] },
+    bots: [bot, { ...bot, hostId: 'b' }], shownBotIds: ['a/helper'],
+    botSessions: ['a', 'b'].map(id => session(id, 'sent', {
+      origin: 'bot_work', bot: { role: 'work', botId: bot.id },
+    })) });
+  const [a, b] = model.homeView(source).sections;
+  assert.equal(a.blocks[0].unplaced.length, 0);
+  assert.equal(b.blocks[0].unplaced.length, 1);
+  assert.equal(b.blocks.length, 1);
 });
