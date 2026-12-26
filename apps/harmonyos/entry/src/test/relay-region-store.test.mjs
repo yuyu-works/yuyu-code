@@ -3021,6 +3021,20 @@ test('RD preference applies only to new pictures with usable grants', async () =
   assert.equal((await f.store.rdGrant()).node.id, rd.regionId, 'skip an unusable preference');
 });
 
+test('desktop choices stay ranked and vanish at sign-out, policy denial or grant expiry', async () => {
+  for (const reason of ['sign-out', 'policy', 'expiry']) {
+    const { f, nodes } = await multiDesktop();
+    const first = await f.store.rdGrant();
+    const other = nodes.find(n => n.id !== first.node.id);
+    f.store.setPreference({ kind: 'official', id: other.id });
+    assert.deepEqual(f.store.desktopNodes().map(n => n.id), [first.node.id, other.id]);
+    if (reason === 'policy') f.store.setOfficialOnly(true);
+    if (reason === 'expiry') f.wall = issued.e;
+    if (reason === 'sign-out') f.account.state = { status: 'signedOut' };
+    assert.deepEqual(f.store.desktopNodes(), [], reason);
+  }
+});
+
 test('a desktop switch asks again and binds consent to the current account, policy and grant', async () => {
   const { f } = await multiDesktop();
   const { node, authorization } = await f.store.rdGrant();
