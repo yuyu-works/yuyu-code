@@ -73,3 +73,28 @@ test('an empty commit still shows its subject and explicitly reports no changed 
   page.language = 'zh-CN';
   assert.match(textOn(page), /这次提交没有改动文件/);
 });
+
+test('the PR blocker follows conflicts, review, checks and branch rules and stays off closed requests', () => {
+  const { FullPullRequestSheet } = load('components/GitSheets.ets', parts);
+  const pr = {
+    number: 7, title: 'Title', author: null, owner: 'user', repo: 'repo', url: '', head: 'test', base: 'dev',
+    state: 'open', review: 'review_required', mergeable: 'conflicting',
+    checks: { state: 'failing', failed: 1, passed: 2, pending: 0, runs: [] },
+  };
+  const page = open(FullPullRequestSheet, { pr, language: 'en', palette: {} });
+  assert.match(textOn(page), /Has conflicts with dev/);
+  pr.mergeable = 'blocked';
+  assert.match(textOn(page), /Waiting for a review/);
+  assert.doesNotMatch(textOn(page), /branch rules/);
+  pr.review = null;
+  assert.match(textOn(page), /Checks are failing/);
+  pr.checks.state = 'passing';
+  assert.match(textOn(page), /Blocked by branch rules/);
+  pr.state = 'draft';
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /分支规则/);
+  for (const state of ['closed', 'merged']) {
+    pr.state = state;
+    assert.doesNotMatch(textOn(page), /分支规则/);
+  }
+});
