@@ -1467,7 +1467,17 @@ describe('a child session of work a Bot sent out', () => {
     'keeps Full access on the completion report (remote work: %s)',
     async (there) => {
       const { h, work, host, child, sessions } = await start(there)
-      const id = await child(true)
+      // The remote worker has no local Bot ledger. Exercise a known origin at the session
+      // boundary, and the unknown origin of a tool call separately.
+      const id = there
+        ? await sessions.startFromTool(work, {
+            agentId: 'fake-agent',
+            prompt: 'Check',
+            options: {},
+            report: true,
+            turnOrigin: sessions.workOrigin(work)!,
+          })
+        : await child(true)
       if (there) {
         await expect.poll(() => sessions.workReceived(work), PATIENT).toBe('continued')
         h.tellHome(work)
@@ -1488,6 +1498,16 @@ describe('a child session of work a Bot sent out', () => {
     },
   )
 
+  it('keeps an unknown remote origin out of Full access', async () => {
+    const { work, child, sessions, host } = await start(true)
+    expect(host.host.bots.originOf(work)).toBeUndefined()
+    const id = await child(true)
+    expect(sessions.workOrigin(id)).toBeUndefined()
+    await expect.poll(() => sessions.workReceived(work), PATIENT).toBeUndefined()
+    expect((await sessions.requests(work)).fullAccess).toBeUndefined()
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
   it.each(Object.keys(TURN_OF))('asks after a child heard from %s', async (who) => {
     const { h, work, host, child, sessions } = await start()
     const id = await child(false)
@@ -1503,7 +1523,11 @@ describe('a child session of work a Bot sent out', () => {
 
   it('asks when the child writes a message of its own', async () => {
     const { h, work, host, child, sessions } = await start()
-    await tell(host, await child(false), { id: work, now: false })
+    const id = await child(false)
+    await expect(tell(host, id, { id: work, now: false })).rejects.toThrow('can message only')
+    // Even if a child message reaches the session, it is not a completion report.
+    const from: FromSession = { sessionId: id, title: 'Part', report: false, turnOrigin: 'continued' }
+    await sessions.sendFromTool(work, 'Go on', from, false)
     expect(await askedFor(h, work, 2)).toEqual(BOTH)
     expect(sessions.workReceived(work)).toBe('continued')
     expect(sessions.accessTier(work)).toBe('ask')
