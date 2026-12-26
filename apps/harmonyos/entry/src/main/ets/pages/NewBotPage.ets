@@ -380,6 +380,10 @@ export struct NewBotPage {
     this.fullConfirmDialogOpen = true;
     const ssh = target.kind === 'ssh' ? sshExecutionTarget(target, this.store.sshServersForHost(expectedHostId)) : undefined;
     if (target.kind === 'ssh' && ssh === undefined) {
+      // Keep the unverified selection editable while the server list is unavailable.
+      this.verifiedFullGrantIds.delete(botGrantId(target));
+      this.verifiedSsh.delete(botGrantId(target));
+      this.grants = mergeBotGrants([target], this.grants);
       this.createError = sshServerChangedText(this.lang());
       this.dismissPendingFullGrant();
       return;
@@ -493,6 +497,24 @@ export struct NewBotPage {
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
     const identity = this.syncApprovals();
+    const missingServer = (): boolean => this.grants.some((grant: BotGrant): boolean =>
+      grant.kind === 'ssh' && grant.level === 'exec' && this.sshKey(grant) === undefined);
+    if (missingServer()) {
+      const grants = JSON.stringify(this.grants);
+      this.creating = true;
+      try {
+        await this.store.refreshSshServers(this.hostId);
+      } finally {
+        this.creating = false;
+      }
+      if (!this.canCreate() || securityLock.isLocked || identity !== this.approvalIdentity() ||
+        grants !== JSON.stringify(this.grants)) return;
+      if (missingServer()) {
+        this.createError = sshServerChangedText(this.lang());
+        return;
+      }
+    }
+    this.createError = '';
     if (this.chatLevel === 'full' && !this.verifiedFullChatLevel) {
       this.chatLevel = BOT_DEFAULT_CHAT_LEVEL;
       this.pendingFullChatLevel = true;
@@ -537,7 +559,6 @@ export struct NewBotPage {
     const grantsKey = JSON.stringify(draft.grants);
     let submitted = false;
     this.creating = true;
-    this.createError = '';
     try {
       const home = store.botWriteGuard(targetHostId);
       const stillOwned = (): boolean => home() && !securityLock.isLocked && securityLock.lockCount === locks;
