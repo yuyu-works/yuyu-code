@@ -31,7 +31,7 @@ extension BotDisplay {
     }
     let listed =
       rows.count + host.handedOut(by: bot).needsYou.count
-      + (bot.channelReplies?.count ?? 0) + looseAsks(bot, waiting: rows, bots: host.bots).count
+      + (bot.channelReplies?.count ?? 0) + BotTaskBoard.looseAsks(bot, waiting: rows, bots: host.bots).count
     return max(bot.needsYouCount, listed)
   }
 
@@ -40,24 +40,11 @@ extension BotDisplay {
     (try? AttributedString(markdown: words)) ?? AttributedString(words)
   }
 
-  /// Access a Bot asks for that no waiting job shows already.
-  @MainActor static func looseAsks(_ bot: BotView, waiting: [BotRequest], bots: [BotView] = []) -> [BotGrantAsk] {
-    var asks = bot.grantAsks ?? []
-    for request in waiting where request.status == .waitingUser {
-      let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots)
-      // A job that does not name its request shows the first one of its chat.
-      if let shown = asks.firstIndex(where: {
-        target.entryId == nil ? $0.sessionId == target.chatSessionId : $0.entryId == target.entryId
-      }) {
-        asks.remove(at: shown)
-      }
-    }
-    return asks
-  }
-
   /// "2 working · MacBook Pro", "Needs you · MacBook Pro", or only the computer when nothing goes
   /// on. The computer's name is left out when there is one computer.
-  @MainActor static func stateLine(for bot: BotView, on host: HostModel, computers: Int) -> BotStateLine {
+  @MainActor static func stateLine(
+    for bot: BotView, on host: HostModel, computers: Int, board: BotTaskBoard? = nil
+  ) -> BotStateLine {
     let name = host.displayName
     guard host.state.isConnected else {
       switch host.signal {
@@ -69,10 +56,11 @@ extension BotDisplay {
     }
     func with(_ words: String) -> String { computers > 1 ? "\(words) · \(name)" : words }
     if bot.paused { return BotStateLine(text: with(String(localized: "Paused"))) }
-    if bot.status == .needsYou || waitingCount(bot, on: host) > 0 {
+    let waiting = board.map { $0.waitingCount > 0 } ?? (bot.status == .needsYou || waitingCount(bot, on: host) > 0)
+    if waiting {
       return BotStateLine(text: with(String(localized: "Needs you")), warm: true)
     }
-    let working = workingCount(bot, on: host)
+    let working = board?.runningCount ?? workingCount(bot, on: host)
     if working > 0 { return BotStateLine(text: with(String(localized: "\(working) working")), working: true) }
     return BotStateLine(text: computers > 1 ? name : "")
   }
