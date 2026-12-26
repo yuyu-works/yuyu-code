@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate as settle } from 'node:timers/promises';
+import { readFileSync } from 'node:fs';
+import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
+import * as home from '../main/ets/form/HomeSnapshot.ts';
+import { homeData } from '../main/ets/form/HomeData.ts';
+
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
+import { utf8Encode } from '@yuyu/kit';
+import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
+
+const host = { id: 'h', name: 'Private Mac', connection: 'direct', addresses: ['192.0.2.55'] };
+const now = new Date(2026, 7, 2, 23, 55).getTime();
+const day = new Date(2026, 7, 2).getTime();
+const reset = now + 60_000;
+const summary = {
+  days: [{ day: 13, agentId: 'a', input: 42, cacheRead: 8 }, { day: 0, agentId: 'a', input: 12 }],
+  models: [], projects: [], sources: {}, agents: [], pricesAsOf: '',
+};
+const agents = [{ id: 'codex', name: 'Private agent', state: 'ready', token: 'never',
+  account: { kind: 'subscription', label: 'Private plan', email: 'hidden@example.org' },
+  limits: [{ window: 'five_hour', label: '5h', observedAt: now, usedPercent: 80, resetsAt: reset, state: 'ok' }] }];
+const bot = { id: 'a', name: 'Private Bot', hostId: 'h', status: 'needs_you', needsYouCount: 1, updatedAt: now };
+const session = { hostId: 'h', id: 'h/one', title: 'Private session', phase: 'needs_you', updatedAt: now };
+function cards() {
+  const files = new Map();
+  const calls = [];
+  const feed = new SessionCardFeed({
+    save(snapshot, name) {
+      if (snapshot === null) files.delete(name);
+      else files.set(name, JSON.stringify(snapshot));
+      return true;
+    },
+    async refresh() {},
+  });
+  const update = (details = true, fresh) => feed.update([host], [session], details, fresh, false, [bot]);
+  feed.observe('a', { status: 'signedOut' });
+  update(true, 'h');
+  feed.receivedBots('h');
+  const ask = async (id, method) => {
+    calls.push([id, method]);
+    return method === 'agents.list' ? agents : summary;
+  };
+  const read = name => home.readHome(files.get(name));
+  return { feed, files, calls, ask, update, read };
+}
+
+test('only installed usage widgets read, once per live computer in 15 minutes, never over an open page', async () => {
+  const { feed, calls, ask } = cards();
+  await feed.readUsage([], false, ask, now);
+  await feed.readUsage(['Sessions', 'Bot'], false, ask, now);
+  await feed.readUsage(['Usage', 'PlanLimits'], true, ask, now);
+  assert.deepEqual(calls, []);
+  await feed.readUsage(['Usage', 'Overview', 'PlanLimits'], false, ask, now);
+  await feed.readUsage(['Usage', 'Overview'], false, ask, now + 899999);
+  assert.deepEqual(calls.sort(), [['h', 'agents.list'], ['h', 'usage.summary']]);
+  await feed.readUsage(['Usage'], false, ask, now + 900000);
+  assert.equal(calls.length, 3);
+});
+
+test('old account replies, restored Bot names and sessions cannot populate the new owner', async () => {
+  const { feed, update, files } = cards();
+  const gate = Promise.withResolvers();
+  const read = feed.readUsage(['Usage', 'Overview'], false, () => gate.promise, now);
+  await settle();
+  feed.observe('b', { status: 'signedOut' });
+  update();
+  assert.doesNotMatch(JSON.stringify([...files.values()]), /Private/);
+  feed.update([host], [], true, 'h', false, []);
+  gate.resolve(summary);
+  await read;
+  feed.update([host], [], true, undefined, false, []);
+  assert.doesNotMatch(JSON.stringify([...files.values()]), /Private/);
+  assert.equal(JSON.parse(files.get('Usage')).spend, undefined);
+});
+
+test('date the token totals and discard an expired limit even on a redraw without a host', async () => {
+  const { feed, ask, read, update } = cards();
+  await feed.readUsage(['Usage', 'Overview', 'PlanLimits'], false, ask, now);
+  update();
+  const usage = read('Usage');
+  assert.equal(usage.spend.day, day);
+  assert.deepEqual(usage.spend.days, [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50]);
+  const shown = (name, time) => homeData(name, read(name), false, time);
+  assert.match(JSON.stringify(shown('Usage', now)), /50/);
+  assert.match(JSON.stringify(shown('Usage', now)), /62/);
+  assert.equal(shown('Usage', now + 3600000).rows[0].title, '08/02');
+  assert.equal(homeData('Usage', usage, false, now, 2).rows.length, 1);
+  assert.equal(homeData('Overview', read('Overview'), false, now, 3, 1.4).rows.length, 2);
+  assert.match(shown('PlanLimits', now).rows[0].detail, /08\/02 23:56/);
+  for (const name of ['PlanLimits', 'Overview']) {
+    assert.match(JSON.stringify(shown(name, now)), /80%/);
+    assert.doesNotMatch(JSON.stringify(shown(name, reset)), /80%/);
+  }
+  assert.deepEqual(shown('Overview', now).rows.slice(0, 3).map(row => row.link),
+    ['session/h/one', 'bot/h/a', 'usage/h']);
+});
+
+test('a privacy change removes all names without saving the transport or account', async () => {
+  const { feed, ask, files, update, read } = cards();
+  await feed.readUsage(['Usage', 'PlanLimits', 'Overview'], false, ask, now);
+  update();
+  assert.match(files.get('Overview'), /Private Bot/);
+  assert.doesNotMatch(files.get('Overview'), /192\.0|never|hidden@/);
+  update(false);
+  assert.doesNotMatch(JSON.stringify([...files.values()]), /Private/);
+  const data = read('Overview');
+  assert.ok(data);
+  for (const bad of [{ ...data, updatedAt: -1 }, { ...data, limits: [{ percent: '2' }] },
+    { ...data, bots: [{ ...data.bots[0], title: 'x'.repeat(121) }] }]) {
+    assert.equal(home.readHome(JSON.stringify(bad)), null);
+  }
+});
+
+test('a tap can only open a current computer and a live Bot', () => {
+  const { feed, update } = cards();
+  const resolve = value => feed.destination(feed.link({ homeCard: value }), [host], [session], 'en');
+  update();
+  assert.equal(resolve('usage/h').hostId, 'h');
+  assert.ok(resolve('usage/removed').notice);
+  assert.equal(resolve('bot/h/a').botId, 'a');
+  assert.ok(resolve('bot/h/removed').notice);
+  assert.equal(feed.link({ homeCard: 'delete/h/one' }), null);
+  assert.equal(feed.link({ params: 'null' }), null);
+});
+
+test('gallery supports the requested sizes and scheduled local redraws', () => {
+  const forms = JSON.parse(readFileSync(new URL('../main/resources/base/profile/form_config.json', import.meta.url))).forms;
+  for (const name of ['Usage', 'PlanLimits', 'Overview']) {
+    const item = forms.find(form => form.name === name);
+    assert.deepEqual(item.supportDimensions, name === 'Overview' ? ['2*4', '4*4'] : ['2*2', '2*4']);
+    assert.ok(item.updateEnabled && item.updateDuration > 0);
+  }
+});
+
+
+test('the open page supplies daily totals, ignores hourly and filtered replies and supersedes a slow widget', async () => {
+  const { feed, read, update } = cards();
+  const gate = Promise.withResolvers();
+  const slow = feed.readUsage(['Usage'], false, () => gate.promise, now);
+  const dayStarts = Array.from({ length: 15 }, (_, i) => day + (i - 13) * 86400000);
+  const page = feed.pageRead('h', 'usage.summary', { scope: 'computer', dayStarts }, now);
+  page(summary);
+  gate.resolve({ ...summary, days: [] });
+  await slow;
+  assert.equal(feed.pageRead('h', 'usage.summary', { scope: 'kettu', dayStarts }), undefined);
+  assert.equal(feed.pageRead('h', 'usage.summary', { scope: 'computer', dayStarts: [0, 3600000] }), undefined);
+  update();
+  assert.equal(read('Usage').spend.days[13], 50);
+});
+
+test('foreground discovery and lock changes go through the actual launcher and extension bindings', async () => {
+  const files = new Map();
+  const fileIo = {
+    accessSync: path => files.has(path), readTextSync: path => files.get(path), OpenMode: {},
+    openSync: path => ({ fd: path }), closeSync() {}, unlinkSync: path => files.delete(path),
+    writeSync(path, bytes) { files.set(path, Buffer.from(bytes).toString()); return bytes.byteLength; },
+    renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
+  };
+  const data = load('form/SessionCardData.ets', {
+    ...copy, fileIo, readSnapshot, ...home, homeData, formBindingData: { createFormBindingData: v => v },
+    i18n: { System: { getAppPreferredLanguage: () => 'zh-CN' } },
+  });
+  let enabled = false;
+  let installed = [];
+  const shown = new Map();
+  const formProvider = {
+    getPublishedRunningFormInfos: async () => installed.map(formName => ({ formName, formId: formName, dimension: 3 })),
+    updateForm: async (id, data) => shown.set(id, data),
+  };
+  const widget = load('form/SessionWidget.ets', {
+    ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
+    securityLock: { snapshot: () => ({ enabled }) },
+    notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
+  });
+  const { calls, ask } = cards();
+  const store = { sessionCardHosts: () => [host], sessions: [session], bots: [bot], requestHost: ask,
+    cardForeground: () => true, usagePageOpen: false };
+  widget.observeCardAccount('app', 'a', { status: 'signedOut' });
+  widget.sessionCardFeed.receivedBots('h');
+  widget.updateSessionCard(store, 'h');
+  await settle();
+  assert.equal(calls.length, 0);
+  installed = ['Usage', 'PlanLimits', 'Overview'];
+  await widget.readCardUsage(store);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.match(JSON.stringify(shown.get('Overview')), /Private Bot/);
+  enabled = true;
+  widget.updateSessionCard(store);
+  await settle();
+  assert.doesNotMatch(JSON.stringify([...files.values(), ...shown.values()]), /Private/);
+  assert.equal(data.storedSessionCard('app', 'Overview').heading, '总览');
+  widget.observeCardAccount('app', 'b', { status: 'signedOut' });
+  assert.equal(files.size, 0);
+});
+
+test('a custom date range cannot replace today or delay the widget read', async () => {
+  const { feed, read, update, calls, ask } = cards();
+  const starts = Array.from({ length: 15 }, (_, i) => day + (i - 14) * 86400000);
+  assert.equal(feed.pageRead('h', 'usage.summary', { scope: 'computer', dayStarts: starts }, day), undefined);
+  const future = starts.map(t => t + 2 * 86400000);
+  assert.equal(feed.pageRead('h', 'usage.summary', { scope: 'computer', dayStarts: future }, now), undefined);
+  await feed.readUsage(['Usage'], false, ask, now);
+  update();
+  assert.equal(calls.length, 1);
+  assert.equal(read('Usage').spend.day, day);
+});
+
+test('cold, unread and successfully empty readings have distinct copy', async () => {
+  const { feed, read } = cards();
+  const show = (name, data) => homeData(name, data, true, now).hint;
+  const names = ['Usage', 'PlanLimits', 'Overview'];
+  for (const name of names) assert.equal(show(name, null), '打开鱼鱼 Code 更新');
+  feed.observe('b', { status: 'signedOut' });
+  feed.update([host], [], false, undefined, true, []);
+  for (const name of names) assert.equal(show(name, read(name)), '打开鱼鱼 Code 更新');
+  feed.receivedBots('h');
+  feed.update([host], [], false, 'h', true, []);
+  await feed.readUsage(['PlanLimits'], false, async () => [], now);
+  feed.update([host], [], false, 'h', true, []);
+  assert.equal(show('Overview', read('Overview')), '暂时没有待处理的事');
+  assert.equal(show('PlanLimits', read('PlanLimits')), '还没有套餐限额');
+  assert.equal(show('Usage', read('Usage')), '打开鱼鱼 Code 更新');
+});
+
+test('redraw picks the next tightest window and retains a fully reset plan at zero', async () => {
+  const { feed, read, update } = cards();
+  const other = { ...agents[0].limits[0], window: 'seven_day', usedPercent: 41, resetsAt: reset + 70000 };
+  await feed.readUsage(['PlanLimits'], false, async () => [{ ...agents[0], limits: [...agents[0].limits, other] }], now);
+  update();
+  for (const name of ['PlanLimits', 'Overview']) {
+    const data = read(name);
+    const row = time => homeData(name, data, false, time).rows.find(item => item.link === 'usage/h');
+    assert.equal(row(now).label, '80%');
+    assert.equal(row(reset).label, '41%');
+    assert.equal(row(other.resetsAt).label, '0%');
+    assert.equal(row(other.resetsAt).detail, '');
+    data.limits[0].windows[1].reset = 'bad';
+    assert.equal(home.readHome(JSON.stringify(data)), null);
+  }
+});
+
+test('overview persists at most six displayed rows without sorting times and ignores invisible changes', async () => {
+  const saves = [];
+  let refreshed = 0;
+  const feed = new SessionCardFeed({
+    save(snapshot, name) { if (snapshot) saves.push([name, JSON.stringify(snapshot)]); return true; },
+    async refresh() { refreshed++; },
+  });
+  feed.observe('a', { status: 'signedOut' });
+  feed.receivedBots('h');
+  const bots = Array.from({ length: 20 }, (_, i) => ({ ...bot, id: 'a' + i, updatedAt: now - i }));
+  const sessions = Array.from({ length: 20 }, (_, i) => ({ ...session, id: 'h/s' + i, updatedAt: now - i }));
+  const update = () => feed.update([host], sessions, true, 'h', false, bots);
+  update();
+  await settle();
+  const data = JSON.parse(saves.find(([name]) => name === 'Overview')[1]);
+  assert.equal(data.waiting.length + data.bots.length + data.limits.length, 6);
+  assert.ok([...data.waiting, ...data.bots].every(item => !('updatedAt' in item)));
+  const before = refreshed;
+  saves.length = 0;
+  bots[0].updatedAt++;
+  bots[18].name = 'Off screen';
+  update();
+  await settle();
+  assert.deepEqual(saves, []);
+  assert.equal(refreshed, before);
+});
+
+for (const failure of ['rejected', 'malformed']) {
+  test(failure + ' usage and limits reads release the throttle without duplicating an in-flight request', async () => {
+    const { feed, calls, ask } = cards();
+    const gate = Promise.withResolvers();
+    const names = ['Usage', 'PlanLimits'];
+    const pending = feed.readUsage(names, false, () => gate.promise, now);
+    await feed.readUsage(names, false, ask, now + 1);
+    assert.equal(calls.length, 0);
+    if (failure === 'rejected') gate.reject(new Error('disconnected'));
+    else gate.resolve({ unexpected: true });
+    await pending;
+    await feed.readUsage(names, false, ask, now + 2);
+    assert.equal(calls.length, 2);
+    await feed.readUsage(names, false, ask, now + 3);
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('a known offline or connecting computer can open cached usage but not its Bot chat', () => {
+  const { feed, update } = cards();
+  update();
+  const resolve = (action, signal) => feed.destination(feed.link({ homeCard: action }),
+    [{ ...host, signal, connection: 'offline' }], [], 'en');
+  for (const signal of ['connecting', 'offline']) {
+    assert.deepEqual(resolve('usage/h', signal), { usage: true, hostId: 'h' });
+    assert.ok(resolve('usage/missing', signal).notice);
+  }
+  assert.equal(resolve('bot/h/a', 'connecting'), null);
+  assert.ok(resolve('bot/h/a', 'offline').notice);
+});

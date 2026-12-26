@@ -1289,6 +1289,8 @@ for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discard
       draft: store.activeDraft, session: store.activeSummary, strings: { language: 'en' },
       onSend,
     });
+    const notices = [];
+    store.showToast = message => notices.push(message);
     const sending = composer.sendTrackedDraft('send', true);
     await flushMicrotasks();
     assert.equal(requests.length, 1);
@@ -1321,6 +1323,7 @@ for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discard
     assert.equal(requests[1].sessionId, h.rawSessionId);
     assert.deepEqual(requests[1].content, messageContent('First', [image], [page]));
     assert.deepEqual(requests[0].content, messageContent('/compact'));
+    assert.equal(notices.length, outcome === 'summary unavailable' ? 1 : 0);
     const draft = store.loadDraft(fullSessionId);
     const refused = outcome === 'refused';
     assert.equal(draft.text, refused ? 'First\n\nSecond' : later);
