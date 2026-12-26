@@ -31,6 +31,36 @@ class NewSessionLogicTest {
         )
 
     @Test
+    fun newSessionProjectsPutHostPinsBeforeRecents() {
+        val projects = listOf(
+            project("/second", "Second", 2.0).copy(pinnedAt = 1.0),
+            project("/older", "Older", 3.0),
+            project("/first", "First", 1.0).copy(pinnedAt = 2.0),
+            project("/recent", "Recent", 4.0),
+            project("/archived", "Archived").copy(archivedAt = 1.0, pinnedAt = 0.0),
+        )
+        val rows = newSessionProjects(projects, listOf("/first", "/second"))
+        assertEquals(listOf("/first", "/second", "/recent", "/older"), rows.map { it.path })
+    }
+
+    @Test
+    fun newSessionAgentsFollowHostOrderWithinInstallGroups() {
+        val agents = listOf(
+            agent("pi", "Pi"),
+            agent("codex", "Codex"),
+            agent("amp", "Amp", state = "not-installed"),
+            agent("codex~work", "Work", isDefault = false),
+            agent("cline", "Cline"),
+            agent("gemini", "Gemini", state = "not-installed"),
+        )
+        val order = listOf("gemini", "codex~work", "codex", "codex~work")
+        val rows = NewSessionAgentGroups(agents, order)
+        assertEquals(listOf("codex~work", "codex", "pi", "cline", "gemini", "amp"), rows.all.map { it.id })
+        assertEquals(agents.menuAgents(), NewSessionAgentGroups(agents, emptyList()).usable)
+        assertEquals("pi", resolveNewSessionAgentId(agents.menuAgents()))
+    }
+
+    @Test
     fun crossComputerSwitch_preservesMatchingProjectByFolderNameAndAgentByHarness() {
         val result = resolveCrossComputerSwitch(
             prevNoProject = false,

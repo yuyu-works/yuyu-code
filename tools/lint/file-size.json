@@ -41,7 +41,7 @@
   "src/agent-host/threads/db.ts": 4250,
   "src/agent-host/usage/db.ts": 2300,
   "src/agent-host/workflow/engine.ts": 9400,
-  "src/agent-host/worktrees/git.ts": 3450,
+  "src/agent-host/worktrees/git.ts": 3400,
   "src/daemon/daemon.ts": 2200,
   "src/daemon/hosts.ts": 3450,
   "src/daemon/remote-updater.ts": 2350,

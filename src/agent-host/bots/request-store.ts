@@ -13,7 +13,7 @@ import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
 
 /** The most requests the file left for older versions holds, which is what those keep. */
-const OLDER_REQUESTS = 500
+export const OLDER_REQUESTS = 500
 
 /** The requests in memory from the start, and what memory knows of the older ones. */
 export interface LoadedRequests {

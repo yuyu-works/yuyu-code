@@ -358,6 +358,7 @@ export interface HostSettings {
   addedAgents: HostAddedAgent[];
   /** Agents turned off; undefined when the host did not say. */
   disabledAgents?: string[];
+  agentOrder?: string[];
   proxy: HostSettingsProxy;
   terminal: HostSettingsTerminal;
   git: HostSettingsGit;

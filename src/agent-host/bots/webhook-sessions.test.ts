@@ -22,10 +22,11 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { HostError } from '../errors'
 import { BOT_WEBHOOK_CALLS_LOADED } from './bot-records'
+import type { BotTargets } from './bot-targets'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
-import { webhookKeyOf } from './webhook-sessions'
+import { webhookKeyOf, type WebhookSessions } from './webhook-sessions'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
 const MINUTE = 60_000
@@ -634,7 +635,7 @@ describe('webhook calls with a key', () => {
   })
 
   it('caps one busy key at 20 waiting without blocking other keys or unkeyed calls when slots are open', async () => {
-    const { hookId } = await botWith()
+    const { botId, hookId } = await botWith()
     expect(await send(hookId, { sessionKey: 'c1', n: 0 })).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
     for (let n = 1; n <= BOT_QUEUE_MAX; n++) {
@@ -643,6 +644,7 @@ describe('webhook calls with a key', () => {
     expect(await send(hookId, { sessionKey: 'c1', n: 'overflow' })).toEqual({
       status: 'rate_limited',
     })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('conversation_full')
     // Another key and an unkeyed call are still accepted and start right away.
     expect(await send(hookId, { sessionKey: 'c2', n: 0 })).toEqual(ACCEPTED)
     expect(await send(hookId, { unkeyed: true })).toEqual(ACCEPTED)
@@ -672,6 +674,382 @@ describe('webhook calls with a key', () => {
     const runningKey = await send(second.hookId, { sessionKey: 'run-key', n: 1 })
     expect(fresh).toEqual({ status: 'rate_limited' })
     expect(runningKey).toEqual(fresh)
+  })
+
+  function waitingKeys() {
+    return (manager as unknown as { webhookSessions: WebhookSessions }).webhookSessions
+  }
+
+  async function pairForMove(receive: () => Promise<void>) {
+    await manager.dispose()
+    manager = makeManager({
+      remote: async (call) => {
+        if (call.kind === 'move_bot') {
+          await receive()
+          return { ok: false, code: 'offline', message: 'Move failed' }
+        }
+        const laptop = {
+          hostId: 'laptop',
+          name: 'Laptop',
+          platform: 'darwin',
+          online: true,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        }
+        return { ok: true, data: call.kind === 'list_targets' ? [laptop] : null }
+      },
+    })
+    await manager.load()
+    return botWith()
+  }
+
+  it('keeps a pending call on a paused Bot until it can run once before moving', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    await send(hookId, { sessionKey: 'a' })
+    const id = created[0]!.sessionId
+    await finish(id)
+    const read = bridge.workState!
+    const probe = vi.spyOn(bridge, 'workState').mockImplementation((sessionId) => {
+      const state = read(sessionId)
+      return state && { ...state, workPending: true }
+    })
+    expect(await send(hookId, { sessionKey: 'a', n: 2 })).toEqual(ACCEPTED)
+    await manager.setPaused(botId, true)
+    probe.mockRestore()
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+    expect(receive).not.toHaveBeenCalled()
+    expect(waitingKeys().snapshot()[botId]!.sessions[0]!.waiting).toHaveLength(1)
+    await manager.setPaused(botId, false)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([id]))
+    await finish(id)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('answers 429 during a move and allows the same call after a failed move', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const receive = vi.fn(() => gate)
+    const { botId, hookId } = await pairForMove(receive)
+    const moving = expect(manager.moveHome(botId, 'laptop')).rejects.toThrow('Move failed')
+    const next = call(hookId, { sessionKey: 'a' })
+    try {
+      await vi.waitFor(() => expect(receive).toHaveBeenCalled())
+      expect(await manager.handleWebhookCall(next)).toEqual({ status: 'rate_limited' })
+      expect(created).toHaveLength(0)
+    } finally {
+      release()
+      await moving
+    }
+    expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+  })
+
+  it('counts a webhook being handed over before its work starts when moving', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    let release!: () => void
+    startGate = new Promise<void>((resolve) => (release = resolve))
+    const sending = send(hookId, { sessionKey: 'new' })
+    try {
+      await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalled())
+      await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+      expect(receive).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await sending
+    }
+  })
+
+  it('lets a slow earlier returning key go before five follow-ups', async () => {
+    const { hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'slow' })
+    const slow = created[0]!.sessionId
+    await finish(slow)
+    await send(hookId, { sessionKey: 'busy' })
+    const busy = created[1]!.sessionId
+    await send(hookId, { sessionKey: 'slow', n: 1 })
+    for (let n = 1; n <= 5; n++) {
+      clock++
+      expect(await send(hookId, { sessionKey: 'busy', n })).toEqual(ACCEPTED)
+    }
+    const host = manager as unknown as { readWorkStateProbe(request: BotRequest): Promise<unknown> }
+    const probe = host.readWorkStateProbe.bind(host)
+    vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
+      if (request.sessionId === slow) await new Promise((resolve) => setTimeout(resolve, 35))
+      return probe(request)
+    })
+    await finish(busy)
+    expect(sent.map((item) => item.sessionId)).toEqual([slow])
+    await finish(slow)
+    expect(sent.map((item) => item.sessionId)).toEqual([slow, busy])
+  })
+
+  it.each([
+    [2, 1],
+    [3, 1],
+    [3, 2],
+  ])('starts %i returning keys in arrival order with at most %i running', async (count, limit) => {
+    const { hookId } = await botWith({}, { maxConcurrent: limit })
+    for (let i = 0; i < count; i++) {
+      await send(hookId, { sessionKey: String(i) })
+      await finish(created[i]!.sessionId)
+    }
+    for (const state of live.values()) state.status = 'running'
+    for (let i = count - 1; i >= 0; i--) {
+      clock++
+      expect(await send(hookId, { sessionKey: String(i), n: 1 })).toEqual(ACCEPTED)
+    }
+    for (const state of live.values()) state.status = 'ready'
+    const order = created.map((item) => item.sessionId).reverse()
+    waitingKeys().wakeWaiting()
+    await manager.webhookSessionsSettled()
+    for (let i = 0; i < count; i++) {
+      expect([...live.values()].filter((s) => s.status === 'running')).toHaveLength(
+        Math.min(count - i, limit),
+      )
+      expect(sent.map((item) => item.sessionId)).toEqual(order.slice(0, i + limit))
+      await finish(order[i]!)
+    }
+  })
+
+  it('starts a queued key once when the previous launch fails', async () => {
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    vi.mocked(bridge.createWorkSession).mockImplementationOnce(async () => {
+      await gate
+      throw new Error('Launch failed')
+    })
+    const first = send(hookId, { sessionKey: 'first' })
+    try {
+      await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalledTimes(1))
+      expect(await send(hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+      expect(await manager.workOf(botId)).toContainEqual(
+        expect.objectContaining({ status: 'queued' }),
+      )
+    } finally {
+      release()
+    }
+    expect(await first).toMatchObject({ status: 'rejected' })
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0]!.prompt).toContain('"sessionKey":"next"')
+    await finish(created[0]!.sessionId)
+    expect(bridge.createWorkSession).toHaveBeenCalledTimes(2)
+    expect(sent).toEqual([])
+  })
+
+  it.each(['launch', 'follow-up'])(
+    'starts another Bot’s queued key once after a global %s slot is released',
+    async (mode) => {
+      await manager.dispose()
+      manager = makeManager({
+        settings: () => ({
+          ...hostSettings(),
+          bots: { allowAgentHandoff: true, maxConcurrent: 1 },
+        }),
+      })
+      const a = await botWith()
+      const b = await botWith()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      if (mode === 'follow-up') {
+        await send(a.hookId, { sessionKey: 'first' })
+        await finish(created[0]!.sessionId)
+        const deliver = manager.sendToWorkSession.bind(manager)
+        vi.spyOn(manager, 'sendToWorkSession').mockImplementationOnce(async (...args) => {
+          await gate
+          return deliver(...args)
+        })
+      } else {
+        startGate = gate
+      }
+      const busy = send(a.hookId, { sessionKey: 'first', n: 2 })
+      try {
+        await vi.waitFor(() =>
+          expect(
+            mode === 'launch' ? bridge.createWorkSession : manager.sendToWorkSession,
+          ).toHaveBeenCalledTimes(1),
+        )
+        expect(await send(b.hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+        expect(await manager.workOf(b.botId)).toMatchObject([{ status: 'queued' }])
+      } finally {
+        release()
+      }
+      expect(await busy).toEqual(ACCEPTED)
+      expect(created).toHaveLength(1)
+      await finish(created[0]!.sessionId)
+      await vi.waitFor(() => expect(created).toHaveLength(2))
+      expect(created[1]!.prompt).toContain('"sessionKey":"next"')
+      await finish(created[1]!.sessionId)
+      expect(bridge.createWorkSession).toHaveBeenCalledTimes(2)
+      expect(sent).toHaveLength(mode === 'launch' ? 0 : 1)
+    },
+  )
+
+  it('starts a queued key once when the reserved follow-up cannot be delivered', async () => {
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'first' })
+    await finish(created[0]!.sessionId)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const sending = vi.spyOn(manager, 'sendToWorkSession').mockImplementationOnce(async () => {
+      await gate
+      throw new HostError('unavailable', 'Update required', { reason: 'host_outdated' })
+    })
+    const busy = send(hookId, { sessionKey: 'first', n: 2 })
+    try {
+      await vi.waitFor(() => expect(sending).toHaveBeenCalledTimes(1))
+      expect(await send(hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+      expect(await manager.workOf(botId)).toContainEqual(
+        expect.objectContaining({ status: 'queued' }),
+      )
+    } finally {
+      release()
+    }
+    expect(await busy).toMatchObject({ status: 'rejected' })
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    await finish(created[1]!.sessionId)
+    expect(created).toHaveLength(2)
+    expect(sending).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds the global slot across Bots until a returning key starts', async () => {
+    await manager.dispose()
+    const settings = hostSettings()
+    manager = makeManager({
+      settings: () => ({ ...settings, bots: { allowAgentHandoff: true, maxConcurrent: 1 } }),
+    })
+    const a = await botWith()
+    const b = await botWith()
+    for (const { hookId } of [a, b]) {
+      await send(hookId, { sessionKey: 'key' })
+      await finish(created.at(-1)!.sessionId)
+    }
+    const deliver = manager.sendToWorkSession.bind(manager)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const sending = vi
+      .spyOn(manager, 'sendToWorkSession')
+      .mockImplementationOnce(async (...args) => {
+        await gate
+        return deliver(...args)
+      })
+    const first = send(a.hookId, { sessionKey: 'key', n: 2 })
+    try {
+      await vi.waitFor(() => expect(sending).toHaveBeenCalled())
+      expect(await send(b.hookId, { sessionKey: 'key', n: 3 })).toEqual(ACCEPTED)
+      expect(sent).toEqual([])
+    } finally {
+      release()
+      await first
+    }
+    await finish(created[0]!.sessionId)
+    expect(sent.map((item) => item.sessionId)).toEqual(created.map((item) => item.sessionId))
+  })
+
+  it('gives the next slot to earlier work while target discovery is pending', async () => {
+    const { hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'busy', n: 0 })
+    const first = created[0]!.sessionId
+    await send(hookId, { sessionKey: 'earlier' })
+    clock++
+    for (let n = 1; n <= 5; n++) {
+      expect(await send(hookId, { sessionKey: 'busy', n })).toEqual(ACCEPTED)
+    }
+
+    const { targets } = manager as unknown as { targets: BotTargets }
+    const discover = targets.discoverAllTargetsWithStatus.bind(targets)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    vi.spyOn(targets, 'discoverAllTargetsWithStatus').mockImplementationOnce(async () => {
+      await gate
+      return discover()
+    })
+    try {
+      await finish(first)
+      expect(sent).toEqual([])
+    } finally {
+      release()
+    }
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+  })
+
+  it('lets a follow-up run past earlier work waiting on another writer', async () => {
+    const project = { hostId: null, path: '/Users/dev/app', name: 'app' }
+    const writer = await botWith({ project, maxLevel: 'full' })
+    await send(writer.hookId, { sessionKey: 'writer' })
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    const blocked = await addHook(botId, { project, maxLevel: 'full' })
+    await send(hookId, { sessionKey: 'busy', n: 0 })
+    const first = created.at(-1)!.sessionId
+    await send(blocked.hookId, { sessionKey: 'earlier' })
+    expect(await manager.workOf(botId)).toContainEqual(
+      expect.objectContaining({ status: 'queued', waitsForWriter: true }),
+    )
+    clock++
+    await send(hookId, { sessionKey: 'busy', n: 1 })
+    await finish(first)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+  })
+
+  it('bounds saved calls across keys and keeps every accepted call on overflow', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { sessionKey: 'first' })
+    await send(hookId, { sessionKey: 'first', n: 1 })
+    const { webhookSessions } = manager as unknown as { webhookSessions: WebhookSessions }
+    const saved = webhookSessions.snapshot()
+    const first = saved[botId]!.sessions[0]!
+    const one = first.waiting[0]!
+    // Ten 64 KiB bodies just fit once the control characters are escaped for JSON.
+    first.waiting = Array.from({ length: 10 }, (_, i) => ({
+      ...one,
+      deliveryId: `wh_saved_${i}`,
+      data: '\0'.repeat(64 * 1024),
+    }))
+    webhookSessions.restore(saved)
+    const large = call(hookId, {}, { 'x-kettu-key': 'second', 'x-kettu-delivery': 'retry' })
+    large.body = Buffer.alloc(64 * 1024)
+    large.headers['x-kettu-signature'] = signWebhookBody(
+      secrets.get(hookId)!,
+      Math.floor(clock / 1000),
+      large.body,
+    )
+    expect(await manager.handleWebhookCall(large)).toMatchObject({
+      status: 'rejected',
+      reason: expect.stringMatching(/queue.*storage/i),
+    })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('queue_storage_full')
+    expect(webhookSessions.snapshot()).toEqual(saved)
+    await finish(created[0]!.sessionId)
+    expect(sent).toHaveLength(1)
+    expect(await manager.handleWebhookCall(large)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(2)
+  })
+
+  it('counts returning keys that cannot start even with free slots', async () => {
+    const { botId, hookId } = await botWith()
+    for (let i = 0; i <= BOT_QUEUE_MAX; i++) {
+      await send(hookId, { sessionKey: String(i), n: 1 })
+      await finish(created[i]!.sessionId)
+    }
+    const probe = vi.spyOn(
+      manager as unknown as { readWorkStateProbe(): Promise<{ kind: 'offline'; message: string }> },
+      'readWorkStateProbe',
+    )
+    probe.mockResolvedValue({ kind: 'offline', message: 'Offline' })
+    const next = (i: number) =>
+      send(hookId, { sessionKey: String(i), n: 2 }, { 'x-kettu-delivery': String(i) })
+    for (let i = 0; i < BOT_QUEUE_MAX; i++) expect(await next(i)).toEqual(ACCEPTED)
+    expect(await next(BOT_QUEUE_MAX)).toEqual({ status: 'rate_limited' })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('queue_full')
+    probe.mockRestore()
+    expect(await next(BOT_QUEUE_MAX)).toEqual(ACCEPTED)
+    expect(sent.some((item) => item.sessionId === created[BOT_QUEUE_MAX]!.sessionId)).toBe(true)
   })
 
   it('waits again when other work took the free slot while the quota was read', async () => {
@@ -1325,7 +1703,7 @@ describe('webhook calls with a key', () => {
       outcome: 'repeat',
     })
 
-    // Calls 22..25 (21st..24th waiting on c1) are turned down with 429 + queue_full.
+    // Calls 22..25 (21st..24th waiting on c1) are turned down with 429 + conversation_full.
     const refusedCalls = Array.from({ length: 4 }, (_, i) => keyed(BOT_QUEUE_MAX + 1 + i))
     for (const overflow of refusedCalls) {
       const answer = await manager.handleWebhookCall(overflow)
@@ -1334,19 +1712,17 @@ describe('webhook calls with a key', () => {
       expect((await manager.get(botId)).webhookDeliveries?.[0]).toMatchObject({
         id: overflow.deliveryId,
         status: 'rate_limited',
-        cause: 'queue_full',
+        cause: 'conversation_full',
       })
     }
 
     // An unkeyed call is still accepted because c1's own waiting calls do not fill the Bot's line.
     expect(await send(hookId, { unkeyed: true })).toEqual(ACCEPTED)
 
-    // Once c1's running turn and the queued unkeyed call finish, c1 drains one waiting call and
-    // accepts the previously refused call (proving it was not left in `seen` or `seenSignatures`).
+    // The waiting calls came before the unkeyed work. Once one starts, the refused call fits.
     await finish(created[0]!.sessionId)
-    await vi.waitFor(() => expect(created).toHaveLength(2))
-    await finish(created[1]!.sessionId)
     await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(created).toHaveLength(1)
     const retry = refusedCalls[0]!
     expect(await manager.handleWebhookCall(retry)).toEqual(ACCEPTED)
     expect((await manager.get(botId)).webhookDeliveries?.[0]).toMatchObject({
@@ -1354,6 +1730,11 @@ describe('webhook calls with a key', () => {
       status: 'accepted',
     })
     expect((await manager.get(botId)).webhookDeliveries?.[0]?.outcome).not.toBe('repeat')
+    for (let i = 0; i < BOT_QUEUE_MAX; i++) await finish(created[0]!.sessionId)
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    expect(sent).toHaveLength(BOT_QUEUE_MAX)
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(() => expect(sent).toHaveLength(BOT_QUEUE_MAX + 1))
   })
 
   it('refuses the 21st call on one queued key without blocking another key when an earlier job occupies the concurrency slot', async () => {
@@ -1377,7 +1758,7 @@ describe('webhook calls with a key', () => {
     expect((await manager.get(botId)).webhookDeliveries?.[0]).toMatchObject({
       id: twentyFirst.deliveryId,
       status: 'rate_limited',
-      cause: 'queue_full',
+      cause: 'conversation_full',
     })
     // Another key still fits in the Bot's queue because c2 counts as only 1 waiting conversation.
     expect(await send(hookId, { sessionKey: 'c3', n: 1 })).toEqual(ACCEPTED)
@@ -1439,6 +1820,84 @@ describe('webhook calls with a key', () => {
       cause: 'queue_full',
     })
   })
+
+  it.each(['queue fills', 'dispatch fails'])(
+    'keeps a timed-out reopen visible when the %s',
+    async (what) => {
+      const { botId, hookId } = await botWith(
+        { callbackUrl: 'https://ci.example.test/done' },
+        { maxConcurrent: 1 },
+      )
+      await send(hookId, { sessionKey: 'old' })
+      const id = created[0]!.sessionId
+      await finish(id)
+      live.get(id)!.outsideOnly = false
+      await send(hookId, { blocker: true })
+      for (let n = 1; n < BOT_QUEUE_MAX; n++) await send(hookId, { other: n })
+
+      const next = call(hookId, { sessionKey: 'old', n: 2 })
+      const internal = manager as unknown as {
+        dispatchInternal(
+          params: { source?: { deliveryId?: string } },
+          options?: unknown,
+        ): Promise<BotRequest>
+      }
+      const dispatch = internal.dispatchInternal.bind(manager)
+      let entered!: () => void
+      const opening = new Promise<void>((resolve) => (entered = resolve))
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      vi.spyOn(internal, 'dispatchInternal').mockImplementation(async (params, options) => {
+        if (params.source?.deliveryId === next.deliveryId) {
+          entered()
+          await gate
+          if (what === 'dispatch fails') {
+            throw new HostError('restricted', 'Grant removed', { reason: 'grant_gone' })
+          }
+        }
+        return dispatch(params, options)
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const answer = manager.handleWebhookCall(next)
+        await opening
+        await vi.advanceTimersByTimeAsync(7001)
+        expect(await answer).toEqual(ACCEPTED)
+        vi.useRealTimers()
+        expect(await send(hookId, { last: true })).toEqual(ACCEPTED)
+      } finally {
+        vi.useRealTimers()
+        release()
+      }
+      await manager.webhookSessionsSettled()
+      const listed = async () =>
+        (await manager.get(botId)).webhookDeliveries?.find((d) => d.id === next.deliveryId)
+      if (what === 'queue fills') {
+        await vi.waitFor(async () =>
+          expect(await listed()).toMatchObject({ status: 'accepted', outcome: 'opened' }),
+        )
+        expect(
+          (await manager.workOf(botId)).some(
+            (r) => r.source.deliveryId === next.deliveryId && r.status === 'queued',
+          ),
+        ).toBe(true)
+      } else {
+        await vi.waitFor(async () =>
+          expect(await listed()).toMatchObject({
+            status: 'accepted',
+            cause: 'grant_gone',
+            callback: 'sent',
+          }),
+        )
+        expect(
+          posted.filter((body) => JSON.parse(body).deliveryId === next.deliveryId),
+        ).toHaveLength(1)
+        expect(logs.some((line) => line.includes(next.deliveryId + ' was not worked on'))).toBe(
+          true,
+        )
+      }
+    },
+  )
 
   it('does not drop an already-accepted call when its key must open a new session while new calls fill the queue', async () => {
     const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
