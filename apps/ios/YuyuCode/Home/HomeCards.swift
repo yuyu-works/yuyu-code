@@ -1,0 +1,373 @@
+import SwiftUI
+import YuyuKit
+
+/// Shared by Home, the project list and Bot chats. The caller supplies navigation and menu actions.
+/// Place a HomeCard inside the row button. Use HomeCardLabel and homeCardSurface around a group
+/// instead when the same card also holds child buttons. The list owns the 12-point outside margins.
+enum HomeCardMark: View {
+  case agent(String?, channel: String? = nil, bot: BotAvatar? = nil)
+  case workflow([StepState])
+  case grid([String?])
+  case avatar(BotAvatar)
+
+  @ViewBuilder private func logo(_ id: String?, size: CGFloat) -> some View {
+    if let id, !id.isEmpty {
+      AgentMark(id, size: size)
+    } else {
+      Image(icon: .chat).font(Typography.icon(size)).foregroundStyle(Palette.iconInk)
+    }
+  }
+
+  var body: some View {
+    ZStack {
+      switch self {
+      case .agent(let id, let channel, let bot):
+        logo(id, size: 23)
+          .frame(width: 40, height: 40)
+          .overlay(alignment: .bottomTrailing) {
+            if let channel {
+              BotChannelMark(key: channel, size: 18)
+                .clipShape(Circle()).background(Circle().fill(Palette.card).padding(-2))
+                .offset(x: 5, y: 5)
+            } else if let bot {
+              BotAvatarView(avatar: bot, size: 20, showStatusDot: false, quiet: true)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.card).padding(-2))
+                .offset(x: 6, y: 6)
+            }
+          }
+      case .workflow(let states):
+        TaskRing(states: states, size: 24, line: 3)
+      case .avatar(let avatar):
+        BotAvatarView(avatar: avatar, size: 40, showStatusDot: false, quiet: true)
+      case .grid(let ids):
+        ForEach(0..<min(4, ids.count), id: \.self) { i in
+          logo(ids[i], size: 15)
+            .offset(x: i.isMultiple(of: 2) ? -9.5 : 9.5, y: i < 2 ? -9.5 : 9.5)
+        }
+      }
+    }
+    .dynamicTypeSize(...DynamicTypeSize.large)
+    .frame(width: 40, height: 40)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .accessibilityHidden(true)
+  }
+}
+
+enum HomeCardEnd: View {
+  case none, unread, running(live: Bool = true), waiting(Int)
+
+  var body: some View {
+    ZStack {
+      switch self {
+      case .none: Color.clear.frame(width: 0, height: 0)
+      case .unread: Circle().fill(Palette.control).frame(width: 9, height: 9).accessibilityLabel("Unread")
+      case .running(let live): DotMatrix(size: 13, tint: Palette.attDot, live: live).accessibilityLabel("Running")
+      case .waiting(let count):
+        Text(verbatim: OverviewBadgeState.formattedCount(count))
+          .font(Typography.scaled(12, .semibold, relativeTo: .caption, largest: 1.25))
+          .monospacedDigit().fixedSize().foregroundStyle(.white)
+          .padding(.horizontal, 5).frame(minWidth: 20, minHeight: 20)
+          .background(Palette.attDot, in: Capsule())
+          .accessibilityLabel(Text("\(count) need you"))
+      }
+    }.frame(minWidth: 20)
+  }
+}
+
+/// Preserve the emphasis on the status word while allowing the detail to wrap.
+struct HomeCardDetail: View {
+  let text: Text
+  var body: some View {
+    text.font(Typography.scaled(13.5, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3).multilineTextAlignment(.leading)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+struct HomeCardTag: View {
+  let title: Text
+  let expanded: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 2) {
+        title.font(Typography.scaled(12, relativeTo: .caption))
+        HomeDisclosure(open: expanded)
+      }
+      .foregroundStyle(Palette.ink2).padding(.horizontal, 7).frame(minHeight: 20)
+      .background(Palette.selected, in: Capsule())
+      .padding(.vertical, 12).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).padding(.vertical, -12)
+    .accessibilityHint(expanded ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+  }
+}
+
+struct HomeCardLabel: View {
+  let mark: HomeCardMark
+  let title: Text
+  let detail: Text
+  var end: HomeCardEnd = .none
+  var unread = false
+  var tag: HomeCardTag?
+  var link = false
+  @Environment(\.dynamicTypeSize) private var size
+
+  var body: some View {
+    HStack(spacing: 0) {
+      mark.padding(.trailing, 12)
+      VStack(alignment: .leading, spacing: 2) {
+        title.font(Typography.scaled(16, unread ? .semibold : .regular, relativeTo: .callout))
+          .foregroundStyle(Palette.ink).lineLimit(1)
+        if let tag {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+              HomeCardDetail(text: detail); tag
+            }
+            VStack(alignment: .leading, spacing: 5) {
+              HomeCardDetail(text: detail); tag
+            }
+          }
+        } else {
+          HStack(spacing: 5) {
+            HomeCardDetail(text: detail).lineLimit(size.isAccessibilitySize ? nil : 1)
+            if link { HomeDisclosure(open: false) }
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 10)
+      end.padding(.leading, 8)
+    }
+    .padding(.leading, 13).padding(.trailing, 16)
+    .frame(minHeight: 66)
+    .contentShape(Rectangle())
+  }
+}
+
+struct HomeCard: View {
+  let mark: HomeCardMark
+  let title: Text
+  let detail: Text
+  var end: HomeCardEnd = .none
+  var unread = false
+  var selected = false
+  var dim = false
+
+  var body: some View {
+    HomeCardLabel(mark: mark, title: title, detail: detail, end: end, unread: unread)
+      .homeCardSurface(selected: selected, dim: dim)
+      .accessibilityElement(children: .combine)
+  }
+}
+
+extension View {
+  /// A joined run of closed folders has one outside border and inset separators.
+  func homeCardSurface(
+    selected: Bool = false, dim: Bool = false, joinedAbove: Bool = false, joinedBelow: Bool = false
+  ) -> some View {
+    let top: CGFloat = joinedAbove ? 0 : 18
+    let bottom: CGFloat = joinedBelow ? 0 : 18
+    let shape = UnevenRoundedRectangle(
+      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
+    return grayscale(dim ? 1 : 0).opacity(dim ? 0.62 : 1)
+      .background {
+        shape.fill(Palette.card)
+        if selected { shape.fill(Palette.selection) }
+        shape.strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1 : 0.5)
+          .padding(.top, joinedAbove ? -1 : 0).padding(.bottom, joinedBelow ? -1 : 0).clipped()
+      }
+      .overlay(alignment: .top) {
+        if joinedAbove { Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 65) }
+      }
+  }
+
+  func homeCardInsets(bottom: CGFloat = 8) -> some View {
+    padding(.horizontal, 12).padding(.bottom, bottom)
+  }
+
+  func homeCardPile() -> some View {
+    background {
+      ForEach([2, 1], id: \.self) { layer in
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+          .fill(Palette.card.opacity(layer == 1 ? 0.8 : 0.5))
+          .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+          .padding(.horizontal, CGFloat(layer * 11)).offset(y: CGFloat(layer * 6))
+      }
+    }.padding(.bottom, 12)
+  }
+}
+
+struct HomeCardStack: View {
+  let mark: HomeCardMark
+  let title: Text
+  let detail: Text
+  var end: HomeCardEnd = .none
+  var dim = false
+  var shortened = false
+  var toggle: (() -> Void)?
+  let open: () -> Void
+
+  var body: some View {
+    Button(action: open) {
+      HomeCardLabel(mark: mark, title: title, detail: detail, end: end, unread: true, link: true)
+    }
+    .buttonStyle(RowPressStyle())
+    .accessibilityElement(children: .combine)
+    .overlay(alignment: .trailing) {
+      if let toggle {
+        Button(action: toggle) {
+          HomeSizeArrow(shortened: shortened)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.trailing, 4)
+        .accessibilityLabel(shortened ? Text("Show more", tableName: "Yuyu") : Text("Show fewer", tableName: "Yuyu"))
+      }
+    }
+    .homeCardSurface(dim: dim)
+    .homeCardPile()
+  }
+}
+
+private struct HomeSizeArrow: View {
+  let shortened: Bool
+  var standalone = false
+  var body: some View {
+    Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
+      .rotationEffect(.degrees(shortened ? 90 : -90))
+      .frame(width: 30, height: 30).background(standalone ? Palette.card : Palette.subtle, in: Circle())
+      .overlay { if standalone { Circle().strokeBorder(Palette.line, lineWidth: 0.5) } }
+  }
+}
+
+struct HomeShowFewer: View {
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 9) {
+        Text("Show fewer", tableName: "Yuyu").font(Typography.scaled(14, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+        HomeSizeArrow(shortened: false, standalone: true)
+      }
+      .padding(.trailing, 11).frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+}
+
+struct HomeDisclosure: View {
+  let open: Bool
+  var body: some View {
+    Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
+      .rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
+  }
+}
+
+struct HomeTitleCounts: View {
+  let waiting: Int
+  let running: Int
+  var live = true
+  var body: some View {
+    HStack(spacing: 10) {
+      if waiting > 0 { HomeCardEnd.waiting(waiting) }
+      if running > 0 {
+        HStack(spacing: 6) {
+          DotMatrix(size: 13, tint: Palette.attDot, live: live)
+          Text(verbatim: String(running)).monospacedDigit()
+            .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+        }.accessibilityElement(children: .ignore).accessibilityLabel(Text("\(running) running"))
+      }
+    }.fixedSize()
+  }
+}
+
+struct HomeDeviceTitle: View {
+  let name: String
+  let connection: Text
+  let open: Bool
+  let counts: HomeTitleCounts
+
+  var body: some View {
+    HStack(spacing: 8) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          title; note
+        }
+        VStack(alignment: .leading, spacing: 1) {
+          title; note
+        }
+      }
+      HomeDisclosure(open: open)
+      Spacer(minLength: 0)
+      counts
+    }.frame(minHeight: 50).contentShape(Rectangle())
+  }
+  private var title: some View {
+    Text(verbatim: name).font(Typography.scaled(22, .bold, relativeTo: .title2)).lineLimit(1).foregroundStyle(
+      Palette.ink)
+  }
+  private var note: some View {
+    connection.font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+struct HomeBotTitle<Avatar: View>: View {
+  let name: String
+  let agentId: String
+  let detail: Text
+  let open: Bool
+  var computer: String?
+  @ViewBuilder let avatar: Avatar
+
+  var body: some View {
+    HStack(spacing: 11) {
+      avatar.frame(width: 42, height: 42)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(verbatim: name).font(Typography.scaled(17, .semibold, relativeTo: .body)).lineLimit(1)
+          AgentMark(agentId, size: 15)
+          if let computer { Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3) }
+        }.foregroundStyle(Palette.ink)
+        HStack(spacing: 5) {
+          detail.font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+          HomeDisclosure(open: open)
+        }
+      }.multilineTextAlignment(.leading).padding(.vertical, 6)
+      Spacer(minLength: 0)
+    }.frame(minHeight: open ? 62 : 66).contentShape(Rectangle())
+  }
+}
+
+struct HomeFolderTitle<Icon: View>: View {
+  let title: Text
+  let count: Int
+  let open: Bool
+  let counts: HomeTitleCounts
+  var pinned = false
+  var computer: String?
+  @ViewBuilder let icon: Icon
+
+  var body: some View {
+    HStack(spacing: 8) {
+      icon.frame(width: 42, height: 42).padding(.trailing, 3)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          title.font(Typography.scaled(17, open ? .semibold : .medium, relativeTo: .body))
+            .lineLimit(1).foregroundStyle(Palette.ink)
+          if pinned {
+            Image(icon: .pin).font(Typography.icon(12)).foregroundStyle(Palette.faint).accessibilityLabel("Pinned")
+          }
+          Text(verbatim: String(count)).font(Typography.scaled(15, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3).fixedSize()
+          HomeDisclosure(open: open)
+        }
+        if let computer { Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3) }
+      }.multilineTextAlignment(.leading)
+      Spacer(minLength: 0)
+      counts
+    }.frame(minHeight: open ? 52 : 54).contentShape(Rectangle())
+  }
+}
