@@ -63,6 +63,7 @@ struct BotChatsDrawer: View {
   private func list(_ item: HostBot) -> some View {
     let list = BotChatList(item.bot, on: host)
     let archived = item.bot.allChats.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
+    let emptyArchive = page == .archived && archived.isEmpty
     let all = page == .chats ? list.chats : archived
     let words = words
     let shown = all.filter { chat in
@@ -78,8 +79,10 @@ struct BotChatsDrawer: View {
       if !online { SessionListOffline(host: host) }
       if !selecting {
         tabs(list.chats.count, dispatched, archived.count)
-        SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
-          .padding(.bottom, page == .dispatched ? 0 : 10)
+        if !emptyArchive {
+          SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
+            .padding(.bottom, page == .dispatched ? 0 : 10)
+        }
       }
       if page == .dispatched {
         ForEach(offlineTargets(work), id: \.id) { SessionListOffline(host: $0) }
@@ -90,6 +93,8 @@ struct BotChatsDrawer: View {
             item: item, rows: matches, byProject: true, searching: !words.isEmpty, selecting: selecting, chosen: $chosen
           )
         }
+      } else if emptyArchive {
+        ContentUnavailableView("Nothing here yet", image: .archive).plainRow()
       } else if shown.isEmpty {
         empty
       } else if page == .archived {
@@ -185,8 +190,6 @@ struct BotChatsDrawer: View {
             Image(icon: .bot)
           }
         }
-      } else if page == .archived {
-        ContentUnavailableView("No archived chats", image: .archive)
       } else {
         ContentUnavailableView("Empty", image: .chat)
       }
