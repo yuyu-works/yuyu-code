@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// Shared by Home, the project list and Bot chats. The caller supplies navigation and menu actions.
@@ -358,6 +359,19 @@ struct HomeDisclosure: View {
   }
 }
 
+/// Typography scales UIKit fonts before SwiftUI applies local Dynamic Type limits.
+private enum HomeTypeLimit {
+  static let count = multiplier(15, like: .subheadline, through: .xxxLarge)
+
+  private static func multiplier(
+    _ size: CGFloat, like style: UIFont.TextStyle, through limit: DynamicTypeSize
+  ) -> CGFloat {
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(limit))
+    let metrics = UIFontMetrics(forTextStyle: style)
+    return metrics.scaledFont(for: .systemFont(ofSize: size), compatibleWith: traits).pointSize / size
+  }
+}
+
 struct HomeTitleCounts: View {
   let waiting: Int
   let running: Int
@@ -369,7 +383,8 @@ struct HomeTitleCounts: View {
         HStack(spacing: 6) {
           DotMatrix(size: 13, tint: Palette.attDot, live: live)
           Text(verbatim: String(running)).monospacedDigit()
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+            .font(Typography.scaled(15, .medium, relativeTo: .subheadline, largest: HomeTypeLimit.count))
+            .foregroundStyle(Palette.ink2)
         }.accessibilityElement(children: .ignore).accessibilityLabel(Text("\(running) running"))
       }
     }.fixedSize()
@@ -381,6 +396,7 @@ struct HomeDeviceTitle: View {
   let connection: Text
   let open: Bool
   let counts: HomeTitleCounts
+  @Environment(\.dynamicTypeSize) private var size
 
   var body: some View {
     HStack(spacing: 8) {
@@ -398,8 +414,10 @@ struct HomeDeviceTitle: View {
     }.frame(minHeight: 50).contentShape(Rectangle())
   }
   private var title: some View {
-    Text(verbatim: name).font(Typography.scaled(22, .bold, relativeTo: .title2)).lineLimit(1).foregroundStyle(
-      Palette.ink)
+    Text(verbatim: name).font(Typography.scaled(22, .bold, relativeTo: .title2)).foregroundStyle(Palette.ink)
+      .lineLimit(size.isAccessibilitySize ? 2 : 1)
+      .minimumScaleFactor(size.isAccessibilitySize ? 0.7 : 1)
+      .fixedSize(horizontal: false, vertical: true)
   }
   private var note: some View {
     connection.font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
@@ -451,7 +469,8 @@ struct HomeFolderTitle<Icon: View>: View {
           if pinned {
             Image(icon: .pin).font(Typography.icon(12)).foregroundStyle(Palette.faint).accessibilityLabel("Pinned")
           }
-          Text(verbatim: String(count)).font(Typography.scaled(15, relativeTo: .subheadline))
+          Text(verbatim: String(count))
+            .font(Typography.scaled(15, relativeTo: .subheadline, largest: HomeTypeLimit.count))
             .foregroundStyle(Palette.ink3).fixedSize()
           if let computer {
             Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3)
