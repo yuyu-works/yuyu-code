@@ -32,6 +32,11 @@ export class UsageWords {
   unreported: string = 'Plan quota not reported';
   syncFailed: string = 'Could not sync logs.';
 
+  prices(date: string): string {
+    return this === zh ? '费用按以下日期的 API 价格估算：' + date + '。订阅的实际费用可能不同。' :
+      'Costs are estimates at API prices of ' + date + '. Subscription charges may differ.';
+  }
+
   order(sort: QuotaSort): string {
     if (sort === 'custom') return this.custom;
     if (sort === 'reset') return this.reset;

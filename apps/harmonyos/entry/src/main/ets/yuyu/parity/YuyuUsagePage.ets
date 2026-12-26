@@ -41,7 +41,7 @@ type UsageMenu = 'hosts' | 'sort' | 'windows' | 'export';
 export struct YuyuUsagePage {
   @ObjectLink @Watch('update') store: AppStore;
   @Prop palette: ThemePalette;
-  @Prop language: AppLanguage = 'en';
+  @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
   @Prop textSizeIndex: number = 2;
@@ -53,6 +53,7 @@ export struct YuyuUsagePage {
   // The owner publishes the focus with its matching statistics, never ahead of them.
   @Prop focus: UsageFocus | null = null;
   onLeave: () => void = () => {};
+  onOpenFilters: () => void = () => {};
   onRefresh: (hostId: string) => void = () => {};
   onSelectHost: (hostId: string) => void = () => {};
   onRangeChange: (range: UsageRange) => void = () => {};
@@ -114,7 +115,7 @@ export struct YuyuUsagePage {
       usage: this.store.usage, limits: this.store.usageLimits, limitHosts: this.store.usageLimitHosts,
       phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
       failedHosts: this.store.usageLimitsFailedHosts, actions: this.recordActions,
-    }, this.hostId, this.agent, this.now);
+    }, this.hostId, this.agent, this.now, this.metric, this.language);
     const keys = this.board.accounts.map(card => card.key);
     if (keys.length !== this.pendingKeys.length || keys.some((key, i) => key !== this.pendingKeys[i])) {
       this.pendingKeys = keys;
@@ -485,17 +486,19 @@ export struct YuyuUsagePage {
     UsageFilters({ palette: this.palette, language: this.language, isDark: this.isDark,
       textSizeIndex: this.textSizeIndex, range: effectiveUsageRange(this.usage!.range, this.board.page), scope: this.usage!.scope,
       metric: this.metric, agentId: this.agent, hostId: this.hostId, hosts: this.board.hosts,
-      agents: this.board.agents, firstUsage: this.board.page?.summary.first ?? null,
+      agents: this.board.agents, allHostsValue: this.board.allHostsValue, allAgentsValue: this.board.allAgentsValue,
+      onOpenFilters: this.onOpenFilters, firstUsage: this.board.page?.summary.first ?? null,
       firstWeekday: this.board.page?.calendar.firstWeekday ?? 0, usedDays: this.board.usedDays,
       fromComputer: this.usage?.status?.fromComputer === true,
       onHostChange: (id: string): void => this.selectHost(id),
       onAgentChange: (id: string): void => this.selectAgent(id),
       onRangeChange: (range: UsageRange): void => this.selectRange(range),
-      onMetricChange: (metric: UsageMetric): void => { this.metric = metric; },
+      onMetricChange: (metric: UsageMetric): void => { this.metric = metric; this.update(); },
       onScopeChange: this.onScopeChange, onReset: (): void => {
         this.selectHost('');
         this.selectAgent('');
         this.metric = 'tokens';
+        this.update();
         this.onScopeChange('computer');
       } });
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
@@ -544,6 +547,10 @@ export struct YuyuUsagePage {
         Text(this.words().status(this.board.stats, projectStrings(this.language).readingDots,
           this.board.never ? this.words().empty : this.words().emptyRange))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
+      }
+      if (this.metric === 'cost' && this.board.page?.summary.pricesAsOf) {
+        Text(this.words().prices(this.board.page!.summary.pricesAsOf))
+          .fontColor(this.palette.ink3).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
       ForEach(this.board.records, (row: UsageRecordRow) => {
         this.Records(row);

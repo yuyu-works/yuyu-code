@@ -65,7 +65,7 @@ export struct YuyuUsageRoute {
   aboutToAppear(): void {
     this.stopConnections = this.store.onHostConnectionChange((): void => this.syncHosts());
     this.stopEvents = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
-      if (!this.current(id, this.epoch)) return;
+      if (!this.current(id, this.epoch) || (this.selected && id !== this.selected)) return;
       const raw = event.raw as Record<string, Object>;
       if (!this.feed?.receive(id, raw)) this.limits?.receive(id, raw);
     });
@@ -119,7 +119,8 @@ export struct YuyuUsageRoute {
 
   private async read(id: string, method: string, params: Object | null, epoch: number): Promise<Object | null> {
     const generation = this.connections.get(id);
-    const valid = (): boolean => this.current(id, epoch) && generation === this.connections.get(id);
+    const valid = (): boolean => this.current(id, epoch) && generation === this.connections.get(id) &&
+      (method === 'usage.total' || !this.selected || this.selected === id);
     if (!valid()) throw new Error('Cancelled');
     let request: ActiveRead | undefined;
     try {
@@ -167,7 +168,7 @@ export struct YuyuUsageRoute {
     const replaced = new Set<string>();
     let changed = false;
     this.connections.forEach((generation: number, id: string): void => {
-      if (selected.some(h => h.id === id && h.online) && generation === this.store.hostConnectionGeneration(id)) return;
+      if (hosts.some(h => h.id === id && h.online) && generation === this.store.hostConnectionGeneration(id)) return;
       this.connections.delete(id);
       this.pending.forEach((read: ActiveRead): void => { if (read.hostId === id) read.cancel(); });
       if (selected.some(h => h.id === id && h.online)) replaced.add(id);
@@ -181,21 +182,21 @@ export struct YuyuUsageRoute {
       hosts.length === this.hosts.length && hosts.every((h, i) =>
       h.id === this.hosts[i].id && h.name === this.hosts[i].name && h.online === this.hosts[i].online)) return;
     this.hosts = hosts;
-    for (const h of selected) if (h.online) this.connections.set(h.id, this.store.hostConnectionGeneration(h.id));
+    for (const h of hosts) if (h.online) this.connections.set(h.id, this.store.hostConnectionGeneration(h.id));
     if (!this.input) {
       this.input = { hosts, usage: null, limits: { cards: [], unreported: [] }, phase: 'reading',
         busy: true, failedHosts: [], limitHosts: [], actions: [] };
-      this.feed?.open(selected);
+      this.feed?.open(selected, hosts);
       this.limits?.open(selected);
     } else {
       // A new connection can replace the old one without an intervening offline event.
       if (replaced.size) {
         const offline = selected.map((h): UsageHost =>
           ({ id: h.id, name: h.name, online: h.online && !replaced.has(h.id) }));
-        this.feed?.updateHosts(offline);
+        this.feed?.updateHosts(offline, hosts);
         this.limits?.updateHosts(offline);
       }
-      this.feed?.updateHosts(selected);
+      this.feed?.updateHosts(selected, hosts);
       this.limits?.updateHosts(selected);
     }
   }
@@ -255,7 +256,7 @@ export struct YuyuUsageRoute {
     if (!this.stopConnections) return;
     this.focus = focus;
     this.startStats();
-    this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected));
+    this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected), this.hosts);
     this.onFocusChange(focus);
   }
 
@@ -264,6 +265,7 @@ export struct YuyuUsageRoute {
       store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
       topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
       input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+      onOpenFilters: (): void => this.feed?.readTodayForFilters(),
       onRefresh: (id: string): void => {
         if (id !== this.selected || !this.stopConnections) return;
         if (this.owner !== accountSession.sessionGeneration) {

@@ -289,3 +289,30 @@ test('offline filters show the actual fallback range and the cached page still e
   page.share('json');
   assert.equal(JSON.parse(file.text).totals.tokens, 35);
 });
+
+test('filter options compare agents in the visible range and explain estimates only for costs', async () => {
+  const usage = await reading([a]);
+  const summary = usage.page.summary;
+  const row = summary.days[0];
+  row.parts.cost = 2;
+  summary.days.push({ ...row, day: row.day - 1, parts: { ...row.parts, cost: 14 } });
+  summary.agents.push('other');
+  summary.pricesAsOf = '2026-10-30';
+  let filters, opened = 0;
+  const page = open(usagePage({ UsageFilters: props => { filters = props; } }), {
+    store: storeFor([a], usage), palette: {}, onOpenFilters: () => opened++ });
+  page.stats = true;
+  assert.doesNotMatch(textOn(page), /2026-10-30/);
+  assert.deepEqual(filters.agents.map(h => h.value), ['35', '—']);
+  assert.equal(filters.allAgentsValue, '35');
+  filters.onOpenFilters();
+  assert.equal(opened, 1);
+  filters.onMetricChange('cost');
+  assert.match(textOn(page), /API prices of 2026-10-30.*Subscription charges may differ/);
+  assert.equal(filters.agents[0].value, numbers.UsageFormat.value(2, 'cost'));
+  assert.equal(filters.allAgentsValue, filters.agents[0].value);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /2026-10-30。订阅的实际费用可能不同/);
+  summary.pricesAsOf = '';
+  assert.doesNotMatch(textOn(page), /订阅的实际费用/);
+});

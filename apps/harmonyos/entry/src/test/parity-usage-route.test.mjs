@@ -25,6 +25,7 @@ function route(t, id = '', plans = new Map()) {
       if (failed.has(host)) throw new Error('retry');
       if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', rows: 2, locations: [] }],
         recordSince: host === 'a' ? 25 : null, unavailable: false };
+      if (method === 'usage.total') return { total: host === 'a' ? 32 : 8, byAgent: {}, requests: 1, turns: 1, unpricedTokens: 0, cacheSaved: 0 };
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: 1 };
       if (method === 'agents.list') return plans.get(host) ?? [];
       if (method !== 'usage.summary') return null;
@@ -240,4 +241,21 @@ test('cached readings cannot follow a signed-out owner or a replaced connection'
   f.accountSession.sessionGeneration++;
   f.page.syncHosts();
   assert.equal(f.board().page, null);
+});
+
+test('opening filters reads today for the other online computers without loading their full reports', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  await settle();
+  assert.equal(f.board().hosts[0].value, '32');
+  assert.equal(f.board().hosts[1].value, '—');
+  f.props().onOpenFilters();
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(f.calls.filter(([host]) => host === 'b').map(call => call[1]), ['usage.total']);
+  assert.deepEqual(f.board().hosts.map(h => h.value), ['32', '8', '—', '—']);
+  assert.equal(f.board().allHostsValue, '40');
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().issues.length, 0);
+  assert.equal(f.calls.some(([host]) => host === 'c'), false);
 });
