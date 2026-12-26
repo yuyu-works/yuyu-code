@@ -152,7 +152,7 @@ extension MarketplaceModel {
   func applyHeldUpdate(_ plugin: InstalledYuyuPlugin, verified: Bool = false) async throws -> Bool {
     guard let held = plugin.held, !held.requiresDesktopUpdate else { return false }
     if !verified, !(await AppLock.mayAllow()) { return false }
-    guard kettuPlugins.plugin(plugin.id)?.held == held else { return false }
+    guard plugin.matchesReviewedUpdate(kettuPlugins.plugin(plugin.id)) else { return false }
     do {
       let next = try await host.client.applyPluginUpdate(id: plugin.id, updateToken: held.updateToken)
       kettuPlugins.keep(next)

@@ -888,6 +888,13 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   /// Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact notices).
   public var activeMemoryLayers: [MemoryLayer]?
 
+  /// Compare the reviewed package and its installed baseline, ignoring live status updates.
+  public func matchesReviewedUpdate(_ current: InstalledYuyuPlugin?) -> Bool {
+    guard let current, let held else { return false }
+    return current.id == id && current.source == source && current.installedAt == installedAt
+      && current.revision == revision && current.contents == contents && current.held == held
+  }
+
   /// Kettu 判定的插件运行状态，与桌面端 `pluginState` 规则完全一致。
   public enum State: String, Hashable, Sendable {
     case ready
