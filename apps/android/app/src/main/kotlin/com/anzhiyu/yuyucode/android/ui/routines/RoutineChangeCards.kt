@@ -199,7 +199,7 @@ internal fun formatRoutineFieldValue(
     resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): String = when (field) {
     RoutineChangeField.NAME -> routine.name
-    RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off")
+    RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off (routine)")
     RoutineChangeField.SCHEDULE -> routine.schedule.describe(
         if (isChinese) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH,
     )
