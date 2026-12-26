@@ -933,32 +933,15 @@ export interface SessionRecord {
   agentWorktree?: { path: string; branch: string | null }
   /** Its project was given another folder, and its agent has not taken the session up there yet. */
   folderMoved?: true
-  /**
-   * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
-   * takes them no other way; cleared when that session's context is compacted, so the next prompt
-   * carries them.
-   */
+  /** Agent session given the guide and memory inline. Clear on compaction to resend both. */
   memorySentTo?: string
-  /**
-   * The agent's own session whose creation carried Kettu's guide and memory in its system prompt,
-   * which that session keeps: nothing of theirs goes ahead of its prompts.
-   */
+  /** Agent session with the guide and memory in its system prompt. Never prepend them again. */
   systemPromptSentTo?: string
-  /**
-   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
-   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
-   * bloating `sessions.json`.
-   */
+  /** Prefix hash for `acpSessionId` keeps the prompt cache across idle releases and restarts. */
   promptPrefixRef?: PromptPrefixRef
-  /**
-   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
-   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
-   */
+  /** Legacy inline prefix. On startup, migrate it to `promptPrefixRef` or drop it. */
   promptPrefixSnapshot?: PromptPrefixSnapshot
-  /**
-   * The next-message suggestion route pinned when this session received its prompt instructions
-   * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
-   */
+  /** On resume, keep the suggestion route set by the initial Antigravity or Codex prompt. */
   suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
