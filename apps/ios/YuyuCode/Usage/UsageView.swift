@@ -280,6 +280,16 @@ struct UsageView: View {
       try? await Task.sleep(for: .seconds(2))
       switch stage {
       case "stats-dates": datesShown = true
+      case "estimated", "stopped", "stats-account", "agent-date", "agent-stopped":
+        guard UsageGallery.page == "usage-dates", let mac = app.host("gallery-macbook") else { return }
+        let id = stage == "stopped" || stage == "agent-stopped" ? "claude-code~work" : "claude-code"
+        if stage.hasPrefix("agent-") {
+          app.open(.manage(mac.id, .agent(id)))
+        } else if let card = PlanCard.cards(hosts, readings: app.planReadings, aliases: nil).cards.first(where: {
+          $0.agentId == id
+        }) {
+          if stage == "stats-account" { model.choose(focus: .account(card)) } else { opened = card.key }
+        }
       case "limit":
         hostId = "gallery-macbook"
         wanted = "codex"
