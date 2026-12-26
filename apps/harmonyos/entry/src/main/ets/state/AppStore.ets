@@ -420,7 +420,12 @@ import {
   waitingOpenRequests,
   permissionAnswerKey,
   HostConnectionKind,
+  isOwnRelay,
   normalizeShortPairingCode,
+  ownHostIdOf,
+  pairingInputText,
+  PairingPayload,
+  parseHttpOrigin,
   parsePairingLink,
   redeemShortPairingCode,
   QueuedMessage,
@@ -981,13 +986,25 @@ interface AccountPairingRound {
   code: string;
 }
 
+/** Display fields only. The link and its pairing secret stay with the pending submission. */
+export interface PairingPreview {
+  id: number;
+  code: string;
+  addresses: string[];
+  official: boolean;
+  ownRelays: string[];
+  fingerprint: string;
+  canConfirm: boolean;
+}
+
 export interface PairingFlowState {
+  preview?: PairingPreview;
   members?: PairingMemberView[];
   retryAttempt?: number;
   active: boolean;
   /** link: pairing link or QR scan; account: quick-connect to an account or own-relay computer. */
   kind: 'link' | 'account';
-  step: 'input' | 'connecting' | 'verifying' | 'daemonAdd' | 'adding' | 'paired' | 'error';
+  step: 'input' | 'review' | 'resolving' | 'preparing' | 'connecting' | 'verifying' | 'daemonAdd' | 'adding' | 'paired' | 'error';
   computerName?: string;
   accountLabel?: string;
   decisionId?: number;
@@ -1748,6 +1765,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private usageHostId: string | undefined;
   pairingReviews: string[] = [];
   private pendingPair: LiveHost | null = null;
+  private pairingReviewId: number = 0;
+  private pairingDecision: ((approved: boolean) => void) | null = null;
   private readonly deferredPairConnections = new Map<string, PairedHost>();
   private accountRound: AccountPairingRound | null = null;
   private accountAttempt = 0;
@@ -10870,8 +10889,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.foreground = foreground;
     if (returning) this.hostUpdatesRevision++;
-    // A QR scan can background the input sheet. Once a connection starts, leaving cancels it.
-    if (!foreground && (this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
+    // A QR scan can background the input sheet. Leaving during review or pairing cancels it.
+    if (!foreground && (this.pairing.step === 'review' || this.pairing.step === 'resolving' ||
+      this.pairing.step === 'preparing' || this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
       this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
       this.closePairingSheet();
     }
@@ -13315,6 +13335,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   closePairingSheet(): void {
     this.pairingScanRequested = false;
     this.pairingGeneration++;
+    this.pairingDecision?.(false);
+    this.pairingDecision = null;
     this.answerDaemonAdd(this.daemonDecisionId, false);
     const link = this.pendingPair;
     this.pendingPair = null;
@@ -14851,14 +14873,70 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  private pairingTarget(payload: PairingPayload, hex: string): PairingPreview {
+    const addresses = payload.addresses.map(address => {
+      const host = address.host.includes(':') ? '[' + address.host + ']' : address.host;
+      return host + ':' + String(address.port);
+    });
+    const ownRelays: string[] = [];
+    let official = false;
+    const relay = payload.relay;
+    if (relay) {
+      const origins = relay.urls.slice();
+      if (relay.groups !== undefined ? relay.groups.length > 0 : !isOwnRelay(relay, RELAY_URL)) {
+        origins.push(RELAY_URL);
+      }
+      if (relay.own) origins.push(relay.own.url);
+      for (const own of relay.owns ?? []) origins.push(own.url);
+      for (const origin of origins) {
+        if (relayRegions.isOfficialOrigin(origin)) {
+          official = true;
+        } else {
+          const host = parseHttpOrigin(origin)?.host;
+          if (host && !ownRelays.includes(host)) ownRelays.push(host);
+        }
+      }
+    }
+    // Match the desktop's four groups of four hex digits, even for computers sharing a relay.
+    const fingerprint = [hex.slice(0, 4), hex.slice(4, 8), hex.slice(8, 12), hex.slice(12, 16)].join(' ');
+    return { id: ++this.pairingReviewId, code: '', addresses, official, ownRelays, fingerprint,
+      canConfirm: addresses.length > 0 || official || ownRelays.length > 0 };
+  }
+
+  private reviewPairing(preview: PairingPreview): Promise<boolean> {
+    return new Promise<boolean>((resolve: (approved: boolean) => void): void => {
+      this.pairingDecision = resolve;
+      this.pairing = { active: true, kind: 'link', step: 'review', preview,
+        verificationCode: '', errorMessage: '', failure: '' };
+    });
+  }
+
+  answerPairingReview(id: number, approved: boolean): void {
+    const preview = this.pairing.preview;
+    const decide = this.pairingDecision;
+    if (this.pairing.step !== 'review' || !preview || preview.id !== id || !decide) return;
+    if (!approved || !preview.canConfirm) {
+      this.closePairingSheet();
+      return;
+    }
+    this.pairingDecision = null;
+    decide(true);
+  }
+
   async submitPairingLink(rawLink: string): Promise<boolean> {
     this.closePairingSheet();
     const generation = this.pairingGeneration;
     const session = accountSession.sessionGeneration;
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
-    const current = (): boolean => this.pairingCurrent(generation, session, account);
-    if (!current()) return false;
-    const trimmed = rawLink.trim();
+    const scope = currentHostStorageScope();
+    const current = (): boolean => this.pairingCurrent(generation, session, account) && currentHostStorageScope() === scope;
+    const allowed = (requireForeground: boolean): boolean => {
+      if (current() && (!requireForeground || this.foreground) && this.onAddComputerRefused?.() !== true) return true;
+      if (this.pairingGeneration === generation) this.closePairingSheet();
+      return false;
+    };
+    if (!allowed(false)) return false;
+    const trimmed = pairingInputText(rawLink);
     let resolvedLink = trimmed;
     let parsed = parsePairingLink(trimmed);
     if (!parsed) {
@@ -14867,9 +14945,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'invalid_link', failure: '' };
         return false;
       }
-      this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+      // Permission to send a short code to the account service never authorizes a connection.
+      const lookup: PairingPreview = { id: ++this.pairingReviewId, code: shortCode, addresses: [],
+        official: false, ownRelays: [], fingerprint: '', canConfirm: true };
+      if (!(await this.reviewPairing(lookup)) || !allowed(true)) return false;
+      this.pairing = { active: true, kind: 'link', step: 'resolving', verificationCode: '', errorMessage: '', failure: '' };
       const redeemed = await redeemShortPairingCode(shortCode, accountTransport);
-      if (!current()) { return false; }
+      if (!allowed(true)) return false;
       if (!redeemed.ok) {
         const errKey = redeemed.reason === 'not_found'
           ? 'code_not_found'
@@ -14889,6 +14971,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     const id = encodeBase64Url(parsed.hostKey);
+    this.pairing = { active: true, kind: 'link', step: 'preparing', verificationCode: '', errorMessage: '', failure: '' };
+    const hex = await ownHostIdOf(id).catch(() => null);
+    if (!allowed(false)) return false;
+    if (hex === null) {
+      this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
+      return false;
+    }
+    if (!(await this.reviewPairing(this.pairingTarget(parsed, hex))) || !allowed(true)) return false;
     const link = this.newLink(id);
     this.pendingPair = link;
     let needsReview = false;
