@@ -783,6 +783,7 @@ export struct SessionWorkbenchPanelContent {
       if (this.target.kind === 'files') {
         FilesPage({
           store: this.store,
+          sessionId: this.sessionId,
           hostId: this.resolvedHostId(),
           projectPath: this.resolvedFolder(),
           palette: this.palette,

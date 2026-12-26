@@ -59,6 +59,12 @@ import { BackArrow } from '../components/BackStep';
 export type SurfacesFocusHint = 'auto' | 'terminal' | 'device';
 type SelectedSurfaceKind = 'none' | 'terminal' | 'device' | 'picker';
 
+export interface FileTerminalRequest {
+  folder: string;
+  current: () => boolean;
+  started: boolean;
+}
+
 let surfacesDeviceWatchSeq: number = 0;
 // Keep the departure across pages even if the synchronous preferences write failed.
 let terminalLeftAt: number = 0;
@@ -79,6 +85,7 @@ export struct SurfacesPage {
   @Prop initialDeviceId: string = '';
   @Prop @Watch('onHostChanged') projectPath: string = '';
   @Prop terminalOnly: boolean = false;
+  fileTerminal?: FileTerminalRequest;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('syncTerminalLock') foreground: boolean = true;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   onRemoteAccess?: () => void;
@@ -469,7 +476,7 @@ export struct SurfacesPage {
           this.terminals = this.terminals.concat([tEv.info]);
         }
         if (this.terminalOnly) {
-          this.firstHandled = true;
+          if (!this.fileTerminal) this.firstHandled = true;
           if (this.selectedKind === 'none') this.pickDefaultSelection();
         }
       } else if (tEv.kind === 'terminal.removed' && tEv.id !== undefined) {
@@ -531,6 +538,17 @@ export struct SurfacesPage {
   private openFirst(): void {
     if (!this.terminalOnly || this.firstHandled || !this.listReady || this.busy || this.locked ||
       !this.terminalPresent || this.appLocked() || !this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
+    // A file row requests a new tab even when the project already has terminals.
+    // Consume it once, after unlock, including across reconnects and sheet rebuilds.
+    const request = this.fileTerminal;
+    if (request !== undefined) {
+      this.firstHandled = true;
+      if (!request.started && request.current()) {
+        request.started = true;
+        void this.createNewTerminal(request);
+      }
+      return;
+    }
     if (this.terminals.length > 0) {
       this.firstHandled = true;
       return;
@@ -572,7 +590,7 @@ export struct SurfacesPage {
       this.home = results[1];
       this.keptFolder = this.startFolder();
       if (this.selectedTerminal() === null) this.pickDefaultSelection();
-      if (this.terminals.length > 0) this.firstHandled = true;
+      if (!this.fileTerminal && this.terminals.length > 0) this.firstHandled = true;
       this.terminalListReady();
       this.openFirst();
     } catch (err) {
@@ -672,7 +690,7 @@ export struct SurfacesPage {
     }
   }
 
-  private async createNewTerminal(): Promise<void> {
+  private async createNewTerminal(request?: FileTerminalRequest): Promise<void> {
     if (this.busy || !this.listReady || !this.isOnScreen || !this.foreground || this.appLocked()) return;
     if (!this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
     if (this.locked && (this.terminalOnly || this.selectedKind === 'terminal')) return;
@@ -681,7 +699,7 @@ export struct SurfacesPage {
       void this.reloadAll(false);
       return;
     }
-    const opening = this.startTerminal(host);
+    const opening = this.startTerminal(host, request);
     openingTerminals.set(host, opening);
     try {
       await opening;
@@ -690,15 +708,16 @@ export struct SurfacesPage {
     }
   }
 
-  private async startTerminal(host: string): Promise<void> {
+  private async startTerminal(host: string, request?: FileTerminalRequest): Promise<void> {
     const project = this.projectPath;
     const folder = this.terminalOnly ? this.startFolder() : project;
     if (!folder) return;
     const session = this.sessionId;
     const generation = this.pageGeneration;
     const lock = this.lockMachine;
-    const current = (): boolean => generation === this.pageGeneration && this.isOnScreen &&
+    const samePage = (): boolean => generation === this.pageGeneration && this.isOnScreen &&
       this.hostId === host && this.projectPath === project && this.sessionId === session;
+    const current = (): boolean => samePage() && (request === undefined || request.current());
     const canSend = (): boolean => current() && this.foreground && !this.appLocked() && !this.locked &&
       lock === this.lockMachine && this.terminalAllowed() && this.store.hostOnline(host) && this.startFolder() === folder;
     this.firstHandled = true;
@@ -712,6 +731,7 @@ export struct SurfacesPage {
         24,
         this.rawSessionId().length > 0 ? this.rawSessionId() : undefined,
         canSend,
+        request?.folder || undefined,
       );
       if (!current()) return;
       if (created !== null) {
@@ -730,7 +750,7 @@ export struct SurfacesPage {
           : (err instanceof Error ? err.message : String(err)));
       }
     } finally {
-      if (current()) this.busy = false;
+      if (samePage()) this.busy = false;
     }
   }
 

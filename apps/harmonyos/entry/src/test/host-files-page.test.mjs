@@ -447,7 +447,7 @@ for (const action of ['share', 'save']) {
     const page = f.rows();
     await settle();
     const words = hostFilesCopy('en');
-    const item = () => controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare));
+    const item = () => controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare + '…'));
     assert.equal(item(), undefined, 'no single-file export on a folder');
     page.toggleFolder('sub');
     const button = item();
@@ -470,13 +470,27 @@ for (const action of ['share', 'save']) {
   });
 }
 
+test('only valid, present project files offer localized single-file exports', async () => {
+  const f = transfers();
+  const page = f.rows();
+  await settle();
+  page.language = 'zh-CN';
+  page.toggleFolder('sub');
+  const file = page.visibleRows().find(row => row.path === 'sub/file.bin');
+  const exports = row => page.rowMenu(row).map(item => item.value).filter(word => ['分享…', '保存到本机'].includes(word));
+  assert.deepEqual(exports(file), ['分享…', '保存到本机']);
+  assert.deepEqual(exports({ ...file, gitStatus: 'deleted' }), []);
+  for (const path of ['../secret', '/etc/file', '~/file', 'C:/file']) assert.deepEqual(exports({ ...file, path }), []);
+  page.aboutToDisappear();
+});
+
 test('project row exports stop on cancel, project switch or permission loss', async () => {
   for (const end of ['cancel', 'switch', 'revoked']) {
     const f = transfers();
     const page = f.rows();
     await settle();
     page.toggleFolder('sub');
-    const share = () => controls(page).find(b => b.label === hostFilesCopy('en').hostShare);
+    const share = () => controls(page).find(b => b.label === hostFilesCopy('en').hostShare + '…');
     const item = share();
     item.press();
     await settle();

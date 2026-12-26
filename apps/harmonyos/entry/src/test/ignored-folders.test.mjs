@@ -21,6 +21,7 @@ function browser(listing, read, kept = {}, extra = {}) {
   });
   const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
     hostOnline: () => true,
+    hostById: () => ({ terminalAllowed: false }),
     listProjectFiles: async (...args) => { calls.push(['files.list', ...args]); return listing(...args); },
     gitChangesDetailed: async () => { calls.push(['changes']); return []; },
     listProjectFolder: async (...args) => { calls.push(['files.listFolder', ...args]); return read(...args); },

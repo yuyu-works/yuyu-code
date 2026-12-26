@@ -55,9 +55,6 @@ import { UsageFormat } from './UsageFormat';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
-import { terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
-import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
-import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
@@ -94,10 +91,7 @@ export struct SessionPanelSheet {
   @State private detailArtifact: ArtifactSummary | undefined = undefined;
   @State private artifactScope: 'project' | 'session' = 'project';
   // Interactive Surfaces state (Terminals & Mobile Devices)
-  @State private activeTerminalId: string = '';
-  @State private activeTerminalInfo: TerminalInfoFull | null = null;
   @State private activeDevice: MobileDeviceInfo | null = null;
-  @State private surfaceBusy: boolean = false;
   @State private fullTerminals: TerminalInfoFull[] = [];
   @State private fullDevices: MobileDeviceInfo[] = [];
 
@@ -117,15 +111,8 @@ export struct SessionPanelSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onHandoffToComposer?: (prompt: string) => void;
 
-  private onScreen: boolean = false;
-
   aboutToAppear(): void {
-    this.onScreen = true;
     void this.loadPanel();
-  }
-
-  aboutToDisappear(): void {
-    this.onScreen = false;
   }
 
   private hostId(): string {
@@ -311,42 +298,10 @@ export struct SessionPanelSheet {
     return this.store.allHostSessions(this.hostId());
   }
 
-  private async createAndOpenTerminal(folderRel: string = ''): Promise<void> {
-    if (this.surfaceBusy) return;
-    const hId = this.hostId();
-    const dir = this.folder();
-    if (hId.length === 0 || dir.length === 0) return;
-    this.surfaceBusy = true;
-    const session = this.sessionId;
-    const current = (): boolean => this.onScreen && this.panel === 'files' && this.sessionId === session &&
-      this.hostId() === hId && this.folder() === dir;
-    try {
-      const created = await this.store.terminalCreate(hId, dir, 80, 24, rawSessionIdOf(session), current,
-        folderRel.length > 0 ? folderRel : undefined);
-      if (current() && created !== null) {
-        this.activeTerminalInfo = created;
-        this.activeTerminalId = created.id;
-        this.fullTerminals = this.fullTerminals.concat([created]);
-      }
-    } catch (err) {
-      if (!current()) return;
-      if (terminalWriteUnconfirmed(err)) {
-        this.store.showToast(terminalPageText(this.strings.language).unconfirmed);
-        const list = await this.store.listTerminalsFull(hId, dir).catch((): null => null);
-        if (list !== null && current()) this.fullTerminals = list;
-      } else {
-        this.store.showToast(terminalWriteUnsent(err) ? terminalPageText(this.strings.language).notSent
-          : (err instanceof Error ? err.message : String(err)));
-      }
-    } finally {
-      this.surfaceBusy = false;
-    }
-  }
-
   private hasSubView(): boolean {
     return this.selectedFile !== undefined || this.selectedDiff !== undefined ||
       this.detailArtifact !== undefined || this.taskOutputTitle.length > 0 ||
-      this.activeTerminalId.length > 0 || this.activeDevice !== null;
+      this.activeDevice !== null;
   }
 
   private closeSubView(): void {
@@ -355,8 +310,6 @@ export struct SessionPanelSheet {
     this.detailArtifact = undefined;
     this.taskOutputTitle = '';
     this.taskOutputText = '';
-    this.activeTerminalId = '';
-    this.activeTerminalInfo = null;
     this.activeDevice = null;
   }
 
@@ -445,6 +398,7 @@ export struct SessionPanelSheet {
           store: this.store,
           hostId: this.hostId(),
           projectPath: this.folder(),
+          sessionId: this.sessionId,
           refreshVersion: this.fileRefresh,
           palette: this.palette,
           language: this.strings.language,
@@ -454,9 +408,6 @@ export struct SessionPanelSheet {
               this.onHandoffToComposer(`@${rel} `);
               this.onClose();
             }
-          },
-          onOpenInTerminal: (folderRel: string): void => {
-            void this.createAndOpenTerminal(folderRel);
           },
         }).layoutWeight(1).width('100%');
       } else if (this.panel === 'changes') {
