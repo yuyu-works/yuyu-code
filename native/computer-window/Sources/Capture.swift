@@ -72,6 +72,12 @@ private struct ComputerWindow {
     static func main() async {
         // Prevent framework diagnostics from reaching the host's logs.
         _ = freopen("/dev/null", "w", stderr)
+        if CommandLine.arguments.dropFirst().first == "keys" {
+            guard CommandLine.arguments.count == 3, let pid = pid_t(CommandLine.arguments[2]), pid > 1
+            else { return }
+            runSystemKeys(pid: pid)
+            return
+        }
         do {
             guard #available(macOS 14.2, *) else { throw Failure.unsupported }
             let input = try FileHandle.standardInput.readToEnd() ?? Data()
