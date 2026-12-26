@@ -189,9 +189,11 @@ struct UsageRangeBar: View {
         selection: Binding(
           get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) }),
         options: UsageRange.segments, height: 34
-      ) { Text(verbatim: UsageWords.segment($0)) }
-      // Six ranges share one line, so they stop growing before the words are cut.
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      ) { range in
+        // All six labels must fit. Cap the font where UIKit scales it, before each label shrinks independently.
+        Text(verbatim: UsageWords.segment(range))
+          .yuyuFont(.scaled(14, .medium, relativeTo: .subheadline, largest: 1))
+      }
       Button(action: dates) {
         Image(icon: .calendar).font(Typography.icon(19))
           .foregroundStyle(custom ? Palette.primaryInk : Palette.ink2)
