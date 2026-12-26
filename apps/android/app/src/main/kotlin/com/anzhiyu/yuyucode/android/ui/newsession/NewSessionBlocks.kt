@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -60,9 +61,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.checkAgents
 import com.anzhiyu.yuyucode.kit.client.detectedPrograms
-import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.reloadEnvironment
-import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
@@ -887,14 +886,16 @@ internal fun NewSessionAgentGuideCard(
                                 failures.remove(status.id)
                                 installing[status.id] = true
                                 scope.launch {
-                                    runCatching {
-                                        if (installFailed) host.client.retryFailed(status)
-                                        else host.client.installAndRegisterAgent(status)
-                                    }.onSuccess { host.refreshAll() }
-                                        .onFailure { err ->
-                                            failures[status.id] = err.message ?: YuyuStrings.t("Install failed")
-                                        }
-                                    installing.remove(status.id)
+                                    try {
+                                        if (installFailed) host.retryFailedAgent(status)
+                                        else host.installAndRegisterAgent(status)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (err: Throwable) {
+                                        failures[status.id] = err.message ?: YuyuStrings.t("Install failed")
+                                    } finally {
+                                        installing.remove(status.id)
+                                    }
                                 }
                             }
                         },
