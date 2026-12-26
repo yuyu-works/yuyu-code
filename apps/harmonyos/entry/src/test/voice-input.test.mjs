@@ -506,7 +506,7 @@ test('a native confirmation releases capture before the dialog appears', async t
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
 });
 
-test('switching recognition while microphone permission is pending affects the next recording only', async t => {
+test('switching engines during microphone permission cancels the pending recording', async t => {
   const pending = Promise.withResolvers();
   const started = [];
   const options = {
@@ -522,7 +522,7 @@ test('switching recognition while microphone permission is pending affects the n
   options.cloud = false;
   pending.resolve(true);
   await settled();
-  assert.deepEqual(started, ['cloud']);
+  assert.deepEqual(started, []);
   assert.equal(first.calls.includes('startListening'), false);
   first.bar.cancel();
   const second = recordingBar(t, options);

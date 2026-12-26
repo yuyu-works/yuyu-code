@@ -105,7 +105,8 @@ class VoiceVault {
     };
     this.write(JSON.stringify(record));
     this.pendingRemoval = false;
-    AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, selected);
+    if (selected) AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, true);
+    else this.invalidate();
   }
 
   private write(value: string): void {

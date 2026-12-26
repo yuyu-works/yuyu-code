@@ -245,7 +245,6 @@ test('flush a partial read once, use only the final revision, and ignore text af
   r.reply({ result: { text: 'hello' } });
   r.reply({ result: { text: 'hello world' } });
   await settle();
-  r.vault.save(grant(), false);
   r.controller.finish();
   r.controller.finish();
   await settle();
@@ -264,6 +263,7 @@ test('cancel, background, lock, session or owner change stop queued sends and di
   for (const stop of [
     r => r.controller.cancel(), r => r.controller.interrupt('background'), r => r.controller.interrupt('locked'),
     r => r.lock(), r => { r.draft.target = 'other'; }, r => r.vault.bind('official', account('bob')),
+    r => r.vault.save(grant(), false),
     r => r.vault.clear(), r => r.vault.bind('official', { status: 'signedOut', error: 'expired' }),
   ]) {
     const pending = Promise.withResolvers();

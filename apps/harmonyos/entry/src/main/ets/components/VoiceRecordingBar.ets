@@ -36,6 +36,7 @@ export struct VoiceRecordingBar {
     },
     create: () => this.cloud ? Promise.resolve(this.cloud) : createVoiceEngine(),
     canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+      (this.cloud !== undefined) === (AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true) &&
       AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
