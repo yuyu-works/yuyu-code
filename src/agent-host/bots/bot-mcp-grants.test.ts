@@ -18,14 +18,15 @@ import type {
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
-import type { Projects } from '../projects'
+import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
-import { returnedFile, sessionsFile } from '../storage'
+import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
 import type { BotManager } from './manager'
+import type { BotStorage } from './storage'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotTools,
@@ -236,7 +237,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
 
   async function createBotManager(options?: {
     projects?: Project[]
-    addProject?: (folderPath: string) => Promise<Project>
+    addProject?: BotManagerDeps['addProject']
     removeProject?: (projectPath: string) => Promise<boolean>
     remoteTargets?: Array<{
       hostId: string
@@ -251,13 +252,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const events: HostEvent[] = []
     const addProject =
       options?.addProject ??
-      vi.fn(async (folderPath: string): Promise<Project> => {
+      vi.fn<NonNullable<BotManagerDeps['addProject']>>(async (folderPath, beforeAdd) => {
         const added: Project = {
           path: folderPath,
           name: path.basename(folderPath),
           missing: false,
           lastOpenedAt: Date.now(),
         }
+        await beforeAdd(added)
         projectList.push(added)
         return added
       })
@@ -1150,6 +1152,97 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       } else {
         expect(saved).toContainEqual(expect.objectContaining({ kind: 'project', level }))
       }
+    },
+  )
+
+  async function registrationCard() {
+    const dir = path.join(fakeHome, 'workspace', 'app')
+    await mkdir(dir, { recursive: true })
+    const file = projectsFile(tmpDir, () => {})
+    const projects = new Projects({ file, platform: 'darwin' })
+    await projects.load()
+    const { manager } = await createBotManager({
+      addProject: (folder, beforeAdd) => projects.add(folder, { beforeAdd }),
+    })
+    const bot = await manager.create({
+      name: 'Reader',
+      handle: 'reader',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessions } = await createSessionHarness({ botManager: manager })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir: tmpDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const inspected = await manager.inspectRegisterProject({
+      botId: bot.id,
+      path: dir,
+      reason: 'Read docs',
+    })
+    if (inspected.kind !== 'ask') throw new Error('expected a registration card')
+    const { entryId, answer } = sessions.botTargetAccessAsked(sessionId, inspected.card, 60_000)!
+    const confirm = async () =>
+      sessions.answerBotTargetAccess(
+        sessionId,
+        entryId,
+        'allow_permanent',
+        'selected_projects',
+        [dir],
+        undefined,
+        'read',
+        true,
+      )
+    const decline = () => sessions.answerBotTargetAccess(sessionId, entryId, 'decline')
+    const { storage } = manager as unknown as { storage: BotStorage }
+    const grants = async () => (await manager.get(bot.id)).grants
+    return {
+      manager,
+      sessions,
+      sessionId,
+      projects,
+      file,
+      dir,
+      answer,
+      confirm,
+      decline,
+      storage,
+      grants,
+    }
+  }
+
+  it.each(['decline', 'retry', 'existing'])(
+    'keeps project registration consistent with saved grants on %s',
+    async (choice) => {
+      const h = await registrationCard()
+      const readme = path.join(h.dir, 'README.md')
+      await writeFile(readme, 'notes')
+      if (choice === 'existing') {
+        const existing = await h.projects.add(h.dir, { name: 'Docs' })
+        h.projects.archive(h.projects.matchPrimary(existing.path))
+      }
+      const before = h.projects.list()
+      vi.spyOn(h.storage, 'saveBotConfig').mockRejectedValueOnce(new Error('write failed'))
+      await expect(h.confirm()).rejects.toThrow('write failed')
+      await h.file.flush()
+      expect(h.projects.list()).toEqual(before)
+      expect((await h.file.load()).projects).toHaveLength(before.length)
+      expect(await readFile(readme, 'utf8')).toBe('notes')
+      expect(await h.grants()).toEqual([])
+      if (choice === 'retry') {
+        await h.confirm()
+        expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+        expect(h.projects.list()).toHaveLength(1)
+        expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+      } else {
+        await h.decline()
+        expect(await h.answer).toEqual({ decision: 'decline' })
+        expect(h.projects.list()).toEqual(before)
+        expect(await h.grants()).toEqual([])
+      }
+      await h.file.flush()
     },
   )
 

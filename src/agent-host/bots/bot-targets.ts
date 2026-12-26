@@ -1755,43 +1755,51 @@ export class BotTargets {
       if (!current) throw notFound(`Bot ${bot.id} not found`)
       const plan = await resolve(current)
       review?.(plan, true)
-      if (registrationPath) {
-        added = await this.host.deps.addProject!(registrationPath)
-        project = added
-      }
-      effectiveLevel = plan.effectiveLevel
-      const removed = new Set<BotGrant>([...plan.oldFolders, ...plan.oldProjects])
-      let nextGrants: BotGrant[]
-      let grantsChanged = false
-      if (plan.inheritedByComputer) {
-        // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
-        const onlyFolders = new Set<BotGrant>(plan.oldFolders)
-        if (onlyFolders.size > 0) {
-          nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
-          grantsChanged = true
+      const save = async (target: typeof folder) => {
+        if (
+          registrationPath &&
+          normalizeBotProjectPath(target.path, host.platform) !==
+            normalizeBotProjectPath(registrationPath, host.platform)
+        ) {
+          throw invalidParams('Only the folder on the grant card may be registered.')
+        }
+        project = target
+        effectiveLevel = plan.effectiveLevel
+        const removed = new Set<BotGrant>([...plan.oldFolders, ...plan.oldProjects])
+        let nextGrants: BotGrant[]
+        let grantsChanged = false
+        if (plan.inheritedByComputer) {
+          // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
+          const onlyFolders = new Set<BotGrant>(plan.oldFolders)
+          if (onlyFolders.size > 0) {
+            nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
+            grantsChanged = true
+          } else {
+            nextGrants = current.grants
+          }
         } else {
-          nextGrants = current.grants
+          const projectGrant: BotGrant = {
+            kind: 'project',
+            hostId: host.hostId,
+            hostName: host.name,
+            path: project.path,
+            name: project.name,
+            level: effectiveLevel,
+          }
+          nextGrants = normalizeBotGrants([
+            ...current.grants.filter((g) => !removed.has(g)),
+            projectGrant,
+          ])
+          grantsChanged = true
         }
-      } else {
-        const projectGrant: BotGrant = {
-          kind: 'project',
-          hostId: host.hostId,
-          hostName: host.name,
-          path: project.path,
-          name: project.name,
-          level: effectiveLevel,
-        }
-        nextGrants = normalizeBotGrants([
-          ...current.grants.filter((g) => !removed.has(g)),
-          projectGrant,
-        ])
-        grantsChanged = true
-      }
 
-      if (grantsChanged) {
-        const draft: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
-        await requireBotPatch(this.host.bots, this.host.storage, current, draft)
+        if (grantsChanged) {
+          const draft: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
+          await requireBotPatch(this.host.bots, this.host.storage, current, draft)
+        }
       }
+      if (registrationPath) added = await this.host.deps.addProject!(registrationPath, save)
+      else await save(folder)
     })
     const liveBot = this.host.bots.get(bot.id)
     if (!liveBot) throw notFound(`Bot ${bot.id} not found`)
