@@ -491,7 +491,7 @@ export struct PluginPanelPage {
         .width('100%');
       }
     }
-    .layoutWeight(1)
+    .height('100%')
     .width('100%');
   }
 
@@ -583,7 +583,7 @@ export struct PluginPanelPage {
         .shadow({ radius: 14, color: '#24000000', offsetY: 4 });
       }
     }
-    .layoutWeight(1)
+    .height('100%')
     .width('100%');
   }
 
@@ -880,10 +880,17 @@ export struct PluginPanelPage {
             .onClick((): void => this.reloadPanel());
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
-      } else if (this.content.kind === 'list') {
-        this.ListViewBody(this.content as PluginListContent);
-      } else if (this.content.kind === 'detail') {
-        this.DetailViewBody(this.content as PluginDetailContent);
+      } else if (this.content.kind === 'list' || this.content.kind === 'detail') {
+        Refresh({ refreshing: this.loading }) {
+          if (this.content.kind === 'list') {
+            this.ListViewBody(this.content as PluginListContent);
+          } else {
+            this.DetailViewBody(this.content as PluginDetailContent);
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .onRefreshing((): void => this.reloadPanel());
       } else if (this.content.kind === 'form') {
         this.FormViewBody(this.content as PluginFormContent);
       } else if (this.content.kind === 'actions') {

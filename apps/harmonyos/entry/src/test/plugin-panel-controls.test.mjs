@@ -44,3 +44,16 @@ test('long-pressing a panel row keeps disabled actions inert and asks before des
   assert.equal(page.pendingConfirm.rowId, '123');
   assert.equal(page.pendingConfirm.action.id, 'remove');
 });
+
+test('pull to refresh works on lists and details without interrupting a pending action', () => {
+  for (const kind of ['list', 'detail']) {
+    const page = panel({ kind, scope: [], actions: [], rows: [], fields: [], badges: [] });
+    let loads = 0;
+    page.loadAll = () => loads++;
+    const pull = all(page, 'Refresh')[0].onRefreshing[0];
+    pull();
+    page.acting = true;
+    pull();
+    assert.equal(loads, 1);
+  }
+});
