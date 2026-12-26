@@ -8,8 +8,6 @@ import {
   type CompositionEvent,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
-  type PointerEvent,
   type ReactNode,
   type WheelEvent,
 } from 'react'
@@ -26,12 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { computerControl, type ComputerAct } from '@shared/computer-use'
 import type { ActiveControl } from '@shared/control'
-import {
-  normalizeRemoteDesktopCoords,
-  type RemoteDesktopMode,
-  type RemoteDesktopModifier,
-  type RemoteDesktopMouseButton,
-} from '@shared/remote-desktop'
+import { normalizeRemoteDesktopCoords, type RemoteDesktopMode } from '@shared/remote-desktop'
 import type { ComputerUseView } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
@@ -50,10 +43,7 @@ import {
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
-import {
-  RemoteDesktopMousePresses,
-  type RemoteDesktopPress,
-} from '@renderer/features/remote-desktop/mouse-presses'
+import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -61,11 +51,8 @@ import { agentName } from '@renderer/stores/agents'
 import {
   attachRemoteDesktopViewer,
   detachRemoteDesktopViewer,
-  reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
-  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
-  remoteDesktopTakesClicks,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
@@ -81,26 +68,6 @@ import './computer-pane.css'
 /** The real window's corner in points: macOS draws its windows rounder than the others. */
 const WINDOW_RADIUS = isMac ? 14 : 8
 const THUMBNAIL_MAX_WIDTH = 480
-
-function mouseButtonOf(button: number): RemoteDesktopMouseButton {
-  if (button === 2) return 'right'
-  if (button === 1) return 'middle'
-  return 'left'
-}
-
-function modifiersOf(event: {
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-}): RemoteDesktopModifier[] {
-  const mods: RemoteDesktopModifier[] = []
-  if (event.metaKey) mods.push('meta')
-  if (event.ctrlKey) mods.push('ctrl')
-  if (event.altKey) mods.push('alt')
-  if (event.shiftKey) mods.push('shift')
-  return mods
-}
 
 function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null {
   if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null
@@ -310,7 +277,6 @@ function RemoteScreenWatch({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
-  const pressesRef = useRef(new RemoteDesktopMousePresses())
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
   )
@@ -330,10 +296,7 @@ function RemoteScreenWatch({
     setRemoteDesktopCanvasInteractive(hostId, canvasRef.current, interactive)
   }, [hostId, interactive])
 
-  const controlKindRef = useRef(control.kind)
-  useEffect(() => {
-    controlKindRef.current = control.kind
-  }, [control.kind])
+  const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive)
 
   const initialModeRef = useRef<RemoteDesktopMode>(
     !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view',
@@ -436,15 +399,6 @@ function RemoteScreenWatch({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [hostId])
 
-  // Release any held remote keys/modifiers if the local window loses focus.
-  useEffect(() => {
-    const onWindowBlur = () => {
-      if (interactiveRef.current) releaseRemoteDesktopInputs(hostId)
-    }
-    window.addEventListener('blur', onWindowBlur)
-    return () => window.removeEventListener('blur', onWindowBlur)
-  }, [hostId])
-
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
   // Once the host gave it, the control only goes because somebody took it or the user let it go.
@@ -500,86 +454,6 @@ function RemoteScreenWatch({
       observer.disconnect()
     }
   }, [resolutionWidth, resolutionHeight])
-
-  const handlePointerMove = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || !interactiveRef.current) return
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-      )
-      sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...coords })
-    },
-    [hostId],
-  )
-
-  const sendPress = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>, press: RemoteDesktopPress) => {
-      const canvas = canvasRef.current
-      if (!canvas) return
-      event.preventDefault()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-      )
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-        ...press,
-      })
-    },
-    [hostId],
-  )
-
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      if (controlKindRef.current === 'agent') {
-        onNudge()
-        return
-      }
-      if (!interactiveRef.current) return
-      imeRef.current?.focus({ preventScroll: true })
-      const press = pressesRef.current.pointerDown(
-        event.pointerType,
-        remoteDesktopTakesClicks(hostId),
-      )
-      if (press) sendPress(event, press)
-    },
-    [hostId, onNudge, sendPress],
-  )
-
-  const handleMouseDown = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (!interactiveRef.current) return
-      const press = pressesRef.current.mouseDown(event.detail)
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
-
-  const handlePointerUp = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      if (!interactiveRef.current) return
-      sendPress(event, pressesRef.current.pointerUp())
-    },
-    [sendPress],
-  )
-
-  const handleDoubleClick = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (!interactiveRef.current) return
-      const press = pressesRef.current.doubleClick()
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLCanvasElement>) => {
@@ -677,10 +551,10 @@ function RemoteScreenWatch({
         interactiveRef.current &&
         !event.currentTarget.contains(event.relatedTarget as Node | null)
       ) {
-        releaseRemoteDesktopInputs(hostId)
+        blur()
       }
     },
-    [hostId],
+    [blur],
   )
 
   const handleCompositionEnd = useCallback(
@@ -774,11 +648,13 @@ function RemoteScreenWatch({
             aria-label={hostName}
             className={interactive ? 'kp-cwin kp-cwin--interactive' : 'kp-cwin'}
             style={{ borderRadius: box?.radius ?? WINDOW_RADIUS }}
-            onPointerMove={handlePointerMove}
-            onPointerDown={handlePointerDown}
-            onMouseDown={handleMouseDown}
-            onPointerUp={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
+            {...handlers}
+            onPointerDown={(event) => {
+              if (control.kind === 'agent') return onNudge()
+              if (!onPointerDown) return
+              imeRef.current?.focus({ preventScroll: true })
+              onPointerDown(event)
+            }}
             onWheel={handleWheel}
             onContextMenu={(event) => {
               if (interactiveRef.current) event.preventDefault()

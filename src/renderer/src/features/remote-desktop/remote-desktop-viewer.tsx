@@ -15,8 +15,6 @@ import {
   type CompositionEvent,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
-  type PointerEvent,
   type ReactNode,
   type WheelEvent,
 } from 'react'
@@ -38,8 +36,6 @@ import { useTranslation } from 'react-i18next'
 import {
   fitRemoteDesktopViewport,
   normalizeRemoteDesktopCoords,
-  type RemoteDesktopModifier,
-  type RemoteDesktopMouseButton,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
@@ -80,11 +76,8 @@ import {
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
   pasteIntoRemoteDesktop,
-  reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
-  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
-  remoteDesktopTakesClicks,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
@@ -96,7 +89,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
 import { ViewerCursor } from './watched-cursor'
-import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
+import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
@@ -132,26 +125,6 @@ const SCREEN_SAVER_COPY = {
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
-}
-
-function mouseButtonOf(button: number): RemoteDesktopMouseButton {
-  if (button === 2) return 'right'
-  if (button === 1) return 'middle'
-  return 'left'
-}
-
-function modifiersOf(event: {
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-}): RemoteDesktopModifier[] {
-  const mods: RemoteDesktopModifier[] = []
-  if (event.metaKey) mods.push('meta')
-  if (event.ctrlKey) mods.push('ctrl')
-  if (event.altKey) mods.push('alt')
-  if (event.shiftKey) mods.push('shift')
-  return mods
 }
 
 function normalizedCoords(
@@ -275,7 +248,6 @@ export function RemoteDesktopViewer({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
-  const pressesRef = useRef(new RemoteDesktopMousePresses())
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
   )
@@ -313,6 +285,10 @@ export function RemoteDesktopViewer({
   const hostStats = session?.hostStats ?? null
   const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
+  const { handlers, onPointerDown, blur } = useRemotePointer(
+    hostId,
+    phase === 'live' && mode === 'control',
+  )
   const modeRef = useRef(mode)
   useEffect(() => {
     modeRef.current = mode
@@ -407,15 +383,6 @@ export function RemoteDesktopViewer({
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [hostId])
 
-  // Release any held remote keys/modifiers if the local window loses focus.
-  useEffect(() => {
-    const onWindowBlur = (): void => {
-      releaseRemoteDesktopInputs(hostId)
-    }
-    window.addEventListener('blur', onWindowBlur)
-    return () => window.removeEventListener('blur', onWindowBlur)
-  }, [hostId])
-
   // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useEffect(() => {
@@ -492,85 +459,6 @@ export function RemoteDesktopViewer({
   useEffect(() => {
     if (wakesOnInput && document.activeElement === document.body) focusInputSink()
   }, [wakesOnInput, focusInputSink])
-
-  const handlePointerMove = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || modeRef.current !== 'control') return
-      const native = event.nativeEvent as globalThis.PointerEvent & {
-        getCoalescedEvents?: () => globalThis.PointerEvent[]
-      }
-      const coalesced =
-        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null
-      const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1]! : event
-      const coords = normalizedCoords(canvas, latest.clientX, latest.clientY)
-      sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...coords })
-    },
-    [hostId],
-  )
-
-  const sendPress = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>, press: RemoteDesktopPress) => {
-      const canvas = canvasRef.current
-      if (!canvas) return
-      event.preventDefault()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-        ...press,
-      })
-    },
-    [hostId],
-  )
-
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (canvas) {
-        const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-        placeInputSink(coords.x, coords.y)
-      }
-      focusInputSink()
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.pointerDown(
-        event.pointerType,
-        remoteDesktopTakesClicks(hostId),
-      )
-      if (press) sendPress(event, press)
-    },
-    [focusInputSink, hostId, placeInputSink, sendPress],
-  )
-
-  const handleMouseDown = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.mouseDown(event.detail)
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
-
-  const handlePointerUp = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      sendPress(event, pressesRef.current.pointerUp())
-    },
-    [sendPress],
-  )
-
-  const handleDoubleClick = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.doubleClick()
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLCanvasElement>) => {
@@ -662,10 +550,10 @@ export function RemoteDesktopViewer({
   const handleStageBlur = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        releaseRemoteDesktopInputs(hostId)
+        blur()
       }
     },
-    [hostId],
+    [blur],
   )
 
   // Something may have been copied in this window since.
@@ -679,9 +567,9 @@ export function RemoteDesktopViewer({
   )
 
   const handleToggleCaptureShortcuts = useCallback(() => {
-    releaseRemoteDesktopInputs(hostId)
+    blur()
     setCaptureShortcuts((v) => !v)
-  }, [hostId])
+  }, [blur])
 
   const handleCompositionStart = useCallback(() => {
     composingRef.current = true
@@ -841,7 +729,7 @@ export function RemoteDesktopViewer({
   )
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
-    releaseRemoteDesktopInputs(hostId)
+    blur()
     setMoreOpen(false)
     void fullscreen.toggle()
     focusInputSink()
@@ -1204,11 +1092,13 @@ export function RemoteDesktopViewer({
             className="k-rd-canvas"
             aria-label={t('viewer.canvasLabel', { host: displayName })}
             data-readonly={mode === 'view'}
-            onPointerMove={handlePointerMove}
-            onPointerDown={handlePointerDown}
-            onMouseDown={handleMouseDown}
-            onPointerUp={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
+            {...handlers}
+            onPointerDown={(event) => {
+              const point = normalizedCoords(event.currentTarget, event.clientX, event.clientY)
+              placeInputSink(point.x, point.y)
+              focusInputSink()
+              onPointerDown?.(event)
+            }}
             onWheel={handleWheel}
             onContextMenu={(e) => e.preventDefault()}
           />

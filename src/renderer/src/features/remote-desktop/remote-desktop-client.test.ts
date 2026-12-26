@@ -1913,6 +1913,58 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
+  it('captures the pointer before waiting for the mouse click count', () => {
+    const presses = new RemoteDesktopMousePresses()
+    const setPointerCapture = vi.fn()
+    const event = { pointerType: 'mouse', pointerId: 5, currentTarget: { setPointerCapture } }
+    const press = presses.pointerDown(event, true)
+    expect(setPointerCapture).toHaveBeenCalledWith(5)
+    expect(press).toBeNull()
+  })
+
+  it.each(['up', 'cancel', 'lost', 'blur'])('releases a captured drag once on %s', async (end) => {
+    const t = cursorSession()
+    const { createRemotePointer } = await import('./remote-pointer')
+    const pointer = createRemotePointer('pointer')
+    const canvas = {
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 100 }),
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      hasPointerCapture: () => true,
+    }
+    function event(clientX: number, clientY: number) {
+      return {
+        currentTarget: canvas,
+        pointerType: 'mouse',
+        pointerId: 3,
+        button: 2,
+        clientX,
+        clientY,
+        preventDefault: vi.fn(),
+        nativeEvent: {},
+      } as unknown as import('react').PointerEvent<HTMLCanvasElement>
+    }
+    const outside = event(150, -50)
+    pointer.onPointerDown(event(60, 70))
+    expect(canvas.setPointerCapture).toHaveBeenCalledWith(3)
+    pointer.onPointerMove(outside)
+    if (end === 'up') pointer.onPointerUp(outside)
+    if (end === 'cancel') pointer.onPointerCancel(event(0, 0))
+    if (end === 'lost') pointer.onLostPointerCapture(event(0, 0))
+    if (end === 'blur') pointer.blur()
+    pointer.onLostPointerCapture(outside)
+    pointer.onPointerUp(outside)
+    const inputs = t.fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+    expect(inputs).toMatchObject([
+      { kind: 'mouseButton', button: 'right', action: 'down', x: 0.5, y: 0.5 },
+      { kind: 'mouseMove', x: 1, y: 0 },
+      { kind: 'mouseButton', button: 'right', action: 'up', x: 1, y: 0 },
+    ])
+    expect(t.fake.sent.filter((m) => m.type === 'input.releaseAll')).toHaveLength(
+      end === 'up' ? 0 : 1,
+    )
+  })
+
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
@@ -1948,12 +2000,15 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const takesClicks = remoteDesktopTakesClicks('host-clicks')
       return [
         ...[1, 2].flatMap((detail) => [
-          presses.pointerDown(pointerType, takesClicks),
+          presses.pointerDown(
+            { pointerType, pointerId: 1, currentTarget: { setPointerCapture: vi.fn() } },
+            takesClicks,
+          ),
           presses.mouseDown(detail),
           presses.pointerUp(),
         ]),
         presses.doubleClick(),
-      ].filter((press) => press !== null)
+      ].filter((press) => press != null)
     }
     const uncounted = [
       { action: 'down' },
@@ -1983,7 +2038,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it('counts no further than the host takes, and only the press that began at the pointer', () => {
     const presses = new RemoteDesktopMousePresses()
-    expect(presses.pointerDown('mouse', true)).toBeNull()
+    expect(
+      presses.pointerDown(
+        { pointerType: 'mouse', pointerId: 1, currentTarget: { setPointerCapture: vi.fn() } },
+        true,
+      ),
+    ).toBeNull()
     expect(presses.mouseDown(12)).toEqual({ action: 'down', clicks: 9 })
     // A second button pressed meanwhile has no pointerdown, and no pointerup would release it.
     expect(presses.mouseDown(1)).toBeNull()
