@@ -3,6 +3,9 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
@@ -220,6 +223,69 @@ class NewBotScreenRecompositionTest {
             assertEquals("host-b", homeSel!!.selectedHostId)
             assertNull(homeSel!!.homeSwitchedNotice)
         }
+
+    @Test
+    fun restoredHomeRequiresFreshFullAccess() = runCompositionTest { setContent, recompose ->
+        val hosts = listOf(NewBotHostChoice("a", "A", true), NewBotHostChoice("b", "B", true))
+        val full = BotGrant.Computer(level = BotGrantLevel.FULL)
+        var registry = SaveableStateRegistry(null) { true }
+        lateinit var home: NewBotHomeSelection
+        lateinit var access: NewBotFullAccessState
+        val form: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                home = rememberNewBotHomeSelection("a", hosts) { _, id, _, _ ->
+                    access.onHomeComputerSwitched(id)
+                }
+                access = rememberNewBotFullAccessState("form", home.selectedHostId, listOf(full), BotGrantLevel.FULL)
+            }
+        }
+        fun restore() {
+            val saved = registry.performSave()
+            setContent {}
+            registry = SaveableStateRegistry(saved) { true }
+            setContent(form)
+        }
+        setContent(form)
+        home.selectHost("b", "B")
+        recompose()
+        access.confirmFullChatLevelAccess("b")
+        recompose()
+        access.confirmCurrentPendingGrant("b", full.id)
+        recompose()
+        assertFalse(access.hasUnverifiedFullAccess)
+        assertEquals(listOf(full), access.grants)
+
+        restore()
+        assertEquals("b", home.selectedHostId)
+        assertEquals(BotGrantLevel.COMMANDS, access.defaultChatLevel)
+        assertEquals("b", access.confirmFullChatLevelHostId)
+        assertTrue(access.grants.isEmpty())
+        access.confirmFullChatLevelAccess("a")
+        recompose()
+        assertTrue(access.confirmFullChatLevel)
+        access.dismissFullChatLevel()
+        recompose()
+        assertEquals(PendingFullGrant(full, "b"), access.pendingFullGrantPrompt)
+        access.confirmCurrentPendingGrant("a", full.id)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        access.dismissCurrentPendingGrant()
+        recompose()
+
+        // A second restore cannot reinstate the card's original Full grant after dismissal.
+        restore()
+        assertEquals("b", home.selectedHostId)
+        assertTrue(access.grants.isEmpty())
+        assertNull(access.pendingFullGrantPrompt)
+        assertFalse(access.confirmFullChatLevel)
+
+        val folder = BotGrant.Folder(path = "docs", level = BotGrantLevel.FULL)
+        access.requestAddGrant(folder, "b")
+        recompose()
+        restore()
+        assertEquals(PendingFullGrant(folder, "b"), access.pendingFullGrantPrompt)
+        assertTrue(access.grants.isEmpty())
+    }
 
     @Test
     fun `switching home computer re-confirms local Full access for new computer, clears verification, and keeps other levels`() =

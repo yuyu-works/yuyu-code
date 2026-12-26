@@ -6,11 +6,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 
 internal data class NewBotHostChoice(
     val id: String,
@@ -127,14 +133,14 @@ internal fun rememberNewBotHomeSelection(
     onHomeComputerSwitched: (fromHostId: String?, toHostId: String, toHostName: String, automatic: Boolean) -> Unit = { _, _, _, _ -> },
 ): NewBotHomeSelection {
     val currentOnSwitched by rememberUpdatedState(onHomeComputerSwitched)
-    var selectedHostId by remember(initialHostId) {
+    var selectedHostId by rememberSaveable(initialHostId) {
         mutableStateOf(
             initialHostId?.takeIf { it.isNotBlank() }
                 ?: hosts.firstOrNull { it.online }?.id
                 ?: hosts.firstOrNull()?.id,
         )
     }
-    var lastKnownHostName by remember(initialHostId) {
+    var lastKnownHostName by rememberSaveable(initialHostId) {
         mutableStateOf(
             hosts.firstOrNull { it.id == selectedHostId }?.name?.takeIf { it.isNotBlank() }
                 ?: selectedHostId.orEmpty(),
@@ -235,6 +241,51 @@ internal fun rememberNewBotAgentSelection(
     )
 }
 
+@Serializable
+private data class SavedBotAccess(
+    val homeId: String?,
+    val grants: List<BotGrant>,
+    val level: BotGrantLevel,
+    val pending: List<BotGrant>,
+)
+
+private class BotAccessDraft(
+    initialGrants: List<BotGrant>,
+    level: BotGrantLevel,
+    fullChatHost: String? = null,
+    pending: List<PendingFullGrant> = emptyList(),
+) {
+    val grants = mutableStateOf(initialGrants)
+    val defaultChatLevel = mutableStateOf(level)
+    val confirmFullChatLevel = mutableStateOf(fullChatHost != null)
+    val confirmFullChatLevelHostId = mutableStateOf(fullChatHost)
+    val pendingFullGrants = mutableStateOf(pending)
+}
+
+// Save choices only. A restored form must earn each Full grant again, even on the same computer.
+private fun botAccessSaver(homeId: String?) = Saver<BotAccessDraft, String>(
+    save = { draft ->
+        val level = if (draft.confirmFullChatLevel.value) BotGrantLevel.FULL else draft.defaultChatLevel.value
+        val pending = draft.pendingFullGrants.value.filter { it.hostId == homeId }.map { it.grant }
+        YuyuJson.encodeToString(SavedBotAccess(homeId, draft.grants.value, level, pending))
+    },
+    restore = { encoded ->
+        val saved = runCatching { YuyuJson.decodeFromString<SavedBotAccess>(encoded) }.getOrNull()
+        if (saved == null || homeId == null || saved.homeId != homeId) {
+            BotAccessDraft(emptyList(), BotGrantLevel.COMMANDS)
+        } else {
+            val (full, other) = saved.grants.partition { it.isFullAccess }
+            val askChat = saved.level == BotGrantLevel.FULL
+            BotAccessDraft(
+                initialGrants = other,
+                level = if (askChat) BotGrantLevel.COMMANDS else saved.level,
+                fullChatHost = homeId.takeIf { askChat },
+                pending = BotGrant.merging(full, saved.pending).map { PendingFullGrant(it, homeId) },
+            )
+        }
+    },
+)
+
 /**
  * Tracks grants, default chat level, pending Full-access confirmations, and verified marks on
  * NewBotScreen. Switching home computer clears all verified marks, pulls local (`hostId == null`)
@@ -249,16 +300,21 @@ internal fun rememberNewBotFullAccessState(
     initialDefaultChatLevel: BotGrantLevel,
 ): NewBotFullAccessState {
     val latestHostId by rememberUpdatedState(currentHostId)
-    var grants by remember(prefillKey) { mutableStateOf(initialGrants) }
-    var defaultChatLevel by remember(prefillKey) { mutableStateOf(initialDefaultChatLevel) }
-    var confirmFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
-    var confirmFullChatLevelHostId by remember(prefillKey) { mutableStateOf<String?>(null) }
-    var pendingFullGrants by remember(prefillKey) { mutableStateOf<List<PendingFullGrant>>(emptyList()) }
+    val draft = rememberSaveable(prefillKey, saver = botAccessSaver(currentHostId)) {
+        BotAccessDraft(initialGrants, initialDefaultChatLevel)
+    }
+    var grants by draft.grants
+    var defaultChatLevel by draft.defaultChatLevel
+    var confirmFullChatLevel by draft.confirmFullChatLevel
+    var confirmFullChatLevelHostId by draft.confirmFullChatLevelHostId
+    var pendingFullGrants by draft.pendingFullGrants
     var verifiedFullGrantIds by remember(prefillKey) { mutableStateOf<Set<String>>(emptySet()) }
     var verifiedFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
 
     val hasUnverifiedFullAccess = (defaultChatLevel == BotGrantLevel.FULL && !verifiedFullChatLevel) ||
-        grants.any { it.isFullAccess && it.id !in verifiedFullGrantIds }
+        grants.any {
+            (it.isFullAccess || (it is BotGrant.Ssh && it.level == BotSshGrantLevel.EXEC)) && it.id !in verifiedFullGrantIds
+        }
 
     return NewBotFullAccessState(
         grants = grants,
