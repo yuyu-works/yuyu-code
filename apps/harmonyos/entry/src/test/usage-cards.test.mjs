@@ -231,7 +231,7 @@ test('cold, unread and successfully empty readings have distinct copy', async ()
   assert.equal(show('Usage', read('Usage')), '打开鱼鱼 Code 更新');
 });
 
-test('redraw picks the next tightest window and retains a fully reset plan at zero', async () => {
+test('redraw picks the next tightest window and marks a fully reset plan as waiting for a refresh', async () => {
   const { feed, read, update } = cards();
   const other = { ...agents[0].limits[0], window: 'seven_day', usedPercent: 41, resetsAt: reset + 70000 };
   await feed.readUsage(['PlanLimits'], false, async () => [{ ...agents[0], limits: [...agents[0].limits, other] }], now);
@@ -241,7 +241,7 @@ test('redraw picks the next tightest window and retains a fully reset plan at ze
     const row = time => homeData(name, data, false, time).rows.find(item => item.link === 'usage/h');
     assert.equal(row(now).label, 'Used 80%');
     assert.equal(row(reset).label, 'Used 41%');
-    assert.equal(row(other.resetsAt).label, 'Used 0%');
+    assert.equal(row(other.resetsAt).label, 'Awaiting refresh');
     assert.equal(row(other.resetsAt).detail, '');
     data.limits[0].windows[1].reset = 'bad';
     assert.equal(home.readHome(JSON.stringify(data)), null);
@@ -365,4 +365,66 @@ test('reached plans come before less constrained plans even when the host report
   update();
   const shown = homeData('PlanLimits', read('PlanLimits'), false, Date.now());
   assert.equal(shown.rows[0].title, 'Full');
+});
+
+test('identical plan rows have stable non-personal keys even after reset, and redraw on a label change', async () => {
+  const report = ['a', 'b'].map(agent => ({
+    ...agents[0], id: 'codex~' + agent, harnessId: 'codex', name: 'Same name',
+    account: { kind: 'account', label: 'Codex', tier: 'Pro', email: agent + '@example.org' },
+  }));
+  const collect = async agents => {
+    const { feed, read, files, update } = cards();
+    await feed.readUsage(['PlanLimits'], false, async () => agents, now);
+    update();
+    assert.doesNotMatch(JSON.stringify([...files.values()]), /example.org|codex~|account:/);
+    return read;
+  };
+  const read = await collect(report);
+  const reversed = await collect([...report].reverse());
+  const moved = await collect(report.map(agent => ({ ...agent, account: {
+    ...agent.account, email: 'other-' + agent.account.email,
+  } })));
+  for (const name of ['PlanLimits', 'Overview']) {
+    const item = read(name);
+    const keys = data => data.limits.map(plan => plan.key);
+    assert.equal(new Set(keys(item)).size, 2);
+    assert.deepEqual(keys(reversed(name)).reverse(), keys(item));
+    assert.deepEqual(keys(moved(name)), keys(item));
+    const rows = time => homeData(name, item, true, time, 4).rows.filter(row => row.link === 'usage/h');
+    const live = rows(now);
+    const stale = rows(reset);
+    for (const pair of [live, stale]) {
+      assert.equal(pair.length, 2);
+      assert.equal(pair[0].title, pair[1].title);
+      assert.equal(pair[0].label, pair[1].label);
+      assert.notEqual(pair[0].key, pair[1].key);
+      for (const line of pair) assert.match(line.key, /^[0-9a-f]{16}$/);
+    }
+    assert.equal(stale[0].label, '待刷新');
+    assert.notEqual(stale[0].key, live[0].key);
+    item.displayMode = 'left';
+    assert.equal(rows(reset)[1].label, '待刷新');
+    assert.notEqual(rows(now)[1].key, live[1].key);
+    item.limits[1].key = item.limits[0].key;
+    assert.equal(home.readHome(JSON.stringify(item)), null);
+    item.limits[1].key = 'private@example.org';
+    assert.equal(home.readHome(JSON.stringify(item)), null);
+  }
+});
+
+test('a live zero with no reset is distinct from an expired window', async () => {
+  const { feed, read, update } = cards();
+  const active = { ...agents[0].limits[0], usedPercent: 0, resetsAt: undefined };
+  const report = [{ ...agents[0], limits: [agents[0].limits[0], active] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report, now);
+  update();
+  const saved = read('PlanLimits');
+  assert.equal(homeData('PlanLimits', saved, false, reset).rows[0].label, 'Used 0%');
+});
+
+test('the ArkUI list uses the opaque plan key without serializing the account title', () => {
+  const source = readFileSync(new URL('../main/ets/form/HomeCard.ets', import.meta.url), 'utf8');
+  const expression = source.match(/\(row: HomeLine\): string => (.+)\)$/m)[1];
+  const key = new Function('row', 'return ' + expression);
+  assert.equal(key({ title: 'private@example.org', key: '0123456789abcdef' }), '0123456789abcdef');
 });

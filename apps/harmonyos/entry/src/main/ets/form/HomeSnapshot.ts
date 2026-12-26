@@ -7,6 +7,7 @@ export interface CardSpend {
 }
 
 export interface CardLimit {
+  key: string;
   host: string;
   title: string;
   windows: CardWindow[];
@@ -162,7 +163,10 @@ function readView(value: HomeView, data: HomeView): boolean {
   data.waiting = rows(value.waiting, ['waiting']);
   data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
   if (value.projects.length + data.waiting.length + data.bots.length + value.limits.length > 6) return false;
+  const keys: Set<string> = new Set();
   for (const row of value.limits) {
+    if (!validKey(row.key) || keys.has(row.key)) return false;
+    keys.add(row.key);
     if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
       row.windows.length === 0 || row.windows.length > 128) return false;
     const windows: CardWindow[] = [];
@@ -171,7 +175,7 @@ function readView(value: HomeView, data: HomeView): boolean {
         item.percent < 0 || item.percent > 100) return false;
       windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
     }
-    data.limits.push({ host: row.host, title: row.title, windows });
+    data.limits.push({ key: row.key, host: row.host, title: row.title, windows });
   }
   return true;
 }
