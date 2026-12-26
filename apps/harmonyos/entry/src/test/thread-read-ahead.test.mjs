@@ -1109,6 +1109,7 @@ test('AppStore integrates read-ahead across connect, offline open, archive, dele
 test('AppStore drops a session deleted mid-read and clears everything on removeHost', async (t) => {
   const folder = makeFolder(t);
   const clock = new HandClock();
+  const deletedPrefs = [];
   const app = openApp(undefined, {
     isSessionPending,
     relayRegions: {
@@ -1140,6 +1141,7 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
       loadScopeHosts: async () => [],
       loadPairedHosts: async () => ({ hosts: [], unreadable: [], removable: [] }),
     },
+    deleteAppearancePref: key => deletedPrefs.push(key),
     writeAppearancePref: () => {},
     writeHomeFolds: () => {},
     writeStoredStringListPref: () => {},
@@ -1215,6 +1217,7 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
 
   // Removing host deletes its cached thread and stops read-ahead.
   await store.removeHost('h1');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1']);
   assert.equal(store.deviceCache.thread('h1', 's-keep'), undefined);
   assert.equal((await store.deviceCache.notes('h1')).size, 0);
 });
@@ -1709,6 +1712,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     static async loadPairedHosts() { return { hosts: [], unreadable: [], removable: [] }; }
   }
 
+  const deletedPrefs = [];
   const app = openApp(undefined, {
     APPEARANCE_KEY_STAR_RECORD: 'k_star',
     isSessionPending,
@@ -1748,6 +1752,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     homeHostFoldKey: (id) => `host:${id}`,
     HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'k_ho', flatProjectOrder: 'k_fpo' },
     LiveHost: StubLiveHost,
+    deleteAppearancePref: key => deletedPrefs.push(key),
     writeAppearancePref: () => {},
     writeHomeFolds: () => {},
     writeStoredStringListPref: () => {},
@@ -1780,8 +1785,10 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
   createdLink.callbacks.onState('offline');
   assert.notEqual(store.deviceCache.thread('h1', 's1'), undefined);
 
+  assert.deepEqual(deletedPrefs, []);
   // removed wipes the host cache and permanently stops the old ThreadReadAhead.
   createdLink.callbacks.onState('unreachable', 'removed');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1']);
   assert.equal(store.readAheads.has('h1'), false, 'removed must stop and discard read-ahead');
   assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'removed must delete host cached threads');
   assert.equal((await store.deviceCache.notes('h1')).size, 0);
@@ -1794,6 +1801,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
 
   // rejected also wipes the host cache and stops read-ahead.
   createdLink.callbacks.onState('unreachable', 'rejected');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1', 'nf.official.h1']);
   assert.equal(store.readAheads.has('h1'), false, 'rejected must stop and discard read-ahead');
   assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'rejected must delete host cached threads');
   assert.equal((await store.deviceCache.notes('h1')).size, 0);

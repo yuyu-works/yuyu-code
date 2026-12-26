@@ -139,6 +139,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     SessionSendCoordinator,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
+    deleteAppearancePref: key => persisted.delete(key),
     writeAppearancePref: () => {},
     writeStoredStringListPref: () => {},
     HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'hostOrder', flatProjectOrder: 'flatProjectOrder', folds: 'folds' },
@@ -1197,7 +1198,9 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     assert.equal(h.persisted.get(h.fullSessionId)?.switchTo?.agentId, 'codex');
     assert.equal(h.persisted.get(otherSessionId)?.switchTo?.agentId, 'codex');
 
+    h.persisted.set(`nf.official.${h.hostId}`, ['permission']);
     await h.store.removeHost(h.hostId);
+    assert.equal(h.persisted.has(`nf.official.${h.hostId}`), false);
     await flushMicrotasks(15);
 
     assert.equal(drafts.draftHasContent(h.store.loadDraft(h.fullSessionId)), false);

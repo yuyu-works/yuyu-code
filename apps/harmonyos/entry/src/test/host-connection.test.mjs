@@ -317,6 +317,7 @@ function storeFixture() {
     HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
+    deleteAppearancePref: key => { f.deletedPrefs = (f.deletedPrefs ?? []).concat(key); },
     writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
     securityLock: { get isLocked() { return f.appLocked === true; } },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
@@ -1907,6 +1908,7 @@ test('a damaged pairing hides no other computer and stays as it is stored', asyn
     await f.LiveHost.updatePairedHost({ ...desk, name: 'desk-2' });
     await f.store.finishAccountPairing(travel, new Uint8Array(32), f.store.pairingGeneration);
     await f.store.removeHost(desk.id);
+    assert.deepEqual(f.deletedPrefs, [`nf.official.${desk.id}`]);
     assert.equal(f.stored(damagedAttic.id), bad);
     assert.deepEqual(f.names(), ['travel-mac']);
     assert.deepEqual(f.store.unreadableHostIds, [damagedAttic.id]);
