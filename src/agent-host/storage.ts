@@ -111,7 +111,7 @@ import { parseKeptSubscription, type KeptSubscription } from './agent-manager/ke
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
-import { readable, type ListParser, type ReportDamage, type SyncParser } from './damaged-lists'
+import * as lists from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
@@ -282,7 +282,7 @@ export interface JsonFileOptions<T> {
    * Returns the parsed data, or an error message when the data is not valid. A list may hand the
    * records that do not read to `damaged` and go on with the others.
    */
-  parse: ListParser<T>
+  parse: lists.ListParser<T>
   /** Keeps the original and what did not read of it before the file is written again. */
   unreadable?: UnreadableEntries
   /** The list name `unreadable` keeps entries under when `parse` reports damaged records. */
@@ -293,7 +293,7 @@ export interface JsonFileOptions<T> {
    * Told what did not read. The file is not moved aside or written again before this resolves to
    * true, once that is on the disk; until then every write tells it again.
    */
-  onDamaged?: ReportDamage
+  onDamaged?: lists.ReportDamage
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -1356,7 +1356,7 @@ function holdOf(value: unknown): Pick<Routine, 'hold'> {
   return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
-export const parseRoutinesFile: SyncParser<RoutinesFile> = (data, damaged) => {
+export const parseRoutinesFile: lists.SyncParser<RoutinesFile> = (data, damaged) => {
   if (!Array.isArray(data.routines)) return 'routines is not a list'
   const routines: Routine[] = []
   for (const [index, item] of data.routines.entries()) {
@@ -1494,7 +1494,7 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export const parseProjectsFile: SyncParser<ProjectsFile> = (data, damaged) => {
+export const parseProjectsFile: lists.SyncParser<ProjectsFile> = (data, damaged) => {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
   const validGroupIds = new Set(projectGroups.map((group) => group.id))
@@ -2676,10 +2676,10 @@ export function parseProjectHooksFile(data: Record<string, unknown>): ProjectHoo
   return { version: 2, folders }
 }
 
-export const parseReturnedFile: SyncParser<ReturnedFile> = (data, damaged) => {
+export const parseReturnedFile: lists.SyncParser<ReturnedFile> = (data, damaged) => {
   if (!Array.isArray(data.messages)) return 'messages is not a list'
   const nullableString = isNullable(isString)
-  const messages = readable(
+  const messages = lists.readable(
     data.messages,
     (item): item is ReturnedFile['messages'][number] =>
       isRecord(item) &&
@@ -3009,11 +3009,7 @@ export function parseAgentProcessesFile(
   return { version: 1, processes }
 }
 
-export function projectsFile(
-  userDataPath: string,
-  log: LogFn,
-  onDamaged?: ReportDamage,
-): JsonFile<ProjectsFile> {
+export const projectsFile: lists.OpenList<ProjectsFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ProjectsFile>({
     file: path.join(userDataPath, 'state', 'projects.json'),
     version: PROJECTS_VERSION,
@@ -3118,11 +3114,7 @@ export function sessionsFile(
   })
 }
 
-export function returnedFile(
-  userDataPath: string,
-  log: LogFn,
-  onDamaged?: ReportDamage,
-): JsonFile<ReturnedFile> {
+export const returnedFile: lists.OpenList<ReturnedFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ReturnedFile>({
     file: path.join(userDataPath, 'state', 'returned.json'),
     version: RETURNED_VERSION,
@@ -3186,11 +3178,7 @@ export function agentProcessesFile(userDataPath: string, log: LogFn): JsonFile<A
   })
 }
 
-export function routinesFile(
-  userDataPath: string,
-  log: LogFn,
-  onDamaged?: ReportDamage,
-): JsonFile<RoutinesFile> {
+export const routinesFile: lists.OpenList<RoutinesFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<RoutinesFile>({
     file: path.join(userDataPath, 'state', 'routines.json'),
     version: ROUTINES_VERSION,

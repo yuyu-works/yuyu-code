@@ -1,5 +1,6 @@
 // File readers that keep the valid rows must account for every row they leave out.
 import type { DamagedFile } from './damaged-original'
+import type { JsonFile, LogFn } from './storage'
 
 export type ListParser<T> = (
   data: Record<string, unknown>,
@@ -13,6 +14,8 @@ export type SyncParser<T> = (
 ) => T | string
 
 export type ReportDamage = (damage: DamagedFile) => Promise<boolean>
+
+export type OpenList<T> = (dir: string, log: LogFn, onDamaged?: ReportDamage) => JsonFile<T>
 
 export function readable<T>(
   list: unknown[],
