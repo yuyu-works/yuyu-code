@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +11,7 @@ import type {
   SessionOptions,
   SessionTarget,
 } from '../connection'
+import { mapPermissionToolCall } from '../acp/mapper'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -547,6 +549,71 @@ describe('SessionManager Windows mapped drive lifecycle (#1457)', () => {
     })
     controller.abort()
     await pendingPerm.catch(() => {})
+  })
+
+  it.each([
+    ['relative', '..\\..\\team\\repo\\x'],
+    ['encoded ACP', '/Z%3A/repo/../repo/x'],
+  ])('requires confirmation for %s traversal on a drive mapped below the share', async (_, raw) => {
+    const share = '\\\\server\\share\\team'
+    const projectPath = share + '\\repo'
+    const record = makeRecord({
+      projectPath,
+      launchCwd: MAPPED_REPO,
+      origin: 'task',
+      permissionPolicy: { source: 'explicit', level: 'accept-edits' },
+    })
+    const { sessions, targets, resumeCalls } = await createHarness({
+      driveTarget: () => share,
+      preseedSessions: [record],
+    })
+    await sessions.open(record.id)
+    expect(resumeCalls[0]?.cwd).toBe(MAPPED_REPO)
+    const target = targets.get(record.acpSessionId)!
+    const real = vi
+      .spyOn(realpathSync, 'native')
+      .mockImplementation(((value: string) =>
+        value.replace(/^Z:\\/i, share + '\\')) as typeof realpathSync.native)
+    const ask = async (toolCallId: string, location: string) => {
+      const { output, entryId } = mapPermissionToolCall(
+        { toolCallId, title: 'Edit', kind: 'edit', locations: [{ path: location }] },
+        { ...target.context(), platform: 'win32' },
+      )
+      const abort = new AbortController()
+      let settled = false
+      const result = target
+        .requestPermission(
+          {
+            toolCallId,
+            toolEntryId: entryId,
+            options: [
+              { id: 'allow', kind: 'allow_once', name: 'Allow' },
+              { id: 'reject', kind: 'reject_once', name: 'Reject' },
+            ],
+            output,
+          },
+          abort.signal,
+        )
+        .finally(() => {
+          settled = true
+        })
+      try {
+        await vi.waitFor(async () => {
+          const pending = (await sessions.requests(record.id)).entries
+          expect(settled || pending.some((entry) => entry.id === entryId)).toBe(true)
+        })
+        return settled ? await result : 'waits'
+      } finally {
+        abort.abort()
+        await result.catch(() => {})
+      }
+    }
+    try {
+      expect(await ask('normal', 'Z:\\repo\\ok')).toEqual({ optionId: 'allow' })
+      expect(await ask('ambiguous', raw)).toBe('waits')
+    } finally {
+      real.mockRestore()
+    }
   })
 
   it('keeps legacy sessions without launchCwd on canonical UNC and emits one-time CLAUDE.md notice', async () => {

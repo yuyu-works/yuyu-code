@@ -854,6 +854,8 @@ export interface Live {
   unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
+  /** Original launch mapping for interpreting relative paths, even after verification fails. */
+  launchMapping?: MappedDriveRoot | null
   /** Verified Windows mapped drive root currently bound to this live session, if any. */
   activeMappedDrive?: MappedDriveRoot | null
   /** True once this live session has checked or emitted the plain-UNC CLAUDE.md info notice. */
