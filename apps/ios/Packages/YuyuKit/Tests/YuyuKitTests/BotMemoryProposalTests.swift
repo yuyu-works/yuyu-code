@@ -19,6 +19,7 @@ import Testing
   @MainActor @Test func bothExpansionPathsPauseOnlyRemember() {
     for manual in [true, false] {
       let gate = RequestFoldGate()
+      let owner = UUID()
       let start = ContinuousClock.now
       var saved = 0
       var declined = 0
@@ -28,9 +29,9 @@ import Testing
       }
       func open() {
         gate.pauseAfterExpansion(at: start)
-        gate.report("draft", whole: true)
+        gate.report("draft", owner: owner, whole: true)
       }
-      gate.report("draft", whole: false, reveal: open)
+      gate.report("draft", owner: owner, whole: false, reveal: open)
       if manual { open() } else { answer(true, after: .zero) }
       answer(true, after: .zero)
       answer(true, after: .milliseconds(599))
