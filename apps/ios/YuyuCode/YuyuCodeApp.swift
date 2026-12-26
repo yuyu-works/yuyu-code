@@ -8,6 +8,15 @@ struct YuyuCodeApp: App {
   private let settings: Void = SampleDefaults().restore()
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @State private var app = AppModel()
+  @Environment(\.scenePhase) private var applicationPhase
+
+  // At App scope this phase covers all windows. Store only the category, never the route.
+  private var reportActivity: CrashReportStore.Activity? {
+    guard applicationPhase == .active, app.phase == .main, !app.lock.locked, app.sample == nil else { return nil }
+    if case .artifact = app.paths[.home]?.last { return .artifact }
+    return .foreground
+  }
+
   @State private var themeStore = ThemeStore.shared
   @AppStorage("appearance") private var appearance = Appearance.system
   @AppStorage(TextSizeChoice.key) private var textSize = TextSizeChoice.followsIOS
@@ -82,6 +91,9 @@ struct YuyuCodeApp: App {
       #else
         root
       #endif
+    }
+    .onChange(of: reportActivity, initial: true) { _, activity in
+      CrashReports.shared.store.record(activity)
     }
   }
 
