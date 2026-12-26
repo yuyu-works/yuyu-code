@@ -223,6 +223,29 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     expect(sessions.canCheckMcpServer(id)).toBe(false)
   })
 
+  it('checks every known ancestor for MCP checks and stops at cycles or missing sessions', async () => {
+    const store = sessionsFile(dir, () => {})
+    store.save({
+      version: 1,
+      sessions: [
+        stored('reader', { agentId: 'codex', config: { mode: 'read-only' } }),
+        stored('middle', { startedBy: 'reader' }),
+        stored('child', { parentId: 'middle' }),
+        stored('first', { startedBy: 'second' }),
+        stored('second', { startedBy: 'first' }),
+        stored('orphan', { startedBy: 'gone' }),
+        stored('planner', { startedBy: 'gone', config: { mode: 'plan' } }),
+      ],
+    })
+    await store.flush()
+    const { sessions } = await setup(['default'])
+    expect(sessions.canCheckMcpServer('child')).toBe(false)
+    expect(sessions.canCheckMcpServer('first')).toBe(true)
+    expect(sessions.canCheckMcpServer('orphan')).toBe(true)
+    expect(sessions.canCheckMcpServer('planner')).toBe(false)
+    expect(sessions.canCheckMcpServer('gone')).toBe(false)
+  })
+
   it('asks in a live mode below Full access of a harness that offers Full access', async () => {
     const { sessions, startFull } = await setup(['default', 'read-only', 'autoEdit', 'yolo'])
     const id = await startFull('gemini')
