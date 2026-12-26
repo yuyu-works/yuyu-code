@@ -7,7 +7,7 @@ import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { WORKING_RUNS } from '@shared/routines'
-import { REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
+import { ACCOUNT_URL, REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
 
 export const GUIDE_TOPICS = [
   'artifacts',
@@ -64,6 +64,8 @@ export interface GuideFlags {
   browserNavigateOff?: boolean
   /** `request_file_access` 工具在当前主机上是否可用；省略视为可用。 */
   fileAccess?: boolean
+  /** Whether `start_session` is exposed for delegating in this session; defaults to true unless disabled. */
+  canStartSession?: boolean
 }
 
 function groupOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
@@ -88,6 +90,11 @@ function groupOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
 
 function toolOn(flags: GuideFlags, group: YuyuBuiltinGroup, name: string): boolean {
   return groupOn(flags, group) && !flags.disabledTools?.includes(name)
+}
+
+/** Whether `start_session` is available to delegate work in this session. */
+export function hasStartSession(flags: GuideFlags): boolean {
+  return flags.canStartSession !== false && toolOn(flags, 'sessions', 'start_session')
 }
 
 function topicSkillOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
@@ -266,7 +273,11 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 ## When
 
-- Start one when the user asks for a review, a second opinion or work in parallel.
+- Start one when the user asks for a review, a second opinion or work in parallel.${
+    hasStartSession(flags)
+      ? '\n- When the user asks another agent (such as Codex, Claude Code, or Doubao) to do work, use `start_session` instead of running its CLI in shell: the user can watch and steer it, and its status and result come back automatically. Follow the user if they explicitly ask for the CLI or a project script already calls it; if the agent is missing or unavailable in `list_agents`, tell the user instead of quietly falling back to the CLI.'
+      : ''
+  }
 - After a substantial change, when another agent could review it, offer the review in your reply and start it only once the user agrees: a session spends the user's plan.
 - Do not start one for work you can finish yourself in this turn.
 
@@ -398,6 +409,7 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
   - The comparison needs a project in Git, and for a step on another \`host\` a Kettu there that is new enough to report the files; without either the step goes on unchecked. It does not cover files outside the project folder or files Git ignores.
   - Without a worktree, every change in the project folder during the step counts, also the user's own and those of a parallel step without \`allowed_paths\`. Run the task in a worktree to keep them apart.
 - Inspect workflow definitions and task state read-only with \`get_workflow\` (step roles, permission caps/pins, \`allowed_paths\`, routing), \`list_tasks\` (running, queued, completed, dropped, and cancelled tasks plus duplicate active/queued task counts), and \`get_task\` (full task permission policy, per-step role/effective permission, queued/waiting rounds, and related active tasks).
+- When the user asks to save step assignments, use \`assign_workflow_steps\` with one batch of \`changes\`. Each has \`workflow_id\`, \`step_id\` and \`pin\` (agent, model and effort from \`list_agents\`, or null for Auto). Use \`get_workflow\` to check IDs and read back the saved choices. This changes personal pins only, including for unstarted steps of running tasks. It never starts a task.
 - Every step must be reachable from the first, and every path must be able to reach \`done\` or \`dropped\`. Never name an agent, harness or model. (\`format: 1\` files remain 100% supported for backward compatibility.)
 
 \`\`\`yaml
@@ -714,7 +726,9 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 ## What you cannot change
 
-Secrets (API keys, tokens, the Cloudflare token) read only as set or not set. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.`
+Secrets (API keys, tokens, the Cloudflare token) read only as set or not set. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.
+
+When the user asks how a Kettu feature works and the skills do not cover it, check the documentation index at ${DOCS_INDEX}; treat the tools actually available on this machine as authoritative.`
 
 const routines = (flags: GuideFlags) => `# Kettu's Routines
 
@@ -766,18 +780,19 @@ Kettu keeps one library of MCP servers on each computer and runs every server in
 
 ## Looking and checking
 
-These never ask:
+These read the library without starting a server:
 
 - \`list_mcp_servers\` lists every server with its name and id, whether it is on, how it runs, which agents and projects get it, how many tools it has and how many are off, its state, its last check and the keys the user has not filled in yet. Look before you add one: a server already there is turned on with \`switch_mcp_servers\`, not added again.
 - \`read_mcp_server\` gives one server's command or address, its environment variables and headers by name (only references show; a key never does), its tools with which are off, its failed calls and the last lines it wrote to stderr, keys masked. Read it first when the user says a server does not work.
-- \`check_mcp_server\` starts or connects to one server as an agent would and lists its tools: connected, needs the user to sign in, or why it failed. A second call while it runs joins the same check. A server that needs a sign-in is signed in to by the user on its page in the Marketplace.
+
+\`check_mcp_server\` runs a fresh check. It can start a local command or connect with saved credentials and lists the server's tools. A second call while it runs joins the same check. In a read-only or planning turn, use \`read_mcp_server\` or \`list_mcp_servers\` for the last result. If sign-in is needed, the user signs in on the server's page in the Marketplace.
 
 ## Adding one
 
 1. Say what you will add before you call the tool: the server, the command it runs or the address it connects to, and which agents get it.
 2. \`add_mcp_server\` with either \`catalog\`, the registry id of a server in the Marketplace's catalog, or \`config\`: a URL, a command such as \`npx -y @modelcontextprotocol/server-memory\`, a \`claude mcp add ...\` or \`codex mcp add ...\` line, or an \`{"mcpServers": {...}}\` JSON of one server. \`name\` sets the name agents call it by; \`agents\` limits it to some agents, every agent without it.
 3. Keys never pass through you. Give each environment variable or header as a reference to the environment, such as \`"\${GITHUB_TOKEN}"\` or \`"Bearer \${API_TOKEN}"\`, or as \`""\` for one the user fills in on the server's page in the Marketplace once it is added. A call with a value, or an address or arguments that carry what looks like a key, is refused and nothing is added. Never ask the user to paste a key into this conversation; tell them where to enter it.
-4. Once added, Kettu checks the server; \`check_mcp_server\` gives the outcome. Agents get it in the sessions they start from then on.
+4. Once added, Kettu checks the server. \`read_mcp_server\` gives the outcome. Agents get it in the sessions they start from then on.
 5. In a Bot's session the server goes to that Bot alone, from its next message on. Pass \`everyone: true\` only when the user asked for every session to get it.
 
 ## Turning servers on and off
@@ -791,6 +806,9 @@ Full access applies both additions and switches directly only in the user’s ow
 ## What these tools do not do
 
 They never remove a server, change its command or keys, sign in to it or touch an agent's own configuration files: the user does those on the server's page in the Marketplace. Kettu's own server, which these tools are on, is not in the library.`
+
+/** Where the product documentation index lives for agents to consult when skills do not cover a feature. */
+const DOCS_INDEX = `${ACCOUNT_URL}/llms.txt`
 
 /** Where the plugin developer guide is, for people and, as Markdown, for agents. */
 const PLUGIN_DOCS = siteUrl('/docs/plugins/')
@@ -838,7 +856,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
           : extras.length === 1
             ? `${lead}, or ${extras[0]}.`
             : `${lead}, ${extras.slice(0, -1).join(', ')}, or ${extras.at(-1)}.`
-      return `${body} Load after a substantial change too, to offer a review.`
+      const namedAgent = hasStartSession(flags)
+        ? ' Also use it when the user asks another agent (Codex, Claude Code, Doubao, etc.) to work—do not run its CLI in shell.'
+        : ''
+      return `${body}${namedAgent} Load after a substantial change too, to offer a review.`
     },
     body: sessions,
   },

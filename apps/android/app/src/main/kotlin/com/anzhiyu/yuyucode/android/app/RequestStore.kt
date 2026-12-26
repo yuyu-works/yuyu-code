@@ -129,8 +129,13 @@ internal data class NeedItem(
         if (!summary.isBotWork && !summary.isBotMain) return null
         val ref = summary.bot
         if (ref != null) {
-            val homeId = ref.homeHostId ?: host.id
-            val bot = hostStatesById[homeId]?.bot(ref.botId) ?: hostState.bot(ref.botId)
+            val effectiveStates = if (host.id in hostStatesById) {
+                hostStatesById
+            } else {
+                hostStatesById + (host.id to hostState)
+            }
+            val homeId = resolveBotHomeHostId(host.id, ref, effectiveStates)
+            val bot = effectiveStates[homeId]?.takeIf { it.isPairedBotHomeHost }?.bot(ref.botId)
             val displayName = bot?.name ?: ref.botName ?: YuyuStrings.t("Bot")
             val chatId = if (summary.isBotMain) {
                 bot?.chatForSessionId(summary.id)?.id ?: bot?.defaultChat?.id
@@ -162,14 +167,14 @@ internal data class NeedItem(
         )
         is Kind.Session -> {
             val needBot = bot(hostStatesById)
+            val canOpenHome = needBot != null && hostStatesById[needBot.hostId]?.isPairedBotHomeHost == true
             when {
-                kind.summary.isBotMain && needBot != null -> AppRoute.BotChat(
-                    hostId = needBot.hostId,
+                kind.summary.isBotMain && canOpenHome -> AppRoute.BotChat(
+                    hostId = needBot!!.hostId,
                     botId = needBot.botId,
                     chatId = needBot.chatId ?: needBot.bot?.defaultChat?.id ?: "main",
                 )
-                needBot != null && hostStatesById.containsKey(needBot.hostId) ->
-                    AppRoute.BotPage(needBot.hostId, needBot.botId)
+                canOpenHome -> AppRoute.BotPage(needBot!!.hostId, needBot.botId)
                 else -> AppRoute.Session(SessionRef(host.id, kind.summary.id))
             }
         }

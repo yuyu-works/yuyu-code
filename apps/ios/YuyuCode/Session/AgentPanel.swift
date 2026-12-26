@@ -10,6 +10,7 @@ struct AgentPanel: View {
   /// The agent in use and the options it runs with.
   let agentId: String
   let options: [ConfigOption]
+  var agentOrder: [String] = []
   /// A turn runs, so what only changes between turns is held.
   var running = false
   var activeProvider: SessionProviderView?
@@ -51,7 +52,9 @@ struct AgentPanel: View {
     case agent(String)
   }
 
-  private var agents: [AgentStatus] { host.agents.menuAgents.filter { $0.disabled != true } }
+  private var agents: [AgentStatus] {
+    host.agents.inAgentOrder(agentOrder).menuAgents.filter { $0.disabled != true }
+  }
 
   private var viewed: Place {
     if let place { return place }
@@ -715,7 +718,10 @@ struct AgentPanel: View {
     let agent = role.suggests.agent.map { id in
       host.agents.contains { $0.id == id } ? host.agentName(id) : host.harnessName(id)
     }
-    let line = [agent, role.suggests.model, role.suggests.effort?.capitalized].compactMap(\.self).joined(
+    let model =
+      role.suggests.agent.flatMap { host.formatModelChoiceLabel(agentId: $0, model: role.suggests.model) }
+      ?? host.formatModelChoiceLabel(agentId: agentId, model: role.suggests.model)
+    let line = [agent, model, role.suggests.effort?.capitalized].compactMap(\.self).joined(
       separator: " · ")
     return line.isEmpty ? nil : line
   }

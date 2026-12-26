@@ -253,7 +253,8 @@ final class AppModel {
   }
 
   @ObservationIgnored private let defaults = UserDefaults.standard
-  @ObservationIgnored private(set) var knownHosts: KnownHostStore
+  private(set) var knownHosts: KnownHostStore
+  var pairingSaveFailed = false
   @ObservationIgnored private(set) var ownRelayDiscoveryStore: OwnRelayDiscoveryStore
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
@@ -640,6 +641,7 @@ final class AppModel {
     instances = instanceStore.instances
     instancePolicy = nextPolicy()
     followPolicyExpiry()
+    pairingSaveFailed = false
     knownHosts = KnownHostStore(file: scope.knownHostsFile())
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
@@ -941,6 +943,7 @@ final class AppModel {
       }
     #endif
     let known = knownHosts.hosts
+    if knownHosts.readout.needsAttention { phase = .main }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
     allHosts = known.map { host in
@@ -966,6 +969,20 @@ final class AppModel {
     #if DEBUG
       MarketplaceGallery.open(in: self)
     #endif
+  }
+
+  func retryPairings() {
+    knownHosts.open()
+    restorePairedComputers()
+  }
+
+  var showsDamagedPairings: Bool { !isSample && knownHosts.readout.needsAttention }
+
+  func restorePairedComputers() {
+    if allHosts.isEmpty {
+      startKnownHosts()
+      startHosts()
+    }
   }
 
   func continueAfterLocalNetworkNote() {
@@ -1044,6 +1061,8 @@ final class AppModel {
       case .otherAccount:
         return .otherAccount
       }
+    } catch PairingError.storage {
+      return .issue(.storage)
     } catch let error as AccountServiceError where error.code == "device_limit" {
       return .deviceLimit(devices: error.devices, maxDevices: error.maxDevices)
     } catch let error as AccountServiceError where error.status == 409 {
@@ -1088,11 +1107,14 @@ final class AppModel {
     guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
-    guard let token = await access.token(nil) else { return .signedOut }
-    var endpoints = await account.regions.discoveryEndpoints()
-    var result = await Discovery.accountHosts(endpoints: endpoints, token: token, paired: [])
-    if result == .signedOut, let fresh = await access.token(token), fresh != token {
+    let token = await access.token(nil)
+    var endpoints = token == nil ? [] : await account.regions.discoveryEndpoints()
+    guard access.allowed() else { return .unavailable }
+    var result = await Discovery.accountHosts(
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [])
+    if let token, result == .signedOut, let fresh = await access.token(token), fresh != token {
       endpoints = await account.regions.discoveryEndpoints()
+      guard access.allowed() else { return .unavailable }
       result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
     }
     if case .listed(let discovered) = result {
@@ -1209,7 +1231,22 @@ final class AppModel {
     client.account = account.signedInId.value
     return AccountPairing(
       host: host, group: group, device: PairingDevice(name: deviceName, model: UIDevice.current.model),
-      client: client, deviceKey: { try deviceKeys.key() }, store: nil, relay: account.relayAccess)
+      client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess)
+  }
+
+  /// Do not expose a welcome as an added computer until the reviewed write succeeds.
+  func acceptPairingStep(_ step: AccountPairing.Step, review: PairingLinks.ComputerReview) -> AccountPairing.Step? {
+    guard case .added(let known) = step else { return step }
+    do {
+      guard try review.accept(known, store: knownHosts) else {
+        review.cancel()
+        return nil
+      }
+      return step
+    } catch {
+      pairingSaveFailed = true
+      return .failed(.storage)
+    }
   }
 
   /// Connects to a computer an account pairing added, in place of one with its key.
@@ -1412,6 +1449,11 @@ final class AppModel {
 
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
 
+  /// Returns the host only if it is still paired to this device as a recognizable Bot home host.
+  func pairedBotHomeHost(_ id: String) -> HostModel? {
+    host(id).flatMap { $0.isPairedBotHomeHost ? $0 : nil }
+  }
+
   /// The Bots of all paired computers whose work sessions show in projects unless a session says
   /// otherwise.
   var shownProjectBotIds: Set<String> {
@@ -1424,21 +1466,51 @@ final class AppModel {
     return ids
   }
 
-  /// Resolves the owning Bot and its home host for a session's Bot metadata, checking `homeHostId`
-  /// first and falling back to `fallbackHost` or any paired host.
-  func resolveBot(for ref: BotSessionRef, fallbackHost: HostModel) -> (bot: BotView, host: HostModel)? {
-    if let homeId = ref.homeHostId, let home = host(homeId), let bot = home.bot(ref.botId) {
-      return (bot, home)
+  /// Builds per-host ownership snapshots for `BotHomeHost.resolve`.
+  func botHomeHostSnapshots() -> [BotHomeHostSnapshot] {
+    hosts.compactMap { h in
+      guard h.isPairedBotHomeHost else { return nil }
+      return BotHomeHostSnapshot(
+        hostId: h.id,
+        pairedDeviceHostIds: h.pairedDeviceHostIds,
+        botIds: Set(h.bots.map(\.id)),
+        botRequestIds: Set(h.botRequests.map(\.id)),
+        workBotRefs: h.summaries.values.compactMap { $0.origin == .botWork ? $0.bot : nil }
+      )
     }
-    if let bot = fallbackHost.bot(ref.botId) {
-      return (bot, fallbackHost)
+  }
+
+  /// Resolves the owning computer host ID for a Bot session running on `sessionHostId`.
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref) {
+      snapshots ?? botHomeHostSnapshots()
     }
-    for candidate in hosts {
-      if let bot = candidate.bot(ref.botId) {
-        return (bot, candidate)
-      }
-    }
-    return nil
+  }
+
+  /// Resolves the owning computer host ID using a caller-supplied lazy snapshot cache so loops
+  /// build host snapshots at most once per pass (and zero times when every row is same-host).
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref, hosts: snapshotsProvider)
+  }
+
+  /// Resolves the owning Bot and its home host for a session's Bot metadata without ever falling
+  /// back to a synced Bot with the same ID on another computer when the sender is unrecognized.
+  func resolveBot(
+    for ref: BotSessionRef,
+    fallbackHost: HostModel,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> (bot: BotView, host: HostModel)? {
+    let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
+    guard let home = pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
+    return (bot, home)
   }
 
   /// 在首页编辑电脑顺序时重排当前可见主机，同时保留其他账号主机的原槽位。
@@ -2083,9 +2155,9 @@ final class AppModel {
     }
     let botRef = summary?.bot ?? sessionView?.bot
     let botId = botRef?.botId
-    let botHomeHostId = botRef?.homeHostId
-    let resolvedBotHomeId = botHomeHostId ?? host.id
-    let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
+    let resolvedBotHomeId = botRef.map { resolveBotHomeHost(for: $0, on: host.id) } ?? host.id
+    let botHomeHostId = botRef != nil ? resolvedBotHomeId : nil
+    let resolvedBot = botId.flatMap { self.pairedBotHomeHost(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
     // The Bot's own page is its main chat, so only another chat goes on top of it.
     let botChat = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId) : nil
@@ -2146,7 +2218,7 @@ final class AppModel {
       } catch {
         // It comes back on the next launch; there is nothing on screen to retry from.
         Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "hosts").error(
-          "Could not forget a host: \(error.localizedDescription)")
+          "Could not forget a host")
       }
     }
     // The host stops notifying this device first, while it can still be told.
@@ -2176,7 +2248,7 @@ final class AppModel {
     if focusedSession != beforeFocus, foreground {
       NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
-    if allHosts.isEmpty && !account.isSignedIn {
+    if allHosts.isEmpty && !account.isSignedIn && !knownHosts.readout.needsAttention {
       defaults.set(false, forKey: "welcomeFinished")
       phase = .welcome
     }

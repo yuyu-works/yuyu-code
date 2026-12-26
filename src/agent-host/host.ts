@@ -175,6 +175,7 @@ import {
   type MarketSkill,
 } from '@shared/marketplace'
 import { listingIdOf } from '@shared/market-community'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import {
   HANDLE,
   MARKET_WAIT_MS,
@@ -206,6 +207,7 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
+import { subscriptionNotice } from './session-tools/agent-list'
 import { toolAgentStatus } from './session-tools/status'
 import {
   FULL_ACCESS_RANK,
@@ -746,6 +748,8 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SubscriptionUses } from './host/subscription-use'
+import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -865,10 +869,15 @@ export class AgentHost {
   private readonly media: MediaService
   /** yuyu: The files of what waits for the user in a session's or task's own cards. */
   private readonly cardFiles: Pick<JsonFile<unknown>, 'unread'>[] = []
+  /** yuyu: Tracks unreadable files pausing auto-archive and watches `state/` for recovery. */
+  private readonly idleArchivePause: IdleArchivePause
   /** yuyu: Some stored task could not be read, so what is still open is not known. */
   private tasksUnread = false
   /** Archives the sessions left without activity for as long as the user chose. */
   private readonly idleArchiver = new IdleArchiver({
+    refresh: async (sweepDue) => {
+      if (sweepDue || this.idleArchivePause.paused) await this.idleArchivePause.refresh()
+    },
     now: () => Date.now(),
     days: () =>
       effectiveIdleArchiveDays(
@@ -908,6 +917,15 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private readonly subscriptionUses = new SubscriptionUses({
+    routines: () => this.routines.list(),
+    bots: async () => (await this.bots.list()).bots,
+    resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
+    counted: (use) => {
+      this.agents.subscriptions.setUse(use)
+      this.agents.refreshProviderStates()
+    },
+  })
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -1841,6 +1859,23 @@ export class AgentHost {
         this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
+      workflowSteps: {
+        library: () => this.workflowLibrary,
+        agents: () => this.workflowStepAgents(),
+        selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
+        choiceNames: (pick, includeProvider) =>
+          formatModelAndEffortLabels({
+            ...pick,
+            options: this.agentOptions.get(pick.agentId),
+            providers: this.providers.list(),
+            includeProvider,
+          }),
+        translateEffort: async () =>
+          (await this.settingsCall({ kind: 'read' })).file.appearance.effortTranslated,
+        owner: (id) =>
+          this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
+        recheck: () => this.tasks.recheck(),
+      },
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -1881,6 +1916,18 @@ export class AgentHost {
         this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
     this.damaged = new DamagedRecords(options.userDataPath, log)
+    this.idleArchivePause = new IdleArchivePause({
+      stateDir: path.join(options.userDataPath, 'state'),
+      active: () =>
+        effectiveIdleArchiveDays(
+          this.settings.archiveInactiveDays,
+          this.settings.archiveInactiveConfirmedDays,
+        ) !== null,
+      watchState: options.watchState,
+      onChanged: (files) => this.hub.broadcast({ type: 'idleArchive.changed', pause: { files } }),
+      onResumed: () => this.idleArchiver.resume(),
+      log,
+    })
     const inboxFile = agentInboxFile(options.userDataPath, log)
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
@@ -2006,6 +2053,7 @@ export class AgentHost {
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
+      providers: () => this.providers.list(),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
       optionsStale: (agentId) =>
         this.agentProviders?.isOfficialDisabled(agentId)
@@ -2068,6 +2116,10 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      canCheck: ({ sessionId, external }) =>
+        external
+          ? this.sessions.turnLevel(sessionId) !== 'read'
+          : this.sessions.canCheckMcpServer(sessionId),
       check: (server, project) =>
         this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
       failedCalls: (serverId, limit) => this.mcpCalls.list({ serverId, failed: true, limit }),
@@ -2284,10 +2336,11 @@ export class AgentHost {
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
       answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
       attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
-      createProposer: (sessionId, grants) =>
+      createProposer: (sessionId, grants, existingGrants) =>
         this.bots.enrichCreateProposal({
           sessionId,
           grants,
+          existingGrants,
           sessionTitle: this.sessions.sessionTitle(sessionId),
           requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
           sshServerName: (serverId) => {
@@ -2433,7 +2486,10 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        return typeof headers === 'string' ? {} : headers
+        if (typeof headers === 'string') {
+          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
+        }
+        return headers
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
@@ -2676,6 +2732,7 @@ export class AgentHost {
           createWorker: options.threadWorker,
           deferSearchIndex: true,
           log,
+          onRecovered: () => void this.idleArchivePause.refresh(),
         })
       : null
     this.artifacts = new ArtifactStore({
@@ -2932,7 +2989,8 @@ export class AgentHost {
     })
     this.roles = new RolesService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('roles'),
+      // The user's own do not wait for a list of plugins that cannot be read, here and below.
+      plugins: () => this.plugins.resources('roles').catch(() => []),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
@@ -2942,7 +3000,7 @@ export class AgentHost {
     })
     this.commands = new CommandsService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands'),
+      plugins: () => this.plugins.resources('commands').catch(() => []),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
@@ -3103,7 +3161,7 @@ export class AgentHost {
       writers: this.artifactWriters,
       types: this.artifactTypes,
       templates: (this.pluginTemplates = new PluginTemplates({
-        resources: () => this.plugins.resources('templates'),
+        resources: () => this.plugins.resources('templates').catch(() => []),
         log,
       })),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
@@ -4422,6 +4480,8 @@ export class AgentHost {
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
+      applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
+      botTargetCardChanged: (id) => void this.bots.viewChanged(id).catch(() => {}),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -5427,17 +5487,7 @@ export class AgentHost {
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      agents: () =>
-        workflowAgents({
-          statuses: this.agents.statuses(),
-          options: (agentId) => this.agentOptions.get(agentId),
-          catalog: this.catalog,
-          marketplace: this.settings.marketplace,
-          customModels: this.settings.workflow.customModels,
-          customModelTiers: this.settings.workflow.customModelTiers,
-          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
-          providers: this.providers.list(),
-        }),
+      agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
         if (
@@ -5608,6 +5658,19 @@ export class AgentHost {
     const taskGit = createTaskGit(this.execRunner.exec)
     const cardsFile = suggestionsFile(options.userDataPath, log)
     this.cardFiles.push(cardsFile)
+    this.idleArchivePause.add(
+      this.damaged,
+      this.sessions.idleArchivePauseSource(),
+      this.bots.unreadWork(),
+      this.dispatcher.unreadSource(),
+      jsonFileSource(inboxFile),
+      jsonFileSource(cardsFile),
+      {
+        holdFiles: () =>
+          this.tasksUnread ? [path.join(options.userDataPath, 'state', 'threads.db')] : [],
+        refresh: () => Promise.resolve(),
+      },
+    )
     this.workflowSuggestions = new WorkflowSuggestions({
       file: cardsFile,
       dir: path.join(options.userDataPath, 'workflow-cards'),
@@ -5684,6 +5747,7 @@ export class AgentHost {
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
+        this.subscriptionUses.saw(event)
       },
       log,
     })
@@ -5884,7 +5948,8 @@ export class AgentHost {
       host.routines.load(),
       host.memory.load(),
       host.workflowLibrary.load(),
-      host.plugins.load(),
+      // It says so itself, reads the list again soon and tells of the plugins then.
+      host.plugins.load().catch(() => null),
       host.workflowSuggestions.load(),
       // Atomically consume update-resume.json before host:ready so a crash or restart can never
       // trigger post-update recovery more than once.
@@ -5952,10 +6017,19 @@ export class AgentHost {
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
+    const threadsStatus = await host.threads?.ready.catch(() => 'unavailable' as const)
+    await host.damaged.refresh()
+    const threadsBackedUp =
+      threadsStatus === 'recovered' &&
+      host.damaged
+        .openWorkFiles()
+        .some((file) => path.basename(file).startsWith('threads.db.corrupt-'))
     host.tasksUnread =
       host.threads !== null &&
-      (storedTaskIds === null || storedTaskIds.some((id) => !tasksById.has(id)))
+      ((storedTaskIds === null && !threadsBackedUp) ||
+        (storedTaskIds !== null && storedTaskIds.some((id) => !tasksById.has(id))))
     await host.reminders.store.load()
+    await host.idleArchivePause.start()
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -6031,6 +6105,9 @@ export class AgentHost {
     await host.writeConnect()
     options.send({ type: 'host:ready' })
     host.reminders.start()
+    void host.subscriptionUses.start().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
+    })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -6228,6 +6305,19 @@ export class AgentHost {
     const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
     if (archive && view.archivedAt !== null) this.projects.refreshActivity()
     return view
+  }
+
+  private workflowStepAgents() {
+    return workflowAgents({
+      statuses: this.agents.statuses(),
+      options: (agentId) => this.agentOptions.get(agentId),
+      catalog: this.catalog,
+      marketplace: this.settings.marketplace,
+      customModels: this.settings.workflow.customModels,
+      customModelTiers: this.settings.workflow.customModelTiers,
+      agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+      providers: this.providers.list(),
+    })
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
@@ -6822,6 +6912,7 @@ export class AgentHost {
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
+    this.idleArchivePause.syncActive()
     if (
       JSON.stringify(resolveExternalMcpSettings(previous.mcp.kettu.external)) !==
       JSON.stringify(resolveExternalMcpSettings(next.mcp.kettu.external))
@@ -7843,7 +7934,7 @@ export class AgentHost {
       // As above.
     }
     const plugins = pluginCatalog(
-      (await this.plugins.list()).map((plugin) => ({
+      (await this.plugins.list().catch(() => [])).map((plugin) => ({
         ...plugin,
         contents: {
           ...plugin.contents,
@@ -8655,7 +8746,7 @@ export class AgentHost {
         } else if (external.length > 0) {
           for (const id of external) {
             void this.pluginDomains.changed(id, 'settings')
-            void this.plugins.secretChanged(id)
+            void this.plugins.secretChanged(id).catch(() => null)
           }
         }
       }
@@ -11424,6 +11515,7 @@ export class AgentHost {
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
+      this.idleArchivePause.stop()
       this.idleArchiver.stop()
       this.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
@@ -11792,6 +11884,8 @@ export class AgentHost {
               signInId,
               deviceCode,
             }),
+          authorized: () =>
+            this.hub.send([ctx.portId], { type: 'agents.signInAuthorized', agentId, signInId }),
         }),
       'agents.cancelSignIn': ({ agentId, signInId }) => agents.cancelSignIn(agentId, signInId),
       'agents.submitCodexCallback': ({ agentId, signInId, callbackUrl }, ctx) =>
@@ -11871,6 +11965,8 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
+      'agents.setSubscription': ({ agentId, ...change }) =>
+        agents.subscriptions.set(agentId, change),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
         const kept = this.agentOptions.list().map((entry) => entry.agentId)
@@ -12559,6 +12655,9 @@ export class AgentHost {
         (await this.damaged.take()).filter(
           ({ kind }) => kind !== 'sessions' && kind !== 'bot-requests' && kind !== 'bot-handoffs',
         ), // yuyu: ours
+      'sessions.idleArchivePause': async () => ({
+        files: await this.idleArchivePause.refresh(),
+      }), // yuyu: ours
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -12685,6 +12784,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
       },
+      'sessions.rereadHistory': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rereadHistory(sessionId)
+      },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
       'sessions.switchBranch': ({ sessionId, branchId }) => {
         sessions.assertUserWritable(sessionId)
@@ -12772,6 +12875,7 @@ export class AgentHost {
             harnessId: status.harnessId,
             harnessName: status.harnessName,
             status: state,
+            ...subscriptionNotice(status),
             offersFullAccess: this.agents.offersFullAccess(status.id),
             ...(status.harnessId === 'pi'
               ? { permissionModes: piPermissionModesEnabled(this.settings) }
@@ -13048,9 +13152,11 @@ export class AgentHost {
       'sessions.unreadable': ({ seen }) =>
         unreadableNotices([sessions.unreadable, ...this.bots.unreadable], seen),
       'sessions.countInactive': async ({ days }) => {
+        const files = await this.idleArchivePause.refresh()
         const idleMs = days * IDLE_DAY_MS
-        const count = await sessions.countInactive(idleMs)
-        return { count: count + (await this.tasks.countInactive(idleMs)) }
+        const count =
+          (await sessions.countInactive(idleMs)) + (await this.tasks.countInactive(idleMs))
+        return files.length > 0 ? { count, paused: { files } } : { count }
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
@@ -13150,7 +13256,8 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveHome': ({ botId, hostId, skipUnread }) =>
+        this.bots.moveHome(botId, hostId, skipUnread),
       'bots.moveIn': (bundle, { device }) => {
         // Only another computer moving its Bot here sends this, never a window of this one.
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
@@ -13221,7 +13328,8 @@ export class AgentHost {
         return bundle ? { bundle } : null
       },
       'avatarPacks.previewAsset': async ({ asset }) => {
-        const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)
+        // One that has to be asked for again takes longer than a list waits for its images.
+        const dataUrl = await this.marketIcons.avatarAssetDataUrl(asset)
         return dataUrl ? { dataUrl } : null
       },
       'bots.listTargets': async (params) => ({
@@ -13692,8 +13800,8 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
-      'git.switchBranch': ({ projectPath, branch, create }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
+      'git.switchBranch': ({ projectPath, branch, create, expectedHead }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, expectedHead)),
       'git.publishBranch': ({ projectPath, remote, tags }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>

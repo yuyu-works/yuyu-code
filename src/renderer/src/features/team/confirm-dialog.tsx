@@ -11,6 +11,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import type { TeamSummary } from '@shared/teams'
+import { teamLockNotice } from './team-status-format'
 import { useTeamWorkspaceText } from './team-i18n'
 
 export interface ConfirmRequest {
@@ -23,6 +25,7 @@ export interface ConfirmRequest {
 export function useConfirmDialog(): {
   dialog: ReactNode
   confirm: (request: ConfirmRequest) => void
+  confirmEnrollment: (team: TeamSummary | undefined, run: (alarmId?: string) => void) => void
 } {
   const { t } = useTeamWorkspaceText()
   // Kept after closing, so the words stay while the dialog fades.
@@ -52,5 +55,19 @@ export function useConfirmDialog(): {
       </AlertDialogContent>
     </AlertDialog>
   )
-  return { dialog, confirm: (request) => setAsked({ request, open: true }) }
+  const confirm = (request: ConfirmRequest) => setAsked({ request, open: true })
+  return {
+    dialog,
+    confirm,
+    confirmEnrollment(team, run) {
+      if (team?.lockState.level !== 'alarm') return run()
+      // A refresh while the dialog is open must not acknowledge the next alarm.
+      const { alarmId } = team.lockState
+      confirm({
+        ...teamLockNotice(t, team),
+        action: t('teamWorkspace.devices.requestAgainBtn'),
+        run: () => run(alarmId),
+      })
+    },
+  }
 }

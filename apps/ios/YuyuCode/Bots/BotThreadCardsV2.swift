@@ -320,12 +320,16 @@ struct BotTargetAccessCard: View {
 
   var body: some View {
     BotAskCard(
-      icon: entry.handoff != nil
-        ? .bot
-        : entry.registerProjectOnly ? .folderAdd : BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder,
+      icon: entry.unregisterProjectOnly
+        ? .trash
+        : entry.handoff != nil
+          ? .bot
+          : entry.registerProjectOnly ? .folderAdd : BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder,
       title: title, place: place, reason: entry.reason, danger: entry.handoff == nil && chosenLevel == .full
     ) {
-      if let handoff = entry.handoff {
+      if entry.unregisterProjectOnly {
+        Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
+      } else if let handoff = entry.handoff {
         if !handoff.text.isEmpty {
           AskCode(text: handoff.text, lines: 4, indent: 0, foldId: "bot-handoff-text:\(entry.id)")
         }
@@ -411,6 +415,7 @@ struct BotTargetAccessCard: View {
   }
 
   private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
+    guard !entry.unregisterProjectOnly || decision == .decline else { return }
     if decision != .decline, foldGate.revealIfFolded() { return }
     busy = true
     let mode: BotHostProjectMode? = entry.requestedProjectPath == nil ? .allProjects : .selectedProjects
@@ -420,7 +425,11 @@ struct BotTargetAccessCard: View {
       if decision != .decline {
         let choosesFullAccess = chosenLevel == .full
         guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
-          model.isOpenEntry(entry.id)
+          model.isOpenEntry(entry.id),
+          model.requests.contains(where: {
+            guard case .botTargetAccess(let current) = $0 else { return false }
+            return current.id == entry.id && !current.unregisterProjectOnly
+          })
         else { return }
       }
       do {
@@ -447,6 +456,12 @@ struct BotTargetAccessLine: View {
       ?? entry.hostName
     let name = entry.botName.isEmpty ? String(localized: "the Bot") : entry.botName
     switch entry.outcome {
+    case .allowed(_, _, let paths, _, _) where entry.unregisterProjectOnly:
+      AnsweredRequestLine(
+        .ok, String(localized: "Removed from the sidebar", table: "Yuyu"),
+        subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
+    case .declined where entry.unregisterProjectOnly:
+      AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
     case .allowed(let permanent, _, _, let level, _):
       let reads = (level ?? entry.requestedLevel) == .read
       AnsweredRequestLine(
@@ -483,7 +498,7 @@ struct BotSshAccessCard: View {
   }
 
   var body: some View {
-    let server = VisibleText.marked(entry.alias.isEmpty ? entry.endpoint : entry.alias)
+    let server = entry.serverLabel
     let endpoint = VisibleText.marked(entry.endpoint)
     BotAskCard(
       icon: .server, title: Text("Let it use SSH on \(server)?"),
@@ -531,7 +546,7 @@ struct BotSshAccessLine: View {
   let entry: BotSshAccessEntry
 
   var body: some View {
-    let server = entry.alias.isEmpty ? entry.endpoint : entry.alias
+    let server = entry.serverLabel
     switch entry.outcome {
     case .allowed(let permanent, let level):
       AnsweredRequestLine(
@@ -657,6 +672,7 @@ private struct BotChannelReplyAskView: View {
   let entryId: String
   let ask: BotChannelReplyEntry.Ask
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var expanded = false
   @State private var shownSample = FoldHeightSample()
   @State private var wholeSample = FoldHeightSample()
@@ -722,23 +738,23 @@ private struct BotChannelReplyAskView: View {
     }
     .onChange(of: measureKey) { _, _ in
       expanded = false
-      foldGate?.report(foldId, whole: false) {
+      foldGate?.report(foldId, owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       expanded = false
-      foldGate?.report(new, whole: false) {
+      foldGate?.report(new, owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 
@@ -748,6 +764,7 @@ private struct BotChannelReplyFilesView: View {
   let entryId: String
   let files: [BotChannelReplyEntry.ReplyFile]
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAll = false
 
   private var folds: Bool { files.count > 5 }
@@ -808,18 +825,18 @@ private struct BotChannelReplyFilesView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAll = false
-      foldGate?.report(new, whole: !folds) {
+      foldGate?.report(new, owner: foldOwner, whole: !folds) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 
   private func kindText(_ kind: BotChannelReplyEntry.ReplyFile.Kind) -> Text {
@@ -919,8 +936,15 @@ struct BotWorkRequestCard: View {
   @State private var confirming: RequestAnswer?
   @State private var foldGate = RequestFoldGate()
 
-  private var targetHost: HostModel {
-    entry.workHostId.flatMap { app.host($0) } ?? model.host
+  private var targetHost: HostModel? {
+    entry.workSessionHost(local: model.host, paired: app.pairedBotHomeHost)
+  }
+
+  private var missingPairing: some View {
+    Text("This phone is not paired with that computer.", tableName: "Yuyu")
+      .yuyuFont(.facts)
+      .foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   /// 来源副标题：工作会话标题 + 所在主机名。
@@ -935,6 +959,7 @@ struct BotWorkRequestCard: View {
   private var subject: AskedSubject { AskedSubject(entry.syntheticToolEntry) }
 
   private func openWorkSession() {
+    guard let targetHost else { return }
     app.open(
       SessionRef(hostId: targetHost.id, sessionId: entry.workSessionId),
       regular: splitCanDockColumns
@@ -993,10 +1018,14 @@ struct BotWorkRequestCard: View {
         .foregroundStyle(Palette.ink3)
         .lineLimit(1)
       Spacer(minLength: 4)
-      Button("Open", action: openWorkSession)
-        .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .buttonStyle(.plain)
+      if targetHost != nil {
+        Button("Open", action: openWorkSession)
+          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+          .foregroundStyle(Palette.primaryInk)
+          .buttonStyle(.plain)
+      } else {
+        missingPairing
+      }
     }
     .padding(.horizontal, 4)
   }
@@ -1044,11 +1073,14 @@ struct BotWorkRequestCard: View {
           }
         }
         Spacer()
-        Button("Open", action: openWorkSession)
-          .yuyuFont(.scaled(12.5, .semibold, relativeTo: .caption))
-          .foregroundStyle(Palette.primaryInk)
-          .buttonStyle(.plain)
+        if targetHost != nil {
+          Button("Open", action: openWorkSession)
+            .yuyuFont(.scaled(12.5, .semibold, relativeTo: .caption))
+            .foregroundStyle(Palette.primaryInk)
+            .buttonStyle(.plain)
+        }
       }
+      if targetHost == nil { missingPairing }
 
       if let text = subject.text {
         AskCode(
@@ -1067,7 +1099,7 @@ struct BotWorkRequestCard: View {
         AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
       }
 
-      if entry.waits, entry.lacksEditChanges {
+      if entry.waits, entry.lacksEditChanges, targetHost != nil {
         AskFact(
           icon: .alertCircle,
           text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
@@ -1097,15 +1129,17 @@ struct BotWorkRequestCard: View {
                 .buttonStyle(.secondary(.regular, fill: true))
                 .disabled(!model.host.state.isConnected)
               }
-              Button(action: openWorkSession) {
-                Label {
-                  Text("Open work session", tableName: "Yuyu")
-                } icon: {
-                  Image(icon: .external)
+              if targetHost != nil {
+                Button(action: openWorkSession) {
+                  Label {
+                    Text("Open work session", tableName: "Yuyu")
+                  } icon: {
+                    Image(icon: .external)
+                  }
+                  .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.secondary(.regular, fill: true))
               }
-              .buttonStyle(.secondary(.regular, fill: true))
             }
           } else {
             let destroys = entry.syntheticToolEntry.effectivePermissionRisk == .destructive
@@ -1197,18 +1231,21 @@ struct BotWorkApprovalContext {
   let route: BotWorkApprovalRoute
   let answerer: RequestAnswerer
   let workRequest: BotRequest?
-  let homeHost: HostModel
+  let homeHost: HostModel?
   let bot: BotView?
   let botName: String
 
   @MainActor
   static func resolve(model: SessionModel, app: AppModel) -> BotWorkApprovalContext {
     let botRef = model.summary?.bot ?? model.host.summary(model.id)?.bot
-    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let resolvedHomeId = botRef.map { app.resolveBotHomeHost(for: $0, on: model.host.id) } ?? model.host.id
+    let homeHost = app.pairedBotHomeHost(resolvedHomeId)
+    let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-    let workRequest = BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+    }
     let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest) }
     let botMainSessionId = target?.chatSessionId ?? bot?.mainSessionId ?? bot?.defaultChat?.sessionId
 
@@ -1216,8 +1253,8 @@ struct BotWorkApprovalContext {
       workHostId: model.host.id,
       workSessionId: model.id,
       workRequest: workRequest,
-      botHomeHostId: homeHost.id,
-      botHomeHostOnline: homeHost.state.isConnected,
+      botHomeHostId: resolvedHomeId,
+      botHomeHostOnline: homeHost?.state.isConnected ?? false,
       botMainSessionId: botMainSessionId,
       botsLoaded: true,
       directRestrictedByHost: model.botWorkDirectRestricted
@@ -1226,7 +1263,7 @@ struct BotWorkApprovalContext {
     let answerer: RequestAnswerer
     if case .direct(let targetHostId, let targetSessionId, let fallbackHostId, let fallbackSessionId) = route {
       let targetHost = app.host(targetHostId) ?? model.host
-      let fallbackHost = fallbackHostId.flatMap { app.host($0) }
+      let fallbackHost = fallbackHostId.flatMap { app.pairedBotHomeHost($0) }
       answerer = RequestAnswerer(
         host: targetHost,
         sessionId: targetSessionId,
@@ -1235,7 +1272,7 @@ struct BotWorkApprovalContext {
         failed: { [weak model] in model?.fail($0) },
         onRestricted: { [weak model] in model?.botWorkDirectRestricted = true },
         isOpenRequest: { [weak model] in model?.isOpenRequest(requestId: $0) ?? false },
-        isOpenEntry: { [weak model] in model?.isOpenEntry($0) ?? false }
+        currentRequest: { [weak model] id in model?.requests.first { $0.id == id } }
       )
     } else {
       answerer = model.answerer
@@ -1299,28 +1336,16 @@ struct BotWorkReadOnlyPermissionCard: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel {
-    botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-  }
-
-  private var escalated: Bool {
-    forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
-  }
-
   var body: some View {
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let escalated = forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 8) {
         if escalated {
@@ -1360,7 +1385,7 @@ struct BotWorkReadOnlyPermissionCard: View {
 
       AskedAccessRows(tool: tool)
 
-      if escalated, let botId = botRef?.botId {
+      if escalated, let homeHost, let botId = botRef?.botId {
         let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest, bots: homeHost.bots) }
         Button {
           app.open(
@@ -1403,37 +1428,25 @@ struct BotWorkReadOnlyBar: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel {
-    botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-  }
-
-  private var executionLevel: BotGrantLevel? {
-    BotWorkApprovalRouting.executionLevel(
-      agentId: session.agentId, request: workRequest, config: model.config)
-  }
-
   private var isRunning: Bool {
     session.status == .running || session.status == .starting || session.status == .awaitingPermission
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let executionLevel = BotWorkApprovalRouting.executionLevel(
+      agentId: session.agentId, request: workRequest, config: model.config)
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top, spacing: 8) {
-        if let bot {
+        if let bot, let homeHost {
           BotAvatarView(
             avatar: bot.avatar, size: 22, status: bot.status, host: homeHost, botId: bot.id,
             fallbackName: bot.name, ground: Palette.card
@@ -1492,10 +1505,13 @@ struct BotWorkReadOnlyBar: View {
           .disabled(!model.host.state.isConnected)
         }
 
-        if let botId = botRef?.botId {
+        if let homeHost, let botId = botRef?.botId {
           Button {
-            let quote = "Regarding \"\(session.title ?? model.id)\": "
-            let chatId = resolveSourceChatId(botId: botId)
+            let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let quote = title.isEmpty
+              ? String(localized: "About this session: ", table: "Yuyu")
+              : String(localized: "About “\(title)”: ", table: "Yuyu")
+            let chatId = resolveSourceChatId(botId: botId, on: homeHost)
             app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
           } label: {
             Label("Tell \(botName)", image: .chat)
@@ -1536,7 +1552,7 @@ struct BotWorkReadOnlyBar: View {
     .failureAlert($failure)
   }
 
-  private func resolveSourceChatId(botId: String) -> String {
+  private func resolveSourceChatId(botId: String, on homeHost: HostModel) -> String {
     guard let bot = homeHost.bot(botId) else { return "main" }
     if let reqId = botRef?.requestId,
       let req = homeHost.botRequests.first(where: { $0.id == reqId }),

@@ -157,6 +157,12 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.idleRelease']({ fallback: ['2.1.325'] }))
   })
 
+  it('takes nothing for sessions.idleArchivePause', () => {
+    expect(posix['sessions.idleArchivePause'](undefined)).toBeUndefined()
+    expect(posix['sessions.idleArchivePause']({})).toBeUndefined()
+    rejects(() => posix['sessions.idleArchivePause']({ files: [] }))
+  })
+
   it('takes no parameters for host.load.watch and host.load.unwatch', () => {
     for (const method of ['host.load.watch', 'host.load.unwatch'] as const) {
       expect(posix[method](undefined)).toBeUndefined()
@@ -632,6 +638,32 @@ describe('createValidators', () => {
     bad({ setting: 'autoCompactWindow', value: 200000 })
     bad({ setting: 'autoCompactWindow', model: '', value: 200000 })
     rejects(() => posix['agents.setClaudeSetting']({ agentId: 'claude-code' }))
+  })
+
+  it('takes the day a subscription ends and whether it renews, either or both (#1484)', () => {
+    const set = posix['agents.setSubscription']
+    const agentId = 'claude-code~work'
+    for (const change of [
+      { day: '2028-02-29' },
+      // One already past is the user's to enter, and null takes back what they set.
+      { day: '1999-12-31', renews: true },
+      { day: null },
+      { renews: false },
+      { renews: null },
+    ]) {
+      expect(set({ agentId, ...change, x: 1 })).toEqual({ agentId, ...change })
+    }
+    const bad = (change: Record<string, unknown>): void =>
+      rejects(() => set({ agentId, ...change }))
+    bad({})
+    const noDays = ['2027-02-29', '2028-2-9', '2028-02-29T00:00:00Z', ' 2028-02-29', '', 20280229]
+    for (const day of noDays) bad({ day })
+    bad({ renews: 'yes' })
+    // One wrong half stores nothing of the other.
+    bad({ day: '2028-02-29', renews: 1 })
+    rejects(() => set({ day: '2028-02-29' }))
+    // Its log line tells of a mistake without the day.
+    expect(() => set({ agentId, day: '2027-02-29' })).toThrow(/^(?!.*2027).*YYYY-MM-DD/)
   })
 
   it('takes only a site Settings offers for a Codebuddy Code agent', () => {
@@ -3868,6 +3900,80 @@ describe('computer use requests', () => {
         tags: Array.from({ length: 201 }, (_, i) => `v1.0.${i}`),
       }),
     )
+  })
+
+  it('validates git.switchBranch optional expectedHead and rejects unsafe formats', () => {
+    expect(
+      posix['git.switchBranch']({ projectPath: '/p', branch: 'feat/a', create: true, extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/a',
+      create: true,
+    })
+    expect(posix['git.switchBranch']({ projectPath: '/p', branch: 'main', create: false })).toEqual(
+      {
+        projectPath: '/p',
+        branch: 'main',
+        create: false,
+      },
+    )
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: true,
+        expectedHead: 'A'.repeat(40),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'fix/loose',
+      create: true,
+      expectedHead: 'a'.repeat(40),
+    })
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: true,
+        expectedHead: 'f'.repeat(64),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'fix/loose',
+      create: true,
+      expectedHead: 'f'.repeat(64),
+    })
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: false,
+        expectedHead: 'a'.repeat(40),
+      }),
+    )
+    for (const bad of [
+      '',
+      'abc1234',
+      '0'.repeat(40),
+      '0'.repeat(64),
+      'z'.repeat(40),
+      '--force',
+      '-b',
+      'HEAD',
+      `${'a'.repeat(40)}\n`,
+      `${'a'.repeat(40)}\0`,
+      123,
+      null,
+    ]) {
+      rejects(() =>
+        posix['git.switchBranch']({
+          projectPath: '/p',
+          branch: 'fix/loose',
+          create: true,
+          expectedHead: bad,
+        }),
+      )
+    }
   })
 
   it('validates git stash RPCs and rejects option injection or unsafe stash refs', () => {

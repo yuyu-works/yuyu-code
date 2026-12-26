@@ -1334,6 +1334,18 @@ struct PersonalAgentTests {
     #expect(sections.needsYou.first?.state.request?.id == "req-asks")
   }
 
+  @Test func interruptedRoutineCanRunAgain() throws {
+    var run = try handoffRequest("run", "failed", [
+      "source": .object(["kind": "routine", "routineId": "daily"]),
+      "errorCode": "bot_routine_interrupted",
+    ])
+    #expect(run.notDoneCategory == .interrupted)
+    #expect(run.interruptedRoutineId == "daily")
+    run.errorCode = nil
+    #expect(run.notDoneCategory == .failed)
+    #expect(run.interruptedRoutineId == nil)
+  }
+
   @Test func workARestartInterruptedIsToldFromWorkThatAsks() throws {
     let interrupted = try handoffRequest("req-1", "waiting_user")
     #expect(interrupted.isInterruptedWaiting)

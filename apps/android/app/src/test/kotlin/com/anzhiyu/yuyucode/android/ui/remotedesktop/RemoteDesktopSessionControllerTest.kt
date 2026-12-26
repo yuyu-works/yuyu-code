@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -15,6 +16,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.live.ComputerWindowStream
 import com.anzhiyu.yuyucode.android.ui.live.WindowState
 import com.anzhiyu.yuyucode.android.ui.live.message
 import com.anzhiyu.yuyucode.kit.core.HostChannel
@@ -47,8 +51,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.HostReach
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import java.util.ArrayDeque
@@ -118,9 +124,21 @@ class RemoteDesktopSessionControllerTest {
         private var closed: Boolean = false
         override val isClosed: Boolean get() = closed
 
+        override var pendingMode: RemoteDesktopMode? = null
+        override var closeReason: String? = null
+
         fun emit(event: RemoteDesktopBinaryInbound) {
+            if (closed) return
+            when (val message = (event as? RemoteDesktopBinaryInbound.Control)?.message) {
+                is RemoteDesktopHostToViewerControl.ModeChanged -> pendingMode = message.mode
+                is RemoteDesktopHostToViewerControl.SessionClosed -> closeReason = message.reason
+                else -> if (event is RemoteDesktopBinaryInbound.Closed) closeReason = event.reason
+            }
             eventChannel.trySend(event)
+            if (closeReason != null) close()
         }
+
+        override val viewerToReplace: String get() = openParams.replaces ?: viewerId
 
         override fun send(message: RemoteDesktopViewerToHostControl) {
             if (!closed) {
@@ -139,9 +157,13 @@ class RemoteDesktopSessionControllerTest {
     private class FakeRemoteTransport(
         var blockedRdRelay: Boolean = false,
     ) : RemoteDesktopRemoteTransport {
+        override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Online)
         val reachFlow = MutableStateFlow<HostReach?>(null)
         override val reachState: Flow<HostReach?> get() = reachFlow
 
+        override val sessions = MutableStateFlow<Int?>(null)
+        var readiness = RemoteChannel.DesktopReadiness.READY
+        override suspend fun readiness() = readiness
         val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
         val closeP2pCount = AtomicInteger(0)
         private val nextSessionIndex = AtomicInteger(1)
@@ -216,6 +238,7 @@ class RemoteDesktopSessionControllerTest {
         useBinaryTransport: Boolean = true,
         blockedRdRelay: Boolean = false,
         channel: FakeHostChannel = FakeHostChannel(),
+        confirm: suspend (String) -> Boolean = { false },
     ): ControllerHarness {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val host = HostModel(
@@ -231,6 +254,7 @@ class RemoteDesktopSessionControllerTest {
             scope = controllerScope,
             onRemoteCursorUpdate = {},
             onToast = {},
+            confirmRdRelay = confirm,
             remoteTransport = transport,
             mainExecutor = { it() },
             elapsedRealtimeMs = { testScheduler.currentTime },
@@ -274,6 +298,150 @@ class RemoteDesktopSessionControllerTest {
         session.emit(RemoteDesktopBinaryInbound.Control(ready))
         session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
         runCurrent()
+    }
+
+    @Test
+    fun `only an outstanding heartbeat number measures latency from the local clock`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val first = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            val ping = first.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionPing>().single()
+            fun answer(id: Int) = first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.SessionPong(id, sentAtMs = -999, hostTimeMs = 0),
+            ))
+            advanceTimeBy(40)
+            answer(ping.id + 1)
+            runCurrent()
+            assertNull(h.controller.uiState.value.displayRttMs)
+            answer(ping.id)
+            runCurrent()
+            assertEquals(40.0, h.controller.uiState.value.displayRttMs)
+            advanceTimeBy(5960)
+            runCurrent()
+            assertTrue(h.controller.uiState.value.poorNetwork)
+            assertEquals(4000.0, h.controller.uiState.value.displayRttMs)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `the same window skips a declined node on resume until manual reconnect`() = runTest {
+        val h = createHarness()
+        var prompts = 0
+        val subscriptions = mutableListOf<(suspend (String) -> Boolean)?>()
+        val window = object : ComputerWindowStream(h.host, "session", h.controllerScope, { prompts++; false }) {
+            override fun subscribe(approveNode: (suspend (String) -> Boolean)?) {
+                subscriptions.add(approveNode)
+            }
+        }
+        try {
+            window.start()
+            assertFalse(requireNotNull(subscriptions.single())("Harbour"))
+            repeat(3) {
+                window.stop()
+                window.start()
+                assertNull(subscriptions[it + 1])
+            }
+            assertEquals(1, prompts)
+            window.reconnect()
+            assertFalse(requireNotNull(subscriptions[4])("Harbour"))
+            assertEquals(2, prompts)
+        } finally {
+            window.stop()
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `declining a node skips it across three automatic returns until manual reconnect`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var prompts = 0
+        val h = createHarness(confirm = { prompts++; false })
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            assertFalse(requireNotNull(sessions.single().openParams.confirmRdRelay)("Harbour"))
+            repeat(3) {
+                val current = sessions.last()
+                bringToLive(current, RemoteDesktopRouteKind.DIRECT)
+                h.controller.pictureCame()
+                current.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                advanceTimeBy(10_000)
+                runCurrent()
+                assertEquals(it + 2, sessions.size)
+                assertNull(sessions.last().openParams.confirmRdRelay)
+            }
+            assertEquals(1, prompts)
+            h.controller.reconnect()
+            runCurrent()
+            assertFalse(requireNotNull(sessions.last().openParams.confirmRdRelay)("Harbour"))
+            assertEquals(2, prompts)
+        } finally {
+            h.tearDown()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `leaving the viewer cancels a scheduled return`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            bringToLive(sessions.single(), RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            sessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(2, sessions.size)
+            sessions.last().emit(RemoteDesktopBinaryInbound.Error(HostRpcException("timeout", "")))
+            runCurrent()
+            h.controller.closeAndRelease()
+            advanceTimeBy(60_000)
+            assertEquals(2, sessions.size)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a modern computer still enforces the old viewer after RPC fallback`() = runTest {
+        var asked: JsonObject? = null
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
+            asked = params
+            throw HostRpcException("forbidden", "", reason = "rd_owner_disconnected")
+        }
+        val h = createHarness(channel = channel)
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.ModeChanged(first.viewerId, RemoteDesktopMode.VIEW, null),
+            ))
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            val next = sessions.last()
+            next.emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT, next.openParams.replaces))
+            runCurrent()
+            assertEquals(JsonPrimitive(first.viewerId), asked?.get("replaces"))
+            assertEquals(JsonPrimitive("view"), asked?.get("mode"))
+            assertNull(asked?.get("takeOver"))
+            assertEquals(RemoteDesktopSessionUiState.Phase.Closed("rd_owner_disconnected"), h.controller.uiState.value.phase)
+            advanceTimeBy(60_000)
+            assertEquals(2, sessions.size)
+        } finally {
+            h.tearDown()
+        }
     }
 
     @Test
@@ -324,7 +492,7 @@ class RemoteDesktopSessionControllerTest {
         var asked: JsonObject? = null
         val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
             asked = params
-            CompletableDeferred<JsonElement>().await()
+            legacyOpen("rpc")
         }
         val rpc = createHarness(useBinaryTransport = false, channel = channel)
         try {
@@ -534,7 +702,7 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
-    fun `ReconnectingP2p with active openSession pause then background Closed then resume reconnects`() = runTest {
+    fun `Reconnecting with active openSession pause then background Closed then resume reconnects`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
             h.controller.start()
@@ -542,7 +710,7 @@ class RemoteDesktopSessionControllerTest {
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
 
-            // Drop P2P -> enters ReconnectingP2p and schedules 1.5s backoff.
+            // Drop P2P -> reopen immediately.
             h.transport.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Closed(
                     reason = null,
@@ -551,14 +719,14 @@ class RemoteDesktopSessionControllerTest {
                 ),
             )
             runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
 
-            // Advance 1.5s so attempt #1 openSession() runs and resets routeKind = null.
+            // The last successful route stays visible.
             advanceTimeBy(1_500L)
             runCurrent()
             assertEquals(2, h.transport.openedSessions.size)
-            assertNull(h.controller.uiState.value.routeKind)
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
+            assertEquals(RemoteDesktopRouteKind.P2P, h.controller.uiState.value.routeKind)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
 
             // Pause during attempt #1, then attempt #1 closes in background.
             h.controller.setLifecyclePaused(true)
@@ -572,7 +740,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(2, h.transport.openedSessions.size)
 
-            // Resume -> MUST reconnect instead of staying stuck in ReconnectingP2p.
+            // Resume -> MUST reconnect instead of staying stuck in Reconnecting.
             h.controller.setLifecyclePaused(false)
             runCurrent()
             assertEquals(3, h.transport.openedSessions.size)
@@ -610,7 +778,7 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
-    fun `pause during pending p2pReconnectJob cancels background timer and reconnects cleanly on resume`() = runTest {
+    fun `pause during pending retry cancels background timer and reconnects cleanly on resume`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
             h.controller.start()
@@ -625,25 +793,27 @@ class RemoteDesktopSessionControllerTest {
                 ),
             )
             runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-            assertEquals(1, h.transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+            assertEquals(2, h.transport.openedSessions.size)
 
-            // Pause while the 1.5s p2pReconnectJob is still pending.
+            // A second drop puts the next attempt on the one-second timer.
+            h.transport.openedSessions[1].emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.P2P))
+            runCurrent()
             advanceTimeBy(500L)
             h.controller.setLifecyclePaused(true)
 
             // Even after waiting well past all backoff windows in background, no dial starts.
             advanceTimeBy(15_000L)
             runCurrent()
-            assertEquals(1, h.transport.openedSessions.size)
+            assertEquals(2, h.transport.openedSessions.size)
 
             // Resume -> immediately reconnects cleanly.
             h.controller.setLifecyclePaused(false)
             runCurrent()
-            assertEquals(2, h.transport.openedSessions.size)
-            assertTrue(h.transport.openedSessions[1].openParams.bypassP2pBackoff)
+            assertEquals(3, h.transport.openedSessions.size)
+            assertTrue(h.transport.openedSessions[2].openParams.bypassP2pBackoff)
 
-            bringToLive(h.transport.openedSessions[1], RemoteDesktopRouteKind.P2P)
+            bringToLive(h.transport.openedSessions[2], RemoteDesktopRouteKind.P2P)
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
         } finally {
             h.tearDown()
@@ -681,6 +851,7 @@ class RemoteDesktopSessionControllerTest {
         try {
             h1.controller.start()
             runCurrent()
+            bringToLive(h1.transport!!.openedSessions.single(), RemoteDesktopRouteKind.DIRECT)
             h1.controller.setLifecyclePaused(true)
             h1.transport!!.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Control(
@@ -707,6 +878,7 @@ class RemoteDesktopSessionControllerTest {
         try {
             h2.controller.start()
             runCurrent()
+            bringToLive(h2.transport!!.openedSessions.single(), RemoteDesktopRouteKind.DIRECT)
             h2.controller.setLifecyclePaused(true)
             h2.transport!!.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Error(HostRpcException("forbidden", "Permission denied")),
@@ -744,103 +916,40 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
-    fun `LIVE arriving while paused pauses non-P2P stream and tears down P2P stream until resume`() = runTest {
-        // Non-P2P: LIVE while paused -> Paused + VideoPause(true); resume -> Live + VideoPause(false).
-        val h1 = createHarness()
-        try {
-            h1.controller.start()
-            runCurrent()
-            h1.controller.setLifecyclePaused(true)
-
-            val session = h1.transport!!.openedSessions[0]
-            bringToLive(session, RemoteDesktopRouteKind.LAN_DIRECT)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, h1.controller.uiState.value.phase)
-            assertEquals(listOf(RemoteDesktopViewerToHostControl.VideoPause(true)), session.sentMessages.toList())
-
-            h1.controller.setLifecyclePaused(false)
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.Live, h1.controller.uiState.value.phase)
-            assertTrue(session.sentMessages.contains(RemoteDesktopViewerToHostControl.VideoPause(false)))
-            assertTrue(session.sentMessages.contains(RemoteDesktopViewerToHostControl.VideoRequestKeyframe))
-            assertEquals(1, h1.transport.openedSessions.size)
-        } finally {
-            h1.tearDown()
-        }
-
-        // P2P: LIVE while paused -> tear down P2P + closeP2pConnections; resume -> reconnect().
-        val h2 = createHarness(blockedRdRelay = true)
-        try {
-            h2.controller.start()
-            runCurrent()
-            h2.controller.setLifecyclePaused(true)
-
-            val session = h2.transport!!.openedSessions[0]
-            bringToLive(session, RemoteDesktopRouteKind.P2P)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, h2.controller.uiState.value.phase)
-            assertTrue(session.isClosed)
-            assertEquals(1, h2.transport.closeP2pCount.get())
-
-            h2.controller.setLifecyclePaused(false)
-            runCurrent()
-            assertEquals(2, h2.transport.openedSessions.size)
-        } finally {
-            h2.tearDown()
-        }
-    }
-
-    // ==================== Defect 2: No Premature Flip to Phase.Live ====================
-
-    @Test
-    fun `connecting pause with still-open binarySession then resume stays Connecting without VideoPause(false)`() = runTest {
-        val h = createHarness()
-        try {
-            h.controller.start()
-            runCurrent()
-            val session = h.transport!!.openedSessions[0]
-            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
-
-            h.controller.setLifecyclePaused(true)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
-            assertTrue(session.sentMessages.isEmpty())
-
-            h.controller.setLifecyclePaused(false)
-            runCurrent()
-
-            // Must stay Connecting, NOT flip to Live, NOT send VideoPause(false), and NOT open a duplicate session.
-            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
-            assertNull(h.controller.uiState.value.viewerId)
-            assertTrue(session.sentMessages.isEmpty())
-            assertEquals(1, h.transport.openedSessions.size)
-
-            // Actual server SessionReady + LIVE transitions to Phase.Live.
-            bringToLive(session, RemoteDesktopRouteKind.LAN_DIRECT)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
-            assertEquals(session.viewerId, h.controller.uiState.value.viewerId)
-        } finally {
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun `ConnectingP2p pause with still-open binarySession then resume stays ConnectingP2p without VideoPause(false)`() = runTest {
-        val h = createHarness(blockedRdRelay = true)
-        try {
-            h.controller.start()
-            runCurrent()
-            val session = h.transport!!.openedSessions[0]
-            session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.P2P, null))
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ConnectingP2p, h.controller.uiState.value.phase)
-
-            h.controller.setLifecyclePaused(true)
-            h.controller.setLifecyclePaused(false)
-            runCurrent()
-
-            assertEquals(RemoteDesktopSessionUiState.Phase.ConnectingP2p, h.controller.uiState.value.phase)
-            assertTrue(session.sentMessages.isEmpty())
-            assertEquals(1, h.transport.openedSessions.size)
-        } finally {
-            h.tearDown()
+    fun `connecting pause cancels the dial and ignores a late LIVE until a fresh foreground attempt`() = runTest {
+        for (blocked in listOf(false, true)) {
+            val h = createHarness(blockedRdRelay = blocked)
+            try {
+                h.controller.start()
+                runCurrent()
+                val transport = requireNotNull(h.transport)
+                val first = transport.openedSessions.single()
+                val phase = if (blocked) RemoteDesktopSessionUiState.Phase.ConnectingP2p
+                    else RemoteDesktopSessionUiState.Phase.Connecting
+                advanceTimeBy(100)
+                h.controller.setLifecyclePaused(true)
+                assertTrue(first.isClosed)
+                assertEquals(1, transport.closeP2pCount.get())
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(1, transport.openedSessions.size)
+                assertEquals(phase, h.controller.uiState.value.phase)
+                assertTrue(first.sentMessages.isEmpty())
+                h.controller.setLifecyclePaused(false)
+                runCurrent()
+                assertEquals(2, transport.openedSessions.size)
+                val next = transport.openedSessions.last()
+                assertTrue(next.openParams.bypassP2pBackoff)
+                assertEquals(first.viewerId, next.openParams.replaces)
+                assertEquals(phase, h.controller.uiState.value.phase)
+                assertNull(h.controller.uiState.value.viewerId)
+                bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+                assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
+                assertEquals(next.viewerId, h.controller.uiState.value.viewerId)
+            } finally {
+                h.tearDown()
+            }
         }
     }
 
@@ -877,178 +986,74 @@ class RemoteDesktopSessionControllerTest {
     // ==================== Defect 3: P2P Auto-Reconnect Backoff Across Transient Errors ====================
 
     @Test
-    fun `P2P reconnect transient Errors continue full 1_5s 3s 6s backoff schedule and recover on final attempt`() = runTest {
-        val h = createHarness(blockedRdRelay = true)
-        try {
-            h.controller.start()
-            runCurrent()
-            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
-            assertEquals(RemoteDesktopRouteKind.P2P, h.controller.uiState.value.routeKind)
-
-            // Initial P2P drop -> schedules 1.5s delay (attempt #1).
-            h.transport.openedSessions[0].emit(
-                RemoteDesktopBinaryInbound.Closed(
-                    reason = null,
-                    transportDropped = true,
-                    routeKind = RemoteDesktopRouteKind.P2P,
-                ),
-            )
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            advanceTimeBy(1_499L)
-            runCurrent()
-            assertEquals(1, h.transport.openedSessions.size)
-
-            advanceTimeBy(1L)
-            runCurrent()
-            assertEquals(2, h.transport.openedSessions.size)
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-            // Even though openSession() reset routeKind to null, wasP2p context is preserved.
-            assertNull(h.controller.uiState.value.routeKind)
-
-            // Attempt #1 fails with transient non-restricted Error -> schedules 3s delay (attempt #2).
-            h.transport.openedSessions[1].emit(
-                RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", "Transient ICE failure")),
-            )
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            advanceTimeBy(2_999L)
-            runCurrent()
-            assertEquals(2, h.transport.openedSessions.size)
-
-            advanceTimeBy(1L)
-            runCurrent()
-            assertEquals(3, h.transport.openedSessions.size)
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            // Attempt #2 fails with transient P2P punch Timeout wrapped as officialRelayRestrictedError -> schedules 6s delay (attempt #3).
-            h.transport.openedSessions[2].emit(
-                RemoteDesktopBinaryInbound.Error(
-                    ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.TIMEOUT),
-                ),
-            )
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            advanceTimeBy(5_999L)
-            runCurrent()
-            assertEquals(3, h.transport.openedSessions.size)
-
-            advanceTimeBy(1L)
-            runCurrent()
-            assertEquals(4, h.transport.openedSessions.size)
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            // Attempt #3 succeeds -> Live!
-            bringToLive(h.transport.openedSessions[3], RemoteDesktopRouteKind.P2P)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
-            assertEquals(RemoteDesktopRouteKind.P2P, h.controller.uiState.value.routeKind)
-        } finally {
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun `P2P reconnect exhausting all 3 transient ICE_FAILED attempts enters Restricted with final p2pReason and stops retrying`() = runTest {
-        val h = createHarness(blockedRdRelay = true)
-        try {
-            h.controller.start()
-            runCurrent()
-            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
-
-            // Trigger initial drop -> attempt #1 after 1.5s.
-            h.transport.openedSessions[0].emit(
-                RemoteDesktopBinaryInbound.Closed(
-                    reason = null,
-                    transportDropped = true,
-                    routeKind = RemoteDesktopRouteKind.P2P,
-                ),
-            )
-            runCurrent()
-
-            // Attempt #1 (1.5s) fails with ICE_FAILED.
-            advanceTimeBy(1_500L)
-            runCurrent()
-            assertEquals(2, h.transport.openedSessions.size)
-            h.transport.openedSessions[1].emit(
-                RemoteDesktopBinaryInbound.Error(
-                    ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED),
-                ),
-            )
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            // Attempt #2 (3.0s) fails with TIMEOUT.
-            advanceTimeBy(3_000L)
-            runCurrent()
-            assertEquals(3, h.transport.openedSessions.size)
-            h.transport.openedSessions[2].emit(
-                RemoteDesktopBinaryInbound.Error(
-                    ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.TIMEOUT),
-                ),
-            )
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            // Attempt #3 (6.0s) fails with ICE_FAILED -> backoff exhausted -> enters Restricted preserving ICE_FAILED.
-            advanceTimeBy(6_000L)
-            runCurrent()
-            assertEquals(4, h.transport.openedSessions.size)
-            h.transport.openedSessions[3].emit(
-                RemoteDesktopBinaryInbound.Error(
-                    ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED),
-                ),
-            )
-            runCurrent()
-
-            val restricted = h.controller.uiState.value.phase as? RemoteDesktopSessionUiState.Phase.Restricted
-            assertTrue(restricted != null, "Expected Restricted phase, got ${h.controller.uiState.value.phase}")
-            assertEquals(P2pFailureReason.ICE_FAILED, restricted!!.p2pReason)
-
-            // No further retries after exhaustion.
-            advanceTimeBy(60_000L)
-            runCurrent()
-            assertEquals(4, h.transport.openedSessions.size)
-        } finally {
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun `P2P reconnect exhausting all 3 transient non-restricted Errors enters Failed and stops retrying`() = runTest {
-        val h = createHarness(blockedRdRelay = false)
-        try {
-            h.controller.start()
-            runCurrent()
-            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
-
-            h.transport.openedSessions[0].emit(
-                RemoteDesktopBinaryInbound.Closed(
-                    reason = null,
-                    transportDropped = true,
-                    routeKind = RemoteDesktopRouteKind.P2P,
-                ),
-            )
-            runCurrent()
-
-            for ((attemptIdx, delayMs) in RemoteDesktopSessionController.P2P_RECONNECT_DELAYS_MS.withIndex()) {
-                advanceTimeBy(delayMs)
+    fun `all routes keep the last picture and back off beyond three failed opens`() = runTest {
+        for (route in listOf(RemoteDesktopRouteKind.P2P, RemoteDesktopRouteKind.RD_RELAY, RemoteDesktopRouteKind.DIRECT)) {
+            val h = createHarness()
+            try {
+                h.controller.start()
                 runCurrent()
-                val session = h.transport.openedSessions[attemptIdx + 1]
-                session.emit(
-                    RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", "Dial failed #$attemptIdx")),
-                )
+                val sessions = requireNotNull(h.transport).openedSessions
+                val first = sessions.single()
+                bringToLive(first, route, ready = sampleSessionReady(first.viewerId, RemoteDesktopMode.VIEW))
+                h.controller.pictureCame()
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, route))
                 runCurrent()
+                assertEquals(2, sessions.size)
+                for ((index, wait) in listOf(1, 2, 4, 8, 10, 10).withIndex()) {
+                    val current = sessions.last()
+                    assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+                    assertTrue(h.controller.uiState.value.hasRenderedVideo)
+                    assertEquals(route, h.controller.uiState.value.routeKind)
+                    assertEquals(route, current.openParams.lastRoute)
+                    assertEquals(RemoteDesktopMode.VIEW, current.openParams.mode)
+                    assertFalse(current.openParams.takeOver)
+                    assertEquals(first.viewerId, current.openParams.replaces)
+                    assertTrue(current.sentMessages.isEmpty())
+                    val error = if (index % 2 == 0) HostRpcException("unavailable", "Temporary failure")
+                        else ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED)
+                    current.emit(RemoteDesktopBinaryInbound.Error(error))
+                    runCurrent()
+                    advanceTimeBy(wait * 1000L)
+                    assertEquals(index + 2, sessions.size)
+                    runCurrent()
+                    assertEquals(index + 3, sessions.size)
+                }
+                bringToLive(sessions.last(), route)
+                assertTrue(h.controller.uiState.value.reconnecting)
+                h.controller.pictureCame()
+                assertFalse(h.controller.uiState.value.reconnecting)
+                assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
+            } finally {
+                h.tearDown()
             }
+        }
+    }
 
-            assertEquals(4, h.transport.openedSessions.size)
-            assertEquals(RemoteDesktopSessionUiState.Phase.Failed("Dial failed #2"), h.controller.uiState.value.phase)
-
-            advanceTimeBy(60_000L)
+    @Test
+    fun `probing retains the picture and only a manual open follows an owner disconnect`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
             runCurrent()
-            assertEquals(4, h.transport.openedSessions.size)
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.RD_RELAY)
+            h.controller.pictureCame()
+            first.emit(RemoteDesktopBinaryInbound.Asking)
+            runCurrent()
+            assertTrue(h.controller.uiState.value.reconnecting)
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+            first.emit(RemoteDesktopBinaryInbound.Closed("rd_owner_disconnected", false, RemoteDesktopRouteKind.RD_RELAY))
+            runCurrent()
+            h.controller.setLifecyclePaused(true)
+            h.controller.setLifecyclePaused(false)
+            advanceTimeBy(60_000)
+            assertEquals(1, sessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Closed("rd_owner_disconnected"), h.controller.uiState.value.phase)
+            h.controller.reconnect()
+            runCurrent()
+            assertEquals(2, sessions.size)
+            assertNull(sessions.last().openParams.replaces)
         } finally {
             h.tearDown()
         }
@@ -1082,7 +1087,7 @@ class RemoteDesktopSessionControllerTest {
                 )
                 runCurrent()
 
-                // First retry attempt (1.5s) receives a terminal error.
+                // First retry attempt receives a terminal error.
                 advanceTimeBy(1_500L)
                 runCurrent()
                 assertEquals(2, h.transport.openedSessions.size)
@@ -1100,7 +1105,7 @@ class RemoteDesktopSessionControllerTest {
                     )
                 }
 
-                // Must NOT schedule attempt #2 (3s) or #3 (6s).
+                // Must NOT schedule any further attempts.
                 advanceTimeBy(30_000L)
                 runCurrent()
                 assertEquals(2, h.transport.openedSessions.size)
@@ -1111,13 +1116,45 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
-    fun `ReconnectingP2p pause with still-open attempt then resume stays ReconnectingP2p and preserves backoff window`() = runTest {
+    fun `an owner close queued before pause survives teardown and prevents resume`() = runTest {
+        for (live in listOf(false, true)) {
+            val h = createHarness()
+            try {
+                h.controller.start()
+                runCurrent()
+                val sessions = requireNotNull(h.transport).openedSessions
+                val session = sessions.single()
+                if (live) {
+                    bringToLive(session, RemoteDesktopRouteKind.P2P)
+                    h.controller.pictureCame()
+                }
+                session.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionClosed(session.viewerId, "rd_owner_disconnected"),
+                ))
+                // The reader has the decision, but the main dispatcher has not run yet.
+                h.controller.setLifecyclePaused(true)
+                runCurrent()
+                h.controller.setLifecyclePaused(false)
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(RemoteDesktopSessionUiState.Phase.Closed("rd_owner_disconnected"), h.controller.uiState.value.phase)
+                assertFalse(h.controller.uiState.value.reconnecting)
+                assertEquals(1, sessions.size)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `Reconnecting pause cancels the attempt and resumes once with the same picture and claim`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
             h.controller.start()
             runCurrent()
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
 
+            h.controller.pictureCame()
             h.transport.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Closed(
                     reason = null,
@@ -1129,24 +1166,54 @@ class RemoteDesktopSessionControllerTest {
             advanceTimeBy(1_500L)
             runCurrent()
             val attempt1 = h.transport.openedSessions[1]
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
 
-            // Pause & resume while attempt #1 is still open and dialing.
+            attempt1.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.ModeChanged(attempt1.viewerId, RemoteDesktopMode.VIEW, null),
+            ))
             h.controller.setLifecyclePaused(true)
+            runCurrent()
+            assertTrue(attempt1.isClosed)
+            advanceTimeBy(30_000)
+            runCurrent()
+            assertEquals(2, h.transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
             h.controller.setLifecyclePaused(false)
             runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-            assertTrue(attempt1.sentMessages.isEmpty())
-            assertEquals(2, h.transport.openedSessions.size)
-
-            // Attempt #1 now fails transiently -> must still schedule attempt #2 after 3s.
-            attempt1.emit(RemoteDesktopBinaryInbound.Error(HostRpcException("timeout", "ICE timed out")))
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.ReconnectingP2p, h.controller.uiState.value.phase)
-
-            advanceTimeBy(3_000L)
-            runCurrent()
             assertEquals(3, h.transport.openedSessions.size)
+            val params = h.transport.openedSessions.last().openParams
+            assertEquals(attempt1.viewerToReplace, params.replaces)
+            assertEquals(RemoteDesktopMode.VIEW, params.mode)
+            assertFalse(params.takeOver)
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a cut before the first picture waits for the session and retries only once when it returns`() = runTest {
+        val h = createHarness(blockedRdRelay = true)
+        try {
+            h.controller.start()
+            runCurrent()
+            val transport = requireNotNull(h.transport)
+            transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+            transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, null))
+            runCurrent()
+            advanceTimeBy(5_000)
+            assertEquals(1, transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+            transport.readiness = RemoteChannel.DesktopReadiness.READY
+            transport.sessions.value = 2
+            runCurrent()
+            assertEquals(2, transport.openedSessions.size)
+            bringToLive(transport.openedSessions.last(), RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            advanceTimeBy(5_000)
+            assertEquals(2, transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
         } finally {
             h.tearDown()
         }
@@ -1333,8 +1400,115 @@ class RemoteDesktopSessionControllerTest {
 
     // ==================== Legacy RPC Lifecycle Parity ====================
 
+    private fun legacyOpen(id: String) = buildJsonObject {
+        put("viewerId", id)
+        put("mode", "control")
+        put("displays", buildJsonArray {})
+        put("activeDisplayIndex", 0)
+        put("codec", "h264")
+        put("hardwareEncoder", true)
+        put("width", 1920)
+        put("height", 1080)
+    }
+
     @Test
-    fun `legacy RPC connecting pause then retryable failure then resume reconnects`() = runTest {
+    fun `closing before the channel is online skips legacy open and closing after send releases it once`() = runTest {
+        for (closeBeforeOnline in listOf(true, false)) {
+            val reply = CompletableDeferred<JsonElement>()
+            val closed = mutableListOf<JsonElement?>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { _, _ -> reply.await() }
+                .handle("remoteDesktop.close") { _, params ->
+                    closed.add(params["viewerId"])
+                    JsonNull
+                }
+            val h = createHarness(channel = channel)
+            try {
+                val transport = requireNotNull(h.transport)
+                h.controller.start()
+                runCurrent()
+                transport.connectionState.value = ConnectionState.Reconnecting
+                transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                assertEquals(0, channel.count("remoteDesktop.open"))
+
+                if (closeBeforeOnline) h.controller.closeAndRelease()
+                transport.connectionState.value = ConnectionState.Online
+                runCurrent()
+                assertEquals(if (closeBeforeOnline) 0 else 1, channel.count("remoteDesktop.open"))
+                if (!closeBeforeOnline) h.controller.closeAndRelease()
+                reply.complete(legacyOpen("late"))
+                runCurrent()
+                if (closeBeforeOnline) assertTrue(closed.isEmpty())
+                else assertEquals(listOf(JsonPrimitive("late")), closed)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `channel failure while waiting for legacy open leaves the connecting phase`() = runTest {
+        val failure = HostRpcException("offline", "Host is offline.", reason = HostRpcException.REASON_HOST_OFFLINE)
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> throw failure }
+        val h = createHarness(channel = channel)
+        try {
+            val transport = requireNotNull(h.transport)
+            h.controller.start()
+            runCurrent()
+            transport.connectionState.value = ConnectionState.Connecting
+            transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
+            assertEquals(0, channel.count("remoteDesktop.open"))
+
+            transport.connectionState.value = ConnectionState.Failed()
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(failure.message), h.controller.uiState.value.phase)
+            assertEquals(1, channel.count("remoteDesktop.open"))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a late legacy open closes only the orphan once after pause or page disposal`() = runTest {
+        for (dispose in listOf(false, true)) {
+            val first = CompletableDeferred<JsonElement>()
+            val closed = mutableListOf<JsonElement?>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { call, _ -> if (call == 1) first.await() else legacyOpen("new") }
+                .handle("remoteDesktop.close") { _, params ->
+                    closed.add(params["viewerId"])
+                    JsonNull
+                }
+            val h = createHarness(useBinaryTransport = false, channel = channel)
+            try {
+                h.controller.start()
+                runCurrent()
+                assertEquals(1, channel.count("remoteDesktop.open"))
+                if (dispose) {
+                    h.controller.closeAndRelease()
+                    h.controllerScope.cancel()
+                } else {
+                    h.controller.setLifecyclePaused(true)
+                    h.controller.setLifecyclePaused(false)
+                }
+                runCurrent()
+                assertTrue(closed.isEmpty())
+                first.complete(legacyOpen("old"))
+                runCurrent()
+                assertEquals(listOf(JsonPrimitive("old")), closed)
+                assertEquals(if (dispose) null else "new", h.controller.uiState.value.viewerId)
+                assertEquals(if (dispose) 1 else 2, channel.count("remoteDesktop.open"))
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `legacy RPC connecting pause ignores a late failure and resumes once`() = runTest {
         val open1 = CompletableDeferred<JsonElement>()
         val open2 = CompletableDeferred<JsonElement>()
         val channel = FakeHostChannel().handle("remoteDesktop.open") { call, _ ->
@@ -1350,35 +1524,17 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(1, channel.count("remoteDesktop.open"))
             assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
 
-            // Pause and resume while open1 is still in flight -> must stay Connecting.
             h.controller.setLifecyclePaused(true)
-            h.controller.setLifecyclePaused(false)
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
+            advanceTimeBy(30_000)
             assertEquals(1, channel.count("remoteDesktop.open"))
-
-            // Pause again, then open1 fails transiently while backgrounded -> resume must trigger open2.
-            h.controller.setLifecyclePaused(true)
-            open1.completeExceptionally(HostRpcException("unavailable", "Temporary RPC failure"))
-            runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
-
             h.controller.setLifecyclePaused(false)
             runCurrent()
             assertEquals(2, channel.count("remoteDesktop.open"))
+            open1.completeExceptionally(HostRpcException("unavailable", "Late error"))
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
 
-            open2.complete(
-                buildJsonObject {
-                    put("viewerId", "legacy_v2")
-                    put("mode", "control")
-                    put("displays", buildJsonArray {})
-                    put("activeDisplayIndex", 0)
-                    put("codec", "h264")
-                    put("hardwareEncoder", true)
-                    put("width", 1920)
-                    put("height", 1080)
-                },
-            )
+            open2.complete(legacyOpen("legacy_v2"))
             runCurrent()
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
             assertEquals("legacy_v2", h.controller.uiState.value.viewerId)

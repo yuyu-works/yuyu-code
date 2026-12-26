@@ -7,6 +7,9 @@ import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
+  buildBotHomeHostSnapshots,
+  isPairedBotHomeHost,
+  resolveBotHomeHost,
   handoffJobState,
   handoffTitleText,
   isBotRequestAwaitingApproval,
@@ -31,6 +34,8 @@ import type {
   BotChat,
   BotDeliveryEntry,
   BotHandoffView,
+  BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
   BotHostAgent,
   BotHostProject,
   BotHostTarget,
@@ -394,6 +399,25 @@ export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: num
   return tasks;
 }
 
+/** How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today. */
+export function botHandoffTodayCount(tasks: BotHandoffTasks, nowMs: number = Date.now()): number {
+  const today = localStartOfDayMs(nowMs);
+  const listed: BotHandoffView[] = tasks.needsYou.concat(
+    tasks.running,
+    tasks.queued,
+    tasks.waitingHost,
+    tasks.todayDone,
+  );
+  let count = 0;
+  for (let i = 0; i < listed.length; i++) {
+    const ho = listed[i];
+    if (ho.createdAt >= today || (ho.status === 'completed' && (ho.endedAt ?? ho.createdAt) >= today)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */
 export function botHandoffAskedIn(bot: BotView, handoff: BotHandoffView, requests: BotRequest[]): BotChat | undefined {
   const job = botHandoffState(bot.hostId, handoff, requests);
@@ -414,11 +438,27 @@ export function collectWaitingBotWork(
   allBotSessions: SessionSummary[],
   hosts: HostSummary[],
   allBots: BotView[] = [],
+  hostSnapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
 ): WaitingBotWorkItem[] {
   const hostById = new Map<string, HostSummary>();
   for (const h of hosts) hostById.set(h.id, h);
   const summaryByFullId = new Map<string, SessionSummary>();
   for (const s of allBotSessions) summaryByFullId.set(s.id, s);
+  let builtSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const snapshots: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider =
+    hostSnapshots !== undefined
+      ? hostSnapshots
+      : (): ReadonlyArray<BotHomeHostSnapshot> => {
+          if (builtSnapshots === undefined) {
+            builtSnapshots = buildBotHomeHostSnapshots(
+              hosts,
+              allBots.length > 0 ? allBots : bots,
+              allRequests,
+              allBotSessions,
+            );
+          }
+          return builtSnapshots;
+        };
 
   const seen = askedElsewhere(
     (bot: BotView): boolean => bots.some((b: BotView): boolean => b.hostId === bot.hostId && b.id === bot.id),
@@ -427,6 +467,7 @@ export function collectWaitingBotWork(
 
   for (const bot of bots) {
     const homeHost = hostById.get(bot.hostId);
+    if (homeHost !== undefined && !isPairedBotHomeHost(homeHost)) continue;
     const homeHostName = homeHost?.name ?? bot.hostId;
     const requests = allRequests.filter((r: BotRequest): boolean =>
       r.hostId === bot.hostId && r.botId === bot.id && r.archivedAt === undefined);
@@ -464,6 +505,9 @@ export function collectWaitingBotWork(
 
     for (const summary of allBotSessions) {
       if (summary.archivedAt !== undefined || summary.origin !== 'bot_work' || summary.bot?.botId !== bot.id) {
+        continue;
+      }
+      if (resolveBotHomeHost(summary.hostId, summary.bot, snapshots) !== bot.hostId) {
         continue;
       }
       if (summary.phase !== 'needs_you' && summary.pendingRequestCount <= 0) continue;

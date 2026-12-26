@@ -2,6 +2,10 @@
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
+  "botMoveBusy": "This Bot is already moving. Try again later.",
+  "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
+  "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
+  "botMoveUpdate": "Update Kettu on {{host}} before moving. It may leave out these work records: {{ids}}.",
   "botMoveUnread": "Kettu can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Kettu wrote it, update Kettu here, then try again.",
   "providers": {
     "sponsored": {
@@ -221,7 +225,9 @@
         "item_limit": "the cloud holds as many items as it can",
         "store_full": "the cloud cannot take it right now; it will be tried again",
         "undecryptable": "the copy in the cloud cannot be opened; edit it on any computer to upload it again",
-        "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync"
+        "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync",
+        "plugin_download_failed": "the plugin could not be downloaded. Sync will try again later. You can also install it from the Marketplace.",
+        "install_by_hand": "compared with your other computer, its current version may change what it does without asking, the servers it connects to, or the commands and programs it runs on this computer; install it yourself from the Marketplace"
       }
     },
     "domains": {
@@ -396,6 +402,24 @@
     "kept": "Nothing was deleted, and the original file is kept.",
     "keptOn": "Nothing was deleted, and the original file is kept on “{{host}}”.",
     "show": "Show file"
+  },
+  "idleArchive": {
+    "paused_one": "Paused while {{count}} record could not be read. Auto-archive resumes once it is handled.",
+    "paused_other": "Paused while {{count}} records could not be read. Auto-archive resumes once they are handled.",
+    "showFiles_one": "Show file",
+    "showFiles_other": "Show files",
+    "dialogPaused_one": "{{count}} record could not be read, so auto-archive is paused until it is handled. You can still turn this on now; Yuyu Code will archive sessions and tasks inactive for {{days}} days once it is resolved. Nothing is deleted, worktrees stay, and you can restore them at any time.",
+    "dialogPaused_other": "{{count}} records could not be read, so auto-archive is paused until they are handled. You can still turn this on now; Yuyu Code will archive sessions and tasks inactive for {{days}} days once they are resolved. Nothing is deleted, worktrees stay, and you can restore them at any time.",
+    "filesTitle_one": "{{count}} unreadable record",
+    "filesTitle_other": "{{count}} unreadable records",
+    "filesHint_one": "Auto-archive resumes automatically once this backup file is moved away or removed — no restart needed.",
+    "filesHint_other": "Auto-archive resumes automatically once these backup files are moved away or removed — no restart needed.",
+    "filesHintOn_one": "This backup file is on “{{host}}”. Auto-archive resumes automatically there once it is moved away or removed — no restart needed.",
+    "filesHintOn_other": "These backup files are on “{{host}}”. Auto-archive resumes automatically there once they are moved away or removed — no restart needed.",
+    "filesHintLive_one": "Auto-archive stays paused while this file has unreadable records. Once it is resolved, auto-archive can resume.",
+    "filesHintLive_other": "Auto-archive stays paused while these files have unreadable records. Once they are resolved, auto-archive can resume.",
+    "filesHintLiveOn_one": "This file is on “{{host}}”. Auto-archive stays paused there while it has unreadable records.",
+    "filesHintLiveOn_other": "These files are on “{{host}}”. Auto-archive stays paused there while they have unreadable records."
   },
   "agentInstall": {
     "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
@@ -1137,6 +1161,7 @@
       "sasPromptOwn": "Enter the 3 groups of 5 digits shown on your new device. You can’t skip this.",
       "sasGroupPlaceholder": "5 digits",
       "sasConfirmApprove": "They match, approve device",
+      "memberHasDevice": "{{name}} already has approved devices{{devices}}. Ask them to approve the new device with one they can still use. If none work, check the fingerprints and remove the old devices in Devices & security before starting a new check.",
       "sasMismatch": "The numbers don’t match, so nothing was approved. Ask {{name}} to read them again, in case you misheard. If they really differ, ask {{name}} to choose “They don’t match”.",
       "sasMismatchOwn": "The numbers don’t match, so nothing was approved. Look at the new device again, in case you mistyped them. If they really differ, choose “They don’t match” on it.",
       "approvedTitle": "Approved",
@@ -1337,6 +1362,8 @@
       "unconfirmedTitle": "Couldn’t confirm which device approved this computer",
       "unconfirmedBody": "So the approval wasn’t accepted, and the keys of this request were deleted from this computer. Request approval again below, then compare the security code with your other device. If it happens again, contact your company’s IT.",
       "otherCodeTitle": "Stopped. This computer didn’t join.",
+      "listedOwnerBody": "This computer is still listed, but its keys were deleted. On another approved device of yours, open Devices & security and revoke this computer. Then request approval again and check the numbers once more. If you can’t use another device, select “Resync now” on this page, then enter your team recovery code.",
+      "listedBody": "This computer is on the team’s device list, but its keys were deleted. Revoke it on the web or ask an admin to remove it in Devices & security, then request approval again.",
       "otherCodeBody": "These numbers no longer work, and this computer got nothing. Request again and check once more. If they still don’t match, tell your company’s IT.",
       "lockedKeyBody": "One of the team’s keys can’t be opened. The team owner or an admin can fix it with Update team keys on this page.",
       "lockedKeyRenew": "One of the team’s keys can’t be opened. Choose Update team keys below to fix it.",
@@ -1516,6 +1543,8 @@
       "sas_mismatch": "The numbers don’t match, so nothing was approved. Ask them to read the groups again, in case you misheard.",
       "sas_expired": "This check timed out. It wasn’t finished within 10 minutes, so it no longer counts. Ask them to request again, and start once you’re on the call.",
       "check_started": "This request is already being checked with a security code, so the approval code no longer works. Finish that check, or request again on the new device.",
+      "already_approved": "Already approved. Check the other computer.",
+      "scan_answered": "Paste the same approval code again, or request approval again on the new device.",
       "request_expired": "This request expired or was withdrawn. Request again on the new device.",
       "anchor_mismatch": "This invite doesn’t match the team on the server, so we stopped. Don’t use it again. Tell whoever invited you and your company’s IT.",
       "preview_mismatch": "Team details changed since you joined. We stopped and cleared this computer’s team keys. Tell whoever invited you and your company’s IT.",

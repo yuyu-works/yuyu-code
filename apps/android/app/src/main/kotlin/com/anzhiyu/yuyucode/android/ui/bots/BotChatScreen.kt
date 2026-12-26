@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -125,6 +126,7 @@ import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
@@ -215,6 +217,9 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
@@ -286,7 +291,13 @@ import com.anzhiyu.yuyucode.android.ui.session.activeWorkGroupSpinnerStepId
 import com.anzhiyu.yuyucode.android.ui.session.answerableCards
 import com.anzhiyu.yuyucode.android.ui.session.distanceToEnd
 import com.anzhiyu.yuyucode.android.ui.session.findFirstWaitingCardTarget
+import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
+import com.anzhiyu.yuyucode.android.ui.session.SessionFindBar
+import com.anzhiyu.yuyucode.android.ui.session.entryMatchesQuery
 import com.anzhiyu.yuyucode.android.ui.session.findTranscriptIndexForEntry
+import com.anzhiyu.yuyucode.android.ui.session.resolveLocalFindRefreshIndex
+import com.anzhiyu.yuyucode.android.ui.session.resolveSessionFindStep
+import com.anzhiyu.yuyucode.android.ui.session.searchSessionFind
 import com.anzhiyu.yuyucode.android.ui.session.followTailDeltaSync
 import com.anzhiyu.yuyucode.android.ui.session.rememberActiveTurnSpinnerOwner
 import com.anzhiyu.yuyucode.android.ui.session.resolveHistoryScrollAnchor
@@ -438,7 +449,7 @@ fun BotChatScreen(
     val chatTitle = currentChat?.let { chatDisplayTitle(it, bot, sessionsById) } ?: bot.name
 
     // Resolve backing session model lazily once the chat has its sessionId.
-    val mainSessionId = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
+    val mainSessionId = resolveBotChatFindSessionId(bot, currentChat)
 
     // Visibility tracking: clears unread optimistically and re-registers once a blank chat creates its session.
     val screenUuid = remember(host.id, botId, activeChatId) { UUID.randomUUID() }
@@ -454,6 +465,9 @@ fun BotChatScreen(
         DisposableEffect(host.id, mainSessionId) {
             onDispose(sessionModel.retainScreen())
         }
+    }
+    DisposableEffect(sessionModel) {
+        onDispose(retainBotChatFindCleanup(sessionModel))
     }
     val sessionState = sessionModel?.state?.collectAsState()?.value
 
@@ -520,9 +534,15 @@ fun BotChatScreen(
             )
         }
         // 同时收集已配对主机上存在未决权限的活跃 bot_work 会话
+        val hostStatesById = allHostPairs.associate { (h, st) -> h.id to st }
+        var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
         for ((h, st) in allHostPairs) {
             for (s in st.sessions) {
                 if (!s.isBotWork || s.bot?.botId != bot.id) continue
+                val homeId = resolveBotHomeHost(h.id, s.bot) {
+                    homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+                }
+                if (homeId != host.id) continue
                 if (s.prepared != null || st.isSessionArchived(s.id)) continue
                 if (s.permissionCount <= 0) continue
                 val key = "${h.id}/${s.id}"
@@ -1284,6 +1304,105 @@ fun BotChatScreen(
             headerCount = botHeaderCount,
         )
 
+    // In-session find state (reuses SessionScreen's sessions.find + offline local fallback).
+    val isOnline = host.isOnline
+    BackHandler(enabled = sessionState?.findOpen == true) {
+        sessionModel?.toggleFind(false)
+    }
+    val sessionActionBridge = LocalSessionActionBridge.current
+    DisposableEffect(sessionActionBridge, sessionModel) {
+        if (sessionActionBridge != null && sessionModel != null) {
+            sessionActionBridge.openFind = { sessionModel.toggleFind(true) }
+        }
+        onDispose {
+            if (sessionActionBridge != null) {
+                sessionActionBridge.openFind = null
+            }
+        }
+    }
+    var findMatchIds by remember(scrollStateKey) { mutableStateOf<List<String>>(emptyList()) }
+    var findMatchIndex by rememberSaveable(scrollStateKey) { mutableIntStateOf(0) }
+    var lastAutoJumpedFindQuery by rememberSaveable(scrollStateKey) { mutableStateOf<String?>(null) }
+    var findingRemote by remember(scrollStateKey) { mutableStateOf(false) }
+    var findUsingLocalFallback by remember(scrollStateKey) { mutableStateOf(false) }
+
+    LaunchedEffect(scrollStateKey, mainSessionId, sessionState?.findOpen, sessionState?.findQuery, isOnline, isPersonalAgent) {
+        val activeSid = mainSessionId
+        val model = sessionModel
+        val open = sessionState?.findOpen == true
+        val q = sessionState?.findQuery?.trim().orEmpty()
+        if (activeSid == null || model == null || !open || q.isEmpty()) {
+            findMatchIds = emptyList()
+            findMatchIndex = 0
+            lastAutoJumpedFindQuery = null
+            findingRemote = false
+            findUsingLocalFallback = false
+            return@LaunchedEffect
+        }
+        delay(220)
+        findingRemote = true
+        val rawEntries = model.state.value.entries
+        val searchableEntries = if (isPersonalAgent) withoutHandOuts(rawEntries) else rawEntries
+        val outcome = searchSessionFind(
+            client = host.client,
+            sessionId = activeSid,
+            query = q,
+            isOnline = isOnline,
+            loadedEntries = searchableEntries,
+        )
+        val ids = outcome.matchIds
+        findUsingLocalFallback = outcome.usingLocalFallback
+        findMatchIds = ids
+        findingRemote = false
+        if (lastAutoJumpedFindQuery != q) {
+            lastAutoJumpedFindQuery = q
+            findMatchIndex = 0
+            ids.firstOrNull()?.let { firstId ->
+                val target = findTimelineIndexForEntry(firstId)
+                if (target >= 0) jumpToTimelineIndex(target)
+            }
+        } else {
+            findMatchIndex = if (ids.isEmpty()) 0 else findMatchIndex.coerceIn(0, ids.lastIndex)
+        }
+    }
+
+    LaunchedEffect(
+        scrollStateKey,
+        sessionState?.findOpen,
+        sessionState?.findQuery,
+        sessionState?.entries?.size,
+        findUsingLocalFallback,
+        isPersonalAgent,
+    ) {
+        val state = sessionState ?: return@LaunchedEffect
+        val q = state.findQuery.trim()
+        if (!findUsingLocalFallback || !state.findOpen || q.isEmpty()) return@LaunchedEffect
+        val searchableEntries = if (isPersonalAgent) withoutHandOuts(state.entries) else state.entries
+        val localIds = searchableEntries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        findMatchIndex = resolveLocalFindRefreshIndex(
+            previousMatchIds = findMatchIds,
+            previousMatchIndex = findMatchIndex,
+            nextMatchIds = localIds,
+        )
+        findMatchIds = localIds
+    }
+
+    fun jumpToFindMatch(nextIndex: Int) {
+        val step = resolveSessionFindStep(
+            matchIds = findMatchIds,
+            nextIndex = nextIndex,
+            hasOlder = sessionState?.hasOlder == true,
+            findTimelineIndexForEntry = ::findTimelineIndexForEntry,
+        ) ?: return
+        findMatchIndex = step.matchIndex
+        if (step.timelineIndex >= 0) {
+            jumpToTimelineIndex(step.timelineIndex)
+        } else if (step.needsLoadOlder) {
+            loadOlder()
+            app.showToast(YuyuStrings.t("Loading earlier messages\u2026"))
+        }
+    }
+
     // Scroll to and highlight the target delivery card when opened from a delivery notification.
     val deliveryMotionEnabled = botMotionEnabled()
     var focusedDeliveryConsumed by remember(host.id, bot.id, focusRequestId) { mutableStateOf(false) }
@@ -1519,6 +1638,23 @@ fun BotChatScreen(
             onOpenChatSwitcher = { showChatSwitcher = true },
             onOpenStatusColumn = { showBotColumn = true },
         )
+
+        AnimatedVisibility(
+            visible = sessionState?.findOpen == true,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            SessionFindBar(
+                query = sessionState?.findQuery.orEmpty(),
+                matchIndex = findMatchIndex,
+                matchCount = findMatchIds.size,
+                searching = findingRemote,
+                onQueryChange = { sessionModel?.updateFindQuery(it) },
+                onPrev = { jumpToFindMatch(findMatchIndex - 1) },
+                onNext = { jumpToFindMatch(findMatchIndex + 1) },
+                onClose = { sessionModel?.toggleFind(false) },
+            )
+        }
 
         // Offline banner
         if (!host.isOnline) {
@@ -1903,7 +2039,7 @@ fun BotChatScreen(
                                                     },
                                                     sessionId = activeSid,
                                                     host = host,
-                                                    highlightQuery = "",
+                                                    highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                                     onOpenFile = {},
                                                     onOpenImage = openImage,
                                                     onLinkClick = ::handleBotLink,
@@ -1920,7 +2056,7 @@ fun BotChatScreen(
                                             sessionId = activeSid,
                                             sessionModel = sessionModel,
                                             host = host,
-                                            highlightQuery = "",
+                                            highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                             onLinkClick = ::handleBotLink,
                                             onShellCommand = sessionModel::shellCommand,
                                             onOpenFile = {},
@@ -3283,6 +3419,11 @@ fun BotChatScreen(
                             app.showToast(err.message ?: YuyuStrings.t("Failed to start chat"))
                         }
                 }
+            },
+            onFindInChat = if (sessionModel != null) {
+                { sessionModel.toggleFind(true) }
+            } else {
+                null
             },
             onOpenBotPage = { onNavigate(AppRoute.BotPage(host.id, bot.id)) },
             onRenameCurrent = {
@@ -5048,4 +5189,14 @@ private fun BotMissingView(onBack: () -> Unit) {
             }
         }
     }
+}
+
+internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
+    val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
+    return raw?.takeIf { it.isNotBlank() }
+}
+
+/** Closes in-session Find on the outgoing Bot chat's [SessionModel] on switch or screen exit. */
+internal fun retainBotChatFindCleanup(sessionModel: SessionModel?): () -> Unit = {
+    sessionModel?.toggleFind(false)
 }

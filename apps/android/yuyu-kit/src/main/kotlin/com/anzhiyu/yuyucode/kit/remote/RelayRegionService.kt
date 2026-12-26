@@ -294,7 +294,7 @@ class RelayRegionService(
     private val accessToken: suspend (refused: String?) -> String?,
     private val exchangeRelayToken: suspend () -> RelayToken,
     private val fetcher: AccountHttpFetcher = defaultFetcher,
-    private val pinger: suspend (RelayEndpoint) -> Int? = { endpoint -> defaultPing(endpoint) },
+    private val pinger: (suspend (RelayEndpoint) -> Int?)? = null,
     private val timing: Timing = Timing(),
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val zone: ZoneId = ZoneId.systemDefault(),
@@ -305,6 +305,7 @@ class RelayRegionService(
     private val accountSession: () -> Long = { 0L },
     private val allowActivation: () -> Boolean = { true },
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    internal val rdConsent: RdNodeConsent? = null,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -481,6 +482,12 @@ class RelayRegionService(
     private var lastReadMs: Long? = null
     private val times = HashMap<String, TimedSample>()
     private val measuring = HashSet<String>()
+    // Memory only. The snapshot and daily statistics keep the first pass as before.
+    private val waits = HashMap<String, RoundTrips>()
+    private val waitsDue = HashMap<String, Long>()
+    private var waitGeneration = 0L
+    private val waitSlots = Semaphore(4)
+    @Volatile internal var cellularOnly = false
     private var ownRelays = HashMap<String, OwnRelayEndpoint>()
     private val ownTimes = HashMap<String, TimedSample>()
     private val measuringOwn = HashSet<String>()
@@ -641,11 +648,13 @@ class RelayRegionService(
             val account = rdAccount()
             if (this.active == effective && activeSession == session && activeAccount == account) return
             val switched = session != activeSession || account != activeAccount
+            if (switched && (activeAccount != null || session != 0L)) rdConsent?.clear()
             activeSession = session
             activeAccount = account
             this.active = effective
             activeGeneration += 1L
             if (!effective || switched) {
+                clearWaitsLocked()
                 relay = null
                 relayTokenJob = null
                 recentRelayTokens.clear()
@@ -706,6 +715,8 @@ class RelayRegionService(
         val groups = hostOwnSnapshot[hostId]?.groups ?: hostRelay.groups
         return if (groups != null) RelayGroup.COMMUNITY in groups else !hostRelay.isOwn(main, ::isOfficialOrigin)
     }
+
+    internal val desktopLogin: Long get() = accountSession()
 
     internal fun rdAccountCurrent(account: String): Boolean =
         latestActive && account.isNotEmpty() && rdAccount() == account && activeSession == accountSession()
@@ -795,7 +806,8 @@ class RelayRegionService(
     }
 
     /** Consent and preparation bind an exact grant, even when another node becomes faster. */
-    internal suspend fun rdGrant(prepared: RdRelayGrant? = null): RdRelayGrant? = revalidateRd(prepared)
+    internal suspend fun rdGrant(prepared: RdRelayGrant? = null, last: RdNodeRef? = null): RdRelayGrant? =
+        revalidateRd(prepared, last = last)
 
     internal suspend fun renewRdGrant(grant: RdRelayGrant, rejected: Boolean = false): RdRelayGrant? =
         revalidateRd(grant, renewal = true, rejected = rejected)
@@ -804,6 +816,7 @@ class RelayRegionService(
         previous: RdRelayGrant?,
         renewal: Boolean = false,
         rejected: Boolean = false,
+        last: RdNodeRef? = null,
     ): RdRelayGrant? = rdRefreshMutex.withLock {
         if (previous != null && !isRdGrantCurrent(previous)) return null
         val gen = mutex.withLock {
@@ -821,6 +834,9 @@ class RelayRegionService(
             syncRdLocked()
             if (rdLogin !== login) return null
             if (previous == null) {
+                if (last != null) {
+                    rdLive?.grants?.get(last.id)?.takeIf { last.matches(it) && isRdGrantCurrent(it) }?.let { return it }
+                }
                 preferredRdGrantLocked()?.let { return it }
             } else {
                 if (!isRdGrantCurrent(previous)) return null
@@ -1383,7 +1399,18 @@ class RelayRegionService(
 
     /** Resets transient cooldowns and refreshes regions after a real network switch or recovery. */
     suspend fun onNetworkRecovered() {
+        val regions = mutex.withLock {
+            clearWaitsLocked()
+            list?.regions.orEmpty() + usableSponsorsLocked()
+        }
         clearTransientCooldowns(refreshRegions = true)
+        scope.launch { measure(regions) }
+    }
+
+    private fun clearWaitsLocked() {
+        waitGeneration++
+        waits.clear()
+        waitsDue.clear()
     }
 
     /**
@@ -1578,7 +1605,7 @@ class RelayRegionService(
         val now = nowMs()
         val ordered = RelayRegions.rank(
             regions = withLatestRoutingLocked(hostList),
-            deviceRtt = { times[it.origin]?.rtt },
+            deviceRtt = { waitLocked(it.origin) },
             failures = { recentFailureCountLocked(it.origin, now) },
         )
         val healthy = ArrayList<ListedRegion>(ordered.size)
@@ -1633,7 +1660,7 @@ class RelayRegionService(
         return pool.mapIndexed { order, region ->
             val penalty = maxOf(0, region.penaltyMs).toDouble()
             val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(region.origin, now))
-            val score = times[region.origin]?.rtt?.let {
+            val score = waitLocked(region.origin)?.let {
                 PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty
             }
             val tier = when {
@@ -2118,7 +2145,7 @@ class RelayRegionService(
                 device = ownTimes[ep.origin]?.rtt
                 hostLeg = liveOwns.firstOrNull { it.url == ep.origin }?.rtt
             } else {
-                device = times[ep.origin]?.rtt
+                device = waitLocked(ep.origin)
                 hostLeg = legsLocked(hostId)?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
             }
             return (if (device != null && hostLeg != null) device + hostLeg else null) to device
@@ -2392,7 +2419,7 @@ class RelayRegionService(
         )
         var selected = RelayRegions.fastest(
             list = regionalOnly,
-            deviceRtt = { times[it.origin]?.rtt },
+            deviceRtt = { waitLocked(it.origin) },
             isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
         )
         val pref = preference
@@ -2419,7 +2446,7 @@ class RelayRegionService(
         val now = nowMs()
         var selected = RelayRegions.fastest(
             list = currentList,
-            deviceRtt = { times[it.origin]?.rtt },
+            deviceRtt = { waitLocked(it.origin) },
             isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
         )
         val chosen = (preference as? RelayPreference.Official)?.let { currentList.regionById(it.id) }
@@ -2430,7 +2457,7 @@ class RelayRegionService(
             legs = RelayRegions.legs(
                 list = currentList,
                 isTimed = { it.origin in times },
-                deviceRtt = { times[it.origin]?.rtt },
+                deviceRtt = { waitLocked(it.origin) },
                 isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
             )
         }
@@ -3104,7 +3131,69 @@ class RelayRegionService(
         return result
     }
 
+    private suspend fun ping(endpoint: RelayEndpoint, warmUp: Boolean = true): Int? =
+        if (pinger == null) defaultPing(endpoint, warmUp) else pinger(endpoint)
+
+    private fun waitLocked(origin: String): Int? = RelayRegions.wait(times[origin]?.rtt, waits[origin])
+
     private suspend fun measure(regions: List<ListedRegion>, all: Boolean = false) {
+        measureOnce(regions, all)
+        // A new list, a manual measurement and a tick can overlap. Claim each origin only once.
+        val (generation, due) = mutex.withLock {
+            if (!active || !foreground || cellularOnly) return
+            val now = nowMs()
+            val due = regions.distinctBy { it.origin }.filter {
+                (proRelay || it.effectiveGroup != RelayGroup.OFFICIAL) && it.origin !in measuring &&
+                    times[it.origin]?.rtt != null && (waitsDue[it.origin] ?: Long.MIN_VALUE) <= now
+            }
+            for (region in due) waitsDue[region.origin] = Long.MAX_VALUE
+            waitGeneration to due
+        }
+        if (due.isNotEmpty()) scope.launch {
+            val changed = due.map { region ->
+                async { waitSlots.withPermit { timeWaits(region, generation) } }
+            }.awaitAll()
+            if (changed.any { it }) emitChanged()
+        }
+    }
+
+    private suspend fun timeWaits(region: ListedRegion, generation: Long): Boolean {
+        fun allowed() = active && foreground && !cellularOnly && generation == waitGeneration
+        val took = ArrayList<Double>(PathTimes.WAITS_LEAST)
+        val origin = region.origin
+        try {
+            repeat(PathTimes.WAITS_LEAST) {
+                delay(WAITS_GAP_MS)
+                if (!mutex.withLock { allowed() }) return false
+                val ms = try {
+                    ping(region.endpoint, warmUp = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: return false
+                took.add(ms.toDouble())
+            }
+            val known = roundTrips(took)
+            return mutex.withLock {
+                if (!allowed()) return@withLock false
+                val before = waitLocked(origin)
+                waits[origin] = known
+                waitsDue[origin] = nowMs() + timing.measureEveryMs
+                waitLocked(origin) != before
+            }
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (generation == waitGeneration && waitsDue[origin] == Long.MAX_VALUE) {
+                        waitsDue[origin] = nowMs() + timing.retryMeasureMs
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun measureOnce(regions: List<ListedRegion>, all: Boolean) {
         val due = mutex.withLock {
             if (!active || !foreground) return
             val now = nowMs()
@@ -3129,7 +3218,7 @@ class RelayRegionService(
                     async {
                         semaphore.withPermit {
                             region to try {
-                                pinger(region.endpoint)
+                                ping(region.endpoint)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
@@ -3200,7 +3289,7 @@ class RelayRegionService(
                     async {
                         semaphore.withPermit {
                             origin to try {
-                                pinger(RelayEndpoint(origin = origin, pin = ep.pin, sendsToken = false))
+                                ping(RelayEndpoint(origin = origin, pin = ep.pin, sendsToken = false))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
@@ -3379,8 +3468,10 @@ class RelayRegionService(
             }
         }
 
-        /** Measures regional RTT via two `GET /v1/ping` requests (warm-up then timed), honoring optional SPKI pin. */
-        private suspend fun defaultPing(endpoint: RelayEndpoint): Int? {
+        private const val WAITS_GAP_MS = 200L
+
+        /** Only the first measurement needs a warm-up. Both kinds honor the endpoint pin. */
+        private suspend fun defaultPing(endpoint: RelayEndpoint, warmUp: Boolean): Int? {
             val client = RelayPin.applyPin(
                 baseHttpClient.newBuilder()
                     .connectTimeout(5, TimeUnit.SECONDS)
@@ -3397,7 +3488,7 @@ class RelayRegionService(
             } catch (_: Throwable) {
                 false
             }
-            if (!once()) return null
+            if (warmUp && !once()) return null
             val startNs = System.nanoTime()
             if (!once()) return null
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0

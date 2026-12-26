@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
+import { UPDATER_CACHE_FOLDER } from '@shared/yuyu/brand'
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import type { Logger } from '../log'
 import { createStorageCleanupService } from '../storage-cleanup'
@@ -96,6 +97,31 @@ describe("our installers' names", () => {
     expect(() => readFileSync(path.join(cacheDir, 'pending', 'update-info.json'))).toThrow()
     expect(() => readFileSync(path.join(dmgFolder, 'Yuyu-Code-0.1.0-arm64.dmg'))).toThrow()
     expect(readFileSync(path.join(dmgFolder, 'Yuyu-Code-0.3.0-arm64.dmg'), 'utf8')).toBe('newer')
+  })
+
+  it('let an installed Windows update be cleaned up, but not the installer it leaves', async () => {
+    const cacheDir = tempDir()
+    // The installer keeps itself here, and the next update downloads only what differs from it.
+    write(path.join(cacheDir, 'installer.exe'), 'installed')
+    write(
+      path.join(cacheDir, 'pending', 'update-info.json'),
+      JSON.stringify({ fileName: 'Yuyu-Code-0.1.0-x64-setup.exe' }),
+    )
+    write(path.join(cacheDir, 'pending', 'Yuyu-Code-0.1.0-x64-setup.exe'), 'old')
+
+    await cleanupStaleUpdateCache({ platform: 'win32', currentVersion: '0.2.0', cacheDir, log })
+    expect(readdirSync(cacheDir)).toEqual(['installer.exe'])
+  })
+
+  it('leave nothing of the updater behind once the app is uninstalled from Windows', () => {
+    const script = read('build/installer.nsh')
+    const uninstall = script.split('!macro customUnInstall\n')[1]!.split('!macroend')[0]!
+    expect(uninstall).toContain(`RMDir /r "$LOCALAPPDATA\\${UPDATER_CACHE_FOLDER}"`)
+    // An installer that replaces the app runs its uninstaller too, and not always with --updated.
+    expect(uninstall).toContain('${GetOptions} $R0 "/KEEP_APP_DATA" $R1\n  ${if} ${Errors}\n')
+    const replacing = script.split('\n').filter((line) => /ExecWait .* _\?=/.test(line))
+    expect(replacing.length).toBeGreaterThan(0)
+    for (const line of replacing) expect(line).toContain(' /KEEP_APP_DATA ')
   })
 
   it('let the Windows installer be looked for while it runs', () => {

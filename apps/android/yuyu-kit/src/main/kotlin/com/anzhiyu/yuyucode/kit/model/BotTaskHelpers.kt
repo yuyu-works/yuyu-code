@@ -8,6 +8,12 @@ import java.util.Locale
 // Bot Tasks view grouping, failure bucketing, and Last 7 Days section helpers
 // ============================================================================
 
+val BotRequest.interruptedRoutineId: String?
+    get() = source.routineId?.takeIf {
+        it.isNotEmpty() && status == BotRequestStatus.Failed &&
+            source.kind == BotRequestSourceKind.Routine && errorCode == "bot_routine_interrupted"
+    }
+
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
 enum class BotNotDoneCategory(val rawValue: String) {
     USAGE_LIMIT("usageLimit"),
@@ -16,6 +22,7 @@ enum class BotNotDoneCategory(val rawValue: String) {
     API("api"),
     TIMEOUT("timeout"),
     EXPIRED("expired"),
+    INTERRUPTED("interrupted"),
     FAILED("failed"),
 }
 
@@ -36,7 +43,35 @@ data class BotTaskSections(
     /** Count of requests that ended in the last 7 days (including archived ones). */
     val weekCount: Int = 0,
 ) {
+    /**
+     * How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today.
+     * The host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+     */
+    fun todayCount(
+        nowMs: Double = System.currentTimeMillis().toDouble(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val startOfTodayMs = startOfDayMs(nowMs, zoneId)
+        val listed = needsYou + running + queued + waitingHost + notDone + todayDone
+        return listed.count { req ->
+            val ended = req.status.isTerminal || req.status == BotRequestStatus.ApprovalTimeout
+            req.createdAt >= startOfTodayMs || (ended && req.endTimestampMs >= startOfTodayMs)
+        }
+    }
+
     companion object {
+        /** How many jobs a Bot delivered today, those cleared from its Tasks view since too. */
+        fun doneTodayCount(
+            requests: List<BotRequest>,
+            nowMs: Double = System.currentTimeMillis().toDouble(),
+            zoneId: ZoneId = ZoneId.systemDefault(),
+        ): Int {
+            val startOfTodayMs = startOfDayMs(nowMs, zoneId)
+            return BotRequest.groupedAttempts(requests).first.count { req ->
+                req.status == BotRequestStatus.Delivered && req.endTimestampMs >= startOfTodayMs
+            }
+        }
+
         private const val SEVEN_DAYS_MS: Double = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0
 
         /** Groups requests into live Tasks view sections after collapsing earlier retry attempts. */
@@ -199,6 +234,7 @@ val BotRequest.oneLineError: String?
 /** Classifies a not-done request into a short failure reason bucket for dock summaries. */
 val BotRequest.notDoneCategory: BotNotDoneCategory
     get() {
+        if (interruptedRoutineId != null) return BotNotDoneCategory.INTERRUPTED
         if (status == BotRequestStatus.ApprovalTimeout) return BotNotDoneCategory.TIMEOUT
         if (status == BotRequestStatus.Expired) return BotNotDoneCategory.EXPIRED
         val text = oneLineError

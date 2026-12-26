@@ -10,6 +10,7 @@ import type {
   StillRunning,
 } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
+import type { SubscriptionNotice } from './agent-subscription'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
 import type { BotToolSet } from './bot-tools'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
@@ -454,6 +455,8 @@ export interface RemoteAgentCatalogEntry {
   harnessId: HarnessId
   harnessName: string
   status: 'ready' | 'needs_sign_in' | 'installing' | 'not_installed' | 'failed'
+  /** Absent while there is nothing to say of it, and from hosts too old to tell. */
+  subscription?: SubscriptionNotice
   offersFullAccess: boolean
   /** Whether optional Kettu-managed permission modes are turned on for this agent (Pi). */
   permissionModes?: boolean
@@ -541,6 +544,8 @@ export interface RemoteSessionInspect {
   outside?: boolean
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
+  /** In-memory epoch ms of the latest activity in the active turn; absent when idle or from older hosts. */
+  lastActivityAt?: number
 }
 
 /**

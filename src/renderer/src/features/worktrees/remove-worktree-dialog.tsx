@@ -36,6 +36,7 @@ import {
   type LooseAt,
   type RemovalQuestion,
 } from './remove-worktree-model'
+import { useHiddenWork } from './hidden-work'
 import { WorktreeStake } from './worktree-stake'
 
 /** The question `askRemoval` asks, mounted once for the window. */
@@ -58,11 +59,16 @@ export function RemoveWorktreeDialog() {
 }
 
 type Failure =
-  { kind: 'conflict' } | { kind: 'git'; message: string } | { kind: 'other'; message: string }
+  | { kind: 'conflict' }
+  | { kind: 'headChanged'; commit: string }
+  | { kind: 'wrongCommit'; commit: string; branch: string; actual: string | null }
+  | { kind: 'git'; message: string }
+  | { kind: 'other'; message: string }
 
 function RemovalForm({ question }: { question: RemovalQuestion }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const { target } = question
+  const { reviewed, dialog } = useHiddenWork()
   const [inspected, setInspected] = useState<Inspected | null>(question.inspected)
   const [readError, setReadError] = useState<string | null>(null)
   // Each check of the worktree; 0 while the one handed in is still current.
@@ -95,10 +101,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     }
   }, [target, attempt])
 
-  const checkAgain = () => {
+  const checkAgain = (nextFailure: Failure | null = null) => {
     setInspected(null)
     setReadError(null)
-    setFailure(null)
+    setFailure(nextFailure)
     setStopOthers(false)
     setAttempt((n) => n + 1)
   }
@@ -109,9 +115,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     setFailure(null)
     useWorktreeRemoval.setState({ busy: true })
     try {
-      const outcome = await target.remove(branch, inspected)
+      const result = await reviewed(inspected, (shown) => target.remove(branch, shown))
+      if (!result) return
       closeRemoval()
-      if (outcome) toastRemoval(outcome)
+      if (result.outcome) toastRemoval(result.outcome)
     } catch (error) {
       const code = errorCode(error)
       setFailure(
@@ -132,8 +139,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   const loose = inspected && !target.dropsBranch ? looseIn(inspected, target.path) : []
   const shared = others.length > 0
   const busy = doing !== null
+  const branchBlocked = failure?.kind === 'headChanged' || failure?.kind === 'wrongCommit'
   // A conflict needs a fresh look before anything is removed.
-  const ready = inspected !== null && failure?.kind !== 'conflict' && (!shared || stopOthers)
+  const ready =
+    inspected !== null && failure?.kind !== 'conflict' && !branchBlocked && (!shared || stopOthers)
   const spinner = (branch: 'keep' | 'delete') =>
     doing === branch && <Spinner data-icon="inline-start" />
 
@@ -203,6 +212,25 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       {failure?.kind === 'conflict' && (
         <DialogNote tone="danger">{t('worktree.conflict')}</DialogNote>
       )}
+      {failure?.kind === 'headChanged' && (
+        <DialogNote tone="danger">
+          {t('worktree.branchHeadChanged', { commit: failure.commit })}
+        </DialogNote>
+      )}
+      {failure?.kind === 'wrongCommit' && (
+        <DialogNote tone="danger">
+          {failure.actual !== null
+            ? t('worktree.branchWrongCommit', {
+                branch: failure.branch,
+                actual: failure.actual,
+                commit: failure.commit,
+              })
+            : t('worktree.branchCommitUnverified', {
+                branch: failure.branch,
+                commit: failure.commit,
+              })}
+        </DialogNote>
+      )}
       {failure?.kind === 'git' && (
         <DialogNote tone="danger">
           <div>
@@ -217,23 +245,28 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       {failure?.kind === 'other' && <DialogNote tone="danger">{failure.message}</DialogNote>}
 
       <AlertDialogFooter className="sm:flex-wrap">
-        {choice === 'branch' && !target.dropsBranch && failure?.kind !== 'conflict' && (
-          <Button
-            variant="outline"
-            size="md"
-            className="sm:mr-auto"
-            disabled={!ready || busy}
-            onClick={() => void remove('keep')}
-          >
-            {spinner('keep')}
-            {t('worktree.removeKeepBranch')}
-          </Button>
-        )}
+        {choice === 'branch' &&
+          !target.dropsBranch &&
+          failure?.kind !== 'conflict' &&
+          !branchBlocked && (
+            <Button
+              variant="outline"
+              size="md"
+              className="sm:mr-auto"
+              disabled={!ready || busy}
+              onClick={() => void remove('keep')}
+            >
+              {spinner('keep')}
+              {t('worktree.removeKeepBranch')}
+            </Button>
+          )}
         <AlertDialogCancel ref={keep} disabled={busy}>
           {t('common:actions.cancel')}
         </AlertDialogCancel>
-        {(readError !== null || failure?.kind === 'conflict') && (
-          <Button size="md" variant="outline" onClick={checkAgain}>
+        {(readError !== null ||
+          failure?.kind === 'conflict' ||
+          (branchBlocked && inspected !== null && loose.length === 0)) && (
+          <Button size="md" variant="outline" onClick={() => checkAgain()}>
             {t('worktree.checkAgain')}
           </Button>
         )}
@@ -241,6 +274,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           <Button
             size="md"
             onClick={() => {
+              setFailure(null)
               setStart(loose[0]!)
               setBranching(true)
             }}
@@ -248,25 +282,29 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
             {t('worktree.newBranch')}
           </Button>
         )}
-        {failure?.kind !== 'conflict' && readError === null && loose.length === 0 && (
-          <Button
-            size="md"
-            variant="destructive"
-            disabled={!ready || busy}
-            onClick={() => void remove(choice === 'branch' ? 'delete' : 'keep')}
-          >
-            {spinner(choice === 'branch' ? 'delete' : 'keep')}
-            {target.confirm
-              ? target.confirm
-              : choice === 'branch'
-                ? t('worktree.removeAll')
-                : choice === 'worktree'
-                  ? t('worktree.removeKeepBranch')
-                  : t('worktree.remove')}
-          </Button>
-        )}
+        {failure?.kind !== 'conflict' &&
+          !branchBlocked &&
+          readError === null &&
+          loose.length === 0 && (
+            <Button
+              size="md"
+              variant="destructive"
+              disabled={!ready || busy}
+              onClick={() => void remove(choice === 'branch' ? 'delete' : 'keep')}
+            >
+              {spinner(choice === 'branch' ? 'delete' : 'keep')}
+              {target.confirm
+                ? target.confirm
+                : choice === 'branch'
+                  ? t('worktree.removeAll')
+                  : choice === 'worktree'
+                    ? t('worktree.removeKeepBranch')
+                    : t('worktree.remove')}
+            </Button>
+          )}
       </AlertDialogFooter>
 
+      {dialog}
       <Dialog open={branching} onOpenChange={setBranching}>
         <DialogContent finalFocus={keep}>
           {start && (
@@ -274,6 +312,20 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
               status={{
                 projectPath: start.path,
                 head: { branch: null, oid: start.head, detached: true },
+              }}
+              expectedHead={start.head}
+              onConflict={() => {
+                setBranching(false)
+                checkAgain({ kind: 'headChanged', commit: start.head.slice(0, 7) })
+              }}
+              onWrongCommit={({ branch, actualCommit }) => {
+                setBranching(false)
+                checkAgain({
+                  kind: 'wrongCommit',
+                  commit: start.head.slice(0, 7),
+                  branch,
+                  actual: actualCommit ? actualCommit.slice(0, 7) : null,
+                })
               }}
               onClose={() => {
                 setBranching(false)

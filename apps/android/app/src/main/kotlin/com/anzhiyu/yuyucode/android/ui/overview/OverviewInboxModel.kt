@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
@@ -24,6 +25,8 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -38,6 +41,7 @@ import com.anzhiyu.yuyucode.kit.model.OverviewDecisionSource
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
@@ -750,6 +754,7 @@ internal enum class OverviewLiveJobState {
     /** Replied, while background tasks go on. */
     Background,
     Paused,
+    Queued,
 }
 
 internal data class OverviewLiveJob(
@@ -757,6 +762,8 @@ internal data class OverviewLiveJob(
     val kind: OverviewLiveJobKind,
     val host: HostModel,
     val hostState: HostUiState,
+    val botHost: HostModel? = null,
+    val botHostState: HostUiState? = null,
     val targetId: String,
     val sessionId: String?,
     val runId: String?,
@@ -775,7 +782,7 @@ internal data class OverviewLiveJob(
     val taskBranch: String? = null,
 )
 
-/** The jobs at work now, without the ones that wait for an answer, wait on background tasks or are paused. */
+/** The jobs at work now, without the ones that wait for an answer, wait on background tasks, are queued, or are paused. */
 internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
     jobs.filter { it.state == OverviewLiveJobState.Running }
 
@@ -783,27 +790,64 @@ internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob>
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     routinesByHost: Map<String, List<Routine>>,
+    allHosts: List<Pair<HostModel, HostUiState>> = scopedHosts,
+    hostFilter: String? = null,
 ): List<OverviewLiveJob> {
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
+    val hostById = HashMap<String, Pair<HostModel, HostUiState>>(allHosts.size + scopedHosts.size)
+    for (pair in allHosts) hostById[pair.first.id] = pair
+    for (pair in scopedHosts) hostById[pair.first.id] = pair
+    val hostStatesById = hostById.mapValues { (_, pair) -> pair.second }
+    var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
+    val scopedHostIds = scopedHosts.mapTo(HashSet()) { it.first.id }
+    val requestSources = if (allHosts.isNotEmpty()) allHosts else scopedHosts
 
-    for ((host, state) in scopedHosts) {
-        // 1. Active Bot dispatches
-        for (req in state.botRequests) {
+    // 1. Active Bot dispatches across all hosts, scoped and deduplicated by target host.
+    for ((homeHost, homeState) in requestSources) {
+        for (req in homeState.botRequests) {
             if (req.archivedAt != null) continue
             val isLive = req.status == BotRequestStatus.Running ||
                 req.status == BotRequestStatus.Queued ||
                 req.status == BotRequestStatus.Received
             if (!isLive) continue
-            val bot = state.bot(req.botId)
-            val sid = req.sessionId
-            if (sid != null) seenSessions.add("${host.id}/$sid")
+            val targetHostId = req.targetHostId?.takeIf { it.isNotBlank() } ?: homeHost.id
+            if (hostFilter != null) {
+                if (targetHostId != hostFilter) continue
+            } else if (targetHostId !in scopedHostIds) {
+                continue
+            }
+            val targetPair = hostById[targetHostId]
+            val runHost = targetPair?.first ?: homeHost
+            val runState = targetPair?.second ?: homeState
+            val pairedHome = homeHost.isPairedBotHomeHost && homeState.isPairedBotHomeHost
+            val bot = if (pairedHome) homeState.bot(req.botId) else null
+            val sid = req.sessionId?.takeIf { it.isNotBlank() }
+            if (sid != null && !seenSessions.add("$targetHostId/$sid")) continue
+            val targetSession = sid?.let { runState.session(it) }
+            val waiting = targetSession != null && (
+                targetSession.permissionCount > 0 ||
+                    targetSession.attention == SessionAttention.PERMISSION ||
+                    targetSession.status == SessionStatus.AWAITING_PERMISSION
+                )
+            val jobState = when {
+                waiting -> OverviewLiveJobState.NeedsYou
+                req.status == BotRequestStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
+            val statusLine = when (jobState) {
+                OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                else -> YuyuStrings.t("Working")
+            }
             out.add(
                 OverviewLiveJob(
-                    id = "botreq:${host.id}/${req.id}",
+                    id = "botreq:${homeHost.id}/${req.id}",
                     kind = OverviewLiveJobKind.Bot,
-                    host = host,
-                    hostState = state,
+                    host = runHost,
+                    hostState = runState,
+                    botHost = if (pairedHome) homeHost else null,
+                    botHostState = if (pairedHome) homeState else null,
                     targetId = req.id,
                     sessionId = sid,
                     runId = null,
@@ -811,17 +855,20 @@ internal fun buildOverviewLiveJobs(
                     agentId = req.agentId,
                     taskId = null,
                     projectPath = req.projectPath,
-                    projectLabel = req.projectName.ifBlank { state.projectName(req.projectPath) },
+                    projectLabel = req.projectName.ifBlank { runState.projectName(req.projectPath) },
                     title = req.title.ifBlank { bot?.name ?: YuyuStrings.t("Bot") },
                     stepBadge = bot?.name ?: YuyuStrings.t("Bot"),
-                    statusLine = YuyuStrings.t("Working"),
-                    startedAtMs = state.phoneTime(req.startedAt ?: req.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
-                    canStop = sid != null,
+                    statusLine = statusLine,
+                    startedAtMs = homeState.phoneTime(req.startedAt ?: req.updatedAt).toLong(),
+                    state = jobState,
+                    canStop = sid != null && jobState == OverviewLiveJobState.Running,
                     canResume = false,
                 ),
             )
         }
+    }
+
+    for ((host, state) in scopedHosts) {
 
         // 2. Running workflow tasks
         for (task in state.tasks) {
@@ -829,14 +876,16 @@ internal fun buildOverviewLiveJobs(
             val done = task.steps.count { it.state == StepState.DONE }
             val total = task.steps.size
             val front = task.steps.firstOrNull {
-                it.state == StepState.NEEDS_YOU || it.state == StepState.RUNNING || it.state == StepState.ERROR
+                it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR
+            } ?: task.steps.firstOrNull {
+                it.state == StepState.RUNNING
             } ?: task.steps.firstOrNull { it.state != StepState.DONE }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
             val jobState = when {
-                task.error -> OverviewLiveJobState.Paused
                 task.needsYou -> OverviewLiveJobState.NeedsYou
+                task.error -> OverviewLiveJobState.Paused
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
@@ -863,6 +912,7 @@ internal fun buildOverviewLiveJobs(
                     statusLine = front?.name?.takeIf { it.isNotBlank() } ?: when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
                         OverviewLiveJobState.Running, OverviewLiveJobState.Background -> YuyuStrings.t("Working")
                     },
                     startedAtMs = state.phoneTime(task.createdAt.takeIf { it > 0.0 } ?: task.updatedAt).toLong(),
@@ -887,7 +937,17 @@ internal fun buildOverviewLiveJobs(
             if (!waiting && !running && !background && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val bot = summary.bot?.botId?.let { state.bot(it) }
+            val resolvedBotHomeId = summary.bot?.let { ref ->
+                resolveBotHomeHost(host.id, ref) {
+                    homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+                }
+            }
+            val homePair = resolvedBotHomeId?.let { id ->
+                hostById[id]?.takeIf { (h, st) -> h.isPairedBotHomeHost && st.isPairedBotHomeHost }
+            }
+            val botHost = homePair?.first
+            val botHostState = homePair?.second
+            val bot = summary.bot?.botId?.let { botHostState?.bot(it) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
@@ -900,6 +960,8 @@ internal fun buildOverviewLiveJobs(
                     kind = if (isBot) OverviewLiveJobKind.Bot else OverviewLiveJobKind.Session,
                     host = host,
                     hostState = state,
+                    botHost = botHost,
+                    botHostState = botHostState,
                     targetId = summary.id,
                     sessionId = summary.id,
                     runId = null,
@@ -908,7 +970,7 @@ internal fun buildOverviewLiveJobs(
                     taskId = summary.task?.taskId,
                     projectPath = summary.projectPath,
                     projectLabel = if (summary.scratch) YuyuStrings.t("No project") else state.projectName(summary.projectPath),
-                    title = bot?.name?.let { bName ->
+                    title = (bot?.name ?: summary.bot?.botName)?.let { bName ->
                         val base = summary.displayTitle
                         if (base.startsWith(bName)) base else "$bName · $base"
                     } ?: summary.displayTitle,
@@ -916,6 +978,7 @@ internal fun buildOverviewLiveJobs(
                     statusLine = when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
                         OverviewLiveJobState.Background -> BackgroundWords.of(summary).orEmpty()
                         OverviewLiveJobState.Running -> summary.plan?.current?.text?.takeIf { it.isNotBlank() }
                             ?: YuyuStrings.t("Working")
@@ -934,12 +997,19 @@ internal fun buildOverviewLiveJobs(
             if (!run.status.isActive) continue
             val sid = run.sessionId
             if (sid != null && "${host.id}/$sid" in seenSessions) continue
+            val routineState = when (run.status) {
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Waiting -> OverviewLiveJobState.NeedsYou
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
             out.add(
                 OverviewLiveJob(
                     id = "routine:${host.id}/${routine.id}:${run.id}",
                     kind = OverviewLiveJobKind.Routine,
                     host = host,
                     hostState = state,
+                    botHost = if (routine.botId != null && host.isPairedBotHomeHost && state.isPairedBotHomeHost) host else null,
+                    botHostState = if (routine.botId != null && host.isPairedBotHomeHost && state.isPairedBotHomeHost) state else null,
                     targetId = routine.id,
                     sessionId = sid,
                     runId = run.id,
@@ -951,9 +1021,14 @@ internal fun buildOverviewLiveJobs(
                         ?: YuyuStrings.t("No project"),
                     title = routine.name.ifBlank { YuyuStrings.t("Routine") },
                     stepBadge = YuyuStrings.t("Routine"),
-                    statusLine = YuyuStrings.t("Working"),
+                    statusLine = when (routineState) {
+                        OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                        OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Running, OverviewLiveJobState.Background -> YuyuStrings.t("Working")
+                    },
                     startedAtMs = state.phoneTime(run.startedAt ?: routine.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
+                    state = routineState,
                     canStop = true,
                     canResume = false,
                 ),
@@ -966,7 +1041,8 @@ internal fun buildOverviewLiveJobs(
             OverviewLiveJobState.NeedsYou -> 0
             OverviewLiveJobState.Running -> 1
             OverviewLiveJobState.Background -> 2
-            OverviewLiveJobState.Paused -> 3
+            OverviewLiveJobState.Queued -> 3
+            OverviewLiveJobState.Paused -> 4
         }
     }
     return out.sortedWith(

@@ -128,6 +128,8 @@ import {
   initAppIcon,
   syncAppIconShortcuts,
 } from './app-icon'
+import { AvatarDrawings } from './avatar-drawings'
+import { openDrawingPage } from './avatar-drawing-page'
 import { accountAvatarRequestUrl, avatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
@@ -346,7 +348,7 @@ import { configureMacKeychain, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
-  checkWindowsUpdateRelaunchGuard,
+  checkUpdateRelaunchGuard,
   clearVerboseRecords,
   logsFolder,
   markCleanExit,
@@ -539,9 +541,9 @@ async function start(): Promise<void> {
       )
     }
   }
-  const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
+  const relaunchGuard = await checkUpdateRelaunchGuard()
   if (relaunchGuard.action === 'defer-exit') {
-    log.info('Deferring relaunch while Windows update installer is active', {
+    log.info('Deferring relaunch while update installer is active', {
       currentVersion: app.getVersion(),
       targetVersion: relaunchGuard.toVersion,
       reason: relaunchGuard.reason,
@@ -743,6 +745,7 @@ async function start(): Promise<void> {
   const avatars = new Avatars(avatarsFetch, (raw) =>
     instances.allowsExternalAvatars() ? avatarRequestUrl(raw) : null,
   )
+  const avatarDrawings = new AvatarDrawings(openDrawingPage, (message) => log.warn(message))
   // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
   const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
   let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
@@ -3229,6 +3232,7 @@ async function start(): Promise<void> {
   let quit: QuitFlow | null = null
   const updater = new Updater({
     appState,
+    missedUpdate: relaunchGuard.missedUpdate,
     settings: () => settings.get(),
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
@@ -3902,6 +3906,7 @@ async function start(): Promise<void> {
     powerState: readPowerState,
     keyringLocked: () => keyringLocked,
     avatars,
+    avatarDrawings,
     agentHost,
     terminalHost,
     deviceHost,

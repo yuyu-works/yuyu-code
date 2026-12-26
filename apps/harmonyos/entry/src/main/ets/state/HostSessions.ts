@@ -1,16 +1,30 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
-import { SlowLineMonitor, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
+import { SlowLineMonitor, isReadAheadYieldMethod, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
+
+type SendRequest = (
+  message: string,
+  upload?: Uint8Array,
+  onRawResponse?: (bytes: Uint8Array) => void,
+  canSend?: () => boolean,
+) => Promise<void>;
 
 interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
+  readAhead?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
   onSettled?: () => void;
+}
+
+export interface HostReadAheadHandle {
+  readonly requestId: number;
+  readonly promise: Promise<ReadAheadPayload>;
 }
 
 /** A refused request, in the app's language where this version knows its reason or the Marketplace's code. */
@@ -52,20 +66,27 @@ export class HostSessions {
   private frame: ReturnType<typeof setTimeout> | undefined;
   private updates = new Map<string, LiveSessionUpdate>();
   private readonly slowMonitor: SlowLineMonitor;
+  private readonly onWaitChange?: () => void;
+  private readAheadWaits: number = 0;
   private probeId: number | undefined;
 
-  private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
+  private readonly send: SendRequest;
   private readonly publish: (update: LiveSessionUpdate) => void;
   private readonly cancel?: (id: number) => void;
   private readonly pictures?: PictureCache;
 
-  constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
+  constructor(
+    hostId: string,
+    hostName: string,
+    send: SendRequest,
     publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void,
-    onSlowChange?: (slow: boolean) => void, pictures?: PictureCache) {
+    onSlowChange?: (slow: boolean) => void, pictures?: PictureCache,
+    onWaitChange?: () => void) {
     this.send = send;
     this.publish = publish;
     this.cancel = cancel;
     this.pictures = pictures;
+    this.onWaitChange = onWaitChange;
     this.wire = new LiveSessions(hostId, hostName);
     this.slowMonitor = new SlowLineMonitor(
       (): Promise<void> => {
@@ -76,11 +97,18 @@ export class HostSessions {
       (slow: boolean): void => {
         if (onSlowChange !== undefined) onSlowChange(slow);
       },
+      undefined,
+      undefined,
+      onWaitChange,
     );
   }
 
   get isSlow(): boolean {
     return this.slowMonitor.isSlow;
+  }
+
+  get isAwaited(): boolean {
+    return this.slowMonitor.waitingCount > 0 || this.readAheadWaits > 0;
   }
 
   setConnected(connected: boolean): void {
@@ -92,38 +120,91 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend));
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
-    if (!isSlowWatchedMethod(request.method)) {
-      return this.rawCall(request, upload);
-    }
-    const finishSlow = this.slowMonitor.begin();
-    return this.rawCall(request, upload, (): void => {
-      finishSlow();
-      if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
+  /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
+  startReadAhead(sessionId: string): HostReadAheadHandle {
+    const request = this.wire.readAheadSnapshot(sessionId);
+    const promise = new Promise<ReadAheadPayload>((resolve, reject) => {
+      const call: PendingCall = {
+        method: request.method,
+        readAhead: true,
+        resolve: (update: LiveSessionUpdate): void => {
+          if (update.readAheadThread !== undefined) resolve(update.readAheadThread);
+          else reject(new HostCallError('not_found', 'Session snapshot unavailable'));
+        },
+        reject,
+      };
+      this.calls.set(request.id, call);
+      void this.send(JSON.stringify(request), undefined, (bytes: Uint8Array): void => {
+        const pending = this.calls.get(request.id);
+        if (pending === undefined) return;
+        clearTimeout(pending.timer);
+        this.calls.delete(request.id);
+        this.wire.dropReadAheadRequest(request.id);
+        resolve({ rawBytes: bytes });
+      }).catch((error: Error) => this.fail(request.id, error));
     });
+    return { requestId: request.id, promise };
+  }
+
+  private beginReadAheadWait(): () => void {
+    const wasAwaited = this.isAwaited;
+    this.readAheadWaits += 1;
+    if (!wasAwaited && this.onWaitChange !== undefined) {
+      this.onWaitChange();
+    }
+    let ended = false;
+    return (): void => {
+      if (ended) return;
+      ended = true;
+      if (this.readAheadWaits > 0) {
+        this.readAheadWaits -= 1;
+      }
+      if (!this.isAwaited && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
+    };
+  }
+
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+    // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend);
+    if (isSlowWatchedMethod(request.method)) {
+      const finishSlow = this.slowMonitor.begin();
+      return this.rawCall(request, upload, (): void => {
+        finishSlow();
+        if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
+      }, canSend);
+    }
+    if (isReadAheadYieldMethod(request.method)) {
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend);
+    }
+    return this.rawCall(request, upload, undefined, canSend);
   }
 
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
+    canSend?: () => boolean,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
       // Opening may wake the agent. The other reads need only the host and the return trip.
       if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
-          request.method === 'sessions.snapshot' || request.method === 'sessions.show') {
+          request.method === 'sessions.snapshot' || request.method === 'sessions.show' ||
+          request.method === 'worktrees.setupLog' || request.method === 'worktrees.retrySetup' ||
+          request.method === 'worktrees.skipSetup') {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
           request.method === 'sessions.open' ? 120000 : 60000);
       }
       this.calls.set(request.id, call);
-      void this.send(JSON.stringify(request), upload).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
     });
   }
 
@@ -162,6 +243,9 @@ export class HostSessions {
       } else call.resolve(update);
       if (id === this.probeId) {
         this.probeId = undefined;
+        return;
+      }
+      if (call.readAhead === true) {
         return;
       }
     }
@@ -210,6 +294,12 @@ export class HostSessions {
     this.slowMonitor.reset();
     // The link says `offline` for a call it never sent; for the rest nobody knows.
     for (const id of this.calls.keys()) this.fail(id, new Error('host_restarted'));
+    if (this.readAheadWaits > 0) {
+      this.readAheadWaits = 0;
+      if (!this.isAwaited && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
+    }
     this.wire.reset();
   }
 

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A request in a session that waits for the user and is answered from the dock: its card in the
 /// thread only says what is asked. MCP forms and pages, Marketplace publishes and problem reports
@@ -86,6 +86,13 @@ enum OpenRequest: Identifiable, Hashable {
     case .botWorkUnshownEdit(let e): "\(e.id):\(e.permission?.requestId ?? "")"
     default: id
     }
+  }
+
+  /// Identifies both the request and a digest of its current content so in-place updates on the
+  /// same request reset `DockScroll` progress and re-lock Allow until scrolled to the bottom.
+  var scrollKey: String {
+    if case .permission(let tool) = self { return tool.permissionReviewKey }
+    return DockScrollKey.make(requestKey: drawerKey, content: self)
   }
 
   /// When the host stops waiting for it, in its milliseconds, where it says.

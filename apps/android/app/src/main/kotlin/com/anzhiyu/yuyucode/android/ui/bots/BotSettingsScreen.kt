@@ -1386,10 +1386,12 @@ private fun BotModelSettingsCard(
     }
     val effectiveModelId = bot.model?.takeIf { it.isNotBlank() }
         ?: (agentEntry?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? com.anzhiyu.yuyucode.kit.model.ConfigValue.Text)?.value
-    val effortOption = remember(agentEntry, effectiveModelId) {
-        agentEntry?.effortOption(effectiveModelId)
+    val effortOption = remember(hostState.agentOptions, hostState.providers, bot.agentId, effectiveModelId) {
+        hostState.selectableEffortOption(bot.agentId, effectiveModelId)
     }
+    // The menu's first row already stands for the agent's own Default.
     val effortChoices = effortOption?.choices.orEmpty()
+        .filterNot { it.value.equals("default", ignoreCase = true) }
 
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
@@ -1481,7 +1483,11 @@ private fun BotModelSettingsCard(
                         } else null,
                         onClick = {
                             modelMenuOpen = false
-                            onUpdate(BotChanges(model = ch.value, clearEffort = true), null)
+                            val currentEffort = bot.effort?.trim().orEmpty()
+                            val nextEffort = hostState.selectableEffortOption(bot.agentId, ch.value)
+                            val clearEffort = currentEffort.isNotEmpty() &&
+                                (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == currentEffort })
+                            onUpdate(BotChanges(model = ch.value, clearEffort = clearEffort), null)
                         },
                     )
                 }
@@ -1492,8 +1498,7 @@ private fun BotModelSettingsCard(
         if (effortChoices.isNotEmpty()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             Box {
-                val effortLabel = effortChoices.firstOrNull { it.value == bot.effort }?.name
-                    ?: bot.effort?.takeIf { it.isNotBlank() }
+                val effortLabel = hostState.formatEffortChoiceLabel(bot.agentId, bot.model, bot.effort)
                     ?: YuyuStrings.t("Model default")
                 Row(
                     modifier = Modifier
@@ -1515,7 +1520,7 @@ private fun BotModelSettingsCard(
                 ) {
                     DropdownMenuItem(
                         text = { Text(YuyuStrings.t("Model default"), style = YuyuType.facts, color = colors.ink) },
-                        trailingIcon = if (bot.effort.isNullOrBlank()) {
+                        trailingIcon = if (bot.effort.isNullOrBlank() || bot.effort == "default") {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
                         onClick = {
@@ -2231,7 +2236,7 @@ private fun BotWhoCanCallSettingsBlock(
                         )
                     }
                     if (!routine.enabled) {
-                        BotMiniTag(text = YuyuStrings.t("Paused"), fg = colors.ink3, bg = colors.subtle)
+                        BotMiniTag(text = YuyuStrings.t("Off (routine)"), fg = colors.ink3, bg = colors.subtle)
                     }
                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                 }
@@ -2543,6 +2548,7 @@ fun BotAddResourceSheet(
     existingGrants: List<BotGrant>,
     onAdd: (BotGrant) -> Unit,
     onDismiss: () -> Unit,
+    onSshExecution: ((BotGrant.Ssh, ManagedSshServer) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -2809,7 +2815,11 @@ fun BotAddResourceSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onAdd(candidate) }
+                                        .clickable {
+                                            if (candidate.level == BotSshGrantLevel.EXEC && onSshExecution != null) {
+                                                onSshExecution(candidate, srv)
+                                            } else onAdd(candidate)
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2821,12 +2831,12 @@ fun BotAddResourceSheet(
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = srv.alias.ifBlank { srv.endpoint },
+                                            text = visibleRequestSingleLine(srv.name?.takeIf { it.isNotBlank() } ?: srv.alias.ifBlank { srv.endpoint }),
                                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                                             color = colors.ink,
                                         )
                                         Text(
-                                            text = srv.endpoint,
+                                            text = visibleRequestSingleLine(srv.endpoint),
                                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                                             color = colors.ink3,
                                         )

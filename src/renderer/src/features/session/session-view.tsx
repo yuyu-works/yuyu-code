@@ -19,6 +19,8 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import {
@@ -109,7 +111,6 @@ import { SignIn } from './sign-in'
 import { StaleRow } from './stale-row'
 import { BotWorkBar } from './bot-work-bar'
 import { SubagentBar } from './subagent-bar'
-import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
 import { awaitsAnswer } from './turn-phase'
 import { useSessionView } from './use-thread'
@@ -117,6 +118,16 @@ import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+// Remember idle preloads too, so a warm session skips the skeleton on its first render.
+let threadSettled = false
+const Thread = lazySoon(async () => {
+  try {
+    return { default: (await import('./thread')).Thread }
+  } finally {
+    threadSettled = true
+  }
+})
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -256,7 +267,8 @@ function SessionBody({
   )
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
-  const renderersReady = useRenderersReady()
+  const [threadReady, setThreadReady] = useState(() => threadSettled)
+  const renderersReady = useRenderersReady() && threadReady
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -296,6 +308,9 @@ function SessionBody({
 
   useEffect(() => {
     preloadRenderers()
+    // On failure let the lazy part retry and surface any error.
+    const ready = (): void => setThreadReady(true)
+    void Thread.preload().then(ready, ready)
     void focusSession(sessionId)
   }, [sessionId])
 
@@ -528,6 +543,7 @@ function SessionBody({
         agent={name}
         providerManaged={usesModelProviders(agentStatus)}
         credentialExpired={agentStatus?.credentialExpired === true}
+        waits={agentStatus?.signInWaits === true}
         error={actionError}
         switchAction={switchAction}
         onRetry={isSubagent || isBotWork || keptPage ? undefined : retry}
@@ -621,7 +637,13 @@ function SessionBody({
     )
   } else {
     body = (
-      <>
+      <PartBoundary
+        fallback={
+          <ColumnScroller>
+            <ThreadSkeleton />
+          </ColumnScroller>
+        }
+      >
         <Thread
           sessionId={sessionId}
           projectPath={folder}
@@ -633,7 +655,7 @@ function SessionBody({
           locked={Boolean(lockedBar)}
         />
         {!embedded && <ThreadWidthGrips gutter={gutter} />}
-      </>
+      </PartBoundary>
     )
   }
 
@@ -858,7 +880,10 @@ const NUMBERED = 9
 
 const isEditable = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
-  (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], .xterm'))
+  (target.isContentEditable ||
+    target.closest(
+      'input:not([type="checkbox"]):not([type="radio"]), textarea, select, [role="textbox"], .xterm',
+    ))
 
 // What answers Enter itself, so it never also answers a request.
 const handlesEnter = (target: EventTarget | null) =>
@@ -888,9 +913,10 @@ function usePermissionKeys(
       const n = Number(event.key)
       if (!enter && !confirm && (!Number.isInteger(n) || n < 1 || n > NUMBERED)) return
       if (event.defaultPrevented || event.isComposing) return
-      if (enter && handlesEnter(event.target)) return
+      const target = event.composedPath?.()[0] ?? event.target
+      if (enter && handlesEnter(target)) return
       if (
-        isEditable(event.target) ||
+        isEditable(target) ||
         isSessionOverlayOpen(containerRef.current) ||
         readDraft(sessionId).trim()
       ) {
@@ -940,7 +966,7 @@ function useEscapeToCancel({
       // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
       if (document.fullscreenElement) return
       if (isSessionOverlayOpen(containerRef.current)) return
-      const target = event.target
+      const target = event.composedPath?.()[0] ?? event.target
       // The composer handles its own Esc; other fields keep theirs.
       if (isEditable(target)) return
       if (firstWaiting(sessionId)) {

@@ -1,7 +1,7 @@
-import YuyuKit
 import SwiftUI
 import UIKit
 import WebKit
+import YuyuKit
 
 // MARK: - Visual Decision Preview Loader & Renderer
 
@@ -373,7 +373,7 @@ struct DecisionDock: View {
         }
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 6) {
           ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, option in
             DecisionOptionRow(

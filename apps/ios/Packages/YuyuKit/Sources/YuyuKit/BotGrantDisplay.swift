@@ -133,6 +133,21 @@ public enum BotGrantDisplay {
     return VisibleText.singleLine(lastPathComponent(path))
   }
 
+  /// Resolves granted projects for channel and webhook pickers strictly by `(hostId, path)`
+  /// lookup in `context`, never copying agent-supplied `grant.name`.
+  public static func grantedProjects(
+    from grants: [BotGrant], in context: Context
+  ) -> [BotChannelProject] {
+    grants.compactMap { grant in
+      guard case .project(let hostId, _, let path, _, _) = grant else { return nil }
+      return BotChannelProject(
+        hostId: hostId,
+        path: path,
+        name: projectName(hostId: hostId, path: path, in: context)
+      )
+    }
+  }
+
   /// Resolves a plain folder's trusted display name from the last component of its path.
   public static func folderName(path: String) -> String {
     VisibleText.singleLine(lastPathComponent(path))
@@ -151,6 +166,10 @@ public enum BotGrantDisplay {
         rawEndpoint = server.endpoint
       }
       let shownEndpoint = nonEmpty(rawEndpoint).map(VisibleText.singleLine)
+      if let name = nonEmpty(server.name), let shownEndpoint {
+        let label = BotTargetAccessCopy.sshServerLabel(name: name, alias: server.alias, endpoint: rawEndpoint)
+        return (label, shownEndpoint)
+      }
       if let alias = nonEmpty(server.alias) {
         return (VisibleText.singleLine(alias), shownEndpoint)
       }
@@ -193,7 +212,102 @@ public enum BotGrantDisplay {
       return Resolved(name: server.name, sshEndpoint: server.endpoint)
     case .mcpTool(let server, let tool, _):
       return Resolved(name: mcpToolName(server: server, tool: tool))
+    case .unsupported(let raw):
+      return resolveUnsupported(raw, in: context)
     }
+  }
+
+  /// Resolves whatever trusted identity an unrecognized grant carries by ID/path without ever
+  /// copying agent-supplied names or guessing an unrecognized level.
+  public static func resolveUnsupported(
+    _ raw: JSONValue,
+    in context: Context,
+    unrecognizedLabel: String? = nil
+  ) -> Resolved {
+    let fallback = unrecognizedLabel ?? ty("Unrecognized grant")
+    guard case .object(let obj) = raw, case .string(let kind) = obj["kind"] else {
+      return Resolved(name: fallback)
+    }
+    switch kind {
+    case "project":
+      guard case .string(let path) = obj["path"], !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return Resolved(name: fallback)
+      }
+      let hostId = obj["hostId"]?.stringValue
+      let computer = hostName(for: hostId, in: context)
+      let name = projectName(hostId: hostId, path: path, in: context)
+      let shownPath = VisibleText.singleLine(path)
+      return Resolved(
+        name: name.isEmpty ? fallback : name, hostName: computer, path: shownPath.isEmpty ? nil : shownPath)
+    case "folder":
+      guard case .string(let path) = obj["path"], !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return Resolved(name: fallback)
+      }
+      let hostId = obj["hostId"]?.stringValue
+      let computer = hostName(for: hostId, in: context)
+      let name = folderName(path: path)
+      let shownPath = VisibleText.singleLine(path)
+      return Resolved(
+        name: name.isEmpty ? fallback : name, hostName: computer, path: shownPath.isEmpty ? nil : shownPath)
+    case "computer":
+      let computer = hostName(for: obj["hostId"]?.stringValue, in: context)
+      return Resolved(name: computer.isEmpty ? fallback : computer, hostName: computer.isEmpty ? nil : computer)
+    case "ssh":
+      guard case .string(let serverId) = obj["serverId"],
+        !serverId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        return Resolved(name: fallback)
+      }
+      let server = sshServer(for: serverId, in: context)
+      return Resolved(name: server.name.isEmpty ? fallback : server.name, sshEndpoint: server.endpoint)
+    case "mcp_tool":
+      guard case .string(let server) = obj["server"], !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        case .string(let tool) = obj["tool"], !tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        return Resolved(name: fallback)
+      }
+      return Resolved(name: mcpToolName(server: server, tool: tool))
+    default:
+      return Resolved(name: fallback)
+    }
+  }
+
+  /// Title and note shown on Bot settings pages for an unrecognized grant, always explaining that
+  /// this phone cannot edit it and changes must be made on the computer.
+  public static func unsupportedSettingsRow(
+    for raw: JSONValue,
+    in context: Context,
+    unrecognizedLabel: String? = nil,
+    entireComputerLabel: String? = nil,
+    editOnComputerNote: String? = nil
+  ) -> (title: String, note: String) {
+    let noteText = editOnComputerNote ?? ty("This phone doesn’t recognize this grant. Edit it on your computer.")
+    let resolved = resolveUnsupported(raw, in: context, unrecognizedLabel: unrecognizedLabel)
+    let kind = raw["kind"]?.stringValue
+    let title: String
+    if kind == "computer" {
+      let computerLabel = entireComputerLabel ?? t("Entire computer")
+      title = resolved.hostName.map { $0.isEmpty ? computerLabel : "\($0) · \(computerLabel)" } ?? resolved.name
+    } else {
+      title = resolved.name
+    }
+    var detailParts: [String] = []
+    if kind == "project" || kind == "folder" {
+      switch (resolved.hostName, resolved.path) {
+      case (let host?, let path?) where !host.isEmpty && !path.isEmpty:
+        detailParts.append("\(host) · \(path)")
+      case (_, let path?) where !path.isEmpty:
+        detailParts.append(path)
+      case (let host?, _) where !host.isEmpty:
+        detailParts.append(host)
+      default:
+        break
+      }
+    } else if kind == "ssh", let endpoint = resolved.sshEndpoint, !endpoint.isEmpty, endpoint != title {
+      detailParts.append(endpoint)
+    }
+    detailParts.append(noteText)
+    return (title, detailParts.joined(separator: "\n"))
   }
 
   /// Single-line title for approval cards (`<host> · Entire computer` for `.computer`).
@@ -207,7 +321,7 @@ public enum BotGrantDisplay {
     switch grant {
     case .computer:
       return resolved.name.isEmpty ? label : "\(resolved.name) · \(label)"
-    case .project, .folder, .ssh, .mcpTool:
+    case .project, .folder, .ssh, .mcpTool, .unsupported:
       return resolved.name
     }
   }
@@ -235,6 +349,45 @@ public enum BotGrantDisplay {
       return nil
     case .computer, .mcpTool:
       return nil
+    case .unsupported(let raw):
+      let kind = raw["kind"]?.stringValue
+      if kind == "project" || kind == "folder" {
+        switch (resolved.hostName, resolved.path) {
+        case (let host?, let path?) where !host.isEmpty && !path.isEmpty:
+          return "\(host) · \(path)"
+        case (_, let path?) where !path.isEmpty:
+          return path
+        case (let host?, _) where !host.isEmpty:
+          return host
+        default:
+          return nil
+        }
+      }
+      if kind == "ssh", let endpoint = resolved.sshEndpoint, !endpoint.isEmpty, endpoint != resolved.name {
+        return endpoint
+      }
+      return nil
+    }
+  }
+
+  /// Single-line target label for full-access confirmation alerts that always includes the
+  /// resolved computer name alongside project or folder paths.
+  public static func dialogTarget(
+    for grant: BotGrant,
+    in context: Context,
+    entireComputerLabel: String? = nil
+  ) -> String {
+    let resolved = resolve(grant, in: context)
+    switch grant {
+    case .computer:
+      return cardTitle(for: grant, in: context, entireComputerLabel: entireComputerLabel)
+    case .project, .folder:
+      if let detail = detail(for: grant, in: context), !detail.isEmpty {
+        return "\(resolved.name) (\(detail))"
+      }
+      return resolved.name
+    case .ssh, .mcpTool, .unsupported:
+      return resolved.name
     }
   }
 

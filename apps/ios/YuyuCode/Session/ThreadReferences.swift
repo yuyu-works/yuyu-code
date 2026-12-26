@@ -158,7 +158,7 @@ final class ThreadRefDirectory {
   /// Told apart cheaply, since every text of a thread is asked at each drawing.
   private static func mayName(_ run: AttributedString.Runs.Run, in text: AttributedString, sent: SentSessions?) -> Bool
   {
-    if let link = run.link { return link.scheme == "kettu" }
+    if let link = run.link { return link.scheme.map(ThreadRefs.schemes.contains) ?? false }
     guard sent == nil else { return true }
     guard run.inlinePresentationIntent?.contains(.code) == true else { return false }
     return ThreadRefs.parse(inlineCode: String(text[run.range].characters)) != nil
@@ -260,9 +260,14 @@ final class ThreadRefDirectory {
     let computer = computer(record.hostId)
     let session = record.session
     let request = record.request
-    let bot = (request?.botId ?? session?.bot?.botId).flatMap { id in
-      computer?.bot(id)?.name ?? self.computer(record.homeId)?.bot(id)?.name ?? session?.bot?.botName
-    }
+    let bot: String? =
+      if let request, let homeId = record.homeId {
+        host.app?.pairedBotHomeHost(homeId)?.bot(request.botId)?.name ?? session?.bot?.botName
+      } else if let botRef = session?.bot, let computer {
+        host.app?.resolveBot(for: botRef, fallbackHost: computer)?.bot.name ?? botRef.botName
+      } else {
+        session?.bot?.botName
+      }
     let project: String? =
       if let session {
         session.scratch ? String(localized: "No project") : computer?.projectName(session.projectPath)
@@ -271,9 +276,10 @@ final class ThreadRefDirectory {
       }
     let agentId = session?.agentId ?? request?.agentId ?? ""
     let modelId = session?.model ?? request?.model
-    let choices = computer?.agentOptions.first { $0.agentId == agentId }?.config.first { $0.category == .model }?
-      .choices
-    let model = choices?.first { $0.value == modelId }?.name ?? modelId
+    let model =
+      computer?.formatModelChoiceLabel(agentId: agentId, model: modelId)
+      ?? AgentProviderRouting.formatModelChoiceLabel(
+        agentId: agentId, rawValue: modelId, agentOptions: [], providers: [])
     let state: [String?] = [
       Self.state(record, record.mark), record.archived ? String(localized: "Archived") : nil,
       computer?.state.isConnected == true ? nil : String(localized: "Computer offline"),

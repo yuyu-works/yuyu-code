@@ -7,7 +7,7 @@ import {
   keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
-import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -442,9 +442,14 @@ export class LiveHost {
     return this.link?.isOwnRelay === true;
   }
 
-  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
+  async send(
+    rawJson: string,
+    upload?: Uint8Array,
+    onRawResponse?: (bytes: Uint8Array) => void,
+    canSend?: () => boolean,
+  ): Promise<void> {
     if (this.link === null) throw new Error('offline');
-    await this.link.send(rawJson, upload);
+    await this.link.send(rawJson, upload, onRawResponse, canSend);
   }
 
   cancelRequest(id: number): void {
@@ -457,7 +462,7 @@ export class LiveHost {
   }
 
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
-    onDisconnect: () => void): DesktopConnection | undefined {
+    onDisconnect: (why: DesktopEnd) => void): DesktopConnection | undefined {
     return this.link?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 

@@ -15,10 +15,14 @@ import {
   acceptedSuggestionText,
   activeChoice,
   activeSpeed,
+  cancelPendingConfigValue,
   canDisplaySuggestion,
+  choiceForValue,
+  choiceNameForValue,
   composerControls,
   extractComposerLinkChips,
   filterSlashCommands,
+  formatModelChoiceLabel,
   hasOpenTurn,
   isBooleanOption,
   mentionQueryAt,
@@ -37,8 +41,10 @@ import type {
   ComposerLinkChip,
   ConfigChoice,
   ContentRefItem,
+  HostModelProvider,
   HostSummary,
   MentionQuery,
+  PendingConfigWait,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
   QueueMoveOutcome,
@@ -59,7 +65,9 @@ import type { DraftTile } from '../state/AttachmentDraft';
 import { visibleHeldCards } from '../state/DraftTypes';
 import type { HostMobileDevice, HostTerminalInfo } from '../state/LiveSessions';
 import {
+  cancelModeSwitchText,
   handingOverToText,
+  modePendingBannerText,
   sendingStatusText,
   slowConnectionWaitingText,
 } from '../yuyu/YuyuSessionText';
@@ -76,6 +84,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
 import { AttachmentTray } from './AttachmentTray';
@@ -177,10 +187,11 @@ export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   editor: TextAreaController = new TextAreaController();
-  @Prop session: SessionSummary;
+  @Prop @Watch('bindReferences') session: SessionSummary;
+  threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
   @Prop host: HostSummary | undefined = undefined;
-  @ObjectLink draft: ActiveDraft;
+  @ObjectLink @Watch('draftChanged') draft: ActiveDraft;
   @Prop queuedSend: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -212,6 +223,7 @@ export struct ComposerBar {
   @Prop activeProvider: SessionProviderView | null = null;
   @Prop activeProviderName: string = '';
   @Prop activeProviderModelName: string = '';
+  @Prop providers: HostModelProvider[] = [];
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop reduceMotion: boolean = false;
@@ -243,6 +255,7 @@ export struct ComposerBar {
   onMentionQueryChange: (query: string | null) => void = () => {};
   onPasteAttachment: (text: string) => boolean = () => false;
   onResume: () => Promise<boolean> = async () => false;
+  onCancelModeSwitch: (optionId: string) => void = () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
@@ -263,6 +276,7 @@ export struct ComposerBar {
   });
 
   aboutToAppear(): void {
+    this.bindReferences();
     this.lastSessionId = this.session.id;
     this.cacheNow = Date.now();
     this.cacheTimer = setInterval((): void => {
@@ -271,6 +285,8 @@ export struct ComposerBar {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.chipTimer);
+    this.stopRepository?.();
     clearInterval(this.cacheTimer);
     this.cacheTimer = -1;
     this.pending.dispose();
@@ -531,8 +547,32 @@ export struct ComposerBar {
     return filterSlashCommands(this.draft.text, commands).slice(0, 6);
   }
 
-  private composerLinkChips(): ComposerLinkChip[] {
-    return extractComposerLinkChips(this.draft.text);
+  @State private chips: ComposerLinkChip[] = [];
+  private chipTimer: number = -1;
+  private chipSession: string = '';
+  private chipText: string = '';
+  private stopRepository?: () => void;
+
+  private bindReferences(): void {
+    if (this.chipSession === this.session.id) return;
+    this.stopRepository?.();
+    this.chipSession = this.session.id;
+    this.stopRepository = this.threadRefs?.github?.onRepository((): void => this.refreshChips());
+    this.refreshChips();
+  }
+
+  private draftChanged(): void {
+    if (this.draft.text === this.chipText) return;
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draft.text;
+    if (!this.chipText.includes('#') && !this.chipText.includes('github.com/')) this.chips = [];
+    else this.chipTimer = setTimeout((): void => this.refreshChips(), 200);
+  }
+
+  private refreshChips(): void {
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draft.text;
+    this.chips = extractComposerLinkChips(this.chipText, this.threadRefs?.github?.repository);
   }
 
   // MARK: Prompt Cache
@@ -730,6 +770,40 @@ export struct ComposerBar {
     return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
   }
 
+  private pendingModeOption(): SessionConfig | undefined {
+    if (this.draft.handingOver || this.switchWaits()) return undefined;
+    const option = this.modeOption();
+    return option !== undefined && option.pending !== undefined ? option : undefined;
+  }
+
+  private pendingModeWait(): PendingConfigWait {
+    return this.pendingModeOption()?.pending?.wait ?? 'turn';
+  }
+
+  private pendingModeTargetValue(): string {
+    return this.pendingModeOption()?.pending?.value ?? '';
+  }
+
+  private pendingModeRawName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    return option !== undefined && target.length > 0 ? choiceNameForValue(option, target) : '';
+  }
+
+  private pendingModeShownName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    if (option === undefined || target.length === 0) return '';
+    const choice = choiceForValue(option, target);
+    return wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
+  }
+
+  private handleCancelModeSwitch(): void {
+    const option = this.pendingModeOption();
+    if (option === undefined || cancelPendingConfigValue(option) === undefined) return;
+    this.onCancelModeSwitch(option.id);
+  }
+
   private modelOption(): SessionConfig | undefined {
     return this.config().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
@@ -775,7 +849,9 @@ export struct ComposerBar {
     const option = this.modelOption();
     if (option === undefined) return this.session.agentName;
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    return choice?.name ?? this.session.model;
+    if (choice !== undefined && choice.name.length > 0) return choice.name;
+    const fallbackRaw = typeof option.value === 'string' && option.value.length > 0 ? option.value : this.session.model;
+    return formatModelChoiceLabel(this.session.agentId, fallbackRaw, [], this.providers) ?? fallbackRaw;
   }
 
   private speedBadge(): string | null {
@@ -1004,6 +1080,42 @@ export struct ComposerBar {
   }
 
   @Builder
+  private ModeSwitchBanner() {
+    Row({ space: 8 }) {
+      YuyuIcon({
+        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName()),
+        iconSize: 16,
+        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName())
+          ? this.palette.dangerStrong : this.palette.iconInk,
+      })
+        .flexShrink(0);
+      Text(modePendingBannerText(this.strings.language, this.pendingModeWait(), this.pendingModeShownName()))
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .layoutWeight(1);
+      if (this.pendingModeWait() !== 'restarting') {
+        Text(cancelModeSwitchText(this.strings.language))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .flexShrink(0)
+          .maxLines(1)
+          .padding({ left: 6, right: 4, top: 6, bottom: 6 })
+          .opacity(this.online ? 1 : 0.45)
+          .onClick((): void => {
+            if (this.online) this.handleCancelModeSwitch();
+          });
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .borderRadius(14);
+  }
+
+  @Builder
   private LimitSwitchTab() {
     Row({ space: 8 }) {
       YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
@@ -1115,6 +1227,14 @@ export struct ComposerBar {
         .padding({ left: 16, right: 16 });
       }
 
+      if (this.pendingModeOption() !== undefined) {
+        Column() {
+          this.ModeSwitchBanner();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 6 });
+      }
+
       // Composer tray + card
       Column() {
         Stack({ alignContent: Alignment.TopStart }) {
@@ -1164,7 +1284,7 @@ export struct ComposerBar {
           }
 
           // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
-          if (this.draft.refs.length > 0 || this.composerLinkChips().length > 0) {
+          if (this.draft.refs.length > 0 || this.chips.length > 0) {
             Scroll() {
               Row({ space: 6 }) {
                 ForEach(this.draft.refs, (ref: ContentRefItem) => {
@@ -1189,24 +1309,12 @@ export struct ComposerBar {
                   .backgroundColor(this.palette.controlTint);
                 }, (ref: ContentRefItem): string => refKey(ref));
 
-                ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
-                  Row({ space: 4 }) {
-                    YuyuIcon({
-                      icon: chip.kind === 'pr' ? 'pr' : 'github',
-                      iconSize: 12,
-                      tint: this.palette.ink2,
-                    });
-                    Text(chip.label)
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink2)
-                      .maxLines(1);
-                  }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(9)
-                  .backgroundColor(this.palette.subtle)
-                  .border({ width: 0.5, color: this.palette.line });
-                }, (chip: ComposerLinkChip): string => chip.url);
+                ForEach(this.chips, (chip: ComposerLinkChip) => {
+                  GitHubReferenceChip({
+                    reference: chip, references: this.threadRefs?.github, fallback: true,
+                    palette: this.palette, language: this.strings.language, textSizeIndex: this.textSizeIndex,
+                  });
+                }, (chip: ComposerLinkChip): string => this.session.id + ':' + chip.href);
               }
               .padding({ left: 12, right: 12, top: 4, bottom: 4 });
             }

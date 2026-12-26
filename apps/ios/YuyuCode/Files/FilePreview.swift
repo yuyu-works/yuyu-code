@@ -158,6 +158,7 @@ struct FilePreview: View {
           self.fileSize = written.size
           Task { await rerender(text: savedText, size: written.size) }
         }
+        .progressViewStyle(.dots)
       }
       .failureAlert($downloadError)
       .navigationDestination(isPresented: $showingChanges) {
@@ -449,19 +450,18 @@ struct FilePreview: View {
   /// Auto-downloads a document or audio file up to 64 MiB for instant native QuickLook preview.
   private func fetchDocumentForQuickLook(media: MediaFile) async -> URL? {
     guard media.size <= 64 * 1024 * 1024 else { return nil }
-    if let url = await fetchRawToTemp() { return url }
+    do {
+      if let url = try await host.client.downloadFileIfAvailable(path: target.path, projectPath: projectPath) {
+        return url
+      }
+    } catch {
+      return nil
+    }
     // Fallback to `media.read` for hosts prior to `file.read`.
     let reader = MediaRangeReader(client: host.client, projectPath: projectPath, path: target.path)
-    var data = Data()
-    while data.count < media.size {
-      guard
-        case .granted(_, _, let got, let bytes) = try? await reader.read(
-          offset: data.count, length: 2 * 1024 * 1024),
-        got > 0
-      else { break }
-      data.append(bytes)
-    }
-    guard !data.isEmpty else { return nil }
+    guard let data = try? await reader.readContents(size: media.size, chunkSize: 2 * 1024 * 1024),
+      !data.isEmpty
+    else { return nil }
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "kettu-ql-\(UUID().uuidString)", directoryHint: .isDirectory)
     guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
@@ -538,13 +538,20 @@ struct FilePreview: View {
       diff = try? await host.client.fileDiff(projectPath, path: path, oldPath: nil)
     }
     let old = diff?.oldText
+    let patch = diff?.tooLarge == true ? diff?.patch : nil
     let isNew = change?.isNew == true
     let markdown = Self.isMarkdown(path)
     // Syntax highlighting, Myers diff, and Markdown parsing run off the main actor.
     let (code, changes, parsedBlocks) = await Task.detached(priority: .userInitiated) {
       let code = CodeLines(text, language: CodeLanguage(path: path))
-      let changes: CodeChanges? =
-        isNew || old != nil ? CodeChanges(LineDiff(old: old, new: text), lineCount: code.lines.count) : nil
+      let changes: CodeChanges?
+      if isNew || old != nil {
+        changes = CodeChanges(LineDiff(old: old, new: text), lineCount: code.lines.count)
+      } else if let patch, let parsed = LineDiff(unifiedPatch: patch) {
+        changes = CodeChanges(parsed, lineCount: code.lines.count)
+      } else {
+        changes = nil
+      }
       let blocks = markdown ? MarkdownBlock.parse(text) : nil
       return (code, changes, blocks)
     }.value

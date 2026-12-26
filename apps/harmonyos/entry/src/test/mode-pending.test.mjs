@@ -1,0 +1,1009 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import {
+  cancelModeSwitchText,
+  modePendingBannerText,
+  modePendingShortHintText,
+} from '../main/ets/yuyu/YuyuSessionText.ts';
+import { openApp } from './app-store.mjs';
+
+const { cancelPendingConfigValue, modeMenuPickAction } = kit;
+
+function wireModeOption(value = 'default', pending = undefined) {
+  const option = {
+    id: 'mode',
+    name: 'Permission mode',
+    category: 'mode',
+    type: 'select',
+    value,
+    choices: [
+      {
+        value: 'default',
+        name: 'Ask',
+        nameTemplate: { key: 'mode.ask', params: {} },
+      },
+      { value: 'auto', name: 'Auto' },
+      { value: 'dangerously-skip-permissions', name: 'Full access' },
+    ],
+  };
+  if (pending !== undefined) option.pending = pending;
+  return option;
+}
+
+function openSessionWithConfig(live, config) {
+  const reqs = live.openSession('s-agy');
+  live.receive({ type: 'response', id: reqs[0].id, result: null });
+  return live.receive({
+    type: 'response',
+    id: reqs[1].id,
+    result: {
+      session: {
+        id: 's-agy',
+        agentId: 'antigravity',
+        projectPath: '/work/demo',
+        title: 'AGY Session',
+        status: 'running',
+        config,
+        updatedAt: 1000,
+      },
+      entries: [],
+      seq: 1,
+    },
+  });
+}
+
+test('LiveSessions parses all pending wait states, unknown waits, missing pending, and patch updates', () => {
+  for (const wait of ['turn', 'background', 'restarting']) {
+    const live = new LiveSessions('h1', 'Mac');
+    const opened = openSessionWithConfig(live, [
+      wireModeOption('default', { value: 'dangerously-skip-permissions', wait }),
+    ]);
+    assert.deepEqual(opened.thread.config[0].pending, {
+      value: 'dangerously-skip-permissions',
+      wait,
+    });
+  }
+
+  const legacyLive = new LiveSessions('h1', 'Mac');
+  const legacyOpened = openSessionWithConfig(legacyLive, [wireModeOption('default')]);
+  assert.equal(legacyOpened.thread.config[0].pending, undefined);
+
+  const fallbackLive = new LiveSessions('h1', 'Mac');
+  const fallbackOpened = openSessionWithConfig(fallbackLive, [
+    wireModeOption('default', { value: 'dangerously-skip-permissions', wait: 'future-wait' }),
+    { ...wireModeOption('default', { value: '' }), id: 'mode-bad' },
+    { ...wireModeOption('default', null), id: 'mode-null' },
+  ]);
+  assert.deepEqual(fallbackOpened.thread.config[0].pending, {
+    value: 'dangerously-skip-permissions',
+    wait: 'turn',
+  });
+  assert.equal(fallbackOpened.thread.config[1].pending, undefined);
+  assert.equal(fallbackOpened.thread.config[2].pending, undefined);
+
+  // Patch progresses background -> restarting -> settled (pending cleared).
+  const patchLive = new LiveSessions('h1', 'Mac');
+  openSessionWithConfig(patchLive, [
+    wireModeOption('default', { value: 'dangerously-skip-permissions', wait: 'background' }),
+  ]);
+  const restartingUpdate = patchLive.receive({
+    type: 'event',
+    event: {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-agy',
+        from: 2,
+        seq: 2,
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              config: [
+                wireModeOption('default', { value: 'dangerously-skip-permissions', wait: 'restarting' }),
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(restartingUpdate.thread.config[0].pending, {
+    value: 'dangerously-skip-permissions',
+    wait: 'restarting',
+  });
+
+  const settledUpdate = patchLive.receive({
+    type: 'event',
+    event: {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-agy',
+        from: 3,
+        seq: 3,
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              config: [wireModeOption('dangerously-skip-permissions')],
+            },
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(settledUpdate.thread.config[0].value, 'dangerously-skip-permissions');
+  assert.equal(settledUpdate.thread.config[0].pending, undefined);
+});
+
+test('AppStore cancel sends current active mode, deduplicates pending pick, and clears override when pending arrives', async () => {
+  const app = openApp();
+  const { store } = app;
+  const fullId = 'h1/s-agy';
+  store.sessions = [{
+    id: fullId,
+    hostId: 'h1',
+    hostName: 'Mac',
+    title: 'AGY Session',
+    project: 'demo',
+    projectPath: '/work/demo',
+    agentId: 'antigravity',
+    agentName: 'Antigravity',
+    status: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = fullId;
+  store.readySession = fullId;
+  store.installThread(fullId, {
+    sessionId: fullId,
+    entries: [],
+    queuedMessages: [],
+    status: 'running',
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+      },
+    ],
+  });
+
+  // Choosing Full access sends the requested value, then host reports pending and clears optimistic override.
+  await store.setConfig(fullId, 'mode', 'dangerously-skip-permissions');
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].method, 'sessions.setConfigOption');
+  assert.deepEqual(app.calls[0].params, {
+    sessionId: 's-agy',
+    optionId: 'mode',
+    value: 'dangerously-skip-permissions',
+  });
+  assert.equal(store.activeThread.config[0].value, 'dangerously-skip-permissions');
+
+  store.installThread(fullId, {
+    ...store.getThread(fullId),
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'background' },
+      },
+    ],
+  });
+  assert.equal(store.activeThread.config[0].value, 'default');
+  assert.deepEqual(store.activeThread.config[0].pending, {
+    value: 'dangerously-skip-permissions',
+    wait: 'background',
+  });
+
+  // Picking the same already-pending mode does not send another RPC.
+  await store.setConfig(fullId, 'mode', 'dangerously-skip-permissions');
+  assert.equal(app.calls.length, 1);
+
+  // Cancelling sends the current active value ('default') through sessions.setConfigOption
+  // and immediately clears the displayed pending marker while waiting for host confirmation.
+  const cancelValue = cancelPendingConfigValue(store.activeThread.config[0]);
+  assert.equal(cancelValue, 'default');
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.calls[1].method, 'sessions.setConfigOption');
+  assert.deepEqual(app.calls[1].params, {
+    sessionId: 's-agy',
+    optionId: 'mode',
+    value: 'default',
+  });
+  assert.equal(store.activeThread.config[0].value, 'default');
+  assert.equal(store.activeThread.config[0].pending, undefined);
+
+  // Reverse direction: currently in Full access, pending switch back to Ask -> cancel sends Full access.
+  store.installThread(fullId, {
+    ...store.getThread(fullId),
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'dangerously-skip-permissions',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'default', wait: 'turn' },
+      },
+    ],
+  });
+  const cancelFromFull = cancelPendingConfigValue(store.activeThread.config[0]);
+  assert.equal(cancelFromFull, 'dangerously-skip-permissions');
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 3);
+  assert.deepEqual(app.calls[2].params, {
+    sessionId: 's-agy',
+    optionId: 'mode',
+    value: 'dangerously-skip-permissions',
+  });
+
+  // Host clears pending after cancel settles.
+  store.installThread(fullId, {
+    ...store.getThread(fullId),
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'dangerously-skip-permissions',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+      },
+    ],
+  });
+  assert.equal(store.activeThread.config[0].value, 'dangerously-skip-permissions');
+  assert.equal(store.activeThread.config[0].pending, undefined);
+});
+
+test('HarmonyOS pending mode copy matches desktop EN and zh-CN composer locales', () => {
+  const en = JSON.parse(
+    readFileSync(new URL('../../../../../src/shared/locales/en/composer.json', import.meta.url), 'utf8'),
+  ).controls;
+  const zh = JSON.parse(
+    readFileSync(new URL('../../../../../src/shared/locales/zh-CN/composer.json', import.meta.url), 'utf8'),
+  ).controls;
+
+  assert.equal(
+    modePendingBannerText('en', 'turn', 'Full access'),
+    en.modePendingTurn.replace('{{mode}}', 'Full access'),
+  );
+  assert.equal(
+    modePendingBannerText('en', 'background', 'Full access'),
+    en.modePendingBackground.replace('{{mode}}', 'Full access'),
+  );
+  assert.equal(
+    modePendingBannerText('en', 'restarting', 'Full access'),
+    en.modeSwitching.replace('{{mode}}', 'Full access'),
+  );
+  assert.equal(modePendingShortHintText('en', 'turn'), en.modePendingTurnShort);
+  assert.equal(modePendingShortHintText('en', 'background'), en.modePendingBackgroundShort);
+  assert.equal(modePendingShortHintText('en', 'restarting'), en.modeSwitchingShort);
+  assert.equal(cancelModeSwitchText('en'), en.cancelModeSwitch);
+
+  assert.equal(
+    modePendingBannerText('zh-Hans', 'turn', '完全访问'),
+    zh.modePendingTurn.replace('{{mode}}', '完全访问'),
+  );
+  assert.equal(
+    modePendingBannerText('zh-Hans', 'background', '完全访问'),
+    zh.modePendingBackground.replace('{{mode}}', '完全访问'),
+  );
+  assert.equal(
+    modePendingBannerText('zh-Hans', 'restarting', '完全访问'),
+    zh.modeSwitching.replace('{{mode}}', '完全访问'),
+  );
+  assert.equal(modePendingShortHintText('zh-Hans', 'turn'), zh.modePendingTurnShort);
+  assert.equal(modePendingShortHintText('zh-Hans', 'background'), zh.modePendingBackgroundShort);
+  assert.equal(modePendingShortHintText('zh-Hans', 'restarting'), zh.modeSwitchingShort);
+  assert.equal(cancelModeSwitchText('zh-Hans'), zh.cancelModeSwitch);
+});
+
+test('AppStore cancels to host active mode even after another optimistic pick and clears stale pending in view', async () => {
+  const app = openApp();
+  const { store } = app;
+  const fullId = 'h1/s-agy';
+  store.sessions = [{
+    id: fullId,
+    hostId: 'h1',
+    hostName: 'Mac',
+    title: 'AGY Session',
+    project: 'demo',
+    projectPath: '/work/demo',
+    agentId: 'antigravity',
+    agentName: 'Antigravity',
+    status: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = fullId;
+  store.readySession = fullId;
+  store.installThread(fullId, {
+    sessionId: fullId,
+    entries: [],
+    queuedMessages: [],
+    status: 'running',
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'background' },
+      },
+    ],
+  });
+
+  // Picking another mode ('auto') before the host answers hides stale pending in activeThread
+  // so the banner, menu clock, and chip stay consistent.
+  await store.setConfig(fullId, 'mode', 'auto');
+  assert.equal(app.calls.length, 1);
+  assert.equal(store.activeThread.config[0].value, 'auto');
+  assert.equal(store.activeThread.config[0].pending, undefined);
+
+  // Cancelling while the optimistic 'auto' override is still held still sends the host's active mode ('default').
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 2);
+  assert.deepEqual(app.calls[1].params, {
+    sessionId: 's-agy',
+    optionId: 'mode',
+    value: 'default',
+  });
+});
+
+test('AppStore setConfig while running allows idleOnly only for cancelling a non-restarting pending switch', async () => {
+  const app = openApp();
+  const { store } = app;
+  const fullId = 'h1/s-idle';
+  store.sessions = [{
+    id: fullId,
+    hostId: 'h1',
+    hostName: 'Mac',
+    title: 'IdleOnly Session',
+    project: 'demo',
+    projectPath: '/work/demo',
+    agentId: 'cline',
+    agentName: 'Cline',
+    status: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = fullId;
+  store.readySession = fullId;
+  store.installThread(fullId, {
+    sessionId: fullId,
+    entries: [],
+    queuedMessages: [],
+    status: 'running',
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        idleOnly: true,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'turn' },
+      },
+    ],
+  });
+
+  // Selecting a third mode ('auto') on an idleOnly option while a turn runs must stay blocked.
+  await store.setConfig(fullId, 'mode', 'auto');
+  assert.equal(app.calls.length, 0);
+  assert.equal(store.activeThread.config[0].value, 'default');
+
+  // Re-sending the current active mode ('default') to cancel the pending switch is allowed.
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 1);
+  assert.deepEqual(app.calls[0].params, {
+    sessionId: 's-idle',
+    optionId: 'mode',
+    value: 'default',
+  });
+
+  // While restarting, cancelling an idleOnly option is not sent either.
+  store.installThread(fullId, {
+    ...store.getThread(fullId),
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        idleOnly: true,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'restarting' },
+      },
+    ],
+  });
+  await store.cancelPendingConfig(fullId, 'mode');
+  await store.setConfig(fullId, 'mode', 'default');
+  assert.equal(app.calls.length, 1);
+});
+
+test('HarmonyOS mode menu dismisses pending choice without sending and ComposerBar cancels via store', () => {
+  const option = {
+    id: 'mode',
+    category: 'mode',
+    name: 'Permission mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'dangerously-skip-permissions', name: 'Full access' },
+    ],
+    pending: { value: 'dangerously-skip-permissions', wait: 'background' },
+  };
+  let picked = [];
+  let closed = 0;
+  const onMenuPick = (value) => {
+    if (modeMenuPickAction(option, value) === 'pick') picked.push(value);
+    closed += 1;
+  };
+
+  // Tapping the pending row closes the menu without sending anything.
+  onMenuPick('dangerously-skip-permissions');
+  assert.deepEqual(picked, []);
+  assert.equal(closed, 1);
+
+  // Tapping the active row picks it (cancels pending) and closes the menu.
+  onMenuPick('default');
+  assert.deepEqual(picked, ['default']);
+  assert.equal(closed, 2);
+
+  // Verify the HarmonyOS UI wiring uses modeMenuPickAction and AppStore.cancelPendingConfig.
+  const menuLayerSrc = readFileSync(
+    new URL('../main/ets/components/NewSessionComposer.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(menuLayerSrc, /modeMenuPickAction\(option,\s*value\)\s*===\s*'pick'/);
+
+  const sessionPageSrc = readFileSync(
+    new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(sessionPageSrc, /cancelPendingConfig\(this\.sessionId,\s*optionId\)/);
+});
+
+test('verify before sending Full access and discard a result for a different session', async () => {
+  const prompts = [];
+  const app = openApp(new Map(), {
+    securityLock: {
+      mayChooseFullAccess: () => new Promise((resolve) => prompts.push(resolve)),
+      confirmRoutineFullAccess: async () => false,
+    },
+  });
+  const { store } = app;
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'codex', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, {
+    sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [wireModeOption()],
+  });
+  const pick = () => store.setConfig(id, 'mode', 'dangerously-skip-permissions');
+  const denied = pick();
+  assert.equal(app.calls.length, 0);
+  assert.equal(prompts.length, 1);
+  prompts.shift()(false);
+  await denied;
+  assert.equal(app.calls.length, 0);
+  const stale = pick();
+  store.activeSessionId = 'h1/other';
+  prompts.shift()(true);
+  await stale;
+  assert.equal(app.calls.length, 0);
+  store.activeSessionId = id;
+  const allowed = pick();
+  prompts.shift()(true);
+  await allowed;
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].method, 'sessions.setConfigOption');
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(prompts.length, 0);
+  assert.equal(app.calls.length, 2);
+});
+
+test('sensitive approvals verify every Allow, leave Deny alone and stop on cancellation', async () => {
+  let verifies = 0;
+  let ok = false;
+  const app = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    securityLock: { verifySensitiveAction: async () => { verifies++; return ok ? 'success' : 'canceled'; } },
+  });
+  const { store } = app;
+  const id = 'h1/s';
+  const permission = { requestId: 'p', options: [
+    { optionId: 'one', kind: 'allow_once' }, { optionId: 'two', kind: 'reject_once' },
+  ] };
+  store.installThread(id, { sessionId: id, status: 'ready', entries: [{ id: 'e', kind: 'permission', permission }] });
+  const result = await store.resolvePermissionOutcome(id, 'p', 'one');
+  assert.equal(result.status, 'failed');
+  assert.equal(app.calls.length, 0);
+  store.botWorkRestrictedSessions[id] = true;
+  await assert.rejects(store.resolvePermission(id, 'p', 'one'));
+  delete store.botWorkRestrictedSessions[id];
+  assert.equal(verifies, 2);
+  assert.equal(app.calls.length, 0);
+  await store.resolvePermission(id, 'p', 'two');
+  assert.equal(verifies, 2);
+  ok = true;
+  await store.resolvePermission(id, 'p', 'one');
+  assert.equal(verifies, 3);
+  assert.deepEqual(app.calls.map((call) => call.params.optionId), ['two', 'one']);
+  store.botPendingAsks['h1/home'] = {
+    requestId: 'work', hostId: 'h1', fullSessionId: 'h1/home',
+    botWorkRequest: { workSessionId: 'task' }, permission: { ...permission, requestId: 'work' },
+  };
+  await store.resolvePermission('h1/task', 'work', 'two');
+  assert.equal(verifies, 3);
+  assert.equal(app.calls.at(-1).params.optionId, 'two');
+});
+
+const full = 'dangerously-skip-permissions';
+const folder = { kind: 'folder', hostId: 'h1', path: '/data', level: 'full' };
+
+function gate() {
+  const lock = {
+    enabled: true, verified: false, prompts: 0,
+    async mayChooseFullAccess() {
+      if (!this.enabled) return true;
+      this.prompts++;
+      return this.verified;
+    },
+    confirmRoutineFullAccess: async () => false,
+  };
+  return lock;
+}
+
+function modePage(name, lock, props = {}, parts = {}) {
+  const deps = {
+    ...kit, fullAccessVerifyPrompt, securityLock: lock, scaledFont: (size) => size,
+    sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
+    ...parts,
+  };
+  const Page = load('pages/' + name + '.ets', deps)[name];
+  return Object.assign(new Page.struct(), {
+    strings: { language: 'en' }, palette: {}, hostId: 'h1', visible: true, botId: 'bot',
+    lang: () => 'en', ...props,
+  });
+}
+
+for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
+  test(name + ' only stores an explicit Full access pick after verification', async () => {
+    const lock = gate();
+    const sent = [];
+    const mode = wireModeOption();
+    const config = () => [mode];
+    const store = {
+      setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
+      hostAgentsByHost: {}, projectFor: () => undefined,
+    };
+    let pick;
+    const page = modePage(name, lock, {
+      store, parentId: 'h1/s', preparedId: 'draft', isOutsideGroupCapped: () => false,
+      agentId: name === 'NewSubSessionPage' ? () => 'codex' : 'codex',
+      hostId: name === 'NewSubSessionPage' ? () => 'h1' : 'h1',
+      effectiveConfig: config, currentPreparedConfig: config, config, modeConfig: () => mode,
+      isModeChoiceLocked: () => false, keepFirstOptions: () => sent.push(page.pickedMode),
+      effectiveAgentId: () => 'codex', children: () => [], parent: () => undefined, host: () => undefined,
+      canAttach: () => false, canStart: () => false, effectiveProvider: () => null, activeProviderName: () => '',
+      activeProviderModelName: () => '', isOfficialDisabled: () => false, boundProviders: () => [],
+    }, { ComposerMenuLayer: (props) => { pick = props.onPick; } });
+    if (name === 'NewSubSessionPage') {
+      controls(page);
+    } else if (name === 'BotChatPage') {
+      page.build = page.FirstModeMenu;
+      pick = (_, value) => controls(page).find((item) =>
+        item.label.includes(mode.choices.find((c) => c.value === value).name)).press();
+    } else {
+      pick = (id, value) => page.pick(id, value);
+    }
+    const selected = () => name === 'BotChatPage' ? page.pickedMode : page.picks.get('mode') ?? '';
+    const choose = async (value) => { pick('mode', value); await setImmediate(); };
+    await choose(full);
+    assert.equal(selected(), '');
+    assert.deepEqual(sent, []);
+    assert.equal(lock.prompts, 1);
+    mode.value = full;
+    await choose(full);
+    await choose('auto');
+    assert.equal(lock.prompts, 1);
+    assert.equal(selected(), 'auto');
+    mode.value = 'auto';
+    lock.enabled = false;
+    await choose(full);
+    assert.equal(selected(), full);
+    assert.equal(lock.prompts, 1);
+  });
+}
+
+for (const kind of ['resource level', 'default chat level', 'added resource']) {
+  test('Bot settings verify a new Full access ' + kind + ' before updating', async () => {
+    const lock = gate();
+    const sent = [];
+    const bot = { id: 'bot', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, agentNameForHost: () => '',
+        updateBot: async (...args) => sent.push(args),
+      },
+      SectionHeading() {}, AgentMenu() {}, modelChoices: () => [], effortChoices: () => [],
+      getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }),
+    });
+    page.build = page.ModelSection;
+    async function pick() {
+      if (kind === 'resource level') page.updateGrantLevel(bot, bot.grants[0], 'full');
+      if (kind === 'added resource') page.addGrants(bot, [{ ...folder, path: '/other' }]);
+      if (kind === 'default chat level') controls(page).find((item) => item.label === 'full').press();
+      await setImmediate();
+    }
+    await pick();
+    assert.equal(sent.length, 0);
+    assert.equal(lock.prompts, 1);
+    lock.enabled = false;
+    await pick();
+    assert.equal(sent.length, 1);
+    assert.equal(lock.prompts, 1);
+  });
+}
+
+for (const kind of ['target', 'create', 'update']) {
+  test('Bot approval verifies Full access for ' + kind + ' and keeps a canceled request pending', async () => {
+    const lock = gate();
+    const { store, calls } = openApp(new Map(), { securityLock: lock });
+    const id = 'h1/s';
+    const entry = kind === 'target'
+      ? { id: 'e', kind: 'bot_target_access', botTargetAccess: { id: 'e', level: 'full' } }
+      : { id: 'e', kind: 'bot_change', botChange: { id: 'e', action: kind, bot: { grants: [folder] } } };
+    store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+    const approve = (level) => kind === 'target'
+      ? store.answerBotTargetAccess(id, 'e', 'allow_once', 'all_projects', [], level)
+      : store.answerBotChange(id, 'e', 'confirm');
+    await assert.rejects(approve('full'));
+    assert.equal(calls.length, 0);
+    assert.equal(lock.prompts, 1);
+    if (kind === 'target') {
+      await approve('read');
+      await assert.rejects(approve(undefined));
+      assert.equal(lock.prompts, 2);
+    } else {
+      await store.answerBotChange(id, 'e', 'decline');
+      assert.equal(lock.prompts, 1);
+    }
+    assert.equal(calls.length, 1);
+    lock.enabled = false;
+    await approve('full');
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('a quick Bot approval rechecks the card after verification and never clears a failed answer', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const ask = {
+    kind: 'bot_change', fullSessionId: 'h1/s', requestId: 'e',
+    botChange: { id: 'e', action: 'create', bot: { grants: [folder] } },
+  };
+  store.botPendingAsks['h1/s'] = ask;
+  await assert.rejects(store.answerPendingBotAsk(ask, true));
+  assert.equal(calls.length, 0);
+  assert.equal(store.botPendingAsks['h1/s'], ask);
+  lock.verified = true;
+  await assert.rejects(store.answerPendingBotAsk(ask, true, undefined, () => {
+    assert.equal(lock.prompts, 2);
+    throw new Error('Card changed');
+  }), /Card changed/);
+  assert.equal(calls.length, 0);
+  await store.answerPendingBotAsk(ask, true);
+  assert.equal(calls.length, 1);
+  assert.equal(store.botPendingAsks['h1/s'], undefined);
+  ask.botChange.action = 'delete';
+  store.botPendingAsks['h1/s'] = ask;
+  await store.answerPendingBotAsk(ask, true);
+  assert.equal(lock.prompts, 3);
+  assert.equal(calls.length, 2);
+});
+
+// Use real wire updates: text patches remap config, and snapshots also remap permission entries.
+function verifyingSession() {
+  let finish;
+  const wait = new Promise((resolve) => { finish = resolve; });
+  const { store, calls } = openApp(new Map(), {
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    securityLock: { mayChooseFullAccess: () => wait, verifySensitiveAction: () => wait },
+  });
+  const id = 'h1/s';
+  const client = store.clients.get('h1');
+  const live = client.wire;
+  const session = { id: 's', title: 'Chat', agentId: 'codex', status: 'running', config: [wireModeOption()] };
+  const request = {
+    id: 'tool', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: '{"command":"pwd"}',
+    permission: { requestId: 'p', options: [{ id: 'yes', name: 'Allow', kind: 'allow_once' }] },
+  };
+  const entries = [{ id: 'out', kind: 'agent', markdown: 'a' }, request];
+  const snapshot = (seq) => {
+    const response = live.receive({
+      type: 'response', id: live.snapshotSession('s').id,
+      result: JSON.parse(JSON.stringify({ session, entries, seq })),
+    });
+    store.installThread(id, response.thread);
+  };
+  const append = () => {
+    const update = live.receive({
+      type: 'event', event: { type: 'session.patches', batch: {
+        sessionId: 's', from: 2, seq: 2, patches: [{ op: 'entry.appendText', id: 'out', text: 'b' }],
+      } },
+    });
+    assert.equal(update.thread.entries[0].text, 'ab');
+    store.installThread(id, update.thread);
+  };
+  store.sessions = [{ ...session, id, hostId: 'h1' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  snapshot(1);
+  const change = () => store.setConfig(id, 'mode', full);
+  const allow = () => store.resolvePermission(id, 'p', 'yes');
+  const reconnect = () => store.clients.set('h1', { ...client });
+  const thread = () => store.getThread(id);
+  return { store, calls, finish, change, allow, append, reconnect, snapshot, thread, session, request };
+}
+
+test('Full access verification survives appended text but rejects changed or withdrawn modes', async () => {
+  const live = verifyingSession();
+  const old = live.thread().config[0];
+  const changing = live.change();
+  live.append();
+  assert.notEqual(live.thread().config[0], old);
+  live.finish(true);
+  await changing;
+  assert.deepEqual(live.calls.map((c) => c.method), ['sessions.setConfigOption']);
+  for (const modify of [
+    (opt) => { opt.value = 'auto'; },
+    (opt) => { opt.pending = { value: 'auto', wait: 'turn' }; },
+    (opt) => { opt.choices.pop(); },
+    (opt) => { opt.category = 'other'; },
+    (opt, app) => { app.session.config = []; },
+    (opt, app) => app.reconnect(),
+    (opt, app) => { app.store.readySession = null; },
+  ]) {
+    const app = verifyingSession();
+    const attempt = app.change();
+    modify(app.session.config[0], app);
+    app.snapshot(2);
+    app.finish(true);
+    await attempt;
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('Allow verification survives an identical snapshot even when another chat is in view', async () => {
+  const app = verifyingSession();
+  const before = app.thread().entries[1].permission;
+  assert.equal(before.requestId, 'p');
+  const allowing = app.allow();
+  app.store.activeSessionId = 'h1/other';
+  app.snapshot(2);
+  assert.notEqual(app.thread().entries[1].permission, before);
+  app.finish('success');
+  await allowing;
+  assert.deepEqual(app.calls.map((c) => [c.method, c.params.sessionId]), [['permissions.respond', 's']]);
+});
+
+test('Allow verification stops if the request, option, answer or connection changes', async () => {
+  for (const modify of [
+    (r) => { r.title = 'Other'; },
+    (r) => { r.rawInput = '{"command":"ls"}'; },
+    (r) => { r.permission.options[0].kind = 'allow_always'; },
+    (r) => { r.permission.options[0].id = 'different'; },
+    (r) => { r.permission.options = []; },
+    (r) => { r.permissionResult = { optionId: 'yes' }; },
+    (r) => { delete r.permission; },
+    (r, app) => app.reconnect(),
+  ]) {
+    const app = verifyingSession();
+    const allowing = app.allow();
+    modify(app.request, app);
+    app.snapshot(2);
+    app.finish('success');
+    await assert.rejects(allowing);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+function sessionApproval(confirmAllow, confirmFullAccess, description) {
+  const prompts = [];
+  const auth = { outcome: 'success' };
+  const app = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: confirmAllow } }) },
+    securityLock: {
+      snapshot: () => ({ confirmFullAccess }),
+      verifySensitiveAction: async (title) => { prompts.push(title); return auth.outcome; },
+    },
+  });
+  const id = 'h1/s';
+  const permission = { requestId: 'p', options: [
+    { optionId: 'once', kind: 'allow_once' },
+    { optionId: kit.KETTU_ALLOW_SESSION_OPTION_ID, kind: 'allow_always', description },
+    { optionId: 'deny', kind: 'reject_once' },
+  ] };
+  app.store.installThread(id, { sessionId: id, status: 'ready', entries: [{ id: 'e', kind: 'permission', permission }] });
+  const answer = (optionId) => app.store.resolvePermission(id, 'p', optionId);
+  return { ...app, id, prompts, auth, permission, answer };
+}
+
+for (const confirmAllow of [false, true]) {
+  for (const confirmFull of [false, true]) {
+    test('session approval verifies once when required, Allow=' + confirmAllow + ', Full access=' + confirmFull, async () => {
+      for (const description of ['Use Full access', 'Remember for this session']) {
+        const app = sessionApproval(confirmAllow, confirmFull, description);
+        await app.answer(kit.KETTU_ALLOW_SESSION_OPTION_ID);
+        assert.equal(app.prompts.length, Number(confirmAllow || confirmFull));
+        app.prompts.length = 0;
+        await app.answer('once');
+        assert.equal(app.prompts.length, Number(confirmAllow));
+        await app.answer('deny');
+        assert.equal(app.prompts.length, Number(confirmAllow));
+        assert.deepEqual(app.calls.map((call) => call.params.optionId), [kit.KETTU_ALLOW_SESSION_OPTION_ID, 'once', 'deny']);
+      }
+    });
+  }
+}
+
+test('session approval waits for successful verification in overview and Bot conversations', async () => {
+  for (const outcome of ['canceled', 'timeout']) {
+    const app = sessionApproval(false, true);
+    app.auth.outcome = outcome;
+    const result = await app.store.resolvePermissionOutcome(app.id, 'p', kit.KETTU_ALLOW_SESSION_OPTION_ID);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.verificationFailed, true);
+    const ask = {
+      kind: 'permission', requestId: 'p', fullSessionId: app.id, permission: app.permission,
+      approveOptionId: kit.KETTU_ALLOW_SESSION_OPTION_ID,
+    };
+    app.store.botPendingAsks[app.id] = ask;
+    await assert.rejects(app.store.answerPendingBotAsk(ask, true));
+    assert.equal(app.store.botPendingAsks[app.id], ask);
+    assert.equal(app.prompts.length, 2);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('a verified session approval still requires the original pending option', async () => {
+  for (const change of [
+    (permission) => { permission.options.splice(1, 1); },
+    (permission) => { permission.resolvedOptionId = 'deny'; },
+  ]) {
+    const app = sessionApproval(false, true);
+    const answer = app.answer(kit.KETTU_ALLOW_SESSION_OPTION_ID);
+    change(app.permission);
+    await assert.rejects(answer);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('Full access follows the mode shown while a previous change is awaiting confirmation', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'codex', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, { sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [wireModeOption(full)] });
+  const client = store.clients.get('h1');
+  const call = client.call.bind(client);
+  let finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  client.call = async (request) => {
+    const response = call(request);
+    if (request.params.value === 'default') await pending;
+    return response;
+  };
+  const lowering = store.setConfig(id, 'mode', 'default');
+  try {
+    assert.equal(store.activeThread.config[0].value, 'default');
+    await store.setConfig(id, 'mode', full);
+    assert.deepEqual(calls.map((c) => c.params.value), ['default']);
+    assert.equal(store.activeThread.config[0].value, 'default');
+    assert.equal(lock.prompts, 1);
+  } finally {
+    finish();
+    await lowering;
+  }
+});
+
+test('a newer local mode choice takes precedence over a pending verification', async () => {
+  const app = verifyingSession();
+  const changing = app.change();
+  await app.store.setConfig('h1/s', 'mode', 'auto');
+  app.finish(true);
+  await changing;
+  assert.deepEqual(app.calls.map((c) => c.params.value), ['auto']);
+  assert.equal(app.store.activeThread.config[0].value, 'auto');
+});
+
+test('selecting the unchanged Full access mode needs no extra prompt', async () => {
+  const app = verifyingSession();
+  app.session.config[0].value = full;
+  app.snapshot(2);
+  app.finish(false);
+  await app.change();
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.store.activeThread.config[0].value, full);
+});
+
+for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
+  test('verification belongs to the current host connection for ' + kind, async () => {
+    const app = verifyingSession();
+    const id = 'h1/s';
+    const connection = app.store.connections.get('h1');
+    connection.connectionGeneration = 1;
+    const entry = { id: 'e', kind };
+    let answer;
+    if (kind === 'mode') {
+      answer = app.change();
+    } else if (kind === 'permission') {
+      answer = app.allow();
+    } else {
+      if (kind === 'bot_change') {
+        entry.botChange = { id: 'e', action: 'update', bot: { grants: [folder] } };
+      } else {
+        entry.botTargetAccess = { id: 'e', level: 'full' };
+      }
+      app.store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+      answer = kind === 'bot_change' ? app.store.answerBotChange(id, 'e', 'confirm')
+        : app.store.answerBotTargetAccess(id, 'e', 'allow_once', 'all_projects', [], 'full');
+    }
+    connection.connectionGeneration++;
+    app.finish(kind === 'permission' ? 'success' : true);
+    if (kind === 'mode') await answer;
+    else await assert.rejects(answer);
+    assert.deepEqual(app.calls, []);
+  });
+}

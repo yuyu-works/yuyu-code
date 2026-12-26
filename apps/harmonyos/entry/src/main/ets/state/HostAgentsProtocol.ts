@@ -11,6 +11,7 @@ import type {
   AgentProviderAccount,
   AgentProviderInfo,
   AgentProviderMethod,
+  AgentSubscriptionInfo,
   AgentTaskInfo,
   ClaudeSettings,
   HarnessUninstallPlan,
@@ -74,6 +75,24 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
     email: optStr(o.email),
     plan: optStr(o.tier),
     label: optStr(o.label) ?? optStr(o.name),
+  };
+}
+
+function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
+  const o = obj(v);
+  if (o === undefined) return undefined;
+  const date = obj(o.date);
+  const day = optStr(date?.day);
+  const source = optStr(date?.source);
+  return {
+    date: day !== undefined && source !== undefined
+      ? { day, source, checkedAt: optNum(date?.checkedAt), asOf: optStr(date?.asOf) }
+      : undefined,
+    renews: o.renews === true,
+    renewsSet: o.renewsSet === true,
+    stoppedAt: optNum(obj(o.stopped)?.at),
+    routines: optNum(o.routines),
+    bots: optNum(o.bots),
   };
 }
 
@@ -243,6 +262,9 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     harnessName: optStr(o.harnessName),
     kind: str(o.kind) || (custom ? 'custom' : 'builtin'),
     available,
+    registered: o.registered !== false,
+    uninstalled: o.uninstalled === true,
+    hidden: o.hidden === true,
     installed,
     outdated,
     enabled: o.disabled !== true && o.enabled !== false,
@@ -257,6 +279,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     account: parseAccount(o.account),
     signIn,
     credentialExpired,
+    subscription: parseSubscription(o.subscription),
     officialDisabled,
     hasUsableProvider,
     authMethods,

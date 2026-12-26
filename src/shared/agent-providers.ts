@@ -118,6 +118,8 @@ export interface PendingProviderSwitch {
   target: SessionProviderTarget
   targetProviderName: string
   targetModel: string
+  /** Chosen model option value sent to the host on handoff to the agent's own account. */
+  targetModelValue?: string
   mode: 'same-protocol' | 'handoff'
   reason?: 'protocol' | 'thinking-format' | 'official-boundary'
   /** 切换前的目标，便于用户在发出下一轮前撤销。 */
@@ -538,7 +540,7 @@ export function protocolsForModel(
 }
 
 /** Harnesses that never convert protocols: a provider must offer one of their own. */
-const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
+export const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
   'opencode',
   'pi',
   'deepseek',

@@ -1353,8 +1353,44 @@ data class AgentStatus(
     val officialDisabled: Boolean? = null,
     /** At least one bound model provider can be used; null when none can or on older hosts. */
     val hasUsableProvider: Boolean? = null,
+    /**
+     * When the account's subscription renews or ends, and whether it has stopped; null for an agent
+     * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
+     */
+    val subscription: Subscription? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
+
+    @Serializable
+    data class Subscription(
+        /** Null while nothing tells the day and the user set none. */
+        val date: Day? = null,
+        /** Whether it renews by itself on that day. */
+        val renews: Boolean = false,
+        /** [renews] is what the user chose. */
+        val renewsSet: Boolean? = null,
+        /** The vendor refuses requests since the plan ended or a payment is due. */
+        val stopped: Stopped? = null,
+        /** The agent's routines that are on and its Bots, which stop with it; null until counted. */
+        val routines: Int? = null,
+        val bots: Int? = null,
+    ) {
+        @Serializable
+        data class Day(
+            /** `YYYY-MM-DD` where the agent runs. */
+            val day: String,
+            /** `exact` from the vendor's sign-in, `estimated` from when it began, `user` as the user set it. */
+            val source: String,
+            /** When the vendor last checked an exact day, or when the user set theirs, in ms. */
+            val checkedAt: Double? = null,
+            /** The day the vendor last checked, set once that is too long ago to show the day without it. */
+            val asOf: String? = null,
+        )
+
+        /** [at] is when the vendor began to refuse requests, in ms. */
+        @Serializable
+        data class Stopped(val at: Double)
+    }
 
     @Serializable
     data class AuthMethod(val id: String, val type: String, val delegated: Boolean = false)
@@ -3221,6 +3257,8 @@ data class OutputSpeed(
     val recent: List<Reading> = emptyList(),
     val turn: Totals,
     val session: Totals,
+    /** The session's waits for a first token; null until a request that streamed gives one. */
+    val firstToken: FirstTokenTotals? = null,
 ) {
     @Serializable
     data class Sample(
@@ -3229,7 +3267,15 @@ data class OutputSpeed(
         val ms: Double,
         val approx: Boolean = false,
         val firstTokenMs: Double? = null,
-    )
+        @Serializable(with = FlexibleLongSerializer::class)
+        val streamedTokens: Long? = null,
+    ) {
+        /**
+         * Output speed from the first token on, in tokens a second; null when streamed tokens or
+         * time are missing, below the threshold, or slower than the overall rate.
+         */
+        fun generationSpeed(): Double? = OutputSpeed.generationSpeed(this)
+    }
 
     @Serializable
     data class Reading(
@@ -3250,6 +3296,38 @@ data class OutputSpeed(
         val since: Double? = null,
     ) {
         val rate: Double get() = if (ms > 0.0) tokens.toDouble() * 1000.0 / ms else 0.0
+    }
+
+    /** The session's waits for a first token across requests that streamed. */
+    @Serializable
+    data class FirstTokenTotals(
+        val ms: Double,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val requests: Long,
+    ) {
+        /** Average wait for the first token in milliseconds; null when no requests were timed. */
+        val averageMs: Double? get() = if (requests > 0L) ms / requests.toDouble() else null
+    }
+
+    companion object {
+        const val MIN_TOKENS: Long = 50L
+        const val MIN_MS: Double = 500.0
+
+        /**
+         * A request's speed from its first token on, matching `src/shared/output-speed.ts`'s
+         * `generationSpeed`: returns null when fewer than 50 tokens streamed, streaming lasted
+         * less than 500 ms, or the rate is slower than with the first-token wait included.
+         */
+        fun generationSpeed(sample: Sample): Double? {
+            val firstTokenMs = sample.firstTokenMs ?: return null
+            val streamedMs = sample.ms - firstTokenMs
+            if (streamedMs < MIN_MS) return null
+            val streamedTokens = sample.streamedTokens ?: return null
+            if (streamedTokens < MIN_TOKENS) return null
+            val rate = streamedTokens.toDouble() * 1000.0 / streamedMs
+            val overall = if (sample.ms > 0.0) sample.tokens.toDouble() * 1000.0 / sample.ms else 0.0
+            return if (rate < overall) null else rate
+        }
     }
 }
 

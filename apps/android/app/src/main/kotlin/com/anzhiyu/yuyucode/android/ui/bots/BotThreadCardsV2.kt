@@ -79,6 +79,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.BotChannelReplyAskLine
 import com.anzhiyu.yuyucode.android.ui.requests.BotChannelReplyFilesSection
 import com.anzhiyu.yuyucode.android.ui.requests.ExpandableRequestText
 import com.anzhiyu.yuyucode.android.ui.requests.buildBotTargetAccessCardSummary
+import com.anzhiyu.yuyucode.android.ui.requests.buildBotSshAccessCardSummary
+import com.anzhiyu.yuyucode.android.ui.requests.serverLabel
 import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
 import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
@@ -106,6 +108,7 @@ import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessEntry
@@ -747,7 +750,7 @@ fun BotNoticeCard(
                         BotRequestStatus.WaitingUser -> colors.att
                         BotRequestStatus.Running -> colors.fox
                         BotRequestStatus.Delivered -> colors.success
-                        BotRequestStatus.Failed -> colors.dangerStrong
+                        BotRequestStatus.Failed -> if (liveReq?.interruptedRoutineId != null) colors.ink3 else colors.dangerStrong
                         else -> colors.ink3
                     },
                 )
@@ -1240,16 +1243,15 @@ fun BotSshAccessCard(
                     tint = if (entry.production) colors.dangerStrong else colors.att,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val summary = buildBotSshAccessCardSummary(entry)
+                    FlowRow(
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = visibleRequestText(entry.alias.ifBlank { entry.endpoint.ifBlank { YuyuStrings.t("SSH server") } }),
+                            text = summary.title,
                             style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                         if (entry.production) {
                             BotMiniTag(
@@ -1260,9 +1262,9 @@ fun BotSshAccessCard(
                             )
                         }
                     }
-                    if (entry.endpoint.isNotBlank()) {
+                    if (summary.endpoint != null) {
                         Text(
-                            text = visibleRequestText(entry.endpoint),
+                            text = summary.endpoint,
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
                             softWrap = true,
@@ -1327,7 +1329,7 @@ private fun BotSshAccessLine(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val target = entry.alias.ifBlank { entry.endpoint.ifBlank { YuyuStrings.t("SSH server") } }
+    val target = entry.serverLabel(YuyuStrings.t("SSH server"))
     val (label, tint) = when (outcome) {
         is BotSshAccessOutcome.Allowed -> {
             val prefix = if (outcome.permanent) YuyuStrings.t("Always allowed") else YuyuStrings.t("Allowed once")
@@ -2007,9 +2009,9 @@ fun BotWorkReadOnlyBar(
     var copying by remember { mutableStateOf(false) }
 
     val botDisplayName = bot?.name ?: botRef.botName ?: YuyuStrings.t("Bot")
-    val resolvedChatId = remember(bot, botRef.requestId, host.state.value.botRequests) {
+    val resolvedChatId = remember(bot, botRef.requestId, homeHost?.state?.value?.botRequests) {
         val req = botRef.requestId?.let { rid ->
-            (homeHost ?: host).state.value.botRequests.firstOrNull { it.id == rid }
+            homeHost?.state?.value?.botRequests?.firstOrNull { it.id == rid }
         }
         req?.source?.chatId?.takeIf { it.isNotBlank() }
             ?: bot?.defaultChat?.id
@@ -2044,13 +2046,13 @@ fun BotWorkReadOnlyBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (bot != null) {
+                if (bot != null && homeHost != null) {
                     BotAvatarView(
                         avatar = bot.avatar,
                         name = bot.name,
                         size = 24.dp,
                         botId = bot.id,
-                        host = homeHost ?: host,
+                        host = homeHost,
                         status = if (isRunning) com.anzhiyu.yuyucode.kit.model.BotStatus.RUNNING else null,
                     )
                 } else {
@@ -2105,28 +2107,30 @@ fun BotWorkReadOnlyBar(
                         onClick = onStop,
                     )
                 }
-                YuyuButton(
-                    text = YuyuStrings.tf("Tell %@", botDisplayName),
-                    icon = YuyuIcon.Chat,
-                    style = YuyuButtonStyle.Primary,
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val quote = if (sessionTitle.isNotBlank()) {
-                            YuyuStrings.tf("About “%@”: ", sessionTitle)
-                        } else {
-                            null
-                        }
-                        onNavigate(
-                            AppRoute.BotChat(
-                                hostId = homeHostId,
-                                botId = botRef.botId,
-                                chatId = resolvedChatId,
-                                draftQuote = quote,
-                            ),
-                        )
-                    },
-                )
+                if (homeHost != null) {
+                    YuyuButton(
+                        text = YuyuStrings.tf("Tell %@", botDisplayName),
+                        icon = YuyuIcon.Chat,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val quote = if (sessionTitle.isNotBlank()) {
+                                YuyuStrings.tf("About “%@”: ", sessionTitle)
+                            } else {
+                                null
+                            }
+                            onNavigate(
+                                AppRoute.BotChat(
+                                    hostId = homeHostId,
+                                    botId = botRef.botId,
+                                    chatId = resolvedChatId,
+                                    draftQuote = quote,
+                                ),
+                            )
+                        },
+                    )
+                }
                 YuyuButton(
                     text = if (copying) YuyuStrings.t("Copying…") else YuyuStrings.t("Copy as mine"),
                     icon = YuyuIcon.Copy,
@@ -2271,13 +2275,13 @@ fun BotWorkEscalatedApprovalBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (bot != null) {
+                if (bot != null && homeHost != null) {
                     BotAvatarView(
                         avatar = bot.avatar,
                         name = bot.name,
                         size = 20.dp,
                         botId = bot.id,
-                        host = homeHost ?: host,
+                        host = homeHost,
                         status = null,
                     )
                 }

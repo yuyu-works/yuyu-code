@@ -208,7 +208,7 @@ struct AgentsPage: View {
     switch model {
     case .small: String(localized: "A small one")
     case .session: String(localized: "The session's")
-    case .pinned(let agentId, let model): models(agentId).first { $0.value == model }?.name ?? model
+    case .pinned(let agentId, let model): host.formatModelChoiceLabel(agentId: agentId, model: model) ?? model
     case .other(let mode): mode
     }
   }
@@ -278,14 +278,7 @@ struct AgentGroup: Identifiable {
 extension HostModel {
   /// The agents set up on the computer in the order its owner gave them.
   var orderedAgents: [AgentStatus] {
-    let agents = setUpAgents
-    guard let order = admin.settings?.agentOrder, !order.isEmpty else { return agents }
-    let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-    return agents.enumerated().sorted { a, b in
-      let (pa, pb) = (place[a.element.id] ?? .max, place[b.element.id] ?? .max)
-      return pa == pb ? a.offset < b.offset : pa < pb
-    }
-    .map(\.element)
+    setUpAgents.inAgentOrder(admin.settings?.agentOrder ?? [])
   }
 
   /// Every agent with its accounts together, the ones turned off last.

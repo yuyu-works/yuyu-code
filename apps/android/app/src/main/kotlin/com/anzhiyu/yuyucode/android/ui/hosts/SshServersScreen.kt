@@ -102,6 +102,8 @@ import com.anzhiyu.yuyucode.kit.model.SshServerTier
 import com.anzhiyu.yuyucode.kit.model.SshServerUpsertInput
 import com.anzhiyu.yuyucode.kit.model.SshTrustHostKeyEntry
 import com.anzhiyu.yuyucode.kit.model.SshVaultFullSnapshot
+import com.anzhiyu.yuyucode.android.ui.requests.namedSshServerLabel
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.SshVaultServer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -527,7 +529,7 @@ fun SshServersScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     Text(
-                                                        text = srv.alias.ifBlank { srv.host },
+                                                        text = visibleRequestSingleLine(srv.name?.takeIf { it.isNotBlank() } ?: srv.alias.ifBlank { srv.host }),
                                                         style = YuyuType.rowTitle,
                                                         color = colors.ink,
                                                         maxLines = 1,
@@ -550,7 +552,7 @@ fun SshServersScreen(
                                                     }
                                                 }
                                                 Text(
-                                                    text = srv.endpoint,
+                                                    text = visibleRequestSingleLine(srv.endpoint),
                                                     style = YuyuType.code.copy(fontSize = 12.5.sp),
                                                     color = colors.ink3,
                                                     maxLines = 1,
@@ -661,6 +663,10 @@ fun SshServersScreen(
     }
 }
 
+internal fun SshVaultServer.displayLabel(): String =
+    name?.takeIf { it.isNotBlank() }?.let { namedSshServerLabel(it, endpoint) }
+        ?: visibleRequestSingleLine(alias.ifBlank { host })
+
 @Composable
 private fun HostKeyBadge(server: SshVaultServer, probe: SshProbeResult?) {
     val colors = Palette.colors
@@ -719,7 +725,7 @@ fun SshServerDetailScreen(
             .navigationBarsPadding(),
     ) {
         HostPageTopBar(
-            title = server?.alias?.ifBlank { server.host } ?: YuyuStrings.t("Server"),
+            title = server?.displayLabel() ?: YuyuStrings.t("Server"),
             subtitle = hostUi.name,
             subtitlePlatform = hostUi.platform,
             onBack = onBack,
@@ -753,16 +759,14 @@ fun SshServerDetailScreen(
                 item(key = "srv_meta") {
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         val credName = credentials.firstOrNull { it.id == server.credentialId }?.name
-                        val jumpName = allServers.firstOrNull { it.id == server.jumpServerId }?.alias
-                        HostFactLine(YuyuStrings.t("Endpoint"), server.endpoint, mono = true)
+                        val jump = allServers.firstOrNull { it.id == server.jumpServerId }
+                        HostFactLine(YuyuStrings.t("Endpoint"), visibleRequestSingleLine(server.endpoint), mono = true)
                         HostFactLine(
                             YuyuStrings.t("Tier"),
                             if (server.tier == SshServerTier.PRODUCTION) YuyuStrings.t("Production") else YuyuStrings.t("Standard"),
                         )
                         HostFactLine(YuyuStrings.t("Credential"), credName ?: YuyuStrings.t("None (value)"))
-                        if (!jumpName.isNullOrBlank()) {
-                            HostFactLine(YuyuStrings.t("Jump host"), jumpName)
-                        }
+                        if (jump != null) JumpHostFact(jump)
                         if (server.groups.isNotEmpty()) {
                             HostFactLine(YuyuStrings.t("Groups"), server.groups.joinToString(", "))
                         }
@@ -883,7 +887,7 @@ fun SshServerDetailScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = colors.card,
-            title = { Text(YuyuStrings.tf("Delete %@?", server.alias.ifBlank { server.host }), style = YuyuType.navTitle, color = colors.ink) },
+            title = { Text(YuyuStrings.tf("Delete %@?", server.displayLabel()), style = YuyuType.navTitle, color = colors.ink) },
             text = { Text(YuyuStrings.t("This removes the server and its pinned host key from this computer."), style = YuyuType.body, color = colors.ink2) },
             confirmButton = {
                 TextButton(
@@ -1170,7 +1174,7 @@ private fun SshServerEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val options: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("Direct")) +
-                        jumpCandidates.map { it.id to it.alias.ifBlank { it.host } }
+                        jumpCandidates.map { it.id to it.displayLabel() }
                     options.forEach { (id, label) ->
                         val picked = jumpServerId == id
                         Box(
@@ -1695,6 +1699,19 @@ private fun SshAuditLogSubPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun JumpHostFact(server: SshVaultServer) {
+    val colors = Palette.colors
+    val title = server.name?.takeIf { it.isNotBlank() } ?: server.alias
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(YuyuStrings.t("Jump host"), style = YuyuType.facts, color = colors.ink3)
+        if (title.isNotBlank()) {
+            Text(visibleRequestSingleLine(title), style = YuyuType.facts, color = colors.ink)
+        }
+        Text(visibleRequestSingleLine(server.endpoint), style = YuyuType.code.copy(fontSize = 13.sp), color = colors.ink)
     }
 }
 

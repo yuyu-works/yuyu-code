@@ -7,6 +7,8 @@ import {
   BOT_TOOLS_FOLD_LIMIT,
   botGrantDisplayLabel,
   botToolKindLabel,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
   listHasHidden,
   textShownWhole,
   visibleInlineText,
@@ -674,11 +676,17 @@ export struct BotChangeCard {
   }
 
   private changeSummary(): BotChangeSummary {
+    const opts = this.store.agentOptionsByHost !== undefined ? (this.store.agentOptionsByHost[this.hostId] ?? []) : [];
+    const provs = this.store.hostProvidersByHost !== undefined ? (this.store.hostProvidersByHost[this.hostId] ?? []) : [];
     return analyzeBotChange(
       this.entry,
       this.lang,
       (id: string): string => this.store.agentNameForHost(this.hostId, id),
       (g: BotGrant): string => this.grantLabel(g),
+      (agentId: string, model: string | undefined): string | null =>
+        formatModelChoiceLabel(agentId, model, opts, provs),
+      (agentId: string, model: string | undefined, effort: string | undefined): string | null =>
+        formatEffortChoiceLabel(agentId, model, effort, opts, provs),
     );
   }
 
@@ -751,7 +759,9 @@ export struct BotChangeCard {
       grants: b.grants !== undefined ? b.grants.slice() : [],
       roleMarkdown: b.roleMarkdown ?? '',
       limits: b.limits,
-      sourceSessionId: this.fullSessionId,
+      sourceSessionId: this.fullSessionId.indexOf('/') > 0 || this.hostId.length === 0
+        ? this.fullSessionId
+        : `${this.hostId}/${this.fullSessionId}`,
       sourceEntryId: this.entry.id,
     };
   }
@@ -778,7 +788,7 @@ export struct BotChangeCard {
 
   private settledLine(): string {
     const s = botStrings(this.lang);
-    const name = this.entry.bot.name;
+    const name = visibleInlineText(this.entry.bot.name);
     const outcome = this.entry.outcome;
     if (outcome === undefined) return '';
     if (outcome.kind === 'done') {
@@ -887,7 +897,7 @@ export struct BotChangeCard {
               .fontSize(scaledFont(15.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(`${this.entry.bot.name} · @${this.entry.bot.handle}`)
+            Text(visibleInlineText(`${this.entry.bot.name} · @${this.entry.bot.handle}`))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.threadMuted)
               .maxLines(1)
@@ -920,7 +930,7 @@ export struct BotChangeCard {
               } else {
                 YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink3 });
               }
-              Text(botV2Strings(this.lang).proposedBy.replace('{name}', this.entry.proposer.botName))
+              Text(botV2Strings(this.lang).proposedBy.replace('{name}', visibleInlineText(this.entry.proposer.botName)))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2)
@@ -1027,7 +1037,7 @@ export struct BotChangeCard {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top);
-              }, (gl: BotChangeGrantLine): string => gl.key);
+              }, (gl: BotChangeGrantLine): string => `${gl.key}:${gl.label}`);
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)

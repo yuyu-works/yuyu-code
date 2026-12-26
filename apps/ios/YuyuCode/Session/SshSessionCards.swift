@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // MARK: - 普通会话托管 SSH（Managed SSH）三类卡片、摘要行与底部 RequestDock 视图
 // 包含：
@@ -72,6 +72,7 @@ struct SshTargetListView: View {
   var foldId: String = "ssh-targets"
   var collapseLimit: Int = 6
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var expanded = false
   @State private var shownWidths: [String: FoldHeightSample] = [:]
   @State private var idealWidths: [String: FoldHeightSample] = [:]
@@ -85,7 +86,7 @@ struct SshTargetListView: View {
   }
 
   private func chipKey(for target: SshEntryTarget) -> String {
-    "\(foldId)|\(target.id)|\(target.alias)|\(target.endpoint)|\(target.jumpAlias ?? "")"
+    "\(foldId)|\(target.id)|\(target.serverLabel)|\(target.alias)|\(target.endpoint)|\(target.jumpAlias ?? "")"
   }
 
   private var measuredChipWidths: [String: SshTargetDisplay.ChipWidth] {
@@ -162,20 +163,20 @@ struct SshTargetListView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       expanded = false
       shownWidths = [:]
       idealWidths = [:]
-      foldGate?.report(new, whole: targets.isEmpty) {
+      foldGate?.report(new, owner: foldOwner, whole: targets.isEmpty) {
         withAnimation(.easeOut(duration: 0.18)) { expanded = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.18)) { expanded = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 
@@ -188,12 +189,12 @@ private struct SshTargetChip: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     HStack(spacing: 5) {
-      Text(verbatim: VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias))
+      Text(verbatim: target.serverLabel)
         .yuyuFont(.mono(11.5, relativeTo: .caption2, weight: .semibold))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
-      if !target.endpoint.isEmpty && target.endpoint != target.alias {
-        Text(verbatim: VisibleText.marked(target.endpoint))
+      if let detail = target.serverDetail {
+        Text(verbatim: detail)
           .yuyuFont(.mono(11, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
@@ -227,7 +228,7 @@ private struct SshTargetExpandedRow: View {
     let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     VStack(alignment: .leading, spacing: 2) {
       HStack(alignment: .firstTextBaseline, spacing: 5) {
-        Text(verbatim: VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias))
+        Text(verbatim: target.serverLabel)
           .yuyuFont(.mono(12, relativeTo: .caption2, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
@@ -238,8 +239,8 @@ private struct SshTargetExpandedRow: View {
             .fixedSize()
         }
       }
-      if !target.endpoint.isEmpty && target.endpoint != target.alias {
-        Text(verbatim: VisibleText.marked(target.endpoint))
+      if let detail = target.serverDetail {
+        Text(verbatim: detail)
           .yuyuFont(.mono(11.5, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
@@ -402,7 +403,7 @@ private struct SshCanaryPickerBox: View {
           Spacer(minLength: 6)
           Picker("Canary server", selection: $selectedAlias) {
             ForEach(targets) { target in
-              Text(verbatim: VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias))
+              Text(verbatim: target.serverLabel)
                 .tag(target.alias)
             }
           }
@@ -725,11 +726,11 @@ struct SshAccessLine: View {
         DoneLineBox {
           ForEach(entry.targets) { target in
             HStack(spacing: 6) {
-              Text(verbatim: target.alias.isEmpty ? target.endpoint : target.alias)
+              Text(verbatim: target.serverLabel)
                 .font(Typography.mono(12, relativeTo: .caption).weight(.semibold))
                 .foregroundStyle(Palette.threadInk)
-              if !target.endpoint.isEmpty && target.endpoint != target.alias {
-                Text(verbatim: target.endpoint)
+              if let detail = target.serverDetail {
+                Text(verbatim: detail)
                   .font(Typography.mono(11.5, relativeTo: .caption2))
                   .foregroundStyle(Palette.threadMuted)
                   .lineLimit(1)
@@ -1506,7 +1507,7 @@ struct SshAccessDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             SshAccessLevelPill(level: entry.requestedLevel)
@@ -1557,6 +1558,7 @@ struct SshAccessDock<Trail: View>: View {
             Label("Allow access", image: .check)
           }
           .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
         } others: {
           Button {
             submit(.deny)
@@ -1578,6 +1580,7 @@ struct SshAccessDock<Trail: View>: View {
           }
           .buttonStyle(.dock(.secondary))
           .tint(Palette.ink)
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       }
     }
@@ -1639,7 +1642,7 @@ struct SshExecDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           if entry.isHighRisk || entry.hasProduction || entry.fullAccessOverride {
             WrapLayout(spacing: 5, lineSpacing: 5) {
@@ -1680,6 +1683,7 @@ struct SshExecDock<Trail: View>: View {
           }
         }
         .buttonStyle(.dock(entry.isHighRisk ? .allowOutline : .allow))
+        .disabled(foldGate.hasUnscrolledOverflow)
       } others: {
         Button {
           submit(.deny)
@@ -1781,7 +1785,7 @@ struct SshRolloutDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           if !entry.targets.isEmpty {
             SshTargetListView(targets: entry.targets, foldId: "ssh-rollout-targets:\(entry.id)")
@@ -1836,6 +1840,7 @@ struct SshRolloutDock<Trail: View>: View {
             Label("Continue anyway (^[\(remainingCount) server](inflect: true))", image: .play)
           }
           .buttonStyle(.dock(.allowOutline))
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       } else {
         DockActions {
@@ -1845,6 +1850,7 @@ struct SshRolloutDock<Trail: View>: View {
             Label("Continue on remaining \(remainingCount)", image: .check)
           }
           .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
         } others: {
           Button {
             submit(.stop)

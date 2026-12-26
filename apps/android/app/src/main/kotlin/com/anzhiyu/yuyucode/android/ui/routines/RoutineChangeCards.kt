@@ -37,6 +37,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -51,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.RegisterRequestFold
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
@@ -124,6 +126,8 @@ internal fun buildRoutineChangeRows(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): List<RoutineChangeRow> {
     val rows = ArrayList<RoutineChangeRow>()
     for (field in routineChangeFieldsFor(entry.action)) {
@@ -133,11 +137,27 @@ internal fun buildRoutineChangeRows(
             if (field == RoutineChangeField.READ_ROOTS && entry.routine.readRoots.isNullOrEmpty()) continue
         }
         val to = visibleRequestText(
-            formatRoutineFieldValue(field, entry.routine, resolveProjectName, resolveAgentName, isChinese),
+            formatRoutineFieldValue(
+                field = field,
+                routine = entry.routine,
+                resolveProjectName = resolveProjectName,
+                resolveAgentName = resolveAgentName,
+                isChinese = isChinese,
+                resolveModelName = resolveModelName,
+                resolveEffortName = resolveEffortName,
+            ),
         )
         val from = entry.before?.let {
             visibleRequestText(
-                formatRoutineFieldValue(field, it, resolveProjectName, resolveAgentName, isChinese),
+                formatRoutineFieldValue(
+                    field = field,
+                    routine = it,
+                    resolveProjectName = resolveProjectName,
+                    resolveAgentName = resolveAgentName,
+                    isChinese = isChinese,
+                    resolveModelName = resolveModelName,
+                    resolveEffortName = resolveEffortName,
+                ),
             )
         }
         if (entry.before != null && field != RoutineChangeField.NAME && from == to) continue
@@ -175,9 +195,11 @@ internal fun formatRoutineFieldValue(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): String = when (field) {
     RoutineChangeField.NAME -> routine.name
-    RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off")
+    RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off (routine)")
     RoutineChangeField.SCHEDULE -> routine.schedule.describe(
         if (isChinese) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH,
     )
@@ -189,8 +211,8 @@ internal fun formatRoutineFieldValue(
         ?: YuyuStrings.t("None")
     RoutineChangeField.AGENT -> listOfNotNull(
         resolveAgentName(routine.agentId),
-        routine.model,
-        routine.effort,
+        resolveModelName(routine.agentId, routine.model),
+        resolveEffortName(routine.agentId, routine.model, routine.effort),
     ).filter { it.isNotBlank() }.joinToString(" · ")
     RoutineChangeField.SCOPE -> formatRoutineScope(routine.scope)
     RoutineChangeField.PERMISSION_MODE -> formatRoutinePermissionMode(routine.permissionMode)
@@ -302,12 +324,18 @@ internal fun routineChangeActionTitle(action: RoutineChangeEntry.Action): String
     RoutineChangeEntry.Action.RUN -> YuyuStrings.t("Run routine now")
 }
 
-internal fun routineChangeTargetSummary(action: RoutineChangeEntry.Action, name: String): String = when (action) {
-    RoutineChangeEntry.Action.CREATE -> YuyuStrings.tf("Create routine %@", name)
-    RoutineChangeEntry.Action.UPDATE -> YuyuStrings.tf("Change routine %@", name)
-    RoutineChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete routine %@", name)
-    RoutineChangeEntry.Action.RUN -> YuyuStrings.tf("Run routine %@", name)
+internal fun routineChangeTargetSummary(action: RoutineChangeEntry.Action, name: String): String {
+    val target = visibleRequestSingleLine(name)
+    return when (action) {
+        RoutineChangeEntry.Action.CREATE -> YuyuStrings.tf("Create routine %@", target)
+        RoutineChangeEntry.Action.UPDATE -> YuyuStrings.tf("Change routine %@", target)
+        RoutineChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete routine %@", target)
+        RoutineChangeEntry.Action.RUN -> YuyuStrings.tf("Run routine %@", target)
+    }
 }
+
+internal fun routineCardSummary(action: RoutineChangeEntry.Action, name: String, schedule: String): String =
+    visibleRequestSingleLine(if (action == RoutineChangeEntry.Action.RUN) name else "$name · $schedule")
 
 internal fun routineChangeWhoLine(
     action: RoutineChangeEntry.Action,
@@ -321,7 +349,7 @@ internal fun routineChangeWhoLine(
 }
 
 internal fun routineChangeSettledPhrase(entry: RoutineChangeEntry): String {
-    val name = entry.routine.name
+    val name = visibleRequestSingleLine(entry.routine.name)
     return if (entry.outcome is RoutineChangeEntry.Outcome.Done) {
         when (entry.action) {
             RoutineChangeEntry.Action.CREATE -> YuyuStrings.tf("Created the routine %@", name)
@@ -491,13 +519,8 @@ private fun RoutineChangeWaitingTimelineCard(
             }
 
             if (entry.routine.name.isNotBlank()) {
-                val summary = if (entry.action == RoutineChangeEntry.Action.RUN) {
-                    entry.routine.name
-                } else {
-                    "${entry.routine.name} · $scheduleText"
-                }
                 Text(
-                    text = summary,
+                    text = routineCardSummary(entry.action, entry.routine.name, scheduleText),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink2,
                     maxLines = 2,
@@ -750,7 +773,7 @@ private fun RoutineChangeCompactSummary(
         SelectionContainer(modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = visibleRequestText(entry.routine.name),
+                    text = visibleRequestSingleLine(entry.routine.name),
                     style = YuyuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
@@ -881,6 +904,14 @@ private fun RoutineChangeDetailedBody(
             resolveProjectName = { path -> resolveProjectLabel(hostState, path) },
             resolveAgentName = { agentId -> resolveAgentLabel(hostState, agentId) },
             isChinese = isChinese,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+            },
         )
     }
     val showPrompt = remember(entry) { shouldShowRoutinePrompt(entry) }

@@ -32,6 +32,7 @@ import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
 import type { AgentRuntime, RunningConfig } from './deps'
+import type { KeptSubscription } from './kept-subscription'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
 
@@ -243,6 +244,8 @@ export class Slot {
   balances: ProviderBalance[] = []
   /** The account the limits are for; null while none is known. */
   limitsOwner: LimitsOwner | null = null
+  /** What is kept of the subscription, which `Subscriptions` reads and changes. */
+  subscription: KeptSubscription | null = null
   /** Counts the switches to another account, so a read tells whether one happened under it. */
   accountEpoch = 0
   /** When the last of those switches was seen. */
@@ -362,8 +365,8 @@ export class Slot {
   openCodeIdleFlush: Promise<void> | null = null
   /** Deferred process restart queued when effective proxy changed while sessions were busy. */
   proxyRestartPending = false
-  /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
-  proxyIdleFlush: Promise<void> | null = null
+  /** Whether the restart for a changed proxy runs, once sessions became idle. */
+  proxyIdleFlush = false
   /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
   proxyAuthGuardSeq = 0
   /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */
@@ -382,8 +385,8 @@ export class Slot {
   codexOptionsDirty = false
   /** 忙碌期间已探测过的 Codex 指纹，避免在无法重启前重复触发无效刷新。 */
   codexProbedFingerprint: string | null = null
-  /** 繁忙会话全部空闲后触发的 Codex 延迟重启与刷新任务。 */
-  codexIdleFlush: Promise<void> | null = null
+  /** Whether the restart that waited for busy Codex sessions runs, once all are idle. */
+  codexIdleFlush = false
   /** 已反映在缓存模型列表中的 Claude Code 用户配置指纹，建立基线前为 null。 */
   claudeOptionsFingerprint: string | null = null
   /** 已反映在缓存模型列表中的 Claude Code 项目级配置指纹，按 `pathKey(folder)` 索引。 */
@@ -552,13 +555,16 @@ export function rememberedEntry(
   const acceptedEmail = slot.agyAcceptedEmail
   const limitsOwner = officialDisabled ? null : keptLimitsOwner(slot)
   const refused = limits.length > 0 && slot.agyLimitsReason === 'region-unavailable'
+  // Partly the user's own words, so kept while the official source is off too.
+  const { subscription } = slot
   return account ||
     limits.length > 0 ||
     balances.length > 0 ||
     init ||
     slot.apiKey ||
     signIn ||
-    acceptedEmail
+    acceptedEmail ||
+    subscription
     ? {
         account,
         limits,
@@ -569,6 +575,7 @@ export function rememberedEntry(
         ...(acceptedEmail ? { acceptedEmail } : {}),
         ...(limitsOwner ? { limitsOwner } : {}),
         ...(refused ? { usageRefusedAt: slot.agyRegionRefusedAt } : {}),
+        ...(subscription ? { subscription } : {}),
       }
     : null
 }

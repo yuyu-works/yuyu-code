@@ -116,6 +116,7 @@ struct RoutineChangeDock: View {
   let entry: RoutineChangeEntry
   let host: HostModel
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var promptExpanded = false
   @State private var promptShownSample = FoldHeightSample()
   @State private var promptWholeSample = FoldHeightSample()
@@ -257,18 +258,18 @@ struct RoutineChangeDock: View {
       }
     }
     .onChange(of: entry.id) { old, new in
-      foldGate?.remove("routine-prompt:\(old)")
+      foldGate?.remove("routine-prompt:\(old)", owner: foldOwner)
       promptExpanded = false
-      foldGate?.report("routine-prompt:\(new)", whole: false) {
+      foldGate?.report("routine-prompt:\(new)", owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
       }
     }
     .onChange(of: promptWhole, initial: true) { _, next in
-      foldGate?.report("routine-prompt:\(entry.id)", whole: next) {
+      foldGate?.report("routine-prompt:\(entry.id)", owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
       }
     }
-    .onDisappear { foldGate?.remove("routine-prompt:\(entry.id)") }
+    .onDisappear { foldGate?.remove("routine-prompt:\(entry.id)", owner: foldOwner) }
   }
 
   private var fields: [Field] {
@@ -354,7 +355,7 @@ struct RoutineChangeDock: View {
     case .name:
       return routine.name
     case .enabled:
-      return routine.enabled ? String(localized: "On") : String(localized: "Off")
+      return routine.enabled ? String(localized: "On") : String(localized: "Off (routine)", table: "Yuyu")
     case .schedule:
       return RoutineFormat.words(routine.schedule)
     case .project:
@@ -363,7 +364,13 @@ struct RoutineChangeDock: View {
       let roots = routine.normalizedReadRoots
       return roots.isEmpty ? String(localized: "None") : roots.joined(separator: "\n")
     case .agent:
-      return [host.agentName(routine.agentId), routine.model, routine.effort]
+      let model = host.formatModelChoiceLabel(agentId: routine.agentId, model: routine.model)
+      let effort = host.formatEffortChoiceLabel(
+        agentId: routine.agentId,
+        model: routine.model,
+        effort: routine.effort
+      )
+      return [host.agentName(routine.agentId), model, effort]
         .compactMap(\.self)
         .filter { !$0.isEmpty }
         .joined(separator: " · ")

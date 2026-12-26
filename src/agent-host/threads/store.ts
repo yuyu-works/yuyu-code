@@ -103,6 +103,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
+  /** yuyu: Called when a damaged database was moved aside and replaced with an empty one. */
+  onRecovered?: () => void
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -278,10 +280,12 @@ export class ThreadStore {
       switch (reply.type) {
         case 'ready':
           settleReady(reply.status)
+          if (reply.status === 'recovered') this.options.onRecovered?.()
           break
         case 'recovered':
           // The reader still has the damaged file open.
           this.restartReader()
+          this.options.onRecovered?.()
           break
         case 'log':
           this.options.log(reply.level, `Thread database: ${reply.message}`)
@@ -673,6 +677,11 @@ export class ThreadStore {
   /** The sent copies of attachments the sessions after `after` refer to, a page at a time. */
   sentRefs(after: string | null): Promise<SentRefsPage> {
     return this.readAll({ op: 'sentRefs', after })
+  }
+
+  /** The sent copies of attachments these sessions refer to, serialized with writes and removals. */
+  sentRefsOf(sessionIds: readonly string[]): Promise<string[]> {
+    return this.request({ op: 'sentRefsOf', sessionIds: [...sessionIds] })
   }
 
   /** The bytes a session keeps under this hash; null when it keeps none. */

@@ -18,6 +18,10 @@
       "group": "sessions",
       "permission": "sessions.control"
     },
+    "assign_workflow_steps": {
+      "group": "settings",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
     "attach_reply_files": {
       "group": "bots",
       "closed": "it only does something for the agent of a session, in its own turn or conversation"

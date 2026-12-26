@@ -62,9 +62,10 @@ import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ApprovalCard, type ApprovalCardProps } from '@renderer/components/affect/approval-card'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import {
   DropdownMenu,
@@ -217,7 +218,7 @@ export function SuggestionCard({
   }
   return (
     <HostScopeContext.Provider value={hostId === null ? LOCAL_SCOPE : hostScope(hostId)}>
-      <Card card={card} agent={agent} />
+      <Card card={card} agent={agent} confirmKey="mod-enter" />
     </HostScopeContext.Provider>
   )
 }
@@ -234,12 +235,18 @@ export function WorkflowSuggestionCard({
 }) {
   return (
     <HostScopeContext.Provider value={hostId === null ? LOCAL_SCOPE : hostScope(hostId)}>
-      <Card card={card} agent={agent} />
+      <Card card={card} agent={agent} confirmKey="enter" />
     </HostScopeContext.Provider>
   )
 }
 
-function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
+interface SuggestionCardProps {
+  card: WorkflowSuggestion
+  agent: string
+  confirmKey: NonNullable<ApprovalCardProps['confirmKey']>
+}
+
+function Card({ card, agent, confirmKey }: SuggestionCardProps) {
   const answer = card.answer
   const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
   const taskId = answer.kind === 'started' ? answer.taskId : null
@@ -278,7 +285,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     case 'not_saved':
       return <NotSavedLine card={card} />
     default:
-      return <Pending card={card} agent={agent} />
+      return <Pending card={card} agent={agent} confirmKey={confirmKey} />
   }
 }
 
@@ -461,7 +468,7 @@ function initialStepModelSelection(
 
 // The card while it waits, starts or stopped on a failure.
 
-function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
+function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
   const { t, i18n } = useTranslation('session')
   const root = useRef<HTMLDivElement>(null)
   const overviewAnswer = useOverviewAnswerObserver()
@@ -715,166 +722,173 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 
   return (
     <div ref={root} className="min-w-0">
-      <ApprovalCard
-        className={cn('ks-suggest', editing && waiting && 'ks-suggest--editing')}
-        title={save ? t('workflow.card.saveTitle', { name }) : t('workflow.card.title')}
-        description={<Summary card={card} />}
-        icon={<Icon icon={WORKFLOW_ICON} size={15} />}
-        badge={
-          !save && (waiting || failed) && !away && !kept ? (
-            <button
-              type="button"
-              disabled={revoking}
-              title={t('workflow.card.revokeHint')}
-              onClick={() => void answerWith('revoke').catch(() => undefined)}
-              className="ks-suggest__revoke"
-            >
-              <Glyph icon={CancelCircleIcon} size={12} />
-              <span>{t('workflow.card.revoke')}</span>
-            </button>
-          ) : undefined
-        }
-        label={label}
-        approveLabel={
-          save
-            ? t('workflow.card.save')
-            : failed
-              ? t('workflow.card.retry')
-              : addsIt
-                ? t('workflow.card.addAndStart')
-                : t('workflow.card.start')
-        }
-        denyLabel={save ? t('workflow.card.notNow') : t('workflow.card.doItHere')}
-        editLabel={t('workflow.card.edit')}
-        onEdit={editable ? edit : undefined}
-        allowAlways={false}
-        actionsDisabled={kept || away}
-        shortcuts
-        status="pending"
-        note={note && <span className={cn(warningNote && 'text-warning')}>{note}</span>}
-        approveDisabled={
-          !save &&
-          ((waiting && blocked.length > 0) ||
-            noWorktreeRepos ||
-            (stepModelState.mode === 'locked' && !lockedPick))
-        }
-        hideActions={starting}
-        onApprove={() => answerWith(save ? 'save' : 'start')}
-        onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
-        preview={
-          <div className="flex min-w-0 flex-col gap-3">
-            <Chart card={card} agent={agent} />
-            {save ? (
-              <SaveFacts card={card} />
-            ) : (
-              !failed &&
-              !starting && (
-                <Facts
-                  card={card}
-                  sourceAgentId={sourceAgentId}
-                  sourceConfig={config}
-                  sourceProvider={summary?.provider ?? null}
-                  stepModel={stepModelState}
-                  lockedPick={lockedPick}
-                  onStepModelChange={setStepModelState}
-                  canUseWorktree={canUseWorktree}
-                  workspaceWhere={workspaceWhere}
-                  onWorkspaceWhereChange={setManualWorkspace}
-                  multiRepo={multiRepo}
-                  plainRoot={plainRoot}
-                  repoCandidates={repoCandidates}
-                  selectedRepos={selectedRepos}
-                  onToggleRepo={toggleRepo}
-                  onSelectAllRepos={() => setPickedRepos(repoCandidates.map((item) => item.path))}
-                  onClearRepos={() => setPickedRepos([])}
-                  permissionMode={permissionMode}
-                  onPermissionModeChange={setPermissionMode}
-                  breaker={breakerState}
-                  onBreakerChange={setBreakerState}
-                  disabled={away}
-                />
-              )
-            )}
-            {failed && !save && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
-                <StepModelPicker
-                  workflow={card.workflow}
-                  sourceAgentId={sourceAgentId}
-                  sourceConfig={config}
-                  sourceProvider={summary?.provider ?? null}
-                  value={stepModelState}
-                  lockedPick={lockedPick}
-                  onChange={setStepModelState}
-                  disabled={away}
-                />
-                {canUseWorktree ? (
-                  <WorkspacePicker
-                    where={workspaceWhere}
-                    onChangeWhere={setManualWorkspace}
+      <ProtectedSurface surface="permission" scope="thread" elevated={waiting || failed}>
+        <ApprovalCard
+          className={cn('ks-suggest', editing && waiting && 'ks-suggest--editing')}
+          title={save ? t('workflow.card.saveTitle', { name }) : t('workflow.card.title')}
+          description={<Summary card={card} />}
+          icon={<Icon icon={WORKFLOW_ICON} size={15} />}
+          badge={
+            !save && (waiting || failed) && !away && !kept ? (
+              <button
+                type="button"
+                disabled={revoking}
+                title={t('workflow.card.revokeHint')}
+                onClick={() => void answerWith('revoke').catch(() => undefined)}
+                className="ks-suggest__revoke"
+              >
+                <Glyph icon={CancelCircleIcon} size={12} />
+                <span>{t('workflow.card.revoke')}</span>
+              </button>
+            ) : undefined
+          }
+          label={label}
+          approveLabel={
+            save
+              ? t('workflow.card.save')
+              : failed
+                ? t('workflow.card.retry')
+                : addsIt
+                  ? t('workflow.card.addAndStart')
+                  : t('workflow.card.start')
+          }
+          denyLabel={save ? t('workflow.card.notNow') : t('workflow.card.doItHere')}
+          editLabel={t('workflow.card.edit')}
+          onEdit={editable ? edit : undefined}
+          allowAlways={false}
+          actionsDisabled={kept || away}
+          shortcuts
+          confirmKey={confirmKey}
+          status="pending"
+          note={note && <span className={cn(warningNote && 'text-warning')}>{note}</span>}
+          approveDisabled={
+            !save &&
+            ((waiting && blocked.length > 0) ||
+              noWorktreeRepos ||
+              (stepModelState.mode === 'locked' && !lockedPick))
+          }
+          hideActions={starting}
+          onApprove={() => answerWith(save ? 'save' : 'start')}
+          onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
+          preview={
+            <div className="flex min-w-0 flex-col gap-3">
+              <Chart card={card} agent={agent} />
+              {save ? (
+                <SaveFacts card={card} />
+              ) : (
+                !failed &&
+                !starting && (
+                  <Facts
+                    card={card}
+                    sourceAgentId={sourceAgentId}
+                    sourceConfig={config}
+                    sourceProvider={summary?.provider ?? null}
+                    stepModel={stepModelState}
+                    lockedPick={lockedPick}
+                    onStepModelChange={setStepModelState}
+                    canUseWorktree={canUseWorktree}
+                    workspaceWhere={workspaceWhere}
+                    onWorkspaceWhereChange={setManualWorkspace}
                     multiRepo={multiRepo}
                     plainRoot={plainRoot}
-                    candidates={repoCandidates}
+                    repoCandidates={repoCandidates}
                     selectedRepos={selectedRepos}
                     onToggleRepo={toggleRepo}
                     onSelectAllRepos={() => setPickedRepos(repoCandidates.map((item) => item.path))}
                     onClearRepos={() => setPickedRepos([])}
+                    permissionMode={permissionMode}
+                    onPermissionModeChange={setPermissionMode}
+                    breaker={breakerState}
+                    onBreakerChange={setBreakerState}
                     disabled={away}
                   />
-                ) : (
-                  <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
-                )}
-                <PermissionPicker
-                  sourceAgentId={sourceAgentId}
-                  sourceConfig={config}
-                  value={permissionMode}
-                  onChange={setPermissionMode}
-                  disabled={away}
-                />
-                <CircuitBreakerPicker
-                  value={breakerState}
-                  onChange={setBreakerState}
-                  disabled={away}
-                />
-              </div>
-            )}
-            {waiting && card.tools.length > 0 && !save && (
-              <Tools tools={card.tools} onBlocked={setBlocked} />
-            )}
-            {(starting || failed) && <Progress items={answer.items} />}
-            {waiting && (
-              <Details
-                card={card}
-                agent={agent}
-                usesWorktree={canUseWorktree && workspaceWhere === 'worktree'}
-                onFile={() => setFile(true)}
-                onAnother={
-                  save ? undefined : () => void answerWith('another').catch(() => undefined)
-                }
-              />
-            )}
-            {waiting && editing && (
-              <div role="status" aria-live="polite" className="ks-suggest__editing">
-                <Glyph icon={WORKFLOW_ICON} size={13} className="shrink-0 text-link" />
-                <span className="min-w-0 flex-1">{t('workflow.card.editingHint', { agent })}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    useSuggestionsStore.getState().stopEditing(card.sessionId, card.id)
+                )
+              )}
+              {failed && !save && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
+                  <StepModelPicker
+                    workflow={card.workflow}
+                    sourceAgentId={sourceAgentId}
+                    sourceConfig={config}
+                    sourceProvider={summary?.provider ?? null}
+                    value={stepModelState}
+                    lockedPick={lockedPick}
+                    onChange={setStepModelState}
+                    disabled={away}
+                  />
+                  {canUseWorktree ? (
+                    <WorkspacePicker
+                      where={workspaceWhere}
+                      onChangeWhere={setManualWorkspace}
+                      multiRepo={multiRepo}
+                      plainRoot={plainRoot}
+                      candidates={repoCandidates}
+                      selectedRepos={selectedRepos}
+                      onToggleRepo={toggleRepo}
+                      onSelectAllRepos={() =>
+                        setPickedRepos(repoCandidates.map((item) => item.path))
+                      }
+                      onClearRepos={() => setPickedRepos([])}
+                      disabled={away}
+                    />
+                  ) : (
+                    <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
+                  )}
+                  <PermissionPicker
+                    sourceAgentId={sourceAgentId}
+                    sourceConfig={config}
+                    value={permissionMode}
+                    onChange={setPermissionMode}
+                    disabled={away}
+                  />
+                  <CircuitBreakerPicker
+                    value={breakerState}
+                    onChange={setBreakerState}
+                    disabled={away}
+                  />
+                </div>
+              )}
+              {waiting && card.tools.length > 0 && !save && (
+                <Tools tools={card.tools} onBlocked={setBlocked} />
+              )}
+              {(starting || failed) && <Progress items={answer.items} />}
+              {waiting && (
+                <Details
+                  card={card}
+                  agent={agent}
+                  usesWorktree={canUseWorktree && workspaceWhere === 'worktree'}
+                  onFile={() => setFile(true)}
+                  onAnother={
+                    save ? undefined : () => void answerWith('another').catch(() => undefined)
                   }
-                  className="shrink-0 text-link hover:underline"
-                >
-                  {t('workflow.card.cancelEdit')}
-                </button>
-              </div>
-            )}
-          </div>
-        }
-      />
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+                />
+              )}
+              {waiting && editing && (
+                <div role="status" aria-live="polite" className="ks-suggest__editing">
+                  <Glyph icon={WORKFLOW_ICON} size={13} className="shrink-0 text-link" />
+                  <span className="min-w-0 flex-1">
+                    {t('workflow.card.editingHint', { agent })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      useSuggestionsStore.getState().stopEditing(card.sessionId, card.id)
+                    }
+                    className="shrink-0 text-link hover:underline"
+                  >
+                    {t('workflow.card.cancelEdit')}
+                  </button>
+                </div>
+              )}
+            </div>
+          }
+        />
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
+        )}
+      </ProtectedSurface>
       <FileDialog card={card} open={file} onClose={() => setFile(false)} />
     </div>
   )

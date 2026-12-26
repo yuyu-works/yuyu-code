@@ -28,6 +28,7 @@ import {
   botDeliveryCanHold,
   botDeliveryIsUnfinished,
   botDeliveryStoppedKind,
+  botDoneTodayCount,
   botGrantDisplayName,
   botGrantId,
   botGrantIsFullAccess,
@@ -38,6 +39,7 @@ import {
   botRequestCanArchive,
   botRequestNotDoneCategory,
   botRequestOneLineError,
+  botTodayCount,
   buildBotTaskSections,
   cleanBotWebhookAuthHeader,
   defaultBotChat,
@@ -589,6 +591,17 @@ test('BotScreens prevents push-race nil overwrite, handles reconnect/resumed, an
 
 // MARK: - BotTaskHelpersTests (PR #138 1:1 port from iOS)
 
+test('only a coded routine interruption leaves the failure bucket', () => {
+  const run = makeRequest({
+    source: { kind: 'routine', routineId: 'daily' },
+    error: 'Routine interrupted',
+    errorMessage: { key: 'bot_routine_interrupted', params: {} },
+  });
+  assert.equal(botRequestNotDoneCategory(run), 'interrupted');
+  assert.equal(botRequestNotDoneCategory({ ...run, errorMessage: undefined }), 'failed');
+  assert.equal(botRequestNotDoneCategory({ ...run, status: 'cancelled' }), 'failed');
+});
+
 test('BotTaskHelpers classifies not-done buckets, guards archiving, folds retries, and groups 7-day history', () => {
   const r1 = makeRequest({ id: 'f1', error: "You've hit your usage limit. Upgrade to Pro." });
   const r2 = makeRequest({ id: 'f2', error: 'Codex: The usage limit has been reached.' });
@@ -932,4 +945,49 @@ test('resolves bot_work direct approval routing, restricted fallback, and execut
   assert.equal(banner.kind, 'fallback_banner');
   assert.equal(banner.targetHostId, 'h1');
   assert.equal(banner.targetSessionId, 's-main');
+});
+
+test('botTodayCount leaves cancelled and repeated work out, matching the Tasks list (#1250)', () => {
+  const now = new Date(2026, 11, 23, 15, 0, 0).getTime();
+  const yesterday = now - 24 * 60 * 60 * 1000;
+
+  // Desktop #1237 example: one running, one delivered, one cancelled -> 2.
+  const desktopExample = [
+    makeRequest({ id: 'works', status: 'running', createdAt: now - 60_000, startedAt: now - 50_000, updatedAt: now }),
+    makeRequest({ id: 'done', status: 'delivered', createdAt: now - 60_000, endedAt: now, updatedAt: now }),
+    makeRequest({ id: 'cancelled', status: 'cancelled', createdAt: now - 60_000, endedAt: now, updatedAt: now }),
+  ];
+  assert.equal(botTodayCount(buildBotTaskSections(desktopExample, now), now), 2);
+
+  // Two delivered and one cancelled today -> Today is 2, matching the two listed below.
+  const twoDoneOneCancelled = [
+    makeRequest({ id: 'd1', status: 'delivered', createdAt: now - 120_000, endedAt: now - 60_000, updatedAt: now - 60_000 }),
+    makeRequest({ id: 'd2', status: 'delivered', createdAt: now - 90_000, endedAt: now - 30_000, updatedAt: now - 30_000 }),
+    makeRequest({ id: 'c1', status: 'cancelled', createdAt: now - 80_000, endedAt: now - 10_000, updatedAt: now - 10_000 }),
+  ];
+  const sections = buildBotTaskSections(twoDoneOneCancelled, now);
+  assert.equal(sections.todayDone.length, 2);
+  assert.equal(botTodayCount(sections, now), 2);
+  assert.equal(botDoneTodayCount(twoDoneOneCancelled, now), 2);
+
+  // Yesterday's still-running work is not counted in Today; yesterday's work delivered today is;
+  // retried attempts count once; archived delivered work is out of Tasks' Today count but in doneToday.
+  const mixed = [
+    makeRequest({ id: 'old-running', status: 'running', createdAt: yesterday, startedAt: yesterday, updatedAt: now }),
+    makeRequest({ id: 'old-done-today', status: 'delivered', createdAt: yesterday, endedAt: now - 5_000, updatedAt: now - 5_000 }),
+    makeRequest({
+      id: 'retry-1', taskId: 'task-retry', attempt: 1, supersededBy: 'retry-2',
+      status: 'failed', createdAt: now - 40_000, endedAt: now - 35_000, updatedAt: now - 35_000,
+    }),
+    makeRequest({
+      id: 'retry-2', taskId: 'task-retry', attempt: 2,
+      status: 'delivered', createdAt: now - 30_000, endedAt: now - 20_000, updatedAt: now - 20_000,
+    }),
+    makeRequest({
+      id: 'archived-done', status: 'delivered',
+      createdAt: now - 50_000, endedAt: now - 45_000, updatedAt: now - 45_000, archivedAt: now - 1_000,
+    }),
+  ];
+  assert.equal(botTodayCount(buildBotTaskSections(mixed, now), now), 2);
+  assert.equal(botDoneTodayCount(mixed, now), 3);
 });

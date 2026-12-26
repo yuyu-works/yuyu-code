@@ -7,6 +7,8 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import {
   allBotChats,
@@ -21,6 +23,7 @@ import {
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
+  botGrantIsFullAccess,
   botGrantKey,
   botGrantWithLevel,
   botGrantWithSshLevel,
@@ -32,6 +35,7 @@ import {
   effectiveBotGrants,
   isBotDefaultChat,
   isBotMcpToolGrant,
+  isDefaultChoice,
   mcpToolGrantsOf,
   MEMORY_DRAFT_BODY_CHARS,
   MEMORY_DRAFT_DESCRIPTION_CHARS,
@@ -77,6 +81,7 @@ import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { routineCopy } from '../theme/RoutineStrings';
 import {
   botChatDisplayTitle,
   botV2Strings,
@@ -402,6 +407,20 @@ export struct BotSettingsPage {
   private async patchBot(changes: BotChanges): Promise<void> {
     if (!this.online()) return;
     try {
+      const bot = this.bot();
+      if (bot === undefined) return;
+      const grants = changes.grants !== undefined ? this.grants(bot) : [];
+      const addsFull = changes.grants?.some((next: BotGrant): boolean =>
+        botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
+          botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
+      if (addsFull || (changes.chatLevel === 'full' && bot.chatLevel !== 'full')) {
+        const hostId = this.hostId;
+        const before = JSON.stringify(grants);
+        if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
+        const current = this.bot();
+        if (!this.online() || hostId !== this.hostId || current === undefined || current.id !== bot.id ||
+          current.chatLevel !== bot.chatLevel || (addsFull && JSON.stringify(this.grants(current)) !== before)) return;
+      }
       await this.store.updateBot(this.hostId, this.botId, changes);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
@@ -504,29 +523,26 @@ export struct BotSettingsPage {
   }
 
   private modelChoices(bot: BotView): ConfigChoice[] {
-    return this.agentOptionsFor(bot.agentId)?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, bot.agentId, bot.model);
   }
 
   private effortChoices(bot: BotView): ConfigChoice[] {
     const opt = this.agentOptionsFor(bot.agentId);
-    if (opt === undefined) return [];
-    const activeModel = bot.model ?? '';
-    if (activeModel.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(activeModel)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = bot.model !== undefined && bot.model.length > 0 ? bot.model : defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(bot: BotView): string {
     if (bot.model === undefined || bot.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.model);
-    return hit !== undefined ? hit.name : bot.model;
+    return this.store.formatModelChoiceLabel(this.hostId, bot.agentId, bot.model) ?? bot.model;
   }
 
   private currentEffortLabel(bot: BotView): string {
     if (bot.effort === undefined || bot.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.effort);
-    return hit !== undefined ? hit.name : bot.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, bot.agentId, bot.model, bot.effort) ?? bot.effort;
   }
 
   private grants(bot: BotView): BotGrant[] {
@@ -546,6 +562,7 @@ export struct BotSettingsPage {
   }
 
   private updateGrantLevel(bot: BotView, grant: BotGrant, nextLevel: BotGrantLevel): void {
+    if (botGrantIsFullAccess(grant) && nextLevel === 'full') return;
     const apply = (): void => {
       const all = this.grants(bot);
       const targetId = botGrantId(grant);
@@ -613,7 +630,6 @@ export struct BotSettingsPage {
     }
     const s = botStrings(lang);
     if (ho.status === 'completed') return s.completed;
-    if (ho.status === 'failed') return s.failed;
     const status = botHandoffState(this.hostId, ho, this.store.botRequests).status;
     switch (status) {
       case 'waiting_user': return s.needsApproval;
@@ -630,11 +646,15 @@ export struct BotSettingsPage {
   private handoffStatusInk(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.ink3;
     if (ho.status === 'completed') return this.palette.success;
-    if (ho.status === 'failed') return this.palette.dangerStrong;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.att;
       case 'waiting_host': return this.palette.warning;
-      case 'queued': return this.palette.ink3;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.ink3;
+      case 'failed':
+        return this.palette.dangerStrong;
       default: return this.palette.success;
     }
   }
@@ -642,11 +662,15 @@ export struct BotSettingsPage {
   private handoffStatusTint(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.subtle;
     if (ho.status === 'completed') return this.palette.successTint;
-    if (ho.status === 'failed') return this.palette.dangerTint;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.attTint;
       case 'waiting_host': return this.palette.warningTint;
-      case 'queued': return this.palette.subtle;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.subtle;
+      case 'failed':
+        return this.palette.dangerTint;
       default: return this.palette.successTint;
     }
   }
@@ -887,10 +911,15 @@ export struct BotSettingsPage {
       ForEach(this.modelChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.model === choice.value ? '✓ ' : '') + choice.name })
           .onClick((): void => {
-            const hidesEffort = this.agentOptionsFor(bot.agentId)?.noLevels?.includes(choice.value) === true;
+            const nextEffort = this.store.selectableEffortOption(this.hostId, bot.agentId, choice.value);
+            const currentEffort = bot.effort ?? '';
+            const keepEffort =
+              currentEffort.length > 0 &&
+              nextEffort !== undefined &&
+              nextEffort.choices.some((c: ConfigChoice): boolean => c.value === currentEffort);
             void this.patchBot({
               model: choice.value,
-              clearEffort: hidesEffort ? true : undefined,
+              clearEffort: currentEffort.length > 0 && !keepEffort ? true : undefined,
             });
           });
       }, (c: ConfigChoice): string => `sm-${c.value}`);
@@ -900,7 +929,7 @@ export struct BotSettingsPage {
   @Builder
   private EffortMenu(bot: BotView) {
     Menu() {
-      MenuItem({ content: ((bot.effort?.length ?? 0) === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
+      MenuItem({ content: ((bot.effort ?? '').length === 0 || bot.effort === 'default' ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
         .onClick((): void => { void this.patchBot({ clearEffort: true }); });
       ForEach(this.effortChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.effort === choice.value ? '✓ ' : '') + choice.name })
@@ -1780,6 +1809,7 @@ export struct BotSettingsPage {
                 .borderRadius(9)
                 .enabled(this.online())
                 .onClick((): void => {
+                  if (lvl === 'full' && this.bot()?.chatLevel === lvl) return;
                   if (lvl === 'full') {
                     const s = botV2Strings(this.lang());
                     this.getUIContext().showAlertDialog({
@@ -2285,7 +2315,7 @@ export struct BotSettingsPage {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              Text(routine.enabled ? botV2Strings(this.lang()).webhookEnabled : botStrings(this.lang()).paused)
+              Text(routine.enabled ? botV2Strings(this.lang()).webhookEnabled : routineCopy(this.lang()).sectionOff)
                 .fontSize(scaledFont(11, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(routine.enabled ? this.palette.success : this.palette.ink3)

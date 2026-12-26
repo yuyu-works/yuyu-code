@@ -20,7 +20,7 @@ type Items = Pick<PluginContents, 'skills' | 'commands'>
 type Allowed = Pick<PluginAllowance, 'kind' | 'what' | 'high' | 'digest'>
 
 /** A tool as `allowed-tools` names one: its name, and in parentheses what it may be used for. */
-const TOOL = /^([\w.-]+|\*)(?:\((.*)\))?$/s
+const TOOL = /^([\w.-]+|\*)(?:\(([^()]*)\))?$/s
 /** Tools that only read, by `plainKey`; what any other may do is not known, or more than that. */
 const READS: ReadonlySet<string> = new Set([
   'read',
@@ -48,7 +48,6 @@ const OWN_MCP_SERVERS: ReadonlySet<string> = new Set(
 const OWN_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(OWN_READ_TOOLS.map(plainKey))
 /** A shell command as a rule names it, of plain words, and whether more may follow. */
 const COMMAND = /^([\w.:/=@+-]+(?: [\w.:/=@+-]+)*?)(:\*| \*)?$/
-const WHAT_CHARS = 200
 
 /** The path an agent finds a file of the package at, below its own folder; null when it does not. */
 function placeOf(
@@ -101,7 +100,8 @@ export async function readAllowances<T extends { contents: PluginContents }>(
         const read = await readPackageFolder(path.join(root(record), ...at.split('/')))
         files.push(...read.map((file) => ({ ...file, path: `${at}/${file.path}` })))
       }
-      contents.allows = allowancesIn(contents, files)
+      // Reconstructing a missing record cannot establish consent to a live check.
+      contents.allows = allowancesIn(contents, files).filter((item) => !allowsServerCheck(item))
     } catch {
       continue
     }
@@ -118,9 +118,14 @@ function allowedBy(grant: TextGrant): Allowed[] {
   return [
     {
       kind: grant.kind,
-      what: short(what),
+      what: normalize(what),
       high: true,
-      digest: createHash('sha256').update(grant.basis).digest('hex'),
+      // One text may allow two things, such as a command and a line in it, so what is allowed is in
+      // the digest too: as JSON, which tells where it ends whatever characters it has.
+      digest: createHash('sha256')
+        .update(JSON.stringify(grant.what))
+        .update(grant.basis)
+        .digest('hex'),
     },
   ]
 }
@@ -131,20 +136,30 @@ function toolsOf({ value, below }: NonNullable<TextGrant['says']>): string[] | n
   if (/^[&*!{]/.test(value) || (items > 0 && (items < below.length || value !== ''))) return null
   const tools = toolsNamed(['---', `allowed-tools: ${value}`, ...below, '---'].join('\n'))
   if (tools.length === 0) return below.length === 0 && /^(?:\[\s*\])?$/.test(value) ? [] : null
-  return tools.every((tool) => tool.length <= WHAT_CHARS && TOOL.test(tool)) ? tools : null
+  return tools.every((tool) => TOOL.test(tool)) ? tools : null
 }
 
 function onlyReads(tool: string): boolean {
   const name = TOOL.exec(tool)![1]!
   if (READS.has(plainKey(name))) return true
   if (!MCP_TOOL.test(name)) return false
+  const own = ownMcpTool(name)
+  return own === null || OWN_READ_ONLY_TOOLS.has(own)
+}
+
+function ownMcpTool(name: string): string | null {
   const rest = name.slice(5)
   const sep = rest.indexOf('__')
-  if (sep === -1) return !OWN_MCP_SERVERS.has(plainKey(rest))
+  if (sep === -1) return OWN_MCP_SERVERS.has(plainKey(rest)) ? '' : null
   const server = rest.slice(0, sep)
-  const toolName = rest.slice(sep + 2)
-  if (!OWN_MCP_SERVERS.has(plainKey(server))) return true
-  return toolName !== '' && OWN_READ_ONLY_TOOLS.has(plainKey(toolName))
+  return OWN_MCP_SERVERS.has(plainKey(server)) ? plainKey(rest.slice(sep + 2)) : null
+}
+
+/** Older versions recorded a live server check as consent to read the library. */
+export function allowsServerCheck(allowance: PluginAllowance): boolean {
+  if (allowance.kind !== 'tool' || !allowance.high) return false
+  const name = TOOL.exec(allowance.what)?.[1]
+  return !!name && MCP_TOOL.test(name) && ownMcpTool(name) === plainKey('check_mcp_server')
 }
 
 /** What `after` allows that `before` did not: something new, or more than it had of it. */
@@ -156,12 +171,13 @@ export function addedAllowances(
     (now) =>
       !before.some(
         (was) =>
-          allowanceKey(was) === allowanceKey(now) ||
-          (was.kind === 'tool' &&
-            now.kind === 'tool' &&
-            was.item === now.item &&
-            was.name === now.name &&
-            covers(was.what, now.what)),
+          (was.high || !allowsServerCheck(now)) &&
+          (allowanceKey(was) === allowanceKey(now) ||
+            (was.kind === 'tool' &&
+              now.kind === 'tool' &&
+              was.item === now.item &&
+              was.name === now.name &&
+              covers(was.what, now.what))),
       ),
   )
 }
@@ -182,7 +198,6 @@ function covers(was: string, now: string): boolean {
   return narrow[1] === wide[1] || narrow[1]!.startsWith(`${wide[1]!} `)
 }
 
-function short(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim()
-  return line.length > WHAT_CHARS ? `${line.slice(0, WHAT_CHARS)}…` : line
+function normalize(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
 }

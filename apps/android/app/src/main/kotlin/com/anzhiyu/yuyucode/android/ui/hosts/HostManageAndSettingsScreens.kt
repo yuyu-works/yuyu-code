@@ -148,7 +148,6 @@ import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.importMemory
 import com.anzhiyu.yuyucode.kit.client.inboxStatus
-import com.anzhiyu.yuyucode.kit.client.installAgent
 import com.anzhiyu.yuyucode.kit.client.isCloudflareToken
 import com.anzhiyu.yuyucode.kit.client.lightAgents
 import com.anzhiyu.yuyucode.kit.client.listLoopbackPorts
@@ -185,7 +184,6 @@ import com.anzhiyu.yuyucode.kit.client.renameDevice
 import com.anzhiyu.yuyucode.kit.remote.isAgentNameTooLong
 import com.anzhiyu.yuyucode.kit.remote.normalizedAgentName
 import com.anzhiyu.yuyucode.kit.client.retryDirect
-import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.client.retryRelay
 import com.anzhiyu.yuyucode.kit.client.saveMemory
 import com.anzhiyu.yuyucode.kit.client.setAgentBinary
@@ -214,6 +212,7 @@ import com.anzhiyu.yuyucode.kit.client.updateProgram
 import com.anzhiyu.yuyucode.kit.client.usageStatus
 import com.anzhiyu.yuyucode.kit.client.workflowSettings
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
@@ -819,20 +818,22 @@ private fun HostHarnessesManagePage(
         }
     }
 
-    fun runHarnessAction(agentId: String, block: suspend () -> Unit) {
+    fun runHarnessAction(agentId: String, refreshHost: Boolean = true, block: suspend () -> Unit) {
         busyIds = busyIds + agentId
         error = null
         scope.launch {
-            runCatching { block() }
-                .onSuccess {
-                    reload()
-                    host.refreshAll()
-                }
-                .onFailure {
-                    error = it.message ?: YuyuStrings.t("Action failed")
-                    reload()
-                }
-            busyIds = busyIds - agentId
+            try {
+                block()
+                reload()
+                if (refreshHost) host.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = t.message ?: YuyuStrings.t("Action failed")
+                reload()
+            } finally {
+                busyIds = busyIds - agentId
+            }
         }
     }
 
@@ -947,7 +948,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {
                                 runHarnessAction(agent.id) {
                                     if (agent.updateSkipped == true) host.client.unskipAgentUpdate(agent.id)
@@ -982,7 +983,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {},
                             onUninstall = {
                                 uninstallRemoveProgram = false
@@ -1008,8 +1009,8 @@ private fun HostHarnessesManagePage(
                                 if (methods.size > 1 && !agent.canReinstall) {
                                     installMethodTarget = agent
                                 } else {
-                                    runHarnessAction(agent.id) {
-                                        host.client.installAgent(agent.id, agent.installMethod)
+                                    runHarnessAction(agent.id, refreshHost = false) {
+                                        host.installAndRegisterAgent(agent, agent.installMethod)
                                     }
                                 }
                             },
@@ -1017,7 +1018,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = {},
                             onReinstall = {},
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {},
                             onUninstall = {},
                             onOpenDetail = {
@@ -1072,8 +1073,8 @@ private fun HostHarnessesManagePage(
                                 }
                                 .clickable(enabled = presentation.isClickable, role = Role.Button) {
                                     installMethodTarget = null
-                                    runHarnessAction(target.id) {
-                                        host.client.installAgent(target.id, method.id)
+                                    runHarnessAction(target.id, refreshHost = false) {
+                                        host.installAndRegisterAgent(target, method.id)
                                     }
                                 },
                         ) {
@@ -1503,20 +1504,22 @@ fun HarnessDetailScreen(
         }
     }
 
-    fun runAction(block: suspend () -> Unit) {
+    fun runAction(refreshHost: Boolean = true, block: suspend () -> Unit) {
         busy = true
         error = null
         scope.launch {
-            runCatching { block() }
-                .onSuccess {
-                    reload()
-                    host.refreshAll()
-                }
-                .onFailure {
-                    error = it.message ?: YuyuStrings.t("Action failed")
-                    reload()
-                }
-            busy = false
+            try {
+                block()
+                reload()
+                if (refreshHost) host.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = t.message ?: YuyuStrings.t("Action failed")
+                reload()
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -1677,7 +1680,7 @@ fun HarnessDetailScreen(
                                     compact = true,
                                     enabled = !busy && !isRunning,
                                     onClick = {
-                                        runAction { host.client.installAgent(harness.id, harness.installMethod) }
+                                        runAction(refreshHost = false) { host.installAndRegisterAgent(harness, harness.installMethod) }
                                     },
                                 )
                             } else {
@@ -1999,17 +2002,26 @@ fun HarnessLogScreen(
                                     busy = true
                                     error = null
                                     scope.launch {
-                                        runCatching {
+                                        try {
                                             if (isUpdate && task?.method != null) {
                                                 host.client.updateProgram(harnessId)
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                                host.refreshAll()
                                             } else if (isUpdate) {
                                                 host.client.updateAgent(harnessId)
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                                host.refreshAll()
                                             } else {
-                                                harness?.let { host.client.retryFailed(it) }
+                                                harness?.let { host.retryFailedAgent(it) }
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
                                             }
-                                            harness = host.client.agents().firstOrNull { it.id == harnessId }
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            error = t.message
+                                        } finally {
+                                            busy = false
+                                        }
                                     }
                                 },
                             )
@@ -8795,6 +8807,7 @@ fun HostSettingsScreen(
     var noProxyDraft by remember(host.id) { mutableStateOf("") }
     var pinnedAgentId by remember(host.id) { mutableStateOf("") }
     var pinnedModel by remember(host.id) { mutableStateOf("") }
+    var pinnedModelDraft by remember(host.id) { mutableStateOf("") }
 
     // 危险确认弹窗
     var confirmClearUsage by remember { mutableStateOf(false) }
@@ -8817,6 +8830,11 @@ fun HostSettingsScreen(
             (cfg.general.lightModel as? HostSettings.LightModel.Pinned)?.let {
                 pinnedAgentId = it.agentId
                 pinnedModel = it.model
+                pinnedModelDraft = if (AgentProviderRouting.decodeProviderModelChoice(it.model.trim()) != null) {
+                    ""
+                } else {
+                    it.model
+                }
             }
             val fetchedDetails = runCatching { host.client.hostDetails() }.getOrNull()
             if (fetchedDetails != null) details = fetchedDetails
@@ -9039,7 +9057,8 @@ fun HostSettingsScreen(
                                         "pinned" -> {
                                             val defaultAgent = pinnedAgentId.ifBlank { lightAgents.firstOrNull()?.agentId ?: "claude-code" }
                                             pinnedAgentId = defaultAgent
-                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, pinnedModel.trim())
+                                            val effectiveModel = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
+                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, effectiveModel)
                                             if (pinned.model.isNotBlank()) {
                                                 savePatch(
                                                     key = "lightModel",
@@ -9075,14 +9094,26 @@ fun HostSettingsScreen(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
+                                val savedPinnedLabel = hostUi.formatModelChoiceLabel(pinnedAgentId, pinnedModel)
+                                if (savedPinnedLabel != null && savedPinnedLabel != pinnedModelDraft.trim()) {
+                                    Text(
+                                        text = savedPinnedLabel,
+                                        style = YuyuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                                val effectiveModelToSave = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     HostTextField(
-                                        value = pinnedModel,
-                                        onValueChange = { pinnedModel = it },
+                                        value = pinnedModelDraft,
+                                        onValueChange = { pinnedModelDraft = it },
                                         placeholder = YuyuStrings.t("Model ID (e.g. claude-haiku-4-5)"),
                                         mono = true,
                                         modifier = Modifier.weight(1f),
@@ -9090,9 +9121,10 @@ fun HostSettingsScreen(
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && pinnedModel.trim().isNotEmpty(),
+                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
                                         onClick = {
-                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, pinnedModel.trim())
+                                            pinnedModel = effectiveModelToSave
+                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, effectiveModelToSave)
                                             savePatch(
                                                 key = "lightModel",
                                                 patch = HostSettingsPatch().lightModel(pinned),
@@ -9173,15 +9205,15 @@ fun HostSettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (zh) "定时任务用到多少就先停" else "Pause routines at",
+                                        text = if (zh) "定时任务用到多少就先停" else "Hold routines at",
                                         style = YuyuType.rowTitle,
                                         color = colors.ink,
                                     )
                                     Text(
                                         text = if (zh) {
-                                            "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 ${hostUi.name} 的设置中更改。"
+                                            "智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在 ${hostUi.name} 的设置中更改。"
                                         } else {
-                                            "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on ${hostUi.name}."
+                                            "Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on ${hostUi.name}."
                                         },
                                         style = YuyuType.facts,
                                         color = colors.ink3,

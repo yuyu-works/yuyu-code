@@ -29,6 +29,7 @@ export function OverviewRow({
   buttons = NO_BUTTONS,
   onCheck,
   onOpen,
+  ignoreEnter = false,
   mark,
   activity,
   root,
@@ -42,6 +43,7 @@ export function OverviewRow({
     buttons?: readonly PartButton[]
     onCheck?: () => void
     onOpen?: () => void
+    ignoreEnter?: boolean
     mark: ReactNode
     activity?: ReactNode
     /** What else the row's element has, such as its key for the arrow keys. */
@@ -71,7 +73,9 @@ export function OverviewRow({
         actionOf: buttonAction(buttons),
         parts: { mark, activity },
         root: {
-          render: element ?? <div {...(onOpen && opensOnPress(onOpen))} {...root} />,
+          render: element ?? (
+            <div {...(onOpen && opensOnPress(onOpen, 'button', { ignoreEnter }))} {...root} />
+          ),
           'data-selected': selected || undefined,
         },
       })}

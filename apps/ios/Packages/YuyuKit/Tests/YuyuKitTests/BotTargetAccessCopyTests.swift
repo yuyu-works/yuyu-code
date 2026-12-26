@@ -25,6 +25,27 @@ import Testing
       hostName: hostName, requestedProjectPath: path, requestedProjectName: name, level: level)
   }
 
+  @Test func projectRemovalIsNeverAnAccessGrant() throws {
+    let raw =
+      #"{"id":"remove","hostName":"Desk","unregisterProjectOnly":true,"requestedProjectPath":"/work/a","requestedProjectName":"A","availableProjects":[{"name":"A","path":"/work/a"}]}"#
+    let entry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(raw.utf8))
+    #expect(!BotTargetAccessCopy.allowsInlineApproval(entry))
+    let details = BotTargetAccessCopy.placeLine(for: entry)
+    #expect(details.contains("Desk"))
+    #expect(details.contains("/work/a"))
+    let multiple =
+      #"{"id":"remove","hostName":"Desk","unregisterProjectOnly":true,"availableProjects":[{"name":"A","path":"/work/a"},{"name":"B","path":"/work/b"}]}"#
+    let batch = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(multiple.utf8))
+    let list = BotTargetAccessCopy.placeLine(for: batch)
+    #expect(list.contains("/work/a"))
+    #expect(list.contains("/work/b"))
+    #expect(!BotTargetAccessCopy.isEntireComputer(batch))
+    #expect(!BotTargetAccessCopy.allowsInlineApproval(batch))
+    let legacy = #"{"id":"allow","requestedProjectPath":"/work/a"}"#
+    let grant = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(legacy.utf8))
+    #expect(BotTargetAccessCopy.allowsInlineApproval(grant))
+  }
+
   @Test func fullAccessOnEntireComputerExplicitlyNamesFullAccessAndEntireComputer() async {
     let entire = entry(hostName: "MacBook", path: nil, name: nil, level: .full)
     #expect(BotTargetAccessCopy.isEntireComputer(entire))
@@ -92,6 +113,53 @@ import Testing
     let markedPlace = BotTargetAccessCopy.placeLine(for: sneaky)
     #expect(markedPlace.contains("⟨U+200B⟩"))
     #expect(markedPlace.contains("⟨U+202E⟩"))
+  }
+
+  @Test func approvalHeadlinesMarkUntrustedNames() throws {
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let headline = try #require(choices.range(of: "func headline("))
+    let source = choices[headline.lowerBound...]
+    for field in ["server.name", "$0.title", "server", "e.routine.name", "e.item.name"] {
+      #expect(source.contains("VisibleText.singleLine(\(field))"))
+    }
+    #expect(VisibleText.singleLine("Build\n\u{202E}safe") == "Build↵⟨U+202E⟩safe")
+  }
+
+  @Test func botNamesInAccessTitlesAndButtonsUseSingleLineDisplay() throws {
+    let sneakyName = "Dev\n\u{301}只读\r\nSafe"
+    let targetEntry = BotTargetAccessEntry(
+      id: "e-nl", botId: "b1", botName: sneakyName, botHandle: "dev",
+      hostName: "MacBook", requestedProjectPath: "/Users/dev/app", requestedProjectName: "app", level: .full)
+
+    let cardTitle = BotTargetAccessCopy.cardTitle(for: targetEntry, level: .full)
+    #expect(!cardTitle.unicodeScalars.contains("\n"))
+    #expect(!cardTitle.unicodeScalars.contains("\r"))
+    #expect(cardTitle.contains("↵"))
+
+    let permTitle = BotTargetAccessCopy.permanentAllowTitle(for: targetEntry, level: .full)
+    #expect(!permTitle.unicodeScalars.contains("\n"))
+    #expect(!permTitle.unicodeScalars.contains("\r"))
+    #expect(permTitle.contains("↵"))
+
+    let handoff = BotTargetAccessEntry.Handoff(botId: "b2", name: sneakyName, handle: "dev", text: "do work")
+    let handoffName = BotTargetAccessCopy.handoffBotLabel(handoff)
+    #expect(!handoffName.unicodeScalars.contains("\n"))
+    #expect(!handoffName.unicodeScalars.contains("\r"))
+    #expect(handoffName.contains("↵"))
+
+    // RequestChoices must never pass raw e.botName through multi-line VisibleText.marked.
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let botLabel = BotTargetAccessCopy.botNameLabel(sneakyName)
+    #expect(!botLabel.unicodeScalars.contains("\n"))
+    #expect(!botLabel.unicodeScalars.contains("\r"))
+    #expect(botLabel.contains("↵"))
+
+    let sshLabel = BotTargetAccessCopy.sshServerLabel(alias: "prod\n\u{301}read", endpoint: "ops@10.0.0.1")
+    #expect(!sshLabel.unicodeScalars.contains("\n"))
+    #expect(sshLabel.unicodeScalars.contains("↵"))
+
+    #expect(!choices.contains("VisibleText.marked(e.botName)"))
+    #expect(choices.components(separatedBy: "BotTargetAccessCopy.botNameLabel(e.botName)").count - 1 == 3)
   }
 
   @Test func targetAccessViewsUseBotTargetAccessCopyWithoutCompactingPaths() throws {

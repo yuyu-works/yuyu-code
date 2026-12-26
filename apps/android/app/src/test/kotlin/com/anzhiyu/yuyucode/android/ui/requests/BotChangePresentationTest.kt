@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.SshAccessEntry
+import com.anzhiyu.yuyucode.android.ui.session.accessLabel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,6 +19,8 @@ import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
+import com.anzhiyu.yuyucode.kit.model.SshVaultServer
+import com.anzhiyu.yuyucode.android.ui.hosts.displayLabel
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.BotToolItem
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
@@ -43,6 +48,28 @@ class BotChangePresentationTest {
     @AfterEach
     fun tearDown() {
         YuyuStrings.currentLocale = savedLocale
+    }
+
+    @Test
+    fun sshRequestsKeepNamedEndpoints() {
+        YuyuStrings.currentLocale = "zh-CN"
+        val request = YuyuJson.decodeFromString<SshAccessEntry>(
+            """{"id":"req","targets":[{"id":"one","alias":"db","name":"生产库","endpoint":"ops@10.0.1.10"},{"id":"two","alias":"app","name":"ops@example.org\n\u202E","endpoint":"ops@10.0.1.11"},{"id":"old","alias":"backup","endpoint":"ops@10.0.1.12"}]}""",
+        )
+        val titles = request.targets.map { target ->
+            requestHeadline(ThreadRequest.SshAccess(request.copy(targets = listOf(target))))
+        }
+        assertEquals("SSH 访问 · 生产库（ops@10.0.1.10）", titles[0])
+        assertTrue("ops@example.org ↵ [U+202E]（ops@10.0.1.11）" in titles[1])
+        assertEquals("SSH 访问 · backup", titles[2])
+        val labels = request.targets.map { it.accessLabel(includeAliasEndpoint = true) }
+        assertEquals(
+            listOf("生产库（ops@10.0.1.10）", "ops@example.org ↵ [U+202E]（ops@10.0.1.11）", "backup (ops@10.0.1.12)"),
+            labels,
+        )
+        val longName = "ops@" + "a".repeat(80) + ".example.org"
+        val target = request.targets.first().copy(name = longName)
+        assertEquals("$longName（ops@10.0.1.10）", target.accessLabel(includeAliasEndpoint = true))
     }
 
     @Test
@@ -396,6 +423,22 @@ class BotChangePresentationTest {
     }
 
     @Test
+    fun unknownGrantFieldBlocksAnOtherwiseVisibleEdit() {
+        for (value in listOf("true", "null")) {
+            val changed = decodeBotChange(
+                """
+                {
+                  "kind":"bot_change", "id":"grant-edit", "action":"update", "botId":"bot",
+                  "before":{"name":"Demo","handle":"demo","grants":[{"kind":"computer","level":"read"}]},
+                  "bot":{"name":"Edited","handle":"demo","grants":[{"kind":"computer","level":"read","extra":$value}]}
+                }
+                """.trimIndent(),
+            )
+            assertTrue(buildBotChangePresentation(changed).incompleteOnPhone, value)
+        }
+    }
+
+    @Test
     fun `unknown field diff with grants still blocks, inactivityLimitMinutes and clearing role are shown, and empty update blocks`() {
         YuyuStrings.currentLocale = "zh-CN"
 
@@ -487,6 +530,61 @@ class BotChangePresentationTest {
             bot = BotChangeEntry.CardFields(name = "Dev", handle = "dev", grants = emptyList()),
         )
         assertTrue(buildBotChangePresentation(noVisibleChange).incompleteOnPhone)
+    }
+
+    @Test
+    fun sshGrantIncreasesNeedATrustedNameAndEndpoint() {
+        val read = BotGrant.Ssh("one", "proposed")
+        val exec = read.copy(level = BotSshGrantLevel.EXEC)
+        val before = BotChangeEntry.CardFields(name = "Dev", grants = listOf(read))
+        val entry = BotChangeEntry(
+            id = "change", action = BotChangeEntry.Action.UPDATE, before = before,
+            bot = before.copy(grants = listOf(exec)),
+        )
+        val server = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        fun lookup(vararg servers: ManagedSshServer) = BotGrantLookup.from(
+            HostUiState(id = "home", name = "Home", sshServers = servers.toList()),
+        )
+        for (change in listOf(entry, entry.copy(action = BotChangeEntry.Action.CREATE, before = null))) {
+            assertTrue(buildBotChangePresentation(change).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(host = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(alias = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(deletedAt = 1.0))).incompleteOnPhone)
+            assertFalse(buildBotChangePresentation(change, lookup(server)).incompleteOnPhone)
+        }
+        assertFalse(buildBotChangePresentation(entry.copy(before = entry.bot, bot = before)).incompleteOnPhone)
+        assertFalse(buildBotChangePresentation(entry.copy(bot = before.copy(grants = emptyList()))).incompleteOnPhone)
+    }
+
+    @Test
+    fun namedSshGrantShowsVerifiedEndpoint() {
+        val server = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"db","alias":"db-1","name":"生产库","username":"ops","host":"10.0.1.10"}""",
+        )
+        val old = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"old","alias":"backup","username":"ops","host":"10.0.1.11"}""",
+        )
+        val hidden = YuyuJson.decodeFromString<ManagedSshServer>(
+            """{"id":"other","alias":"db-2","name":"test\n\u202Eprod","username":"ops","host":"example.org","port":2222}""",
+        )
+        val state = HostUiState(id = "host", name = "Host", sshServers = listOf(server, old, hidden))
+        val lookup = BotGrantLookup.from(state)
+        fun title(id: String) = resolveBotGrantDisplay(BotGrant.Ssh(id, "untrusted"), lookup).title
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("生产库（ops@10.0.1.10）", title("db"))
+        assertEquals("backup", title("old"))
+        assertEquals("test ↵ [U+202E]prod（ops@example.org:2222）", title("other"))
+        YuyuStrings.currentLocale = "en"
+        assertEquals("生产库 (ops@10.0.1.10)", title("db"))
+        val detailed = YuyuJson.decodeFromString<SshVaultServer>(
+            """{"id":"db","alias":"db-1","name":"生产库","username":"ops","host":"10.0.1.10"}""",
+        )
+        assertEquals(title("db"), detailed.displayLabel())
+        assertEquals("db-1", detailed.copy(name = null).displayLabel())
+        val twin = server.copy(id = "second")
+        val shared = BotGrantLookup.from(state.copy(sshServers = listOf(server, twin)))
+        assertEquals("生产库 (ops@10.0.1.10, db)", shared.resolveSshName("db"))
+        assertEquals("生产库 (ops@10.0.1.10, second)", shared.resolveSshName("second"))
     }
 
     @Test
@@ -704,7 +802,8 @@ class BotChangePresentationTest {
         val newBotSrc = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
         assertTrue("BotGrantLookup.from(hostState, appState.hosts)" in newBotSrc)
         assertTrue("resolveBotGrantDisplay(grant, grantLookup)" in newBotSrc)
-        assertTrue("formatBotGrantDialogTarget(target, grantLookup)" in newBotSrc)
+        assertTrue("BotGrantLookup.from(promptHostState, appState.hosts)" in newBotSrc)
+        assertTrue("formatBotGrantDialogTarget(target, promptLookup)" in newBotSrc)
         assertFalse("BotV2Labels.grantTitle(" in newBotSrc)
         assertFalse("BotV2Labels.grantSubtitle(" in newBotSrc)
 
@@ -758,10 +857,9 @@ class BotChangePresentationTest {
             .substringAfter("private fun BotChangeRequestBody(")
             .substringBefore("private fun GenUiRequestBody(")
         assertTrue("botGrantsMissingLookup(" in body)
-        assertTrue("refreshedTargetsOnce = true" in body)
-        assertTrue("h.refreshBotTargets()" in body)
-        assertTrue("refreshedSshOnce = true" in body)
-        assertTrue("h.refreshSshServers()" in body)
+        assertTrue("BotGrantLookupRefresher(" in body)
+        assertTrue("refreshBotTargets()" in body)
+        assertTrue("refreshSshServers()" in body)
     }
 
     @Test
@@ -788,5 +886,46 @@ class BotChangePresentationTest {
             .substringBefore("private fun GenUiRequestBody(")
         assertTrue("visibleRequestSingleLine(fields.name" in body)
         assertTrue("visibleRequestSingleLine(proposer)" in body)
+    }
+
+    @Test
+    fun `duplicate SSH server aliases append username and address to distinguish servers`() {
+        YuyuStrings.currentLocale = "zh-CN"
+
+        val hostState = HostUiState(
+            id = "host-self",
+            name = "MacBook",
+            sshServers = listOf(
+                ManagedSshServer(id = "srv-prod-a", alias = "生产库", host = "10.0.1.10", port = 22, username = "ops"),
+                ManagedSshServer(id = "srv-prod-b", alias = "生产库", host = "10.0.2.20", port = 2222, username = "root"),
+                ManagedSshServer(id = "srv-unique", alias = "测试机", host = "10.0.3.30", port = 22, username = "dev"),
+                ManagedSshServer(id = "srv-same-1", alias = "跳板机", host = "10.0.9.1", port = 22, username = "jump"),
+                ManagedSshServer(id = "srv-same-2", alias = "跳板机", host = "10.0.9.1", port = 22, username = "jump"),
+                ManagedSshServer(id = "srv-nouser-1", alias = "网关", host = "gw1.internal", port = 22, username = ""),
+                ManagedSshServer(id = "srv-nouser-2", alias = "网关", host = "gw2.internal", port = 2200, username = ""),
+            ),
+        )
+        val lookup = BotGrantLookup.from(hostState)
+
+        // Two servers sharing alias "生产库" show user@host and user@host:port respectively.
+        val grantA = BotGrant.Ssh(serverId = "srv-prod-a", name = "假名字", level = BotSshGrantLevel.READ)
+        val grantB = BotGrant.Ssh(serverId = "srv-prod-b", name = "假名字", level = BotSshGrantLevel.EXEC)
+        assertEquals("生产库 (ops@10.0.1.10)", resolveBotGrantDisplay(grantA, lookup).title)
+        assertEquals("生产库 (root@10.0.2.20:2222)", resolveBotGrantDisplay(grantB, lookup).title)
+        assertEquals("生产库 (root@10.0.2.20:2222)", formatBotGrantDialogTarget(grantB, lookup))
+
+        // Unique alias stays clean without redundant address suffix.
+        val uniqueGrant = BotGrant.Ssh(serverId = "srv-unique", level = BotSshGrantLevel.READ)
+        assertEquals("测试机", resolveBotGrantDisplay(uniqueGrant, lookup).title)
+
+        // Two servers with identical alias AND identical user@host still disambiguate with ID.
+        val same1 = BotGrant.Ssh(serverId = "srv-same-1", level = BotSshGrantLevel.READ)
+        val same2 = BotGrant.Ssh(serverId = "srv-same-2", level = BotSshGrantLevel.EXEC)
+        assertEquals("跳板机 (jump@10.0.9.1, srv-same-1)", resolveBotGrantDisplay(same1, lookup).title)
+        assertEquals("跳板机 (jump@10.0.9.1, srv-same-2)", resolveBotGrantDisplay(same2, lookup).title)
+
+        // Missing username formats cleanly as host / host:port without a stray leading '@'.
+        assertEquals("网关 (gw1.internal)", resolveBotGrantDisplay(BotGrant.Ssh(serverId = "srv-nouser-1", level = BotSshGrantLevel.READ), lookup).title)
+        assertEquals("网关 (gw2.internal:2200)", resolveBotGrantDisplay(BotGrant.Ssh(serverId = "srv-nouser-2", level = BotSshGrantLevel.READ), lookup).title)
     }
 }

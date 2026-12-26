@@ -145,6 +145,7 @@ import com.anzhiyu.yuyucode.kit.model.ChangeStatus
 import com.anzhiyu.yuyucode.kit.model.CodeChanges
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.FileContent
+import com.anzhiyu.yuyucode.kit.model.FileDiffPreview
 import com.anzhiyu.yuyucode.kit.model.FileList
 import com.anzhiyu.yuyucode.kit.model.FileMatch
 import com.anzhiyu.yuyucode.kit.model.FilePath
@@ -1684,15 +1685,30 @@ fun FileViewerScreen(
             }
             if (loaded is FileContent.Text) {
                 val diff = runCatchingActive { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
-                if (diff != null && !diff.binary && !diff.tooLarge && diff.oldText != diff.newText) {
-                    val computed = withContext(Dispatchers.Default) {
-                        LineDiff.compute(diff.oldText, diff.newText, context = 0)
+                when (val resolved = diff?.resolvePreview()) {
+                    is FileDiffPreview.Patch -> {
+                        hasGitDiff = resolved.diff.insertions > 0 || resolved.diff.deletions > 0
+                        codeChanges = CodeChanges.from(resolved.diff)
                     }
-                    hasGitDiff = computed.insertions > 0 || computed.deletions > 0
-                    codeChanges = CodeChanges.from(computed)
-                } else {
-                    hasGitDiff = false
-                    codeChanges = CodeChanges()
+                    is FileDiffPreview.Full -> {
+                        if (resolved.oldText != resolved.newText) {
+                            val computed = withContext(Dispatchers.Default) {
+                                LineDiff.compute(resolved.oldText, resolved.newText, context = 0)
+                            }
+                            hasGitDiff = computed.insertions > 0 || computed.deletions > 0
+                            codeChanges = CodeChanges.from(computed)
+                        } else {
+                            hasGitDiff = false
+                            codeChanges = CodeChanges()
+                        }
+                    }
+                    FileDiffPreview.Binary,
+                    is FileDiffPreview.TooLarge,
+                    null,
+                    -> {
+                        hasGitDiff = false
+                        codeChanges = CodeChanges()
+                    }
                 }
             }
         }.onFailure { err ->

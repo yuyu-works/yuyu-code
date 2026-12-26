@@ -93,6 +93,7 @@ data class HostSettings(
     val computerUse: ComputerUse? = null,
     /** Detailed records window on the host; absent from older hosts (treated as off). */
     val diagnostics: Diagnostics? = null,
+    val agentOrder: List<String> = emptyList(),
 ) {
     /** Effective host cloud availability, defaulting to true when older hosts omit `cloud`. */
     val cloudEnabled: Boolean get() = cloud?.enabled ?: true
@@ -721,6 +722,8 @@ data class PairedDevice(
     val lastConnectedAt: Double? = null,
     /** 该设备最近一次 hello 上报的 Kettu 账号 ID；旧版主机或未登录为 null。 */
     val account: String? = null,
+    /** 已确认双向配对的远端主机 ID（由主机端双向握手写入）；未双向配对或旧版主机为 null。 */
+    val twoWayHostId: String? = null,
 )
 
 /** 主机局域网直连监听状态。 */

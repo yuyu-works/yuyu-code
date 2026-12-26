@@ -739,6 +739,7 @@ export function sessionsValidators(
       }
     },
     'sessions.idleRelease': none,
+    'sessions.idleArchivePause': none, // yuyu: ours
     'sessions.stopTask': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }
@@ -939,6 +940,7 @@ export function sessionsValidators(
         ...(o.worktree === undefined ? {} : { worktree: o.worktree }),
       }
     },
+    'sessions.rereadHistory': session,
     'sessions.branches': session,
     'sessions.switchBranch': (params) => {
       const o = fields(params)

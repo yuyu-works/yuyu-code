@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.kit.client.runNow
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
@@ -176,7 +177,7 @@ internal fun OverviewPanoramaView(
     // Tick every second only when there are actively running/waiting jobs.
     var tickNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val hasActiveJobs = remember(liveJobs) {
-        liveJobs.any { it.state == OverviewLiveJobState.Running || it.state == OverviewLiveJobState.NeedsYou }
+        liveJobs.any { it.state != OverviewLiveJobState.Paused }
     }
     LaunchedEffect(hasActiveJobs) {
         if (!hasActiveJobs) return@LaunchedEffect
@@ -385,8 +386,8 @@ internal fun OverviewPanoramaView(
                             OverviewLiveJobKind.Bot -> {
                                 if (job.sessionId != null) {
                                     onNavigate(AppRoute.Session(SessionRef(job.host.id, job.sessionId)))
-                                } else if (job.botId != null) {
-                                    onNavigate(AppRoute.BotPage(job.host.id, job.botId))
+                                } else if (job.botId != null && job.botHost != null) {
+                                    onNavigate(AppRoute.BotPage(job.botHost.id, job.botId))
                                 }
                             }
                             OverviewLiveJobKind.Session -> job.sessionId?.let {
@@ -1176,7 +1177,7 @@ private fun PanoramaLiveJobRow(
     val dotColor = when (job.state) {
         OverviewLiveJobState.NeedsYou -> colors.attDot
         OverviewLiveJobState.Running -> colors.ok
-        OverviewLiveJobState.Background, OverviewLiveJobState.Paused -> colors.faint
+        OverviewLiveJobState.Background, OverviewLiveJobState.Queued, OverviewLiveJobState.Paused -> colors.faint
     }
     val elapsed = if (job.startedAtMs > 0L) formatElapsedSince(job.startedAtMs.toDouble()) else ""
 
@@ -1188,14 +1189,15 @@ private fun PanoramaLiveJobRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val bot = job.botId?.let { job.hostState.bot(it) }
+        val botHost = job.botHost
+        val bot = job.botId?.let { job.botHostState?.bot(it) }
         when {
-            bot != null -> BotAvatarView(
+            bot != null && botHost != null -> BotAvatarView(
                 avatar = bot.avatar,
                 name = bot.name,
                 size = 24.dp,
                 botId = bot.id,
-                host = job.host,
+                host = botHost,
             )
             !job.agentId.isNullOrBlank() -> AgentMark(agentId = job.agentId, size = 20.dp)
             job.kind == OverviewLiveJobKind.Workflow -> YuyuIconView(icon = YuyuIcon.Workflow, size = 18.dp, tint = colors.ink2)
@@ -1485,7 +1487,6 @@ private fun PanoramaBotsSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val dayStartMs = nowMs - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1516,10 +1517,10 @@ private fun PanoramaBotsSection(
                     it.botId == bot.id && it.archivedAt == null &&
                         (it.status == BotRequestStatus.Running || it.status == BotRequestStatus.Queued)
                 }
-                val doneToday = state.botRequests.count {
-                    it.botId == bot.id && it.status == BotRequestStatus.Delivered &&
-                        (it.endedAt ?: it.updatedAt) >= dayStartMs.toDouble()
-                }
+                val doneToday = BotTaskSections.doneTodayCount(
+                    requests = state.botRequests.filter { it.botId == bot.id },
+                    nowMs = nowMs.toDouble(),
+                )
                 val needsYou = state.waitingBotWorkCount(bot.id) > 0
                 val statusLabel = when {
                     needsYou -> YuyuStrings.t("Needs you")

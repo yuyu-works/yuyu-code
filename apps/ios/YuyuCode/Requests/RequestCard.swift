@@ -43,21 +43,23 @@ struct RequestCard: View {
     .environment(\.requestFoldGate, foldGate)
     .onChange(of: request.drawerKey) { _, currentKey in
       foldGate.reset(keeping: currentKey)
+    }
+    .onChange(of: request.scrollKey) { _, currentKey in
       if let shownSubject, !shownSubject.matches(currentRequestKey: currentKey) {
         self.shownSubject = nil
       }
     }
     .drawer(item: $shownSubject) { opened in
       let liveAnswers =
-        opened.matches(currentRequestKey: request.drawerKey)
+        opened.matches(currentRequestKey: answerer.currentKey(for: request))
         ? request.answers(answerer, drafts: drafts).guarded(
-          for: opened, currentKey: { request.drawerKey }, dismiss: { shownSubject = nil })
+          for: opened, currentKey: { answerer.currentKey(for: request) }, dismiss: { shownSubject = nil })
         : []
       SubjectDrawer(
         subject: opened.subject,
         fileDiffs: opened.fileDiffs,
         answers: liveAnswers,
-        stillCurrent: { opened.matches(currentRequestKey: request.drawerKey) },
+        stillCurrent: { opened.matches(currentRequestKey: answerer.currentKey(for: request)) },
         onStale: { shownSubject = nil }
       ) {
         shownSubject = nil
@@ -85,7 +87,7 @@ struct RequestCard: View {
         RequestAnswers(
           answers: request.answers(answerer, drafts: drafts),
           given: { answered += 1 },
-          open: { openWorkSession(entry) },
+          open: openWorkSession(entry),
           openTitle: Text("Open work session", tableName: "Yuyu"))
       }
     case .mcpAsk, .publish, .report, .suggestion, .genui:
@@ -105,13 +107,12 @@ struct RequestCard: View {
     }
   }
 
-  private func openWorkSession(_ entry: BotWorkRequestEntry) {
-    guard let app, !entry.workSessionId.isEmpty else {
-      open()
-      return
+  private func openWorkSession(_ entry: BotWorkRequestEntry) -> (() -> Void)? {
+    guard let app, entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) != nil else { return nil }
+    return {
+      guard let host = entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) else { return }
+      app.open(SessionRef(hostId: host.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
     }
-    let targetHostId = entry.workHostId.flatMap { app.host($0)?.id } ?? answerer.host.id
-    app.open(SessionRef(hostId: targetHostId, sessionId: entry.workSessionId), regular: splitCanDockColumns)
   }
 
   /// Opens the full subject drawer first if this card's command, text, or diff is clipped/folded.
@@ -129,7 +130,7 @@ struct RequestCard: View {
     }
     guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
     shownSubject = OpenedSubject(
-      requestKey: request.drawerKey, subject: subject, answered: true, fileDiffs: diffs)
+      requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
     return true
   }
 }
@@ -199,6 +200,7 @@ struct RequestAsk: View {
     let requestKey: String
     let title: Text
     let files: [ToolEntry.FileDiff]
+    let details: String?
   }
 
   private var currentDiffFiles: [ToolEntry.FileDiff] {
@@ -213,6 +215,9 @@ struct RequestAsk: View {
           DrawerBar(title: diff.title)
           ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+              if let details = diff.details {
+                DiffRequestDetails(text: details).padding(.horizontal, 16)
+              }
               ForEach(diff.files) { file in
                 if diff.files.count > 1 {
                   Text(verbatim: VisibleText.marked(file.name))
@@ -233,20 +238,20 @@ struct RequestAsk: View {
         .drawerHeight(.full, fill: Palette.panel)
         .yuyuProtectedSurface()
         .onAppear {
-          if diff.requestKey == request.drawerKey && diff.files == currentDiffFiles {
+          if diff.requestKey == request.scrollKey && diff.files == currentDiffFiles {
             viewedDiff = ViewedDiffReceipt(requestKey: diff.requestKey, files: diff.files)
           }
         }
       }
-      .onChange(of: request.drawerKey) { _, _ in
+      .onChange(of: request.scrollKey) { _, _ in
         wholeDiff = nil
         viewedDiff = nil
       }
       .onChange(of: currentDiffFiles) { _, nextFiles in
-        if let viewedDiff, !viewedDiff.matches(requestKey: request.drawerKey, files: nextFiles) {
+        if let viewedDiff, !viewedDiff.matches(requestKey: request.scrollKey, files: nextFiles) {
           self.viewedDiff = nil
         }
-        if let wholeDiff, wholeDiff.requestKey != request.drawerKey || wholeDiff.files != nextFiles {
+        if let wholeDiff, wholeDiff.requestKey != request.scrollKey || wholeDiff.files != nextFiles {
           self.wholeDiff = nil
         }
       }
@@ -257,6 +262,7 @@ struct RequestAsk: View {
     switch request {
     case .permission(let tool): PermissionWords.of(tool, folder: folder).icon
     case .botWorkUnshownEdit: .fileEdit
+    case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e):
       e.handoff != nil ? .bot : e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
     default: request.icon
@@ -277,7 +283,7 @@ struct RequestAsk: View {
   }
 
   private func serverName(_ target: SshEntryTarget) -> String {
-    VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias)
+    target.serverLabel
   }
 
   @ViewBuilder private var content: some View {
@@ -287,10 +293,14 @@ struct RequestAsk: View {
       let tool = entry.syntheticToolEntry
       let subject = AskedSubject(tool, folder: folder)
       AskSubject(subject: subject)
-      AskFact(
-        icon: .alertCircle,
-        text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
-      )
+      if entry.workSessionHost(local: host, paired: { host.app?.pairedBotHomeHost($0) }) != nil {
+        AskFact(
+          icon: .alertCircle,
+          text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
+        )
+      } else {
+        AskFact(icon: .alertCircle, text: Text("This phone is not paired with that computer.", tableName: "Yuyu"))
+      }
       if !tool.askedAccess.isEmpty || tool.asksForAccess {
         AskedAccessRows(tool: tool)
           .padding(.top, 8)
@@ -446,20 +456,24 @@ struct RequestAsk: View {
     let risk = request.risk
     if let diff = tool.firstDiff {
       let files = tool.fileDiffs(folder: folder)
-      let requestKey = request.drawerKey
+      let requestKey = request.scrollKey
+      let details = subject.detailsBeyondDiff(files)
       let path = VisibleText.marked(subject.line)
       let counts = tool.diffCounts
       let diffViewed = viewedDiff?.matches(requestKey: requestKey, files: files) == true
-      let diffWhole = AskedSubject.isDiffWhole(
-        fileCount: files.count,
-        shownHeight: diffShownSample.height(for: requestKey, files: files),
-        wholeHeight: diffWholeSample.height(for: requestKey, files: files),
-        isExpanded: diffViewed)
+      let diffWhole =
+        (details == nil || diffViewed)
+        && AskedSubject.isDiffWhole(
+          fileCount: files.count,
+          shownHeight: diffShownSample.height(for: requestKey, files: files),
+          wholeHeight: diffWholeSample.height(for: requestKey, files: files),
+          isExpanded: diffViewed)
       Button {
         wholeDiff = WholeDiff(
           id: "\(requestKey):\(tool.id)",
           requestKey: requestKey,
-          title: files.count > 1 ? Text("\(files.count) files") : Text(verbatim: FilePath.name(path)), files: files)
+          title: files.count > 1 ? Text("\(files.count) files") : Text(verbatim: FilePath.name(path)), files: files,
+          details: details)
       } label: {
         VStack(alignment: .leading, spacing: 8) {
           HStack(spacing: 7) {
@@ -470,6 +484,7 @@ struct RequestAsk: View {
             Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
           }
           .padding(.leading, 26)
+          if let details { DiffRequestDetails(text: details).padding(.leading, 26) }
           CompactDiff(diff: diff, inset: 10)
             .frame(maxHeight: 132, alignment: .top)
             .clipped()
@@ -497,7 +512,7 @@ struct RequestAsk: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(Text(verbatim: path))
+      .accessibilityLabel(Text(verbatim: details.map { VisibleText.marked($0) } ?? path))
       .accessibilityHint(Text("Show full diff"))
       .background(AskedSpot(requestId: tool.permission?.requestId, whole: diffWhole))
       .onChange(of: diffWhole, initial: true) { _, next in onWholeChange?(next) }
@@ -524,7 +539,10 @@ struct RequestAsk: View {
   }
 
   @ViewBuilder private func botTarget(_ e: BotTargetAccessEntry) -> some View {
-    if let handoff = e.handoff {
+    if e.unregisterProjectOnly {
+      AskFact(icon: .folder, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
+      reason(e.reason)
+    } else if let handoff = e.handoff {
       AskFact(icon: .bot, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
       if !handoff.text.isEmpty {
         AskCode(text: handoff.text, lines: 4, indent: 26, foldId: "bot-handoff-text:\(e.id)")
@@ -629,6 +647,7 @@ private struct SurfaceUploadFilesView: View {
   let entryId: String
   let files: [SurfaceAccessEntry.UploadFile]
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAll = false
 
   private var folds: Bool { files.count > 5 }
@@ -666,18 +685,18 @@ private struct SurfaceUploadFilesView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAll = false
-      foldGate?.report(new, whole: !folds) {
+      foldGate?.report(new, owner: foldOwner, whole: !folds) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 

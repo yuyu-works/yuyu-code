@@ -55,6 +55,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotWebhookAuthMode
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import java.time.Instant
 import java.time.ZoneId
@@ -244,6 +245,7 @@ data class NewBotPrefill(
     val grants: List<BotGrant> = emptyList(),
     val changeRequestId: String? = null,
     val changeSessionId: String? = null,
+    val changeHostId: String? = null,
 )
 
 /** Shared Bot v2 localized copy, status labels, timestamps, and formatting helpers. */
@@ -275,7 +277,9 @@ object BotV2Labels {
 
     /** What [status] reads as; [request] tells work a restart interrupted from work that asks something. */
     fun requestStatusLabel(status: BotRequestStatus, request: BotRequest?): String =
-        if (status == BotRequestStatus.WaitingUser && request?.isInterruptedWaiting == true) {
+        if (status == BotRequestStatus.WaitingUser && request?.isInterruptedWaiting == true ||
+            status == BotRequestStatus.Failed && request?.interruptedRoutineId != null
+        ) {
             YuyuStrings.t("Interrupted")
         } else {
             requestStatusLabel(status)
@@ -302,6 +306,7 @@ object BotV2Labels {
         BotNotDoneCategory.API -> YuyuStrings.t("API error")
         BotNotDoneCategory.TIMEOUT -> YuyuStrings.t("Timed out")
         BotNotDoneCategory.EXPIRED -> YuyuStrings.t("Expired")
+        BotNotDoneCategory.INTERRUPTED -> YuyuStrings.t("Interrupted")
         BotNotDoneCategory.FAILED -> YuyuStrings.t("Failed")
     }
 

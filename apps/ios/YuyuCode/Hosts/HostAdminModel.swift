@@ -12,7 +12,11 @@ final class HostAdminModel {
       if let settings { host?.setCloudEnabled(settings.cloudEnabled) }
     }
   }
-  private(set) var remote: RemoteAccessStatus?
+  private(set) var remote: RemoteAccessStatus? {
+    didSet {
+      if let remote { host?.applyRemoteStatus(remote) }
+    }
+  }
   private(set) var details: HostDetails?
   /// 追踪远程更新的全生命周期状态、点击瞬时态以及重启安装期间的断连重连和解。
   private(set) var updateTracker = HostUpdateTracker()

@@ -63,6 +63,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.codebuddySettings': HOST_MS,
   'agents.setCodebuddySite': HOST_MS,
   'agents.refreshAccount': AGENT_MS,
+  'agents.setSubscription': HOST_MS,
   'agents.listSessions': AGENT_MS,
   'agents.options': HOST_MS,
   'agents.pinModel': HOST_MS,
@@ -264,6 +265,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'host.shortage.unwatch': HOST_MS, // yuyu: ours
   'host.shortage.stop': STOP_MS, // yuyu: ours
   'host.takeDamagedRecords': HOST_MS, // yuyu: ours
+  'sessions.idleArchivePause': HOST_MS, // yuyu: ours
   'sessions.stopTask': AGENT_MS,
   'sessions.taskOutput': AGENT_MS,
   'sessions.taskLog': AGENT_MS,
@@ -286,6 +288,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.copyBotWork': AGENT_MS,
   'sessions.deleteBotWork': AGENT_MS,
   'sessions.botWorkDelivery': AGENT_MS,
+  'sessions.rereadHistory': AGENT_MS,
   'sessions.branches': AGENT_MS,
   'sessions.switchBranch': AGENT_MS,
   'worktrees.inspect': AGENT_MS,

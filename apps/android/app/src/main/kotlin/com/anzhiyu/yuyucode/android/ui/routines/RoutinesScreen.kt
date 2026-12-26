@@ -125,6 +125,7 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
@@ -550,7 +551,7 @@ fun RoutinesTabScreen(
                     loadHost(host)
                 }
                 .onFailure { err ->
-                    app.showToast(err.message ?: tr(isZh, "Failed to start routine", "立即运行失败"))
+                    app.showToast(err.message ?: tr(isZh, "Failed to start routine", "「现在跑」失败"))
                 }
         }
     }
@@ -1049,7 +1050,7 @@ fun RoutinesTabScreen(
 
                 SheetActionRow(
                     icon = YuyuIcon.Play,
-                    label = tr(isZh, "Run now", "立即运行"),
+                    label = tr(isZh, "Run now", "现在跑"),
                     enabled = menuHostOnline,
                     tint = colors.control,
                     onClick = {
@@ -1082,7 +1083,7 @@ fun RoutinesTabScreen(
 
                 SheetActionRow(
                     icon = YuyuIcon.Power,
-                    label = if (routine.enabled) tr(isZh, "Turn off", "暂停启用") else tr(isZh, "Turn on", "立即启用"),
+                    label = if (routine.enabled) tr(isZh, "Turn off", "关闭") else tr(isZh, "Turn on", "开启"),
                     enabled = menuHostOnline,
                     onClick = {
                         actionTarget = null
@@ -1408,9 +1409,9 @@ private fun RoutineRowStatusBadge(
             val whenText = st.at?.let { formatRelativeTime(it, nowMs, isZh) }
             YuyuTag(
                 text = if (whenText != null) {
-                    tr(isZh, "Failed · $whenText", "上次失败 · $whenText")
+                    tr(isZh, "Failed · $whenText", "上次没跑成 · $whenText")
                 } else {
-                    tr(isZh, "Last run failed", "上次运行失败")
+                    tr(isZh, "Last run failed", "上次没跑成")
                 },
                 color = colors.danger,
                 background = colors.dangerTint,
@@ -1421,11 +1422,11 @@ private fun RoutineRowStatusBadge(
             val percent = routine.pausePercent?.roundToInt()
             YuyuTag(
                 text = if (st.reached) {
-                    tr(isZh, "Paused · plan limit reached", "已暂停 · 触发套餐限额")
+                    tr(isZh, "On hold · Plan limit reached", "先停着 · 额度用完了")
                 } else if (percent != null) {
-                    tr(isZh, "Paused · plan use reached $percent%", "已暂停 · 套餐限额已用到 $percent%")
+                    tr(isZh, "On hold · $percent% of the plan limit used", "先停着 · 套餐额度用了 $percent%")
                 } else {
-                    tr(isZh, "Paused", "已暂停")
+                    tr(isZh, "On hold", "先停着")
                 },
                 color = colors.warning,
                 background = colors.warningTint,
@@ -1449,7 +1450,7 @@ private fun RoutineRowStatusBadge(
             val lastAt = st.at
             val label = when {
                 routine.state == Routine.State.Done -> tr(isZh, "Completed", "已完成")
-                !routine.enabled -> tr(isZh, "Off", "已关闭")
+                !routine.enabled -> tr(isZh, "Off", "关着")
                 lastAt != null -> tr(isZh, "Last · ${formatRelativeTime(lastAt, nowMs, isZh)}", "上次 · ${formatRelativeTime(lastAt, nowMs, isZh)}")
                 else -> tr(isZh, "Never run", "尚未运行")
             }
@@ -1463,7 +1464,7 @@ private fun RunStatusMiniTag(status: RunStatus, isZh: Boolean) {
     val colors = Palette.colors
     val (label, fg, bg) = when (status) {
         RunStatus.Succeeded -> Triple(tr(isZh, "Succeeded", "成功"), colors.success, colors.successTint)
-        RunStatus.Failed -> Triple(tr(isZh, "Failed", "失败"), colors.danger, colors.dangerTint)
+        RunStatus.Failed -> Triple(tr(isZh, "Failed", "没跑成"), colors.danger, colors.dangerTint)
         RunStatus.TimedOut -> Triple(tr(isZh, "Timed out", "超时"), colors.danger, colors.dangerTint)
         RunStatus.Cancelled -> Triple(tr(isZh, "Cancelled", "已取消"), colors.info, colors.infoTint)
         RunStatus.Interrupted -> Triple(tr(isZh, "Interrupted", "已中断"), colors.warning, colors.warningTint)
@@ -2094,7 +2095,7 @@ fun RoutineDetailScreen(
                                             text = if (editEnabled) {
                                                 tr(isZh, "Runs automatically on schedule", "将按下方时间表自动运行")
                                             } else {
-                                                tr(isZh, "Paused until turned back on", "已停用，仅支持手动立即运行")
+                                                tr(isZh, "Off. Tap “Run now” to start it by hand.", "关着，仍可点「现在跑」。")
                                             },
                                             style = YuyuType.facts,
                                             color = colors.ink3,
@@ -2204,7 +2205,8 @@ fun RoutineDetailScreen(
                                     (editOptions.firstOrNull { it.id == cfg.id }?.value as? ConfigValue.Text)?.value
                                         ?: (cfg.value as? ConfigValue.Text)?.value
                                 }
-                                if (agentConfig != null && !agentConfig.choices.isNullOrEmpty()) {
+                                val routineModelChoices = hState.selectableModelChoices(editAgentId, chosenModelVal)
+                                if (agentConfig != null && routineModelChoices.isNotEmpty()) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
@@ -2218,17 +2220,21 @@ fun RoutineDetailScreen(
                                                 .horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            agentConfig.choices.orEmpty().take(12).forEach { choice ->
+                                            routineModelChoices.forEach { choice ->
                                                 FilterChipPill(
                                                     label = choice.name,
                                                     selected = choice.value == chosenModelVal,
                                                     onClick = {
-                                                        val nextEffort = agentEntry.effortOption(choice.value)
-                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        val nextEffort = hState.selectableEffortOption(editAgentId, choice.value)
+                                                        val thoughtIds = buildSet {
+                                                            addAll(agentEntry.thoughtLevelIds)
+                                                            AgentProviderRouting.effortOptionId(editAgentId)?.let(::add)
+                                                            nextEffort?.id?.let(::add)
+                                                        }
                                                         val filtered = editOptions.filterNot { opt ->
                                                             opt.id == agentConfig.id || (
                                                                 opt.id in thoughtIds &&
-                                                                    (nextEffort == null || !nextEffort.takes(opt.value))
+                                                                    (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
                                                                 )
                                                         }
                                                         val nextOpts = filtered + RoutineOption(agentConfig.id, ConfigValue.Text(choice.value))
@@ -2239,7 +2245,7 @@ fun RoutineDetailScreen(
                                         }
                                     }
                                 }
-                                val effortConfig = agentEntry?.effortOption(chosenModelVal)
+                                val effortConfig = hState.selectableEffortOption(editAgentId, chosenModelVal)
                                 if (effortConfig != null && !effortConfig.choices.isNullOrEmpty()) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     val chosenEffortVal = (editOptions.firstOrNull { it.id == effortConfig.id }?.value as? ConfigValue.Text)?.value
@@ -2261,7 +2267,11 @@ fun RoutineDetailScreen(
                                                     label = choice.name,
                                                     selected = choice.value == chosenEffortVal,
                                                     onClick = {
-                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        val thoughtIds = buildSet {
+                                                            addAll(agentEntry?.thoughtLevelIds.orEmpty())
+                                                            AgentProviderRouting.effortOptionId(editAgentId)?.let(::add)
+                                                            add(effortConfig.id)
+                                                        }
                                                         val nextOpts = editOptions.filterNot { it.id in thoughtIds } +
                                                             RoutineOption(effortConfig.id, ConfigValue.Text(choice.value))
                                                         autoSave.updateOptions(nextOpts)
@@ -2377,8 +2387,8 @@ fun RoutineDetailScreen(
                                 Text(
                                     text = tr(
                                         isZh,
-                                        "No runs yet. Tap \"Run now\" above to test this routine immediately.",
-                                        "暂无运行记录，可点击右上角「立即运行」马上测试执行一次。",
+                                        "No runs yet. Tap “Run now” to try it.",
+                                        "还没跑过。点「现在跑」可以先试一次。",
                                     ),
                                     style = YuyuType.facts,
                                     color = colors.ink3,
@@ -2604,7 +2614,7 @@ private fun RoutineRunRowCard(
         else -> null
     }
     val triggerLabel = when (val trig = run.trigger) {
-        RunTrigger.Manual -> tr(isZh, "Manual", "手动")
+        RunTrigger.Manual -> tr(isZh, "By hand", "手动")
         RunTrigger.ScheduleTrigger -> tr(isZh, "Scheduled", "定时")
         RunTrigger.CatchUp -> tr(isZh, "Catch-up", "补跑")
         is RunTrigger.Other -> trig.value
@@ -2686,11 +2696,11 @@ private fun RoutineRunRowCard(
                 if (run.count > 1) {
                     tr(
                         isZh,
-                        "Skipped ${run.count} times · Plan use reached $percent%",
-                        "已跳过 ${run.count} 次 · 套餐限额已用到 $percent%",
+                        CountForms.english("Skipped %lld {time|times} · %@ of the plan limit used", run.count, "$percent%"),
+                        "已跳过 ${run.count} 次 · 套餐额度用了 $percent%",
                     )
                 } else {
-                    tr(isZh, "Paused · plan use reached $percent%", "已暂停 · 套餐限额已用到 $percent%")
+                    tr(isZh, "On hold · $percent% of the plan limit used", "先停着 · 套餐额度用了 $percent%")
                 }
             } else if (run.reason == "plan_limit") {
                 if (run.count > 1) {
@@ -3017,7 +3027,8 @@ fun NewRoutineScreen(
                         (options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
                             ?: (opt.value as? ConfigValue.Text)?.value
                     }
-                    if (modelOpt != null && !modelOpt.choices.isNullOrEmpty()) {
+                    val newRoutineModelChoices = hState?.selectableModelChoices(agentId, pickedVal).orEmpty()
+                    if (modelOpt != null && newRoutineModelChoices.isNotEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(text = tr(isZh, "Model", "模型"), style = YuyuType.facts, color = colors.ink3)
@@ -3027,17 +3038,21 @@ fun NewRoutineScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                modelOpt.choices.orEmpty().take(12).forEach { c ->
+                                newRoutineModelChoices.forEach { c ->
                                     FilterChipPill(
                                         label = c.name,
                                         selected = c.value == pickedVal,
                                         onClick = {
-                                            val nextEffort = newAgentEntry.effortOption(c.value)
-                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            val nextEffort = hState?.selectableEffortOption(agentId, c.value)
+                                            val thoughtIds = buildSet {
+                                                addAll(newAgentEntry.thoughtLevelIds)
+                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                nextEffort?.id?.let(::add)
+                                            }
                                             options = options.filterNot { opt ->
                                                 opt.id == modelOpt.id || (
                                                     opt.id in thoughtIds &&
-                                                        (nextEffort == null || !nextEffort.takes(opt.value))
+                                                        (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
                                                     )
                                             } + RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
                                         },
@@ -3046,7 +3061,7 @@ fun NewRoutineScreen(
                             }
                         }
                     }
-                    val newEffortOpt = newAgentEntry?.effortOption(pickedVal)
+                    val newEffortOpt = hState?.selectableEffortOption(agentId, pickedVal)
                     if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         val pickedEffort = (options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
@@ -3068,7 +3083,11 @@ fun NewRoutineScreen(
                                         label = c.name,
                                         selected = c.value == pickedEffort,
                                         onClick = {
-                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            val thoughtIds = buildSet {
+                                                addAll(newAgentEntry?.thoughtLevelIds.orEmpty())
+                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                add(newEffortOpt.id)
+                                            }
                                             options = options.filterNot { it.id in thoughtIds } +
                                                 RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
                                         },
@@ -3714,13 +3733,13 @@ private fun fullAccessDetail(isZh: Boolean) = tr(
 private fun fullAccessWarning(isZh: Boolean) = tr(
     isZh,
     "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
-    "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
+    "定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
 )
 
 private fun fullAccessConfirmMessage(isZh: Boolean) = tr(
     isZh,
     "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
-    "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。",
+    "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。",
 )
 
 @Composable

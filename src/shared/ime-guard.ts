@@ -7,6 +7,7 @@ export interface ImeKeyEventLike {
   metaKey?: boolean
   ctrlKey?: boolean
   altKey?: boolean
+  repeat?: boolean
   defaultPrevented?: boolean
   isComposing?: boolean
   nativeEvent?: {
@@ -109,6 +110,42 @@ function isComposing(
 }
 
 /** Returns true when an Enter keydown should submit the input rather than confirm IME candidates. */
+export interface RepeatEnterEventLike {
+  key?: string
+  repeat?: boolean
+  metaKey?: boolean
+  ctrlKey?: boolean
+  target?: unknown
+  composedPath?: () => unknown[]
+  nativeEvent?: {
+    composedPath?: () => unknown[]
+    target?: unknown
+  }
+}
+
+function targetTagNameOf(event: RepeatEnterEventLike): string | null {
+  const origin =
+    typeof event.composedPath === 'function'
+      ? (event.composedPath()[0] ?? event.target)
+      : typeof event.nativeEvent?.composedPath === 'function'
+        ? (event.nativeEvent.composedPath()[0] ?? event.target ?? event.nativeEvent.target)
+        : (event.target ?? event.nativeEvent?.target)
+  if (!origin || typeof origin !== 'object') return null
+  const tagName = (origin as { tagName?: unknown }).tagName
+  return typeof tagName === 'string' ? tagName.toUpperCase() : null
+}
+
+/**
+ * Returns true when a keydown is an auto-repeated Enter that must be prevented inside an approval
+ * or trust surface so holding Enter never confirms right after expanding. Plain repeated Enter in a
+ * `<textarea>` (without Cmd/Ctrl) is allowed through so holding Enter inserts newlines.
+ */
+export function isRepeatedApprovalEnter(event: RepeatEnterEventLike): boolean {
+  if (event.key !== 'Enter' || !event.repeat) return false
+  if (targetTagNameOf(event) === 'TEXTAREA' && !event.metaKey && !event.ctrlKey) return false
+  return true
+}
+
 export function shouldSubmitOnEnterKeyDown(
   event: ImeKeyEventLike,
   options?: {
@@ -117,6 +154,7 @@ export function shouldSubmitOnEnterKeyDown(
     now?: number
   },
 ): boolean {
+  if (event.defaultPrevented || event.repeat) return false
   if (isComposing(event, options?.imeGuard, options?.now)) return false
   if (!isEnterKey(event)) return false
   if (!options?.allowShift && event.shiftKey) return false
@@ -168,7 +206,9 @@ export function resolveApprovalCardKey(
 ): ApprovalCardKeyAction {
   if (state?.disabled || event.defaultPrevented) return 'none'
   if (isComposing(event, state?.imeGuard, state?.now)) return 'none'
-  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return 'approve'
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    return event.repeat ? 'none' : 'approve'
+  }
   if (event.key === 'Escape') return 'deny'
   return 'none'
 }
@@ -192,6 +232,7 @@ export function resolvePermissionRequestKey(
   if (state.disabled || event.defaultPrevented) return 'none'
   if (isComposing(event, state.imeGuard, state.now)) return 'none'
   if (event.key === 'Enter' && state.targetTagName?.toUpperCase() !== 'BUTTON') {
+    if (event.repeat) return 'none'
     if (state.destructive && (!(event.metaKey || event.ctrlKey) || event.altKey)) {
       return 'none'
     }
@@ -254,6 +295,7 @@ export function resolveOverviewBlockingCardCaptureKey(
   if (event.defaultPrevented) return 'none'
   if (isComposing(event, options.imeGuard, options.now)) return 'none'
   const modEnter = event.key === 'Enter' && Boolean(event.metaKey || event.ctrlKey)
+  if (modEnter && event.repeat) return 'none'
   if (options.isDecision) {
     return modEnter ? 'acted' : 'none'
   }

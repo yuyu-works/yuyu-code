@@ -16,6 +16,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { RemoteDelegationEntry, ThreadEntry } from '@shared/thread'
 import { handleHostBridgeCall } from '../../main/host-bridge'
+import type { McpToolsDeps } from '../marketplace/mcp-tools'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
@@ -176,6 +177,79 @@ async function snapshotEntries(port: TestPort, sessionId: string): Promise<Threa
   const snap = await port.request('sessions.snapshot', { sessionId })
   return snap.entries
 }
+
+describe('MCP checks in sessions started with another agent', () => {
+  it.each([{ mode: 'read-only' }, {}])(
+    'follows the current mode of the session that started the work with %j',
+    async (options) => {
+      const host = await startTestHost({
+        fakeAs: ['codex', 'claude-code'],
+        agentEnv: { FAKE_AGENT_EXTRA_MODES: 'read-only,workspace-write,default' },
+      })
+      hosts.push(host)
+      const port = host.connect()
+      const { id } = await port.request('sessions.create', {
+        agentId: 'codex',
+        projectPath: host.project,
+        options: { mode: 'read-only' },
+      })
+      await port.open(id)
+      await port.untilStatus(id, 'ready')
+      const { mcpTools } = host.host as unknown as { mcpTools: { deps: McpToolsDeps } }
+      const check = vi.fn<McpToolsDeps['check']>().mockResolvedValue({
+        state: 'connected',
+        tools: 1,
+        startMs: 1,
+        initializeMs: 1,
+        toolsMs: 1,
+      })
+      mcpTools.deps.check = check
+      mcpTools.deps.lastCheck = () => ({ state: 'needs-sign-in' })
+      mcpTools.deps.servers = () => [
+        {
+          id: 'manual:notes',
+          name: 'notes',
+          title: 'Notes',
+          source: 'manual',
+          version: null,
+          spec: { type: 'stdio', command: 'notes', args: [], env: [] },
+          agents: 'all',
+          on: true,
+        },
+      ]
+      const start = async (mode: { mode?: string }) => {
+        const result = await callSessionMcpTool(host, id, host.project, 'start_session', {
+          agent: 'claude-code',
+          prompt: 'Review the notes',
+          ...mode,
+        })
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+        const child = result.structuredContent!.id as string
+        await port.untilStatus(child, 'ready')
+        return (name: string) =>
+          callSessionMcpTool(host, child, host.project, name, { server: 'notes' })
+      }
+      const call = await start(options)
+      expect((await call('read_mcp_server')).structuredContent).toMatchObject({
+        check: { state: 'needs-sign-in' },
+      })
+      const refused = await call('check_mcp_server')
+      expect(check).not.toHaveBeenCalled()
+      expect(refused.isError).toBe(true)
+
+      await port.request('sessions.setConfigOption', {
+        sessionId: id,
+        optionId: 'mode',
+        value: 'workspace-write',
+      })
+      const connected = { check: { state: 'connected' } }
+      expect((await call('check_mcp_server')).structuredContent).toMatchObject(connected)
+      const ordinary = await start({})
+      expect((await ordinary('check_mcp_server')).structuredContent).toMatchObject(connected)
+      expect(check).toHaveBeenCalledTimes(2)
+    },
+  )
+})
 
 describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
   it('keeps the titles given to sessions a web client and a desktop start on another computer', async () => {

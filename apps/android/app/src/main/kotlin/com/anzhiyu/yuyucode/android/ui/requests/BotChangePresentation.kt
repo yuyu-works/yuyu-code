@@ -1,15 +1,19 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.app.BotSshTarget
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.BotToolItem
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 
 internal data class BotChangeDiffRow(
@@ -38,6 +42,9 @@ internal data class BotGrantLookup(
     val hostNamesById: Map<String, String> = emptyMap(),
     val projectNamesByHostAndPath: Map<Pair<String, String>, String> = emptyMap(),
     val sshNamesById: Map<String, String> = emptyMap(),
+    val sshEndpointsById: Map<String, String> = emptyMap(),
+    val namedSshIds: Set<String> = emptySet(),
+    val sshServers: List<ManagedSshServer> = emptyList(),
 ) {
     private fun hostNameCount(name: String): Int {
         var count = 0
@@ -109,11 +116,54 @@ internal data class BotGrantLookup(
         return !hostNamesById[cleanId]?.trim().isNullOrEmpty()
     }
 
-    /** Trusted SSH server alias/endpoint for [serverId]; null falls back to [serverId]. */
+    private fun sshNameCount(name: String): Int {
+        var count = 0
+        for ((id, candidate) in sshNamesById) {
+            if (id.trim().isEmpty()) continue
+            if (candidate.trim() == name) count++
+        }
+        return count
+    }
+
+    private fun sshNameAndEndpointCount(name: String, endpoint: String): Int {
+        var count = 0
+        for ((id, candidate) in sshNamesById) {
+            val cleanId = id.trim()
+            if (cleanId.isEmpty()) continue
+            if (candidate.trim() == name && sshEndpointsById[cleanId]?.trim() == endpoint) {
+                count++
+            }
+        }
+        return count
+    }
+
+    /**
+     * A named server always shows its address. Older hosts supply only the alias.
+     * When multiple servers share an alias, appends username and address (and ID if identical)
+     * so each server stays distinguishable on approval cards and grant pickers.
+     */
     fun resolveSshName(serverId: String): String? {
         val cleanId = serverId.trim()
         if (cleanId.isEmpty()) return null
-        return sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        val name = sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val endpoint = sshEndpointsById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId in namedSshIds) {
+            val target = when {
+                endpoint == null -> cleanId
+                sshNameAndEndpointCount(name, endpoint) > 1 -> "$endpoint, $cleanId"
+                else -> endpoint
+            }
+            return namedSshServerLabel(name, target)
+        }
+        if (sshNameCount(name) <= 1) return name
+        if (endpoint == null || endpoint == name) {
+            return "$name ($cleanId)"
+        }
+        return if (sshNameAndEndpointCount(name, endpoint) > 1) {
+            "$name ($endpoint, $cleanId)"
+        } else {
+            "$name ($endpoint)"
+        }
     }
 
     companion object {
@@ -174,12 +224,18 @@ internal data class BotGrantLookup(
             }
 
             val ssh = linkedMapOf<String, String>()
-            hostState?.sshServers.orEmpty().forEach { srv ->
+            val sshEndpoints = linkedMapOf<String, String>()
+            val namedSshIds = mutableSetOf<String>()
+            val servers = hostState?.sshServers.orEmpty().filter { it.deletedAt == null }
+            servers.forEach { srv ->
                 val id = srv.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
-                val name = srv.alias.trim().takeIf { it.isNotEmpty() }
-                    ?: srv.endpoint.trim().takeIf { it.isNotEmpty() && it != "@" }
-                    ?: return@forEach
-                ssh.putIfAbsent(id, name)
+                val address = formatSshServerAddress(srv)
+                if (address != null) {
+                    sshEndpoints.putIfAbsent(id, address)
+                }
+                val displayName = srv.name?.takeIf { it.isNotBlank() }?.let(::visibleRequestSingleLine)
+                val name = displayName ?: srv.alias.trim().ifEmpty { address } ?: return@forEach
+                if (ssh.putIfAbsent(id, name) == null && displayName != null) namedSshIds += id
             }
 
             return BotGrantLookup(
@@ -188,6 +244,9 @@ internal data class BotGrantLookup(
                 hostNamesById = hosts,
                 projectNamesByHostAndPath = projects,
                 sshNamesById = ssh,
+                sshEndpointsById = sshEndpoints,
+                namedSshIds = namedSshIds,
+                sshServers = servers,
             )
         }
     }
@@ -222,8 +281,10 @@ internal data class BotChangePresentation(
     val createGrantRows: List<BotChangeGrantRow>,
     val roleChange: BotChangeRoleChange?,
     val showCreateGrantsList: Boolean,
-    val incompleteOnPhone: Boolean,
+    val unsupported: Boolean,
+    val sshTargets: List<BotSshTarget>? = emptyList(),
 ) {
+    val incompleteOnPhone: Boolean get() = unsupported || sshTargets == null
     val hasStructuredChanges: Boolean
         get() = diffRows.isNotEmpty() || toolRows.isNotEmpty() || grantDiffRows.isNotEmpty() || roleChange != null
 }
@@ -250,6 +311,17 @@ internal fun formatBotLimitsSummary(limits: BotLimits): String {
         limits.inactivityLimitMinutes?.let { add(YuyuStrings.tf("%lld min idle", it.toLong())) }
     }
     return if (parts.isEmpty()) YuyuStrings.t("Unlimited") else parts.joinToString(" · ")
+}
+
+internal fun namedSshServerLabel(name: String, endpoint: String): String =
+    visibleRequestSingleLine(if (YuyuStrings.isChinese()) "$name（$endpoint）" else "$name ($endpoint)")
+
+internal fun formatSshServerAddress(server: ManagedSshServer): String? {
+    val host = server.host.trim()
+    if (host.isEmpty()) return null
+    val user = server.username.trim()
+    val hostPart = if (server.port > 0 && server.port != 22) "$host:${server.port}" else host
+    return if (user.isNotEmpty()) "$user@$hostPart" else hostPart
 }
 
 private fun normalizeGrantPathForLookup(path: String): String =
@@ -298,7 +370,9 @@ internal fun resolveBotGrantDisplay(
         val rawTitle = lookup.resolveSshName(grant.serverId) ?: grant.serverId
         BotGrantDisplay(
             title = visibleRequestSingleLine(rawTitle),
-            detail = null,
+            detail = lookup.sshEndpointsById[grant.serverId]
+                ?.takeIf { rawTitle == lookup.sshNamesById[grant.serverId] && it != rawTitle }
+                ?.let(::visibleRequestSingleLine),
         )
     }
     is BotGrant.McpTool -> BotGrantDisplay(
@@ -399,6 +473,12 @@ private fun formatBotAvatarLabel(avatar: BotAvatar): String = when (avatar) {
 internal fun buildBotChangePresentation(
     entry: BotChangeEntry,
     grantLookup: BotGrantLookup = BotGrantLookup.EMPTY,
+    resolveModelName: (String, String?) -> String? = { _, model ->
+        AgentProviderRouting.formatModelChoiceLabel(model)
+    },
+    resolveEffortName: (String, String?, String?) -> String? = { agentId, model, effort ->
+        AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+    },
 ): BotChangePresentation {
     fun toCreateGrantRows(grants: List<BotGrant>): List<BotChangeGrantRow> = grants.map { grant ->
         val display = resolveBotGrantDisplay(grant, grantLookup)
@@ -419,10 +499,11 @@ internal fun buildBotChangePresentation(
             createGrantRows = deleteGrants,
             roleChange = null,
             showCreateGrantsList = deleteGrants.isNotEmpty(),
-            incompleteOnPhone = false,
+            unsupported = false,
         )
     }
 
+    val sshTargets = entry.sshTargets(grantLookup.selfHostId, grantLookup.sshServers)
     val after = entry.bot
     val before = entry.before
     val diffRows = mutableListOf<BotChangeDiffRow>()
@@ -447,14 +528,14 @@ internal fun buildBotChangePresentation(
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
                 beforeText = null,
-                afterText = visibleRequestText(model),
+                afterText = visibleRequestSingleLine(resolveModelName(after.agentId, model) ?: model),
             )
         }
         after.effort?.takeIf { it.isNotBlank() }?.let { effort ->
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
                 beforeText = null,
-                afterText = visibleRequestText(effort),
+                afterText = visibleRequestSingleLine(resolveEffortName(after.agentId, after.model, effort) ?: effort),
             )
         }
         if (after.limits != BotLimits.STANDARD) {
@@ -502,7 +583,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = createGrants,
             roleChange = roleChange,
             showCreateGrantsList = createGrants.isNotEmpty(),
-            incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            unsupported = entry.hasUnknownFieldDiff || unshownLegacyCreate,
+            sshTargets = sshTargets,
         )
     }
 
@@ -537,17 +619,29 @@ internal fun buildBotChangePresentation(
             )
         }
         if (before.model != after.model) {
+            val beforeModel = before.model?.takeIf { it.isNotBlank() }
+                ?.let { resolveModelName(before.agentId, it) ?: it }
+                ?: YuyuStrings.t("Default")
+            val afterModel = after.model?.takeIf { it.isNotBlank() }
+                ?.let { resolveModelName(after.agentId, it) ?: it }
+                ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
-                beforeText = visibleRequestText(before.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestText(after.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(beforeModel),
+                afterText = visibleRequestSingleLine(afterModel),
             )
         }
         if (before.effort != after.effort) {
+            val beforeEffort = before.effort?.takeIf { it.isNotBlank() }
+                ?.let { resolveEffortName(before.agentId, before.model, it) ?: it }
+                ?: YuyuStrings.t("Default")
+            val afterEffort = after.effort?.takeIf { it.isNotBlank() }
+                ?.let { resolveEffortName(after.agentId, after.model, it) ?: it }
+                ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
-                beforeText = visibleRequestText(before.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestText(after.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(beforeEffort),
+                afterText = visibleRequestSingleLine(afterEffort),
             )
         }
         if (before.limits != after.limits) {
@@ -669,7 +763,8 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = incomplete,
+            unsupported = incomplete,
+            sshTargets = sshTargets,
         )
     }
 
@@ -686,7 +781,7 @@ internal fun buildBotChangePresentation(
             createGrantRows = emptyList(),
             roleChange = roleChange,
             showCreateGrantsList = false,
-            incompleteOnPhone = entry.hasUnknownFieldDiff,
+            unsupported = entry.hasUnknownFieldDiff,
         )
     }
 
@@ -731,6 +826,122 @@ internal fun buildBotChangePresentation(
         createGrantRows = snapshotGrants,
         roleChange = roleChange,
         showCreateGrantsList = snapshotGrants.isNotEmpty(),
-        incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        unsupported = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+        sshTargets = sshTargets,
+    )
+}
+internal enum class BotChangeTimelineStatusTone {
+    WAITING,
+    SUCCESS,
+    DANGER,
+    MUTED,
+}
+
+internal data class BotChangeTimelineGrantRow(
+    val title: String,
+    val detail: String?,
+    val grant: BotGrant,
+)
+
+internal data class BotChangeTimelineModel(
+    val waiting: Boolean,
+    val actionTitle: String,
+    val proposerLine: String?,
+    val statusText: String,
+    val statusTone: BotChangeTimelineStatusTone,
+    val widerThanProposer: Boolean,
+    val visibleGrants: List<BotChangeTimelineGrantRow>,
+    val extraGrantsCount: Int,
+    val missingLookup: BotGrantMissingLookup,
+    val canEditFirst: Boolean,
+    val editPrefill: com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill?,
+)
+
+internal fun buildBotChangeTimelineModel(
+    entry: BotChangeEntry,
+    grantLookup: BotGrantLookup = BotGrantLookup.EMPTY,
+    hasEditHandler: Boolean = false,
+    sessionId: String? = null,
+    hostId: String? = null,
+): BotChangeTimelineModel {
+    val waiting = entry.outcome == null
+    val safeBotName = visibleRequestSingleLine(entry.bot.name.ifBlank { YuyuStrings.t("Bot") })
+    val actionTitle = when (entry.action) {
+        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", safeBotName)
+        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", safeBotName)
+        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", safeBotName)
+        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", safeBotName)
+    }
+    val proposerLine = entry.proposer?.botName?.takeIf { it.isNotBlank() }?.let { proposer ->
+        YuyuStrings.tf("Proposed by %@", visibleRequestSingleLine(proposer))
+    }
+    val statusText = when (val out = entry.outcome) {
+        null -> YuyuStrings.t("Waiting for confirmation")
+        is BotChangeEntry.Outcome.Done -> YuyuStrings.t("Confirmed")
+        BotChangeEntry.Outcome.Declined -> YuyuStrings.t("Declined")
+        BotChangeEntry.Outcome.Expired -> YuyuStrings.t("Expired")
+        BotChangeEntry.Outcome.Ended -> YuyuStrings.t("Ended")
+        is BotChangeEntry.Outcome.Failed -> out.message.ifBlank { YuyuStrings.t("Failed") }
+    }
+    val statusTone = when (entry.outcome) {
+        null -> BotChangeTimelineStatusTone.WAITING
+        is BotChangeEntry.Outcome.Done -> BotChangeTimelineStatusTone.SUCCESS
+        is BotChangeEntry.Outcome.Failed -> BotChangeTimelineStatusTone.DANGER
+        else -> BotChangeTimelineStatusTone.MUTED
+    }
+    val grants = entry.bot.grants.orEmpty()
+    val visibleGrants = grants.take(4).map { grant ->
+        val display = resolveBotGrantDisplay(grant, grantLookup)
+        BotChangeTimelineGrantRow(
+            title = display.title,
+            detail = display.detail,
+            grant = grant,
+        )
+    }
+    val extraGrantsCount = (grants.size - visibleGrants.size).coerceAtLeast(0)
+    val missingLookup = botGrantsMissingLookup(grants, grantLookup)
+    val unshownLegacyCreate = entry.action == BotChangeEntry.Action.CREATE &&
+        entry.bot.grants == null && (
+            entry.bot.authorizedHosts.orEmpty().isNotEmpty() ||
+                entry.bot.targets.isNotEmpty() ||
+                entry.bot.scope != PermissionScope.STANDARD
+            )
+    val canEditFirst = waiting &&
+        hasEditHandler &&
+        entry.action == BotChangeEntry.Action.CREATE &&
+        entry.bot.ownTools.orEmpty().isEmpty() &&
+        entry.bot.installedTools != false &&
+        !entry.hasUnknownFieldDiff &&
+        !unshownLegacyCreate
+    val editPrefill = if (canEditFirst) {
+        com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill(
+            name = entry.bot.name,
+            handle = entry.bot.handle,
+            description = entry.bot.description,
+            avatar = entry.bot.avatar,
+            agentId = entry.bot.agentId,
+            model = entry.bot.model,
+            effort = entry.bot.effort,
+            roleMarkdown = entry.bot.roleMarkdown.orEmpty(),
+            grants = grants,
+            changeRequestId = entry.id,
+            changeSessionId = sessionId,
+            changeHostId = hostId,
+        )
+    } else {
+        null
+    }
+    return BotChangeTimelineModel(
+        waiting = waiting,
+        actionTitle = actionTitle,
+        proposerLine = proposerLine,
+        statusText = statusText,
+        statusTone = statusTone,
+        widerThanProposer = entry.proposer?.widerGrantIndices.orEmpty().isNotEmpty(),
+        visibleGrants = visibleGrants,
+        extraGrantsCount = extraGrantsCount,
+        missingLookup = missingLookup,
+        canEditFirst = canEditFirst,
+        editPrefill = editPrefill,
     )
 }

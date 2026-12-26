@@ -23,11 +23,13 @@ struct NeedPage: View {
     let items = app.requests.items(in: app)
     let teamRequestsCount = app.teams.waiting.count
     let messages = app.agentInbox.openMessages()
-    let running = RunningNowItem.items(in: app).filter { $0.group == .running }
+    let runningItems = RunningNowItem.items(in: app)
+    let running = runningItems.filter { $0.group == .running }
+    let paused = runningItems.filter { $0.group == .paused }
     let done = app.agentInbox.doneDaySections()
     let nothing =
       items.isEmpty && teamRequestsCount == 0 && app.teams.handled.isEmpty && messages.isEmpty && running.isEmpty
-      && done.isEmpty
+      && paused.isEmpty && done.isEmpty
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
         title(items.count + teamRequestsCount)
@@ -52,6 +54,13 @@ struct NeedPage: View {
         if !running.isEmpty {
           section(Text("Running now")) {
             ForEach(Array(running.enumerated()), id: \.element.id) { index, item in
+              RunningRow(item: item).ruled(index > 0)
+            }
+          }
+        }
+        if !paused.isEmpty {
+          section(Text("Paused")) {
+            ForEach(Array(paused.enumerated()), id: \.element.id) { index, item in
               RunningRow(item: item).ruled(index > 0)
             }
           }
@@ -330,17 +339,22 @@ private struct RunningRow: View {
         title: item.title,
         facts: Text(verbatim: "\(item.subtitleSubject) · \(item.host.displayName)")
       ) {
-        if let bot = item.bot {
-          PostedMark(agentId: item.agentId, bot: bot, name: item.botFallbackName, host: item.host)
+        if let bot = item.bot, let botHost = item.botHost {
+          PostedMark(agentId: item.agentId, bot: bot, name: item.botFallbackName, host: botHost)
         } else if item.ringStates.count > 1 {
           TaskRing(states: item.ringStates, size: 20, line: 2.4)
         } else {
           AgentMark(item.agentId ?? "", size: 20)
         }
       } end: {
-        HStack(spacing: 7) {
-          if let progress = item.stepProgressText { Text(verbatim: progress) }
-          DotMatrix(size: 14, tint: Palette.fox, live: item.host.state.isConnected)
+        if item.group == .paused {
+          Text("Paused")
+            .foregroundStyle(Palette.danger)
+        } else {
+          HStack(spacing: 7) {
+            if let progress = item.stepProgressText { Text(verbatim: progress) }
+            DotMatrix(size: 14, tint: Palette.fox, live: item.host.state.isConnected)
+          }
         }
       }
     }

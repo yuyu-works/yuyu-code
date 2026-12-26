@@ -102,6 +102,7 @@ import {
   withTextFallback,
 } from '../tool-gateway'
 import {
+  ASSIGN_WORKFLOW_STEPS,
   CHANGE_SETTINGS,
   isSettingsToolName,
   SETTINGS_TOOL_NAMES,
@@ -339,6 +340,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_UNLIST,
   MARKET_DELETE,
   ...EXTENSION_ASKING_TOOLS,
+  ASSIGN_WORKFLOW_STEPS,
   CHANGE_SETTINGS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
@@ -1447,10 +1449,21 @@ export class ArtifactService {
     if (INFRA_TOOLS.has(name)) return false
     if (this.isPluginTool(name, pluginNames)) return false
     if (this.isRuntimeProtected(name, sessionId)) return false
+    if (name === ASSIGN_WORKFLOW_STEPS) return !this.workflowAssignmentsEnabled()
     const filter = this.deps.builtinFilter?.()
     if (!filter) return false
     const group = TOOL_GROUPS.get(name)
     return isBuiltinToolDisabled(filter, group, name)
+  }
+
+  /** A user can turn either capability off while the assignment card is open. */
+  workflowAssignmentsEnabled(): boolean {
+    const filter = this.deps.builtinFilter?.()
+    return (
+      this.workflowTools?.enabled !== false &&
+      !isBuiltinToolDisabled(filter, 'workflows', ASSIGN_WORKFLOW_STEPS) &&
+      !isBuiltinToolDisabled(filter, 'settings', CHANGE_SETTINGS)
+    )
   }
 
   /** 计算当前实际关闭的内置能力组集合（含显式整组关闭以及组内工具已被单工具项全关的分组）。 */
@@ -1534,6 +1547,18 @@ export class ArtifactService {
       sessionId,
       pluginNames,
     )
+    const canStartSession =
+      sessionId === null
+        ? undefined
+        : (() => {
+            const role = this.sessionRoleOf(sessionId)
+            if (sessionRoleRestrictionNote(role) !== null) return false
+            const roleTools = sessionToolsForRole({
+              ...role,
+              personalAgentV1: this.deps.personalAgentV1 ?? PERSONAL_AGENT_V1,
+            })
+            return roleTools.some((tool) => tool.name === 'start_session')
+          })()
     return {
       computer: this.computerOn,
       market: this.marketOn,
@@ -1549,6 +1574,7 @@ export class ArtifactService {
       ...(disabledTools.length > 0 ? { disabledTools } : {}),
       ...(disabledSkills && disabledSkills.length > 0 ? { disabledSkills } : {}),
       ...(browserNavigateOff ? { browserNavigateOff: true } : {}),
+      ...(canStartSession === false ? { canStartSession: false } : {}),
     }
   }
 
@@ -1996,6 +2022,7 @@ export class ArtifactService {
     plan: boolean,
     skills: boolean,
     geminiSchema = false,
+    promptSessionId?: string,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
@@ -2025,7 +2052,13 @@ export class ArtifactService {
     return entry(
       serverUrl,
       grant.token,
-      this.guidePrompt(skills, listing, mode, effectivePlan, grantSessionId ?? undefined),
+      this.guidePrompt(
+        skills,
+        listing,
+        mode,
+        effectivePlan,
+        promptSessionId ?? grantSessionId ?? undefined,
+      ),
       effectivePlan,
       mode,
       hasTieredHeld,
@@ -2161,7 +2194,7 @@ export class ArtifactService {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, sessionId)
   }
 
   private folderGrant(

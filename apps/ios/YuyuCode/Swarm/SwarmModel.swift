@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Non-persisted Swarm UI coordination state shared across session header, thread approval rows,
 /// session list member rows, and the Swarm panel.
@@ -198,7 +198,7 @@ final class SwarmSessionModel {
         }
       }
       if added == 0 && !optimisticallyAnswered.contains("\(sid):pending") {
-        let activityText = binding.summary.activity?.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let activityText = binding.summary.activity?.shownText
         out.append(
           SwarmPendingApproval(
             memberName: binding.memberName,
@@ -287,20 +287,24 @@ final class SwarmSessionModel {
     }
     if approve {
       guard await AppLock.mayAllow() else { return }
-      let stillOpen = requestBuckets[approval.sessionId]?.entries.contains { entry in
-        switch entry {
-        case .tool(let tool):
-          return tool.id == approval.entryId
-            && tool.permission?.requestId == requestId
-            && AskedSubject(tool) == approval.subject
-        case .botWorkRequest(let work):
-          return work.id == approval.entryId
-            && work.permission?.requestId == requestId
-            && AskedSubject(work.syntheticToolEntry) == approval.subject
-        default:
-          return false
-        }
-      } ?? false
+      let folder =
+        host.summary(approval.sessionId)?.folder.nilIfEmpty
+        ?? host.loadedThread(approval.sessionId)?.session.projectPath.nilIfEmpty
+      let stillOpen =
+        requestBuckets[approval.sessionId]?.entries.contains { entry in
+          switch entry {
+          case .tool(let tool):
+            return tool.id == approval.entryId
+              && tool.permission?.requestId == requestId
+              && AskedSubject(tool, folder: folder) == approval.subject
+          case .botWorkRequest(let work):
+            return work.id == approval.entryId
+              && work.permission?.requestId == requestId
+              && AskedSubject(work.syntheticToolEntry, folder: folder) == approval.subject
+          default:
+            return false
+          }
+        } ?? false
       guard stillOpen else { return }
     }
     let answerKey = "\(approval.sessionId):\(approval.entryId)"
@@ -447,7 +451,7 @@ final class SwarmSessionModel {
     // keep subject and rejectOptionId so the popover offers only Open request and Reject.
     if let plain = SwarmPendingApproval(
       entry: entry, memberName: binding.memberName, sessionId: binding.sessionId, requestedAt: requestedAt,
-      fallbackTitle: fallbackTitle)
+      fallbackTitle: fallbackTitle, folder: binding.summary.folder.nilIfEmpty, builtinName: ToolName.localizedName)
     {
       return plain
     }

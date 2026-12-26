@@ -717,10 +717,12 @@ public struct PairedDevice: Codable, Hashable, Sendable, Identifiable {
   public var lastConnectedAt: Double?
   /// The Kettu account its last hello named; nil when it named none, and from hosts before it.
   public var account: String?
+  /// Confirmed two-way linked computer host ID recorded by the host, or nil when not two-way paired.
+  public var twoWayHostId: String?
 
   public init(
     id: String, name: String, kind: String, platform: String, model: String, addedAt: Double,
-    lastConnectedAt: Double?, account: String? = nil
+    lastConnectedAt: Double?, account: String? = nil, twoWayHostId: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -730,6 +732,7 @@ public struct PairedDevice: Codable, Hashable, Sendable, Identifiable {
     self.addedAt = addedAt
     self.lastConnectedAt = lastConnectedAt
     self.account = account
+    self.twoWayHostId = twoWayHostId
   }
 }
 

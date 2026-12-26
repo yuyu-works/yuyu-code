@@ -33,9 +33,10 @@ struct AskedSubjectTests {
     return tool
   }
 
-  private func approval(_ json: JSONObject) -> SwarmPendingApproval? {
+  private func approval(_ json: JSONObject, folder: String? = nil) -> SwarmPendingApproval? {
     SwarmPendingApproval(
-      entry: ThreadEntry(json: json), memberName: "verifier", sessionId: "s", requestedAt: 1, fallbackTitle: "Approval")
+      entry: ThreadEntry(json: json), memberName: "verifier", sessionId: "s", requestedAt: 1,
+      fallbackTitle: "Approval", folder: folder)
   }
 
   @Test(
@@ -205,6 +206,22 @@ struct AskedSubjectTests {
 
     let call = AskedSubject(try tool(json(title: "tracker: close", kind: "other", raw: "{\n  \"id\": 4\n}")))
     #expect(call.text == "{\n  \"id\": 4\n}" && call.preview == "{ \"id\": 4 }" && call.agentTitle == "tracker: close")
+  }
+
+  @Test func swarmTitleStaysReadableWhenTheRequestArrives() throws {
+    let raw = "mcp__github__create_issue"
+    let entry = json(title: raw, kind: "other", raw: "{}")
+    let call = try tool(entry)
+    let activity = SessionActivity(entryId: call.id, toolKind: call.toolKind, title: call.title, startedAt: 1)
+    #expect(activity.displayText == "github: create_issue")
+    let full = try #require(approval(entry))
+    #expect(full.title == activity.displayText)
+    #expect(full.subject == AskedSubject(call))
+    #expect(full.subject?.agentTitle == raw)
+
+    let command = try #require(approval(json(raw: raw)))
+    #expect(command.title == raw)
+    #expect(command.subject?.text == raw)
   }
 
   @Test func swarmApprovalBlocksAlwaysOnlyDestructiveExtraAccessAndDiff() throws {
@@ -388,6 +405,19 @@ struct AskedSubjectTests {
     #expect(!longCommand.allowsInOneStep(lineFits: false, cardShown: mostlyOffScreen))
   }
 
+  @Test func pictographSelectorsStayVisibleWithoutHidingText() {
+    for emoji in ["ℹ️", "‼️", "↔️", "®️", "©️", "1️⃣", "\u{2606}\u{FE0F}", "👍🏽\u{FE0F}"] {
+      #expect(VisibleText.marked(emoji) == emoji)
+      #expect(VisibleText.marked(emoji, strict: true) == emoji)
+    }
+    for strict in [false, true] {
+      #expect(VisibleText.marked("a\u{FE0F}", strict: strict) == "a⟨U+FE0F⟩")
+      #expect(VisibleText.marked("1\u{FE0F}", strict: strict) == "1⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
+    }
+  }
+
   private static let marks: [(String, String)] = [
     ("a\u{202E}b\u{202C}", "a⟨U+202E⟩b⟨U+202C⟩"),
     ("a\u{2066}b\u{2069}", "a⟨U+2066⟩b⟨U+2069⟩"),
@@ -422,7 +452,8 @@ struct AskedSubjectTests {
   @Test func prefersPermissionReasonAndFallsBackToDescriptionWhenAbsentOrBlank() throws {
     let script = "printf 'one\\n'\nprintf 'two\\n'\nprintf 'three\\n'"
 
-    let reasonOnly = AskedSubject(try tool(json(raw: script, description: nil, reason: "Auto mode asks before a script")))
+    let reasonOnly = AskedSubject(
+      try tool(json(raw: script, description: nil, reason: "Auto mode asks before a script")))
     #expect(reasonOnly.reason == "Auto mode asks before a script")
     #expect(reasonOnly.primaryReason == "Auto mode asks before a script")
     #expect(reasonOnly.agentWords.isEmpty)
@@ -508,5 +539,42 @@ struct AskedSubjectTests {
     blankAll.reason = "   "
     #expect(AskedSubject(blankAll.syntheticToolEntry).reason == nil)
     #expect(AskedSubject(blankAll.syntheticToolEntry).primaryReason == nil)
+  }
+
+  @Test func swarmApprovalAllowsRelativeSingleFileRequestInProjectFolder() throws {
+    let folder = "/Users/dev/very/long/project/workspace/directory/name/for/swarm-check"
+    let relEntry = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"a.txt"}"#,
+      paths: ["\(folder)/a.txt"])
+    let relApproval = try #require(approval(relEntry, folder: folder))
+    #expect(relApproval.subject?.text == "a.txt")
+    #expect(relApproval.subject?.isWholeInLine == true)
+    #expect(relApproval.approveOptionId == "once")
+
+    let relSubdir = json(
+      title: "Read src/a.txt", kind: "read", raw: #"{"path":"./src/a.txt"}"#,
+      paths: ["\(folder)/src/a.txt"])
+    let subdirApproval = try #require(approval(relSubdir, folder: folder))
+    #expect(subdirApproval.subject?.text == "src/a.txt")
+    #expect(subdirApproval.approveOptionId == "once")
+
+    // Unlisted relative path or extra argument still blocks direct approval in the popover.
+    let unlisted = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"other.txt"}"#,
+      paths: ["\(folder)/a.txt"])
+    #expect(try #require(approval(unlisted, folder: folder)).approveOptionId == nil)
+
+    let withFlag = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"a.txt","Overwrite":true}"#,
+      paths: ["\(folder)/a.txt"])
+    #expect(try #require(approval(withFlag, folder: folder)).approveOptionId == nil)
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let swarmModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
+    #expect(swarmModel.contains("folder: binding.summary.folder.nilIfEmpty"))
+    #expect(swarmModel.contains("AskedSubject(tool, folder: folder) == approval.subject"))
   }
 }

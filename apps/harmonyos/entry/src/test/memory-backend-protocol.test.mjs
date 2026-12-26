@@ -1,3 +1,6 @@
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -324,4 +327,101 @@ test('DemoHostResponder serves MemoryOverview, memory.query, memory.get, memory.
   })));
   const st = parseMemoryBackendStatusResponse(stEnvelope.result);
   assert.equal(st?.healthy, true);
+});
+
+
+test('HostMemoryPage provider picker labels ready options as Available instead of Enabled', () => {
+  const palette = {
+    desk: '#fafafa', card: '#ffffff', subtle: '#f5f5f5', ink: '#111111', ink2: '#444444', ink3: '#777777',
+    line: '#cccccc', lineSubtle: '#dddddd', control: '#2563eb', controlTint: '#eff6ff',
+    ok: '#15803d', successTint: '#ecfdf5', warning: '#b45309', warningTint: '#fef3c7',
+    dangerStrong: '#aa0000', dangerTint: '#ffeeee',
+  };
+  const baseParts = {
+    ...kit,
+    yuyuUiCopy,
+    scaledFont: (size) => size,
+    BOTTOM_INSET_KEY: 'bottom_inset',
+    showAppToast: () => {},
+    YuyuIcon: () => {},
+    HostSwitch: () => {},
+    PageTitleBar: () => {},
+    TurnDots: () => {},
+    MemoryImportSheet: () => {},
+    MemoryEntryPage: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  };
+  Object.assign(baseParts, load('theme/HostAdminStrings.ets', baseParts));
+  Object.assign(baseParts, load('theme/ProvidersThemesStrings.ets', baseParts));
+  Object.assign(baseParts, load('components/MemoryProviderParts.ets', baseParts));
+  const { HostMemoryPage } = load('pages/HostMemoryPage.ets', baseParts);
+
+  const overview = {
+    enabled: true,
+    global: [],
+    projects: [],
+    importable: 0,
+    providers: { defaultBackend: 'builtin', layerOverrides: {} },
+    availableBackends: [
+      {
+        id: MEM0_ID,
+        pluginId: 'p0123456789ab',
+        backendId: 'mem0',
+        name: 'Mem0 Cloud',
+        description: 'Ready external store',
+        layers: ['global', 'project', 'bot'],
+        capabilities: { semanticSearch: true, write: true, update: true, delete: true, sessionContext: true },
+        state: 'ready',
+      },
+      {
+        id: NOTION_ID,
+        pluginId: 'pabcdef012345',
+        backendId: 'notion-kb',
+        name: 'Notion KB',
+        description: 'Needs configuration',
+        layers: ['global', 'project', 'bot'],
+        capabilities: { semanticSearch: false, write: false, update: false, delete: false, sessionContext: true },
+        state: 'needs_setup',
+      },
+    ],
+    layers: {
+      global: { backendId: 'builtin', overridden: false, state: 'ready', capabilities: { semanticSearch: false, write: true, update: true, delete: true, sessionContext: true } },
+      project: { backendId: 'builtin', overridden: false, state: 'ready', capabilities: { semanticSearch: false, write: true, update: true, delete: true, sessionContext: true } },
+      bot: { backendId: 'builtin', overridden: false, state: 'ready', capabilities: { semanticSearch: false, write: true, update: true, delete: true, sessionContext: true } },
+    },
+  };
+
+  for (const [lang, readyLabel, oldLabel, setupLabel] of [
+    ['zh-CN', '可用', '已开启', '需要设置'],
+    ['en', 'Available', 'Enabled', 'Needs setup'],
+  ]) {
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: () => ({ id: 'mac', name: 'Mac' }),
+      botsForHost: () => [],
+      memoryOverview: async () => overview,
+      fetchMemoryOverview: async () => overview,
+      queryMemory: async () => ({ entries: [], total: 0, hasMore: false }),
+      listMemory: async () => [],
+    };
+    const page = open(HostMemoryPage, {
+      store,
+      hostId: 'mac',
+      palette,
+      strings: { language: lang },
+    });
+    page.overview = overview;
+    page.loading = false;
+    page.providerPickerTarget = 'default';
+    page.providerPickerOpen = true;
+    const shown = textOn(page);
+    assert.ok(shown.includes('Mem0 Cloud'), `${lang}: picker should list Mem0 Cloud`);
+    assert.ok(shown.includes(readyLabel), `${lang}: ready option should be labeled "${readyLabel}", got: ${shown}`);
+    assert.ok(!shown.includes(oldLabel), `${lang}: unselected ready option must not be labeled "${oldLabel}", got: ${shown}`);
+    assert.ok(shown.includes(setupLabel), `${lang}: needs_setup option should keep "${setupLabel}"`);
+    page.aboutToDisappear?.();
+  }
 });

@@ -46,6 +46,12 @@
       "emptyPrompt": "请先填写要委派的任务内容"
     },
     "cannotLoad": "{{agent}} 不支持加载或恢复会话",
+    "reloadBusy": "请等会话空闲后再重新读取历史。",
+    "reloadQueued": "请先发送或移除排队的消息，再重新读取历史。",
+    "reloadHeld": "其他程序正在使用这个会话。请先在那边关闭会话，再重试。",
+    "reloadUnsupported": "这个会话不支持重新读取历史。",
+    "reloadFailed": "智能体的历史记录不存在、为空或无法读取。已保存的对话没有改动。",
+    "reloadSaveFailed": "已重新读取历史，但未能保存。请检查磁盘空间后重试。",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",
     "cannotForkAgyVersion": "{{agent}} {{version}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
@@ -76,6 +82,7 @@
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
+    "ownModeNotBack": "这个智能体没能换回你选的模式，所以你的消息没有发出。可以再发一次，或重新选一次模式。",
     "readNotHeld": "{{agent}} 没法保证只读，所以这项工作没有开始。给 Bot 换成其中一个就可以：{{agents}}。",
     "runNotHeld": "{{agent}} 没法保证只读，所以这次运行没有开始。给定时任务换成其中一个就可以：{{agents}}。",
     "messageDropped": {
@@ -279,6 +286,10 @@
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
+    },
+    "levelAfterTurn": {
+      "title": "更严的级别在这一轮结束后才生效",
+      "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
     },
     "signInNeeded": "{{agent}} 需要你登录",
     "signedIn": {
@@ -641,6 +652,7 @@
     "closeSessionsFirst": "请先关闭使用 {{agent}} 的会话",
     "stillRunning": "{{agent}} 未能停止，仍在运行，请等它退出后再试",
     "noLogout": "{{agent}} 不支持退出登录",
+    "noSubscription": "{{agent}} 现在登录的不是订阅账号",
     "agyLocalLogoutFailed": "无法删除 {{agent}} 的本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} 已完成远端退出，但 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedWithRemote": "{{agent}} 退出登录失败（{{remoteError}}），且 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
@@ -893,6 +905,9 @@
     "noRemote": "此仓库没有可推送的远程仓库",
     "remoteExists": "此仓库已经有远程仓库",
     "pushTargetChanged": "推送目标已变为 {{target}}，请重新查看弹层",
+    "headChanged": "当前提交已不再是 {{commit}}，没有新建分支",
+    "headLocked": "这个工作树里正有别的 Git 命令在运行，没有新建分支，请重试",
+    "reftableNeedsGit": "这个仓库用的是 reftable 格式，要 Git 2.46 或更新的版本才能在这里新建分支，没有新建分支",
     "notOnGithub": "请先把此分支推送到 GitHub 远程仓库",
     "sameBranch": "此分支和目标分支是同一个分支",
     "localUpstream": "此分支跟踪的是本仓库的分支，没有可推送的远程仓库",
@@ -1017,6 +1032,15 @@
     "baseNotFound": "找不到起点 {{base}}",
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
+    "hiddenCommits": "{{path}} 里有尚未推送的提交",
+    "hiddenChanges": "{{path}} 有尚未提交的改动",
+    "desktopReview": {
+      "changes": "{{changes}} 有尚未提交的改动，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
+      "commits": "{{commits}} 里有尚未推送的提交，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
+      "both": "{{changes}} 有尚未提交的改动，{{commits}} 里有尚未推送的提交，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
+      "unknown": "无法确定 {{path}} 里有没有未保存的改动。请先检查这个文件夹，再到装了最新版 Kettu 的电脑上删除工作树。"
+    },
+    "gitTooOldToRemove": "这台的 Git 太旧，要 2.31 以上才能删工作树",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
     "commitsOnNoBranch": "{{path}} 里有提交不在任何分支上，请先为它们新建分支，再移除工作树",
     "stoppedMidway": "{{path}} 里的变基或二分查找还没结束，请先在那里完成或中止，再重试",
@@ -1050,6 +1074,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "授权刚变过，卡片已更新，请重新看过再点。",
     "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",
@@ -2000,6 +2025,7 @@
     "heldUnapproved": "「{{name}}」和来源写入的内容不一样，所以留给用户自己批准",
     "editedChoose": "你可能改过「{{name}}」，所以没有用市场里的版本替换它。打开这个工作流，选择要用哪一版。",
     "invalid": "这个 工作流 有问题，要先改好",
+    "pinsWriteFailed": "无法保存工作流步骤的选择，请检查工作流库能否读写。",
     "noSuchStep": "这个工作流里没有这一步，或者这一步不是智能体做的",
     "notGithub": "请给出 GitHub 上一个文件的地址",
     "notFromGithub": "只有从 GitHub 加的 工作流 才能更新",
@@ -2273,6 +2299,8 @@
     "recalled": "鱼鱼 Code 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "notSaved": "这次改动没能保存，插件还是原来的样子。",
+    "listUnread": "插件名单读不出来，稍后再试。",
+    "syncAllowsMore": "{{name}} 现在的版本和你另一台电脑上的比，多了或改了不用确认的操作、要连的服务器，或要在本机运行的命令、程序，所以没有装。请到市场页自己安装。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "setting": {
       "noFolder": "{{path}} 不是一个文件夹。",
@@ -2427,6 +2455,7 @@
         "nameTakenFile": "这个名字是 Kettu 插件自己的文件占着的。"
       }
     },
+    "requiredPlugins": "请先安装所需的插件：{{plugins}}。",
     "consentNeedsUpdate": "这里显示不全这个插件要的权限。请更新 Kettu，或者在那台电脑上操作。"
   },
   "commands": {
@@ -3014,6 +3043,8 @@
       "startAsk": "开始「{{title}}」"
     },
     "webhook": {
+      "storageFull": "网页钩子排队消息的存储空间已满，请稍后再试。",
+      "conversationFull": "这场对话排满了",
       "notTaken": "这个地址现在不接收调用。",
       "removed": "Webhook 已删除。",
       "failedTitle": "「{{name}}」没做成",

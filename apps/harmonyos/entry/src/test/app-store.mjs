@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
@@ -12,7 +13,10 @@ import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
@@ -33,9 +37,9 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
-    ...kit, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
+    ...kit, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, withSessionChanges, withThread,
+    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },
@@ -59,6 +63,9 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
+    fullAccessVerifyPrompt, yuyuSecurityText,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
   };
   const store = new Function(...Object.keys(deps), `${SOURCE}\nreturn new AppStore();`)(...Object.values(deps));

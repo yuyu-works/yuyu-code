@@ -951,8 +951,11 @@ export struct OverviewDetailPage {
         return;
       }
       if (n.kind === 'bot_work' && n.botId !== undefined && this.onOpenBot !== undefined) {
-        this.onOpenBot(n.botHomeHostId ?? n.hostId, n.botId);
-        return;
+        const homeId = n.botHomeHostId ?? n.hostId;
+        if (this.store.hasPairedHost(homeId)) {
+          this.onOpenBot(homeId, n.botId);
+          return;
+        }
       }
     }
     if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
@@ -976,7 +979,10 @@ export struct OverviewDetailPage {
     if (item === undefined) return '';
     const s = overviewStrings(this.lang);
     if (item.kind === 'blocking' && item.needItem?.kind === 'task') return s.detailOpenTask;
-    if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') return s.detailOpenBot;
+    if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') {
+      const homeId = item.needItem.botHomeHostId ?? item.needItem.hostId;
+      return this.store.hasPairedHost(homeId) ? s.detailOpenBot : s.detailOpenSession;
+    }
     if (item.kind === 'message' && item.inboxItem?.taskId !== undefined) return s.detailOpenTask;
     return s.detailOpenSession;
   }
@@ -1743,6 +1749,7 @@ export struct OverviewDetailPage {
                 diff: permissionDiffs(perm)[0],
                 palette: this.approvalPalette(),
                 textSizeIndex: this.textStep(),
+                language: this.lang,
               });
             }
             .width('100%')
@@ -1761,6 +1768,7 @@ export struct OverviewDetailPage {
                 diff,
                 palette: this.approvalPalette(),
                 textSizeIndex: this.textStep(),
+                language: this.lang,
               });
             }, (diff: DiffFile, idx: number): string => `ov-diff-${diff.path}:${idx}`);
           }

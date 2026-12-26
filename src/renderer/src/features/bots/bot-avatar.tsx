@@ -15,6 +15,7 @@ import {
 } from '@shared/bots'
 import { ThemedAvatar } from '@renderer/components/ui/avatar'
 import { useUiPart } from '@renderer/components/ui/ui-part'
+import { useDrawnAvatar, useDrawnAvatars } from '@renderer/lib/use-drawn-avatar'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useFigureCues, type Scene } from './yuyu/cues'
@@ -174,7 +175,7 @@ export function BotAvatar({
   stage = null,
   className,
 }: BotAvatarProps) {
-  const avatar = rawAvatar ?? DEFAULT_AVATAR
+  const chosen = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
   const themed = useUiPart('ui.avatar')
   const hasUnread = useBotsStore(
@@ -184,10 +185,10 @@ export function BotAvatar({
   const packState = figureState === 'unread' ? 'idle' : figureState
   const animate = size >= 32
   const packStateFile =
-    avatar.kind === 'pack' ? (avatar.stateFiles?.[packState] ?? avatar.file) : null
-  const primaryFile = avatar.kind === 'image' || avatar.kind === 'pack' ? avatar.file : null
-  const rigFile = avatar.kind === 'pack' && avatar.rigFile ? avatar.rigFile : null
-  const rigAssetFiles = avatar.kind === 'pack' ? (avatar.rigAssets ?? undefined) : undefined
+    chosen.kind === 'pack' ? (chosen.stateFiles?.[packState] ?? chosen.file) : null
+  const primaryFile = chosen.kind === 'image' || chosen.kind === 'pack' ? chosen.file : null
+  const rigFile = chosen.kind === 'pack' && chosen.rigFile ? chosen.rigFile : null
+  const rigAssetFiles = chosen.kind === 'pack' ? (chosen.rigAssets ?? undefined) : undefined
   const imageKey =
     botId && packStateFile
       ? `${botId}:${packStateFile}`
@@ -195,7 +196,7 @@ export function BotAvatar({
         ? `${botId}:${primaryFile}`
         : null
   const fallbackKey =
-    botId && avatar.kind === 'pack' && primaryFile && packStateFile !== primaryFile
+    botId && chosen.kind === 'pack' && primaryFile && packStateFile !== primaryFile
       ? `${botId}:${primaryFile}`
       : null
   const rigKey = botId && rigFile ? `${botId}:${rigFile}` : null
@@ -254,11 +255,18 @@ export function BotAvatar({
     }
     return map
   }, [botId, rigAssetFiles, allAvatars])
+  const drawnRigAssets = useDrawnAvatars(rigAssetUrls)
   const rigReady =
-    parsedRig !== null && (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(rigAssetUrls?.[f])))
+    parsedRig !== null &&
+    (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(drawnRigAssets?.[f])))
 
   const { fontSize } = boxGeometry(size)
-  const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
+  const drawnImage = useDrawnAvatar(imageDataUrl ?? cachedUrl)
+  const drawnFallback = useDrawnAvatar(fallbackUrl)
+  const resolvedImage = drawnImage ?? drawnFallback ?? null
+  // Only an image that came and could not be drawn: one still on its way says nothing yet.
+  const undrawable = !rigReady && drawnImage === null && (!fallbackKey || drawnFallback === null)
+  const avatar = undrawable ? DEFAULT_AVATAR : chosen
   // Older hosts still send the ids from before these presets.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   // A photo and a pack's own art have no palette.
@@ -309,7 +317,7 @@ export function BotAvatar({
           rig={parsedRig}
           state={packState}
           animate={animate}
-          assets={rigAssetUrls}
+          assets={drawnRigAssets}
           className={cn(paused && marks && 'opacity-65')}
         />
       </span>

@@ -13,6 +13,7 @@ import type {
   SessionUsageItem,
 } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
+import type { AgentSubscription, SubscriptionNotice } from '@shared/agent-subscription'
 import type { BotGrantLevel, BotHostTarget } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
@@ -4577,7 +4578,7 @@ describe("who set off a Bot's turn, for the work it sends out and writes to", ()
 })
 
 describe('list_agents limits', () => {
-  const agentStatus = (id: string) =>
+  const agentStatus = (id: string, subscription?: AgentSubscription) =>
     ({
       id,
       name: id,
@@ -4585,6 +4586,7 @@ describe('list_agents limits', () => {
       harnessName: 'Codex',
       state: 'ready',
       signIn: 'signed-in',
+      ...(subscription ? { subscription } : {}),
     }) as unknown as AgentStatus
   const snapshot = {
     agentId: 'codex',
@@ -4636,21 +4638,27 @@ describe('list_agents limits', () => {
     load: { cpuPct: 1, memPct: 1, workingSessions: 0 },
   }
 
-  function limitTools(options: { channel?: boolean; oldRemote?: boolean } = {}) {
+  function limitTools(
+    options: {
+      channel?: boolean
+      oldRemote?: boolean
+      here?: Record<string, AgentSubscription>
+      there?: Record<string, SubscriptionNotice>
+    } = {},
+  ) {
     const planLimits = vi.fn(() => windows)
     const listRemoteAgents = vi.fn(async (_host: string, _agent?: AgentId, limits?: boolean) => ({
-      agents: [
-        {
-          id: 'codex',
-          name: 'Codex',
-          harnessId: 'codex',
-          harnessName: 'Codex',
-          status: 'ready',
-          offersFullAccess: true,
-          models: null,
-          efforts: null,
-        },
-      ],
+      agents: Object.entries(options.there ?? { codex: undefined }).map(([id, subscription]) => ({
+        id,
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        status: 'ready',
+        ...(subscription ? { subscription } : {}),
+        offersFullAccess: true,
+        models: null,
+        efforts: null,
+      })),
       roles: [],
       ...(limits && !options.oldRemote ? { limits: windows } : {}),
     }))
@@ -4660,7 +4668,7 @@ describe('list_agents limits', () => {
       inheritanceScope: () => 'same-scope',
       offersFullAccess: () => true,
       startMode: () => undefined,
-      agents: () => [agentStatus('codex'), agentStatus('codex~work')],
+      agents: () => ['codex', 'codex~work'].map((id) => agentStatus(id, options.here?.[id])),
       agentOptions: () => null,
       readOptions: async () => {},
       roles: async () => [],
@@ -4671,7 +4679,10 @@ describe('list_agents limits', () => {
     return { t, planLimits, listRemoteAgents }
   }
 
-  type Listed = { agents: { id: string; limits?: unknown }[]; limits_note?: string }
+  type Listed = {
+    agents: { id: string; status: string; limits?: unknown; subscription?: unknown }[]
+    limits_note?: string
+  }
   const validate = new AjvJsonSchemaValidator().getValidator(
     SESSION_TOOLS.find((tool) => tool.name === 'list_agents')!.outputSchema as Record<
       string,
@@ -4700,6 +4711,64 @@ describe('list_agents limits', () => {
 
     const odd = await t.call(caller, 'list_agents', { limits: 'yes' })
     expect(odd.isError).toBe(true)
+  })
+
+  it('tells of a stopped subscription, and where limits may be seen of one that ends soon (#1484)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 24, 12) })
+    try {
+      const at = Date.UTC(2026, 11, 20, 8)
+      const here: Record<string, AgentSubscription> = {
+        codex: { date: { day: '2026-12-19', source: 'user' }, renews: false, stopped: { at } },
+        'codex~work': { date: { day: '2026-12-26', source: 'exact' }, renews: false },
+      }
+      const since = { stopped_since: '2026-12-20T08:00:00.000Z' }
+      const told = async (channel: boolean, there: SubscriptionNotice) => {
+        const { t } = limitTools({ channel, here, there: { codex: there } })
+        const [local, remote] = [await listed(t, {}), await listed(t, { host: 'box' })]
+        const agents = [...local.content.agents, ...remote.content.agents]
+        // Nobody is kept from starting work there.
+        expect(agents.map((item) => item.status)).toEqual(['ready', 'ready', 'ready'])
+        return { told: agents.map((item) => item.subscription), raw: local.raw + remote.raw }
+      }
+      const owner = await told(false, { endsOn: '2026-12-31' })
+      expect(owner.told).toEqual([since, { ends_on: '2026-12-26' }, { ends_on: '2026-12-31' }])
+      expect(owner.raw).toContain('ready, subscription stopped since 2026-12-20T08:00:00.000Z')
+      expect(owner.raw).toContain('ready, subscription ends on 2026-12-26')
+      expect(owner.raw).not.toContain('2026-12-19')
+
+      const channel = await told(true, { endsOn: '2026-12-31' })
+      expect(channel.told).toEqual([since, undefined, undefined])
+      expect(channel.raw).not.toMatch(/ends[ _]on|2026-12-(26|31)/)
+      expect((await told(true, { stoppedAt: at })).told).toEqual([since, undefined, since])
+
+      // One that renews by itself or ends later goes without saying.
+      const { t } = limitTools({
+        here: {
+          codex: { date: { day: '2026-12-26', source: 'estimated' }, renews: true },
+          'codex~work': { date: { day: '2027-01-24', source: 'exact' }, renews: false },
+        },
+      })
+      expect((await listed(t, {})).raw).not.toContain('subscription')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops invalid remote subscription notices without losing any agents', async () => {
+    const { t } = limitTools({
+      there: {
+        codex: { stoppedAt: 1e20 },
+        'codex~work': { endsOn: '2026-13-40' },
+        'codex~home': { endsOn: '2026-12-31' },
+      },
+    })
+    const { content, raw } = await listed(t, { host: 'box' })
+    expect(content.agents.map((agent) => agent.id)).toEqual(['codex', 'codex~work', 'codex~home'])
+    expect(content.agents[0]).not.toHaveProperty('subscription')
+    expect(content.agents[1]).not.toHaveProperty('subscription')
+    expect(content.agents[2]?.subscription).toEqual({ ends_on: '2026-12-31' })
+    expect(raw).not.toMatch(/stopped since|2026-13-40/)
+    expect(raw).toContain('subscription ends on 2026-12-31')
   })
 
   it('keeps them from a session that came through a channel and from clients outside', async () => {
@@ -14531,6 +14600,133 @@ describe('the turn that what a Bot sends goes by', () => {
       expect(held.structuredContent).toMatchObject({ code: 'not_allowed' })
       const free = await h.call('start_session', build, { sessionId: 'own', turn: mine })
       expect(free.isError, text(free)).toBeUndefined()
+    }
+  })
+})
+
+describe('get_session plan and last_activity_at formatting (#1419)', () => {
+  const schemaValidator = new AjvJsonSchemaValidator()
+  const getTool = SESSION_TOOLS.find((tool) => tool.name === 'get_session')
+  const listTool = SESSION_TOOLS.find((tool) => tool.name === 'list_sessions')
+  if (!getTool?.outputSchema || !listTool?.outputSchema) {
+    throw new Error('Missing session tool outputSchema')
+  }
+  const getValidate = schemaValidator.getValidator(getTool.outputSchema as Record<string, unknown>)
+  const listValidate = schemaValidator.getValidator(
+    listTool.outputSchema as Record<string, unknown>,
+  )
+
+  it('omits current when no step is in progress, truncates long lines, ignores invalid values, and leaves list_sessions unchanged', async () => {
+    const updatedAt = Date.parse('2026-12-26T01:00:00.000Z')
+    const lastActivityAt = Date.parse('2026-12-26T01:12:34.000Z')
+    const parent: ToolSession = { ...session('parent', null), status: 'running' }
+    const doneChild: ToolSession = {
+      ...session('child-done', 'parent'),
+      title: 'Finished Plan',
+      status: 'ready',
+      updatedAt,
+      plan: { done: 3, total: 3, current: null, lastCompleted: { index: 2, text: 'Ship' } },
+    }
+    const activeChild: ToolSession = {
+      ...session('child-active', 'parent'),
+      title: 'Active Plan',
+      status: 'running',
+      updatedAt,
+      lastActivityAt,
+      plan: {
+        done: 1,
+        total: 4,
+        current: { index: 1, text: `  ${'B'.repeat(150)}\nignored detail` },
+      },
+    }
+    const emptyChild: ToolSession = {
+      ...session('child-empty', 'parent'),
+      title: 'Invalid Values',
+      status: 'running',
+      updatedAt,
+      lastActivityAt: Number.NaN,
+      plan: { done: 0, total: 0, current: { index: 0, text: '   ' } },
+    }
+    const all = [parent, doneChild, activeChild, emptyChild]
+    const t = new SessionTools({
+      info: (id) => all.find((item) => item.id === id) ?? null,
+      list: () => all,
+      lastReply: async () => null,
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'x',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [doneChild, activeChild, emptyChild],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Parent',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+    })
+    const parentCaller: Caller = { sessionId: 'parent', project: '/repo' }
+
+    const doneRes = await t.call(parentCaller, 'get_session', { id: 'child-done' })
+    expect(doneRes.isError).toBeUndefined()
+    expect(getValidate(doneRes.structuredContent).valid).toBe(true)
+    expect(doneRes.structuredContent).toMatchObject({ plan: { done: 3, total: 3 } })
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.current,
+    ).toBeUndefined()
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.lastCompleted,
+    ).toBeUndefined()
+    expect((doneRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+    expect(text(doneRes)).toContain('Plan: 3/3 done.')
+    expect(text(doneRes)).not.toContain('Last activity:')
+
+    const activeRes = await t.call(parentCaller, 'get_session', { id: 'child-active' })
+    expect(activeRes.isError).toBeUndefined()
+    expect(getValidate(activeRes.structuredContent).valid).toBe(true)
+    const truncated = 'B'.repeat(120)
+    expect(activeRes.structuredContent).toMatchObject({
+      plan: { done: 1, total: 4, current: truncated },
+      last_activity_at: new Date(lastActivityAt).toISOString(),
+    })
+    expect(text(activeRes)).toContain(`Plan: 1/4 done (current: ${truncated}).`)
+    expect(text(activeRes)).toContain(`Last activity: ${new Date(lastActivityAt).toISOString()}.`)
+    expect(text(activeRes)).not.toContain('ignored detail')
+
+    const emptyRes = await t.call(parentCaller, 'get_session', { id: 'child-empty' })
+    expect(emptyRes.isError).toBeUndefined()
+    expect(getValidate(emptyRes.structuredContent).valid).toBe(true)
+    expect((emptyRes.structuredContent as Record<string, unknown>).plan).toBeUndefined()
+    expect((emptyRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+
+    const listRes = await t.call(parentCaller, 'list_sessions', {})
+    expect(listRes.isError).toBeUndefined()
+    expect(listValidate(listRes.structuredContent).valid).toBe(true)
+    for (const item of (listRes.structuredContent as { sessions: Record<string, unknown>[] })
+      .sessions) {
+      expect(item.plan).toBeUndefined()
+      expect(item.last_activity_at).toBeUndefined()
     }
   })
 })

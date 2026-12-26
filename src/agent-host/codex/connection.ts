@@ -2314,6 +2314,31 @@ export class CodexConnection implements AgentConnection {
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+  ): Promise<void> {
+    const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+      threadId: sessionId,
+      includeTurns: false,
+    })
+    if (thread.status?.type === 'active' || this.activeThreads.state(sessionId) === 'active') {
+      throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+    }
+    const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
+    const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
+    const home = this.effectiveCodexHome()
+    await paced(entries, ({ item }) => {
+      const apply = (value: ThreadItem): void =>
+        target.apply(mapper.replay(value, target.context(), sessionId))
+      if (home && lacksGeneratedImage(item)) {
+        return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
+      }
+      apply(item)
+    })
+  }
+
   /** Replays a thread, then those of its subagents that Kettu shows. */
   private async replayTree(
     record: ThreadRecord,
@@ -2381,6 +2406,7 @@ export class CodexConnection implements AgentConnection {
   private async readHistory(
     threadId: string,
     hasPreview = false,
+    legacy = this.threads.get(threadId)?.historyMode === 'legacy',
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
     const readTurns = async (): Promise<{
       entries: ThreadItemsListResponse['data']
@@ -2398,7 +2424,7 @@ export class CodexConnection implements AgentConnection {
       }
     }
     // Legacy rollouts store history in one file and serve turns through `thread/read`.
-    if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
+    if (legacy) return readTurns()
     try {
       const entries: ThreadItemsListResponse['data'] = []
       let cursor: string | null = null

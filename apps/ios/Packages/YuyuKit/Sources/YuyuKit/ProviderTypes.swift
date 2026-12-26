@@ -506,6 +506,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
   public var budget: ProviderBudget?
   public var status: ProviderStatus
   public var models: [ProviderModel]
+  public var modelsPicked: Bool?
   public var createdAt: Double
   public var updatedAt: Double
 
@@ -516,6 +517,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     key: ProviderKeySummary = ProviderKeySummary(), currency: String? = nil,
     balanceSpec: ProviderBalanceSpec? = nil, balance: HostProviderBalance? = nil, budget: ProviderBudget? = nil,
     status: ProviderStatus = ProviderStatus(), models: [ProviderModel] = [],
+    modelsPicked: Bool? = nil,
     createdAt: Double = 0, updatedAt: Double = 0
   ) {
     self.id = id
@@ -535,13 +537,14 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     self.budget = budget
     self.status = status
     self.models = models
+    self.modelsPicked = modelsPicked
     self.createdAt = createdAt
     self.updatedAt = updatedAt
   }
 
   private enum CodingKeys: String, CodingKey {
     case id, name, icon, kind, presetId, followPresetUpdates, isLocal, endpoints, authKind
-    case headers, key, currency, balanceSpec, balance, budget, status, models, createdAt, updatedAt
+    case headers, key, currency, balanceSpec, balance, budget, status, models, modelsPicked, createdAt, updatedAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -563,6 +566,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     budget = try c.decodeIfPresent(ProviderBudget.self, forKey: .budget)
     status = try c.decodeIfPresent(ProviderStatus.self, forKey: .status) ?? ProviderStatus()
     models = try c.decodeIfPresent([ProviderModel].self, forKey: .models) ?? []
+    modelsPicked = try c.decodeIfPresent(Bool.self, forKey: .modelsPicked)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
   }

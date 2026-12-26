@@ -72,6 +72,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.ThreadRefMark
@@ -384,8 +385,36 @@ private fun ThreadRefFacts(app: AppModel, refs: ThreadRefs, record: ThreadRefRec
     val request = record.request
     // The computer that runs it knows its project, agents and models; the one that keeps the Bot, its name.
     val runsOn = remember(record.hostId) { app.hostById(record.hostId) }?.state?.collectAsState()?.value
-    val botHostId = record.requestHostId ?: session?.bot?.homeHostId ?: record.hostId
-    val keeper = remember(botHostId) { app.hostById(botHostId) }?.state?.collectAsState()?.value
+    val directBotHostId = record.requestHostId ?: record.hostId.takeIf { session?.bot?.homeHostId.isNullOrBlank() }
+    val directKeeperHost = remember(directBotHostId) { directBotHostId?.let { app.pairedBotHomeHostById(it) } }
+    val directKeeperState = directKeeperHost?.state?.collectAsState()?.value
+    val needsCrossHostBotLookup = record.requestHostId == null && !session?.bot?.homeHostId.isNullOrBlank()
+    val crossHostBotHosts = if (needsCrossHostBotLookup) {
+        app.state.collectSliceAsState { it.hosts }.value
+    } else {
+        emptyList()
+    }
+    val crossHostBotPairs = collectKeyedHostStates(crossHostBotHosts)
+    val keeperStatesById = remember(directKeeperHost, directKeeperState, needsCrossHostBotLookup, crossHostBotPairs) {
+        buildMap {
+            if (needsCrossHostBotLookup) {
+                for ((h, st) in crossHostBotPairs) {
+                    if (!h.isDeviceForgotten && st.isPairedBotHomeHost) put(h.id, st)
+                }
+            } else if (
+                directKeeperHost != null &&
+                directKeeperState != null &&
+                !directKeeperHost.isDeviceForgotten &&
+                directKeeperState.isPairedBotHomeHost
+            ) {
+                put(directKeeperHost.id, directKeeperState)
+            }
+        }
+    }
+    val botHostId = remember(record, keeperStatesById) {
+        resolveThreadRefBotHomeHostId(record, keeperStatesById)
+    }
+    val keeper = botHostId?.let { keeperStatesById[it] }
 
     val mark = record.mark
     // Delivered work that waits for a choice needs the user, whatever its own status says.
@@ -414,7 +443,8 @@ private fun ThreadRefFacts(app: AppModel, refs: ThreadRefs, record: ThreadRefRec
     val model = session?.model ?: request?.model
     val agent = listOfNotNull(
         runsOn?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId,
-        runsOn?.formatModelChoiceLabel(agentId, model) ?: model,
+        runsOn?.formatModelChoiceLabel(agentId, model)
+            ?: AgentProviderRouting.formatModelChoiceLabel(model),
     )
 
     Row(

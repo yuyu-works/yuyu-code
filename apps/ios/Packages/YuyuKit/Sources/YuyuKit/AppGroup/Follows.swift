@@ -33,6 +33,30 @@ public struct Follow: Codable, Hashable, Sendable, Identifiable {
         hostId == host && session.task?.taskId == taskId
       }
     }
+
+    /// Whether the card of what is followed shows this session's work already, resolving
+    /// `session.bot.homeHostId` (which may be a paired device ID) through `botHomeHostSnapshots`
+    /// and never matching an unrecognized or unpaired computer.
+    public func covers(
+      _ session: SessionSummary,
+      on host: String,
+      botHomeHostSnapshots: () -> [BotHomeHostSnapshot]
+    ) -> Bool {
+      switch self {
+      case .bot(let hostId, let botId):
+        guard let ref = session.bot, ref.botId == botId else { return false }
+        if ref.homeHostId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+          return host == hostId
+        }
+        return BotHomeHost.pairedHomeHostId(
+          sessionHostId: host,
+          bot: ref,
+          hosts: botHomeHostSnapshots()
+        ) == hostId
+      case .project, .session, .task:
+        return covers(session, on: host)
+      }
+    }
   }
 
   public var subject: Subject

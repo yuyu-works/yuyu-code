@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What every request is answered with, wherever it shows. Green lets it happen and red stops it,
 // always in the same two places; how dangerous it is shows on the card and never changes what a
@@ -140,14 +140,16 @@ struct RequestAnswers: View {
     let stops = answers.filter { $0.role == .decline }
     let allows = answers.filter { $0.role == .main }
     let wider = answers.filter { $0.role == .more || $0.role == .extra }
+    let scrollBlocked = foldGate?.hasUnscrolledOverflow == true
     VStack(spacing: 2) {
       AnswerRow {
-        ForEach(stops) { capsule($0) }
-        ForEach(allows) { capsule($0) }
+        ForEach(stops) { capsule($0, scrollBlocked: scrollBlocked) }
+        ForEach(allows) { capsule($0, scrollBlocked: scrollBlocked) }
         if let open { OpenCapsule(title: openTitle, action: open) }
       }
       ForEach(wider) { answer in
         AnswerLine(title: answer.title, icon: answer.icon) { give(answer) }
+          .disabled(answer.allows && scrollBlocked)
       }
       if askedEveryTime, wider.isEmpty, open == nil {
         Text("Asked every time. It can’t be always allowed.")
@@ -160,13 +162,14 @@ struct RequestAnswers: View {
     .confirmsMissing($confirming, given: given, stillCurrent: stillCurrent, onStale: onStale)
   }
 
-  private func capsule(_ answer: RequestAnswer) -> some View {
+  private func capsule(_ answer: RequestAnswer, scrollBlocked: Bool) -> some View {
     Button {
       give(answer)
     } label: {
       AnswerTitle(title: answer.title, icon: answer.icon)
     }
     .buttonStyle(AnswerCapsule(tone: answer.tone, outlined: answer.outlined))
+    .disabled(answer.allows && scrollBlocked)
   }
 
   private func give(_ answer: RequestAnswer) {
@@ -317,6 +320,7 @@ struct AskCode: View {
   /// Reports whether all of the text is currently visible (not clipped, or expanded via Show all).
   var onWholeChange: ((Bool) -> Void)? = nil
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var open = false
   @State private var shownSample = FoldHeightSample()
   @State private var wholeSample = FoldHeightSample()
@@ -344,13 +348,17 @@ struct AskCode: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // Keep `shown` at the collapsed height while expanded so collapsing flips `isWhole`
         // back to false synchronously without waiting for a scroll or second layout pass.
-        .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }) {
+        .onGeometryChange(
+          for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+        ) {
           if !open || shownSample.key != $0.key { shownSample = $0 }
         }
         .background(alignment: .top) {
           if !isLong {
             words.fixedSize(horizontal: false, vertical: true)
-              .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }) {
+              .onGeometryChange(
+                for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+              ) {
                 wholeSample = $0
               }
               .hidden()
@@ -382,16 +390,16 @@ struct AskCode: View {
       open = false
       onWholeChange?(false)
       if let foldId {
-        foldGate?.report(foldId, whole: false) {
+        foldGate?.report(foldId, owner: foldOwner, whole: false) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
     }
     .onChange(of: foldId) { old, new in
-      if let old { foldGate?.remove(old) }
+      if let old { foldGate?.remove(old, owner: foldOwner) }
       open = false
       if let new {
-        foldGate?.report(new, whole: false) {
+        foldGate?.report(new, owner: foldOwner, whole: false) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
@@ -399,13 +407,13 @@ struct AskCode: View {
     .onChange(of: isWhole, initial: true) { _, next in
       onWholeChange?(next)
       if let foldId {
-        foldGate?.report(foldId, whole: next) {
+        foldGate?.report(foldId, owner: foldOwner, whole: next) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
     }
     .onDisappear {
-      if let foldId { foldGate?.remove(foldId) }
+      if let foldId { foldGate?.remove(foldId, owner: foldOwner) }
     }
   }
 
@@ -463,6 +471,18 @@ struct AgentWords: View {
   }
 }
 
+struct DiffRequestDetails: View {
+  let text: String
+
+  var body: some View {
+    Text(verbatim: VisibleText.marked(text))
+      .font(Typography.mono(13, relativeTo: .footnote, protected: true))
+      .foregroundStyle(Palette.ink)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 /// All of what a permission asks about, opened from a line that has no room for it.
 struct SubjectDrawer: View {
   let subject: AskedSubject
@@ -482,6 +502,9 @@ struct SubjectDrawer: View {
         VStack(alignment: .leading, spacing: 4) {
           if !fileDiffs.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
+              if let details = subject.detailsBeyondDiff(fileDiffs) {
+                DiffRequestDetails(text: details)
+              }
               ForEach(fileDiffs) { file in
                 if fileDiffs.count > 1 {
                   Text(verbatim: VisibleText.marked(file.name))

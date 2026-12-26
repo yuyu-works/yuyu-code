@@ -1,5 +1,6 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
+import type { BotTargets } from '../bots/bot-targets'
 import type { HarnessId } from '@shared/agents'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { MessageTemplate, NotificationTemplates } from '@shared/message-templates'
@@ -502,7 +503,8 @@ export interface BotWorkPermissionSnapshot {
   projectPath: string
   locations: ToolEntry['locations']
   rawInput?: string
-  /** The lists of the access it asks for. */
+  commandInput?: string
+  /** Asked access lists and file diffs shown on the escalated work request card. */
   content?: ToolEntry['content']
   permission: NonNullable<ToolEntry['permission']>
   reason: BotWorkPermissionReason
@@ -740,6 +742,8 @@ export interface SessionManagerDeps {
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
   onBotChatArchived?(sessionId: string): Promise<boolean | void>
+  applyBotTargetGrant?: BotTargets['applyTargetAccessGrant']
+  botTargetCardChanged?(botId: string): void
   /** Whether the session is an open chat of a Bot's beside its main one, which never goes. */
   isBotSideChat?(sessionId: string): boolean
   /** Archives such a chat through its Bot, whose list goes along; false when it is not one. */

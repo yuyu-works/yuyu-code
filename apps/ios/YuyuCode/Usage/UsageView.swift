@@ -39,6 +39,21 @@ struct UsageView: View {
       savedOrder.components(separatedBy: "\t"), prefix: PlanCard.accountPrefix)
   }
 
+  private func currencySymbols(_ quota: QuotaBoard) -> UsageCurrencySymbols {
+    var codes = quota.currencies(for: part)
+    if let tile = model.tile {
+      codes += tile.currencyCosts.map(\.currency)
+      codes += tile.spark.flatMap { $0.currencyCosts.map(\.currency) }
+    }
+    if part == .stats, let board = model.board, !board.empty {
+      codes += board.allParts.pricedCurrencies.map(\.currency)
+      if board.kind != .cost {
+        codes += board.rows[model.group, default: []].flatMap { $0.currencyCosts.map(\.currency) }
+      }
+    }
+    return UsageCurrencySymbols(codes)
+  }
+
   var body: some View {
     let hosts = hosts
     let quota = QuotaBoard(
@@ -72,6 +87,7 @@ struct UsageView: View {
     }
     .contentMargins(.bottom, 32, for: .scrollContent)
     .scrollPosition($position)
+    .environment(\.quotaCurrencySymbols, currencySymbols(quota))
     .listGround()
     .modifier(UsageBar(model: model, hosts: hosts, hostId: $hostId, now: now))
     .overlay(alignment: .bottom) { toastView }
@@ -108,7 +124,7 @@ struct UsageView: View {
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
-    if let board = model.board, !model.isImporting, !(board.first == nil && board.ask.plain) {
+    if model.board != nil, !model.neverCounted {
       Section {
         UsageTools(model: model, hosts: hosts, windows: windows(quota)) { export($0) }
         StatsView(model: model, hosts: hosts)

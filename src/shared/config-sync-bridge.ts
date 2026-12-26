@@ -143,7 +143,13 @@ export interface HostSyncCustomSkillItem {
 export interface HostSyncInstalledPlugin extends InstalledYuyuPlugin {
   /** Whether a plugin declares native capabilities, binaries or local MCP commands. */
   hasNativeBinary?: boolean
+  /** Digests of what it lets agents do without asking, its servers and its native code, if any. */
+  agreedAccess?: string[]
 }
+
+/** Why a synced plugin waits: its package is not what the user agreed to elsewhere. */
+export const INSTALL_BY_HAND = 'install_by_hand'
+export const PLUGIN_DOWNLOAD_FAILED = 'plugin_download_failed'
 
 /** 经 provider 脱敏后的便携插件条目（不含本地开发插件与任何密钥设置）。 */
 export interface HostSyncPluginItem {
@@ -160,6 +166,7 @@ export interface HostSyncPluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }
@@ -376,6 +383,8 @@ export interface HostSyncMemoryProject {
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
+  /** The plugins the user uninstalled here, by their synced IDs; any other may have been lost. */
+  uninstalledPlugins?: string[]
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]

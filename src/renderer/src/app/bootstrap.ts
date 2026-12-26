@@ -101,6 +101,7 @@ import { clearSessionOutputsCache } from '@renderer/features/sidebar/use-outputs
 import {
   hostAgentChanged,
   hostAgentRemoved,
+  receiveSignInAuthorized,
   receiveSignInLink,
   useAgentsStore,
 } from '@renderer/stores/agents'
@@ -202,6 +203,7 @@ import {
 } from '@renderer/stores/bots'
 import { receiveBotOrder } from '@renderer/stores/bot-order'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
+import { useIdleArchivePauseStore } from '@renderer/stores/idle-archive-pause' // yuyu: ours
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
 import {
@@ -498,6 +500,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'agents.signInLink':
       receiveSignInLink(hostId, event.agentId, event.url, event.signInId, event.deviceCode)
       return
+    case 'agents.signInAuthorized':
+      receiveSignInAuthorized(hostId, event.agentId, event.signInId)
+      return
     case 'routine.changed':
       useRoutinesStore.getState().receive(event.routine, hostId)
       return
@@ -567,6 +572,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
+      return
+    case 'idleArchive.changed': // yuyu: ours
+      useIdleArchivePauseStore.getState().receive(hostId, event.pause)
       return
     case 'protocolBridge.changed':
       useProtocolBridgeStore.getState().receive(hostId, event.status)
@@ -771,6 +779,7 @@ function loadRestWhenIdle(): void {
 /** Loads everything the shell shows; also runs after the agent host comes back. */
 export async function loadHostState(): Promise<void> {
   useIdleReleaseStore.getState().reload(null)
+  useIdleArchivePauseStore.getState().reload(null) // yuyu: ours
   hostLoadOpened(null)
   hostShortageOpened(null) // yuyu: ours
   refreshLocalArtifacts()
@@ -1298,6 +1307,7 @@ export function bootstrap(): Promise<unknown> {
         hostLoadOpened(hostId)
         hostShortageOpened(hostId) // yuyu: ours
         void tellDamagedRecords(hostId) // yuyu: ours
+        useIdleArchivePauseStore.getState().reload(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)
         rewatchHost(hostId, { failed: true })
@@ -1331,6 +1341,7 @@ export function bootstrap(): Promise<unknown> {
       },
       resync: (hostId) => {
         fleetHostOpened(hostId)
+        useIdleArchivePauseStore.getState().reload(hostId) // yuyu: ours
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)

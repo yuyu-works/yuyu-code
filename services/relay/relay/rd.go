@@ -150,7 +150,11 @@ func (r *Relay) ServeRDHTTP(w http.ResponseWriter, req *http.Request, generation
 		return
 	}
 	if req.URL.Path == "/v1" {
-		r.serveInfo(w, req, []string{FeatureRelayTokens, FeatureRDRelay})
+		features := []string{FeatureRelayTokens, FeatureRDRelay}
+		if r.opts.RDUDP != nil && r.opts.RDUDP.Port() != 0 {
+			features = append(features, FeatureRDUDP)
+		}
+		r.serveInfo(w, req, features)
 		return
 	}
 	suffix, dedicated := strings.CutPrefix(req.URL.Path, "/v1/rd/")

@@ -129,6 +129,12 @@ export interface AgentTimings {
    * one that no longer answers is ended, one that does starts without its account.
    */
   accountReadMs: number
+  /** How often Codex is asked for the account of a sign-in that just ended. */
+  signInAskMs: number
+  /** How long it is asked at most while it answers with the account from before. */
+  signInSameMs: number
+  /** How long it is asked at most while it answers with none, or not at all. */
+  signInWaitMs: number
   /** How long an adapter install may take, download included. */
   installMs: number
   failureWindowMs: number
@@ -176,6 +182,10 @@ export const AGENT_TIMINGS: AgentTimings = {
   initializeMs: 30_000,
   // A silent agent gets as long as it does for `initialize`, which it has just answered.
   accountReadMs: 30_000,
+  // Codex 0.180.0 took 0.2 to 1.04 s to find a sign-in where it had none.
+  signInAskMs: 250,
+  signInSameMs: 1_500,
+  signInWaitMs: 3_000,
   installMs: 15 * 60_000,
   failureWindowMs: 5 * 60_000,
   maxFailures: 5,
@@ -214,6 +224,11 @@ export interface AgentSessionHooks {
   liveSessions(agentId: AgentId): number
   /** Connected sessions excluding un-adopted prepared drafts; falls back to `liveSessions`. */
   activeSessions?(agentId: AgentId): number
+  /**
+   * Connected sessions that need the process: one refused for want of a sign-in no longer does once
+   * it let go of it. Falls back to `liveSessions`.
+   */
+  attachedSessions?(agentId: AgentId): number
   /**
    * Sessions of `agentId` currently running a turn, awaiting user input/approval, or holding
    * active background work (background commands, timers, or subagents).

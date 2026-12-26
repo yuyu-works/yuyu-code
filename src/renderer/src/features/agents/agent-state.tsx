@@ -1,7 +1,7 @@
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
-import { readiness } from './readiness'
+import { readiness, type AgentReadiness } from './readiness'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -11,9 +11,18 @@ import { cn } from '@renderer/lib/utils'
  * A short status with its dot or icon: "Sign in to start", "Installing…". Ready asks nothing of
  * the user, so it is the dot alone, named by its tooltip and its accessible name.
  */
-export function AgentStateLine({ status, className }: { status: AgentStatus; className?: string }) {
+export function AgentStateLine({
+  status,
+  starting = false,
+  className,
+}: {
+  status: AgentStatus
+  /** Whether it can start is not known yet, as while its account is read. */
+  starting?: boolean
+  className?: string
+}) {
   const { t } = useTranslation('agents')
-  const r = readiness(status)
+  const r: AgentReadiness = starting ? { kind: 'starting' } : readiness(status)
   const base = cn('k-state', className)
   switch (r.kind) {
     case 'ready':

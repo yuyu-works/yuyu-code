@@ -61,6 +61,7 @@ import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
+import com.anzhiyu.yuyucode.kit.client.remoteStatus
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
 import com.anzhiyu.yuyucode.kit.client.answerBotMemoryProposal
@@ -138,6 +139,8 @@ import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
+import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
@@ -156,6 +159,7 @@ import com.anzhiyu.yuyucode.kit.model.browserTabs
 import com.anzhiyu.yuyucode.kit.client.readBotAvatar
 import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
+import com.anzhiyu.yuyucode.kit.client.runNow
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
 import com.anzhiyu.yuyucode.kit.client.setBotOrder
@@ -212,6 +216,7 @@ import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -232,6 +237,8 @@ import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.FieldPatch
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
+import com.anzhiyu.yuyucode.kit.model.extractPairedDeviceHostIds
 import com.anzhiyu.yuyucode.kit.model.HostCache
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
@@ -307,6 +314,29 @@ data class HostUpdateBadge(
     enum class Tone { Blue, Fox }
 }
 
+private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
+
+private fun isChoiceTokenDelimiter(ch: Char): Boolean {
+    val code = ch.code
+    if (code <= 0x20 || code > 0x7F) return true
+    return ch == '"' ||
+        ch == '\'' ||
+        ch == '`' ||
+        ch == '(' ||
+        ch == ')' ||
+        ch == '[' ||
+        ch == ']' ||
+        ch == '{' ||
+        ch == '}' ||
+        ch == '<' ||
+        ch == '>' ||
+        ch == ',' ||
+        ch == ';'
+}
+
+private fun isTrailingSentencePunctuation(ch: Char): Boolean =
+    ch == '.' || ch == ':' || ch == '!' || ch == '?'
+
 /** 单台已配对电脑的响应式 UI 状态快照。 */
 @Immutable
 data class HostUiState(
@@ -366,6 +396,7 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
     val disabledAgentIds: Set<String> = emptySet(),
+    val agentOrder: List<String> = emptyList(),
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
@@ -391,6 +422,7 @@ data class HostUiState(
      */
     val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
+    val sshServersRevision: Long = 0L,
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
@@ -422,6 +454,8 @@ data class HostUiState(
     val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
+    /** Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) reported via `remote.status`. */
+    val pairedDeviceHostIds: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
     val actionError: String? = null,
     private val answersSlowly: Boolean = false,
@@ -589,14 +623,16 @@ data class HostUiState(
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
      * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
      */
-    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
-        for (bound in boundProviders(agentId)) {
-            val enabled = bound.provider.models.filter { it.enabled }
-            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
-            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
+    fun selectableModelChoices(agentId: String, currentModel: String? = null): List<ConfigOption.Choice> {
+        val list = buildList {
+            for (bound in boundProviders(agentId)) {
+            if (AgentProviderRouting.providerModelsCleared(bound.provider)) continue
+            val candidates = AgentProviderRouting.offeredProviderModels(bound.provider).toMutableList()
+            val trimmedMain = bound.mainModel.trim()
+            if (candidates.isEmpty() && trimmedMain.isNotEmpty()) {
                 candidates.add(
                     ProviderModel(
-                        id = bound.mainModel,
+                        id = trimmedMain,
                         enabled = true,
                         source = ProviderModelSource.CUSTOM,
                     ),
@@ -605,11 +641,12 @@ data class HostUiState(
             for (entry in candidates) {
                 val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
                 val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
+                val provName = bound.provider.name.trim()
                 add(
                     ConfigOption.Choice(
                         value = encoded,
-                        name = "$display · ${bound.provider.name}",
-                        description = bound.provider.name,
+                        name = if (provName.isNotEmpty()) "$provName · $display" else display,
+                        description = provName.takeIf { it.isNotEmpty() },
                     ),
                 )
             }
@@ -623,30 +660,132 @@ data class HostUiState(
                 .orEmpty()
             addAll(official)
         }
+        }
+        val trimmedCurrent = currentModel?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedCurrent != null && list.none { it.value == trimmedCurrent }) {
+            val label = formatModelChoiceLabel(agentId, trimmedCurrent) ?: trimmedCurrent
+            return listOf(ConfigOption.Choice(value = trimmedCurrent, name = label)) + list
+        }
+        return list
     }
 
+    /** Resolves the selectable reasoning-effort option for either a provider model or an official model. */
+    fun selectableEffortOption(agentId: String, model: String?): ConfigOption? =
+        AgentProviderRouting.selectableEffortOption(
+            agentId = agentId,
+            model = model,
+            agentOptions = agentOptions,
+            providers = providers,
+        )
+
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
-    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
+    fun formatModelChoiceLabel(
+        agentId: String,
+        rawValue: String?,
+        includeProvider: Boolean = true,
+    ): String? {
         val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
-        if (decoded != null) {
-            val (providerId, modelId) = decoded
-            val prov = providers.firstOrNull { it.id == providerId }
-            val display = AgentProviderRouting.displayModelName(
-                modelId,
-                prov?.models?.firstOrNull { it.id == modelId }?.name,
-            )
-            val provName = prov?.name?.takeIf { it.isNotBlank() }
-            return if (provName != null) "$display · $provName" else display
-        }
-        return agentOptions
+        val listed = agentOptions
             .firstOrNull { it.agentId == agentId }
             ?.config
             ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
             ?.choices
             ?.firstOrNull { it.value == trimmed }
             ?.name
-            ?: trimmed
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith(PROVIDER_CHOICE_PREFIX) }
+        if (listed != null) return listed
+        return AgentProviderRouting.formatModelChoiceLabel(
+            rawValue = trimmed,
+            providers = providers,
+            includeProvider = includeProvider,
+        )
+    }
+
+    /** Formats a stored reasoning-effort value for display using agent options or provider metadata. */
+    fun formatEffortChoiceLabel(
+        agentId: String,
+        modelRawValue: String?,
+        effortRawValue: String?,
+    ): String? {
+        val trimmedEffort = effortRawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val trimmedModel = modelRawValue?.trim()?.takeIf { it.isNotEmpty() }
+        val entry = agentOptions.firstOrNull { it.agentId == agentId }
+        val listed = entry?.effortOption(trimmedModel)
+            ?.choices
+            ?.firstOrNull { it.value == trimmedEffort }
+            ?.name
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (listed != null) return listed
+        val decoded = trimmedModel?.let(AgentProviderRouting::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val opt = AgentProviderRouting.resolveEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = entry?.levels,
+                fallbackOption = null,
+                pickedValue = trimmedEffort,
+            )
+            val resolved = opt?.choices
+                ?.firstOrNull { it.value == trimmedEffort }
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (resolved != null) return resolved
+        }
+        return trimmedEffort
+    }
+
+    /** Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text. */
+    fun formatProviderChoicesInText(text: String): String {
+        if (!text.contains(PROVIDER_CHOICE_PREFIX)) return text
+        val out = StringBuilder(text.length)
+        var cursor = 0
+        while (cursor < text.length) {
+            val start = text.indexOf(PROVIDER_CHOICE_PREFIX, cursor)
+            if (start < 0) {
+                out.append(text, cursor, text.length)
+                break
+            }
+            out.append(text, cursor, start)
+            val afterPrefix = start + PROVIDER_CHOICE_PREFIX.length
+            val registeredEnd = AgentProviderRouting.matchRegisteredProviderModelEnd(text, afterPrefix, providers)
+            if (registeredEnd > afterPrefix) {
+                val core = text.substring(start, registeredEnd)
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                cursor = registeredEnd
+                continue
+            }
+            var end = afterPrefix
+            while (
+                end < text.length &&
+                !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&
+                !isChoiceTokenDelimiter(text[end])
+            ) {
+                end++
+            }
+            var coreEnd = end
+            while (
+                coreEnd > start + PROVIDER_CHOICE_PREFIX.length &&
+                isTrailingSentencePunctuation(text[coreEnd - 1])
+            ) {
+                coreEnd--
+            }
+            val core = text.substring(start, coreEnd)
+            val trailing = text.substring(coreEnd, end)
+            if (AgentProviderRouting.decodeProviderModelChoice(core) != null) {
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                out.append(trailing)
+            } else {
+                out.append(text, start, end)
+            }
+            cursor = end
+        }
+        return out.toString()
     }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */
@@ -877,6 +1016,10 @@ data class HostUiState(
     /** Whether tapping Retry can attempt a reconnection (false while online or permanently forgotten). */
     val canRetry: Boolean
         get() = linkVisual != HostLinkVisual.Online && closingReason?.forgetsDevice != true
+
+    /** Whether this computer is still paired to this device as a recognizable Bot home host. */
+    val isPairedBotHomeHost: Boolean
+        get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
 
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
@@ -1256,6 +1399,28 @@ class HostModel(
         return ComputerRename.Computer
     }
 
+    /**
+     * Installs an agent and registers its default agent on [scope] so leaving the screen only
+     * cancels waiting for the outcome, not the post-install check, registration, or host refresh.
+     */
+    suspend fun installAndRegisterAgent(status: AgentStatus, method: String? = null) {
+        scope.async {
+            client.rpcInstallAndRegisterAgent(status, method)
+            refreshAll()
+        }.await()
+    }
+
+    /**
+     * Retries a failed agent install, update, or start on [scope] so leaving the screen does not
+     * drop post-install registration or the host refresh once the retry finishes.
+     */
+    suspend fun retryFailedAgent(status: AgentStatus) {
+        scope.async {
+            client.rpcRetryFailed(status)
+            refreshAll()
+        }.await()
+    }
+
     /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
     fun adoptLocalDeviceNameIfUnset(name: String) {
         app?.adoptDeviceNameIfUnset(name)
@@ -1335,6 +1500,18 @@ class HostModel(
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        currentHost = { _state.value },
+        currentRequest = { sessionId, requestId ->
+            // Read the underlying requests even while an optimistic answer hides a card.
+            val model = sessionModels[sessionId]
+            val waiting = if (model?.isOnScreen == true) {
+                model.flushPendingPatches()
+                model.state.value.waitingRequests
+            } else {
+                app?.requests?.state?.value?.waitingRequestsFor(id, sessionId, botRequests = state.value.botRequests)
+            }
+            waiting?.firstOrNull { it.answerKey == requestId }
+        },
     )
 
     val isOnline: Boolean
@@ -1978,8 +2155,12 @@ class HostModel(
                 it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
             }
             is ChannelMessage.Closing -> {
+                val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
-                    val updated = cur.copy(closingReason = msg.reason)
+                    val updated = cur.copy(
+                        closingReason = msg.reason,
+                        pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
+                    )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
                 }
                 if (msg.reason.forgetsDevice) {
@@ -2013,6 +2194,7 @@ class HostModel(
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             sshServers = emptyList(),
+                            pairedDeviceHostIds = emptyMap(),
                         )
                     }
                     publishCache()
@@ -2111,7 +2293,9 @@ class HostModel(
                     _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
                 if (parsed is HostEventMessage.SshVaultChanged) {
-                    _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                    _state.update {
+                        it.copy(sshServers = parsed.snapshot.activeServers, sshServersRevision = it.sshServersRevision + 1)
+                    }
                 }
                 if (parsed is HostEventMessage.SshLeases) {
                     _state.update { it.copy(sshLeases = parsed.leases) }
@@ -2308,6 +2492,7 @@ class HostModel(
                     when (adminEvent) {
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
                         is HostAdminEvent.SettingsChanged -> applyHostSettings(adminEvent.settings)
+                        is HostAdminEvent.RemoteChanged -> applyRemoteStatus(adminEvent.status)
                         is HostAdminEvent.DiagnosticsChanged -> applyDiagnosticsStatus(adminEvent.status)
                         is HostAdminEvent.ThemesChanged -> app?.onHostThemesChanged(this@HostModel, adminEvent.themes)
                         is HostAdminEvent.Discovery,
@@ -3277,6 +3462,13 @@ class HostModel(
     internal val isDeviceForgotten: Boolean
         get() = currentKnownHost.wasRemoved || _state.value.closingReason?.forgetsDevice == true
 
+    /** Whether this computer is still paired to this device as a recognizable Bot home host. */
+    internal val isPairedBotHomeHost: Boolean
+        get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(
+            closingReason = _state.value.closingReason,
+            wasRemoved = currentKnownHost.wasRemoved,
+        )
+
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true
 
@@ -3371,11 +3563,11 @@ class HostModel(
             onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
         if (allow && allowOptionId != null) {
-            val accepted = answers.send(
+            val accepted = answers.answerPermissionOption(
                 sessionId = sessionId,
                 requestId = requestId,
+                optionId = allowOptionId,
                 allows = true,
-                call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
                 onAccepted = onAccepted,
                 onFailed = { didNotGet() },
             )
@@ -3504,6 +3696,8 @@ class HostModel(
             }
         }
     }
+
+    internal fun loadedThread(sessionId: String): ThreadState? = sessionModels[sessionId]?.state?.value?.thread
 
     fun readCachedThread(sessionId: String): CachedThread? = deviceCache?.thread(sessionId, id)
 
@@ -4171,7 +4365,15 @@ class HostModel(
         _state.update { cur -> if (cur.cloudEnabled == enabled) cur else cur.copy(cloudEnabled = enabled) }
     }
 
-    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) in [HostUiState]. */
+    /** Updates confirmed two-way paired device -> host ID links from `remote.status` / `remote.changed`. */
+    fun applyRemoteStatus(status: RemoteAccessStatus) {
+        val links = extractPairedDeviceHostIds(status.devices)
+        _state.update { cur ->
+            if (cur.pairedDeviceHostIds == links) cur else cur.copy(pairedDeviceHostIds = links)
+        }
+    }
+
+    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) in [HostUiState]. */
     fun applyHostSettings(settings: HostSettings) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
@@ -4181,6 +4383,7 @@ class HostModel(
             if (cur.cloudEnabled == settings.cloudEnabled &&
                 cur.defaultAgentId == normalizedDefault &&
                 cur.disabledAgentIds == normalizedDisabled &&
+                cur.agentOrder == settings.agentOrder &&
                 cur.hostSettingsLoaded
             ) {
                 cur
@@ -4189,6 +4392,7 @@ class HostModel(
                     cloudEnabled = settings.cloudEnabled,
                     defaultAgentId = normalizedDefault,
                     disabledAgentIds = normalizedDisabled,
+                    agentOrder = settings.agentOrder,
                     hostSettingsLoaded = true,
                 )
             }
@@ -4200,7 +4404,7 @@ class HostModel(
         _state.update { cur -> cur.copy(diagnosticsStatus = status) }
     }
 
-    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) from `settings.get`. */
+    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) from `settings.get`. */
     suspend fun refreshHostSettings(): HostSettings? {
         if (!isOnline) return null
         val settings = runCatching { client.hostSettings() }.getOrNull() ?: return null
@@ -4279,10 +4483,14 @@ class HostModel(
 
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
-        val (details, settings) = coroutineScope {
+        val (details, settings, remoteStatus) = coroutineScope {
             val detailsDeferred = async { runCatching { client.hostDetails() }.getOrNull() }
             val settingsDeferred = async { runCatching { client.hostSettings() }.getOrNull() }
-            detailsDeferred.await() to settingsDeferred.await()
+            val remoteStatusDeferred = async { runCatching { client.remoteStatus() }.getOrNull() }
+            Triple(detailsDeferred.await(), settingsDeferred.await(), remoteStatusDeferred.await())
+        }
+        if (remoteStatus != null) {
+            applyRemoteStatus(remoteStatus)
         }
         if (details != null) {
             _state.update { cur ->
@@ -4803,6 +5011,11 @@ class HostModel(
         if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
+                val routineId = _state.value.botRequests.firstOrNull { it.id == requestId }?.interruptedRoutineId
+                if (routineId != null) {
+                    client.runNow(routineId)
+                    return@runCatching
+                }
                 val updated = client.retryPendingBotRequest(requestId)
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
@@ -4986,9 +5199,13 @@ class HostModel(
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
     suspend fun refreshSshServers(): Result<List<ManagedSshServer>> = runCatching {
+        val revision = _state.value.sshServersRevision
         val servers = client.sshVault().activeServers
-        _state.update { it.copy(sshServers = servers) }
-        servers
+        _state.update {
+            if (it.sshServersRevision != revision) it
+            else it.copy(sshServers = servers, sshServersRevision = revision + 1)
+        }
+        _state.value.sshServers
     }
 
     /** 拉取主机当前活跃的托管 SSH 访问租约（`ssh.listLeases`），按需合并到本地状态。 */

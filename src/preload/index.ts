@@ -473,10 +473,10 @@ const api: YuyuApi = {
           revokeInvite: (teamId, inviteId) => invoke('teams:invite-revoke', teamId, inviteId),
           previewInviteWithChain: (rawInput, explicitInstanceId) =>
             invoke('teams:invite-preview-chain', rawInput, explicitInstanceId),
-          joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
-            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId),
-          startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
-            invoke('teams:device-enroll-own', teamId, explicitInstanceId),
+          joinAndEnrollFromInvite: (rawInput, explicitInstanceId, alarmId) =>
+            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId, alarmId),
+          startOwnDeviceEnrollment: (teamId, explicitInstanceId, alarmId) =>
+            invoke('teams:device-enroll-own', teamId, explicitInstanceId, alarmId),
           startSasChallenge: (teamId, requestId) =>
             invoke('teams:device-sas-challenge', teamId, requestId),
           lockAndRevealSas: (teamId, approverDeviceId) =>
@@ -652,6 +652,7 @@ const api: YuyuApi = {
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
+    draw: (source) => invoke('avatars:draw', source),
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
@@ -992,6 +993,7 @@ const api: YuyuApi = {
   caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
+    takeRemoteDesktopNotice: () => invoke('unread-files:take-remote-desktop-notice'),
     retry: () => invoke('unread-files:retry'),
     onChanged: subscribe('unread-files:changed'),
   },

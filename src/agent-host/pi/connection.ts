@@ -972,6 +972,26 @@ export class PiConnection implements AgentConnection {
     return this.setup(session)
   }
 
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: Pick<SessionOptions, 'branchLeafId'>,
+  ): Promise<void> {
+    this.assertOpen()
+    const file = await this.fileOf(sessionId, cwd)
+    if (!file) return
+    const { entries, leafId } = await readPiSessionEntries(file)
+    const preferred =
+      options.branchLeafId === undefined ? this.selectedLeaves.get(sessionId) : options.branchLeafId
+    const branch = activeBranch(entries, resolveEffectiveLeaf(entries, leafId, preferred))
+    const mapper = new SessionMapper(cwd)
+    await paced(branch, (entry) => {
+      const output = mapper.entry(entry, target.context())
+      if (output) target.apply(output)
+    })
+  }
+
   /** The session with a process of its own on its file, started anew with `options`. */
   private async attachSession(
     sessionId: string,

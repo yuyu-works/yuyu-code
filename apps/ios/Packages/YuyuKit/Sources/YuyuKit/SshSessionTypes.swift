@@ -77,15 +77,18 @@ public enum SshRolloutDecision: String, Codable, Hashable, Sendable {
 public struct SshEntryTarget: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var alias: String
+  public var name: String?
   public var endpoint: String
   public var tier: SshServerTier
   public var jumpAlias: String?
 
   public init(
-    id: String, alias: String, endpoint: String, tier: SshServerTier = .standard, jumpAlias: String? = nil
+    id: String, alias: String, name: String? = nil, endpoint: String, tier: SshServerTier = .standard,
+    jumpAlias: String? = nil
   ) {
     self.id = id
     self.alias = alias
+    self.name = name
     self.endpoint = endpoint
     self.tier = tier
     self.jumpAlias = jumpAlias
@@ -95,9 +98,22 @@ public struct SshEntryTarget: Codable, Hashable, Sendable, Identifiable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name)
     endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
     tier = try c.decodeIfPresent(SshServerTier.self, forKey: .tier) ?? .standard
     jumpAlias = try c.decodeIfPresent(String.self, forKey: .jumpAlias)
+  }
+
+  public var serverLabel: String {
+    BotTargetAccessCopy.sshServerLabel(name: name, alias: alias, endpoint: endpoint)
+  }
+
+  public var serverDetail: String? {
+    guard !endpoint.isEmpty, endpoint != alias else { return nil }
+    if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return alias.isEmpty ? nil : VisibleText.singleLine(alias)
+    }
+    return VisibleText.singleLine(endpoint)
   }
 }
 

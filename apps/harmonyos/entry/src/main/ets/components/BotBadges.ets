@@ -5,6 +5,7 @@ import {
   botChannelBadgeLabel,
   botChannelTitle,
   botTargetDisplayName,
+  interruptedRoutineId,
   isBotRequestInterrupted,
   isBotRequestWorking,
   standardBotLimits,
@@ -180,6 +181,9 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
   }
   const latest = sorted[0];
   if (latest !== undefined) {
+    if (interruptedRoutineId(latest)) {
+      return { prefix: personalAgentCopy(lang).statusInterrupted, text: latest.title, attention: false };
+    }
     if (latest.summary !== undefined && latest.summary.length > 0) {
       return { prefix: null, text: latest.summary, attention: false };
     }
@@ -313,13 +317,8 @@ export function botStatusSubtitle(
 }
 
 export function botModelDisplayName(bot: BotView, store: AppStore, hostId: string): string {
-  if (bot.model !== undefined && bot.model.length > 0) {
-    const opt = (store.agentOptionsByHost[hostId] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === bot.agentId);
-    const choice = opt?.config.find((c): boolean => c.category === 'model')
-      ?.choices.find((c: ConfigChoice): boolean => c.value === bot.model);
-    return choice !== undefined ? choice.name : bot.model;
-  }
+  const formatted = store.formatModelChoiceLabel(hostId, bot.agentId, bot.model);
+  if (formatted !== null) return formatted;
   return store.agentNameForHost(hostId, bot.agentId);
 }
 

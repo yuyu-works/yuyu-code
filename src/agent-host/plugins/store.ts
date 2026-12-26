@@ -48,7 +48,9 @@ import { SKILL_NAME } from '@shared/marketplace'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
-import { JsonFile, type LogFn, type Migration } from '../storage'
+import { TEXT_BYTES } from '../plugin-runtime/agent-texts'
+import { JsonFile, type JsonFileSaveOptions, type LogFn, type Migration } from '../storage'
+import { forgetReinstalled } from './uninstalled'
 import {
   parseActions,
   parseBotChannels,
@@ -83,6 +85,8 @@ export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
+// Matches the longest allowance an agent text up to TEXT_BYTES can yield, plus key/join headroom.
+const MAX_ALLOWANCE_WHAT = TEXT_BYTES + 4_096
 // Encoded data URL length for an icon up to MARKET_ICON_LIMITS.bytes (base64 expands 4/3 plus prefix).
 const MAX_ICON = Math.ceil(MARKET_ICON_LIMITS.bytes / 3) * 4 + 64
 const MAX_ITEMS = 500
@@ -222,6 +226,11 @@ export interface PluginsFile {
    * failed (e.g. due to a file lock) and awaits retry cleanup.
    */
   pendingRemovals?: string[]
+  /**
+   * The plugins uninstalled here, by the ids `uninstalled.ts` gives them. Any other that is gone
+   * may have been lost, so the user's other computers keep theirs.
+   */
+  uninstalled?: string[]
 }
 
 export type PendingRemovalTarget =
@@ -753,7 +762,8 @@ function allowsOf(value: unknown): PluginAllowance[] | undefined {
   const allows = value.flatMap((raw: unknown): PluginAllowance[] => {
     if (!isRecord(raw)) return []
     const { item, name, kind, what, high, digest } = raw
-    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what)) return []
+    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what, MAX_ALLOWANCE_WHAT))
+      return []
     if (kind !== 'tool' && kind !== 'field' && kind !== 'runs' && kind !== 'unknown') return []
     if (digest !== undefined && !(text(digest) && SHA256_HEX.test(digest))) return []
     return [{ item, name, kind, what, high: high !== false, ...(digest ? { digest } : {}) }]
@@ -886,16 +896,31 @@ function bindingsOf(
   return settings && templates ? { settings, templates } : undefined
 }
 
-/** Parses the file; a record that does not read is dropped alone. */
-export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | string {
+/** Parses the file; a record that does not read is given to `damaged`, and the others stay. */
+export function parsePluginsFile(
+  data: Record<string, unknown>,
+  damaged: (record: unknown) => void = () => {},
+): PluginsFile | string {
   if (!isRecord(data.plugins)) return 'plugins is not an object'
   const plugins: PluginsFile['plugins'] = {}
   for (const [id, raw] of Object.entries(data.plugins)) {
-    if (!PLUGIN_ID.test(id) || !isRecord(raw)) continue
+    if (!PLUGIN_ID.test(id) || !isRecord(raw)) {
+      damaged(raw)
+      continue
+    }
     const source = sourceOf(raw.source)
     const contents = contentsOf(raw.contents)
-    if (!source || !contents || typeof raw.dir !== 'string' || !VERSION_DIR.test(raw.dir)) continue
-    if (typeof raw.installedAt !== 'number' || typeof raw.updatedAt !== 'number') continue
+    if (
+      !source ||
+      !contents ||
+      typeof raw.dir !== 'string' ||
+      !VERSION_DIR.test(raw.dir) ||
+      typeof raw.installedAt !== 'number' ||
+      typeof raw.updatedAt !== 'number'
+    ) {
+      damaged(raw)
+      continue
+    }
     const kept = isRecord(raw.kept) ? raw.kept : {}
     const program = keptProgramOf(raw.program)
     const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
@@ -970,9 +995,15 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  return pendingRemovals.length > 0
-    ? { version: 1, plugins, pendingRemovals }
-    : { version: 1, plugins }
+  const uninstalled = Array.isArray(data.uninstalled)
+    ? data.uninstalled.filter((item): item is string => typeof item === 'string')
+    : []
+  return {
+    version: 1,
+    plugins,
+    ...(pendingRemovals.length > 0 ? { pendingRemovals } : {}),
+    ...(uninstalled.length > 0 ? { uninstalled } : {}),
+  }
 }
 
 export function emptyPluginsFile(): PluginsFile {
@@ -980,7 +1011,56 @@ export function emptyPluginsFile(): PluginsFile {
 }
 
 export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsFile> {
-  return new JsonFile<PluginsFile>({
+  const removals = new JsonFile<{ version: 1; ids: string[] }>({
+    file: path.join(userDataPath, 'state', 'plugin-uninstalls.json'),
+    version: 1,
+    migrations: {},
+    parse: ({ ids }) =>
+      Array.isArray(ids) && ids.every((id) => typeof id === 'string')
+        ? { version: 1, ids }
+        : 'invalid uninstall list',
+    empty: () => ({ version: 1, ids: [] }),
+    log,
+  })
+
+  // Older hosts keep removals in the list itself. A readable list takes precedence over a
+  // stale copy, particularly after an undo or a reinstall on an earlier version.
+  class PluginList extends JsonFile<PluginsFile> {
+    private copied?: string[]
+
+    override async load(): Promise<PluginsFile> {
+      const file = await super.load()
+      if (this.status === 'newer') return file
+      const { ids } = await removals.load()
+      if (ids.length && (this.status === 'corrupt' || this.status === 'missing')) {
+        file.uninstalled = [...new Set([...ids, ...(file.uninstalled ?? [])])]
+      }
+      this.copied = ids
+      this.copyRemovals(forgetReinstalled(file))
+      return file
+    }
+
+    private copyRemovals(file: PluginsFile): void {
+      const previous = this.copied
+      if (!previous || this.readOnly) return
+      const ids = file.uninstalled ?? []
+      if (ids.length === previous.length && ids.every((id, i) => id === previous[i])) return
+      this.copied = [...ids]
+      removals.save({ version: 1, ids: this.copied })
+    }
+
+    override save(file: PluginsFile, options?: JsonFileSaveOptions): void {
+      this.copyRemovals(file)
+      super.save(file, options)
+    }
+
+    override async flushWritten(): Promise<boolean> {
+      const results = await Promise.all([super.flushWritten(), removals.flushWritten()])
+      return results.every(Boolean)
+    }
+  }
+
+  return new PluginList({
     file: path.join(userDataPath, 'state', 'kettu-plugins.json'),
     version: PLUGINS_VERSION,
     migrations: PLUGINS_MIGRATIONS,

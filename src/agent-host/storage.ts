@@ -1,6 +1,6 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
+import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
@@ -107,8 +107,10 @@ import {
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
 import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import { parseKeptSubscription, type KeptSubscription } from './agent-manager/kept-subscription'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
+import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
@@ -120,7 +122,11 @@ import { isPathBases, type PathBase } from './workflow/model'
 import { launchCwdField, mappedPathField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
-export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
+export type LogFn = (
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  data?: Record<string, unknown>,
+) => void
 
 /** Upgrades data of version `n` to version `n + 1`. Pure, so it can be unit-tested. */
 export type Migration = (data: Record<string, unknown>) => Record<string, unknown>
@@ -153,7 +159,6 @@ export function migrate(
   return { kind: 'ok', data, from: version }
 }
 
-const RETRYABLE = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const HARDLINK_UNSUPPORTED = new Set([
   'EPERM',
   'EOPNOTSUPP',
@@ -200,20 +205,7 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
   }
 }
 
-/** Renames `from` to `to`, retrying briefly when Windows scanners or indexers hold a handle. */
-export async function renameWithRetry(from: string, to: string): Promise<void> {
-  // On Windows a scanner or indexer can hold the target open for a moment.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(from, to)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !RETRYABLE.has(code)) throw error
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-    }
-  }
-}
+export { corruptName, renameWithRetry, type DamagedFile }
 
 /** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(
@@ -323,98 +315,6 @@ export interface JsonFileOptions<T> {
 /** The longest a failed write waits before it is tried again. */
 const MAX_RETRY_MS = 60_000
 
-/** The file name a corrupt file is moved to, safe on every platform. */
-export function corruptName(file: string, at: number): string {
-  const stamp = new Date(at).toISOString().replace(/[:.]/g, '-')
-  return `${file}.corrupt-${stamp}.json`
-}
-
-/** A file that did not all read. */
-export interface DamagedFile {
-  /** Where the file is kept as it was. */
-  backup: string
-  /** The records that did not read, or null when the file gave nothing at all. */
-  records: readonly unknown[] | null
-}
-
-/** Gives `file` a second name, or copies it where the file system takes no hard link. */
-async function keepAs(file: string, copy: string): Promise<void> {
-  try {
-    await link(file, copy)
-    return
-  } catch (error) {
-    // Once the file is gone, a write can no longer lose anything.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-  }
-  const tmp = `${copy}.tmp`
-  try {
-    await copyFile(file, tmp)
-    const handle = await open(tmp, 'r+')
-    try {
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await renameWithRetry(tmp, copy)
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw error
-  }
-}
-
-/** Keeps a file that did not all read as it was, before what did read is written over it. */
-export class DamagedOriginal {
-  /** What did not read, until the file is kept under the name it gives. */
-  private owed: DamagedFile | null = null
-  /** Whether what did not read was told, and is on the disk. */
-  private told = false
-
-  constructor(
-    private readonly options: Pick<JsonFileOptions<unknown>, 'file' | 'log' | 'onDamaged' | 'now'>,
-  ) {}
-
-  /** Tells what did not read, and returns the name `keep` gives the copy. */
-  async found(records: readonly unknown[] | null): Promise<string> {
-    const { file, log, now } = this.options
-    const backup = corruptName(file, (now ?? Date.now)())
-    const name = path.basename(file)
-    log(
-      'error',
-      `${records ? `${records.length} of the records in ${name}` : name} could not be read; the file as it was goes to ${path.basename(backup)}`,
-    )
-    await this.owe({ backup, records })
-    return backup
-  }
-
-  /** Makes the copy when one is owed. While this rejects, the file must not be written. */
-  async keep(): Promise<void> {
-    if (this.owed === null) return
-    if (!(await this.tell())) throw new Error('what did not read in it could not be written down')
-    await keepAs(this.options.file, this.owed.backup)
-    this.owed = null
-  }
-
-  /** Moves a file that gave nothing to `backup`; false leaves it there, for `keep` to copy. */
-  async move(backup: string): Promise<boolean> {
-    if (!(await this.owe({ backup, records: null }))) return false
-    await rename(this.options.file, backup)
-    this.owed = null
-    return true
-  }
-
-  private owe(damaged: DamagedFile): Promise<boolean> {
-    this.owed = damaged
-    this.told = false
-    return this.tell()
-  }
-
-  private async tell(): Promise<boolean> {
-    const { onDamaged } = this.options
-    if (!this.told && this.owed) this.told = onDamaged ? await onDamaged(this.owed) : true
-    return this.told
-  }
-}
-
 export interface JsonFileSaveOptions {
   /** 本次保存的自定义防抖延时（毫秒）；省略时沿用构造参数 `debounceMs`。 */
   delayMs?: number
@@ -445,6 +345,7 @@ export class JsonFile<T> {
   /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
   backupPath: string | null = null
+  private backupGone = false
 
   constructor(private readonly options: JsonFileOptions<T>) {
     if (options.onWrite) this.writeListeners.add(options.onWrite)
@@ -458,8 +359,28 @@ export class JsonFile<T> {
   /** yuyu: Whether there was a file whose content this run does not know, unlike one not there. */
   get unread(): boolean {
     return (
-      this.status === 'corrupt' || this.status === 'newer' || this.options.unreadable?.any === true
+      (this.status === 'corrupt' && !this.backupGone) ||
+      this.status === 'newer' ||
+      this.options.unreadable?.any === true
     )
+  }
+
+  /** yuyu: The file or copy holding what did not read, or null once handled. */
+  get unreadPath(): string | null {
+    if (!this.unread) return null
+    if (this.status === 'newer' || this.original.pending) return this.file
+    return this.options.unreadable?.holdFiles()[0] ?? this.backupPath ?? this.file
+  }
+
+  /** yuyu: Rechecks whether a corrupt copy still sits on disk so removing it takes effect without restart. */
+  async refreshUnread(): Promise<boolean> {
+    await this.options.unreadable?.refresh()
+    if (this.status !== 'corrupt' || this.original.pending || !this.backupPath) return this.unread
+    this.backupGone = await access(this.backupPath).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    )
+    return this.unread
   }
 
   get unreadable(): UnreadableEntries | undefined {
@@ -484,6 +405,7 @@ export class JsonFile<T> {
   }
 
   async load(): Promise<T> {
+    this.backupGone = false
     const { file, log, unreadable } = this.options
     if (unreadable) {
       try {
@@ -535,16 +457,14 @@ export class JsonFile<T> {
       const list = this.options.unreadableList ?? 'items'
       const left: UnreadableEntry[] = damaged.map((value) => ({ list, value }))
       try {
-        const { changed, finish } = await unreadable.settle(left)
+        const { changed, copy, finish } = await unreadable.settle(left)
         let canWrite = !this.readOnly
-        if (damaged.length > 0 && changed) {
+        if (copy !== null) {
           this.status = 'corrupt'
-          const backup =
-            unreadable.notices().at(-1)?.copy ?? corruptName(file, (this.options.now ?? Date.now)())
-          this.backupPath = backup
+          this.backupPath = copy
           if (
             this.options.onDamaged &&
-            !(await this.options.onDamaged({ backup, records: damaged }))
+            !(await this.options.onDamaged({ backup: copy, records: damaged }))
           ) {
             canWrite = false
             this.readOnly = true
@@ -1162,11 +1082,15 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /** Last observed outside-sync tail when this agent left the session, to detect external edits. */
+  outsideTail?: string
   /**
    * Model API provider the native session ran under; `null` for the agent's official/native
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1189,7 +1113,8 @@ export interface AgentsFile {
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    * `limitsOwner`: hashes of the account the limits are for.
    * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions.
+   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
+   * whether it has stopped.
    */
   agents: Partial<
     Record<
@@ -1204,6 +1129,7 @@ export interface AgentsFile {
         acceptedEmail?: string
         limitsOwner?: LimitsOwner
         usageRefusedAt?: number
+        subscription?: KeptSubscription
       }
     >
   >
@@ -1558,6 +1484,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string'
+const nonBlank = (value: unknown): value is string => isString(value) && value.trim() !== ''
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 const isNullable =
@@ -1674,14 +1601,14 @@ function parseSessionOrder(value: unknown): string[] {
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
-export function queuedItemsOf(value: unknown): QueuedPrompt[] {
+export function queuedItemsOf(value: unknown, onMalformed?: () => void): QueuedPrompt[] {
   if (!Array.isArray(value)) return []
   return value
     .filter(
       (item): item is QueuedPrompt =>
         isRecord(item) && isString(item.id) && isTime(item.at) && isMessageContent(item.content),
     )
-    .flatMap(withFrom)
+    .flatMap((item) => withFrom(item, onMalformed))
 }
 
 export function isMessageContent(value: unknown): value is UserContent[] {
@@ -1700,21 +1627,11 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
   return unsureFrom ? { unsureFrom } : {}
 }
 
-function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
-  const queue = queuedItemsOf(value)
-  return queue.length > 0 ? { queue } : {}
-}
-
-function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPrompt[] } {
-  const pendingInterSession = queuedItemsOf(value)
-  return pendingInterSession.length > 0 ? { pendingInterSession } : {}
-}
-
 /**
  * A queued prompt another session's agent sent keeps whose it is, for its label, and one built
  * from comments keeps their summary, for its row.
  */
-function withFrom(item: QueuedPrompt): QueuedPrompt[] {
+function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
   const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
@@ -1736,6 +1653,22 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
+  if (
+    (channel !== undefined && !parsedChannel) ||
+    (isRecord(channel) && channel.access !== undefined && !parsedChannel?.access) ||
+    (source !== undefined && !isTurnSource(source)) ||
+    (from !== undefined && !parsedFrom) ||
+    (isRecord(from) &&
+      ((from.turnOrigin !== undefined && !parsedFrom?.turnOrigin) ||
+        (from.outside !== undefined && !parsedFrom?.outside) ||
+        (from.access !== undefined && !parsedFrom?.access) ||
+        (from.role !== undefined && !parsedFrom?.role) ||
+        (from.hostId !== undefined && parsedFrom?.hostId === undefined) ||
+        (from.webhookCall !== undefined && !parsedFrom?.webhookCall)))
+  ) {
+    onMalformed?.()
+    return []
+  }
   return [parsedFrom ? { ...rest, from: parsedFrom } : rest]
 }
 
@@ -1749,7 +1682,7 @@ export interface BotTurnRestore {
 function botTurnRestoreOf(value: unknown): { botTurnRestore?: BotTurnRestore } {
   if (!isRecord(value)) return {}
   const { optionId, value: restored, applied } = value
-  if (!isString(optionId) || !isString(restored) || !isString(applied)) return {}
+  if (!nonBlank(optionId) || !nonBlank(restored) || !nonBlank(applied)) return {}
   return { botTurnRestore: { optionId, value: restored, applied } }
 }
 
@@ -1856,9 +1789,11 @@ function cancelledLimitOf(value: unknown): { cancelledLimit?: CancelledLimitWind
 function taskRefOf(value: unknown): { task?: SessionTaskRef } {
   if (
     !isRecord(value) ||
-    !isString(value.taskId) ||
-    !isString(value.stepId) ||
-    !isString(value.roundId)
+    !nonBlank(value.taskId) ||
+    !nonBlank(value.stepId) ||
+    !nonBlank(value.roundId) ||
+    (value.stepMode !== undefined && !isStepMode(value.stepMode)) ||
+    (value.outside !== undefined && value.outside !== true)
   ) {
     return {}
   }
@@ -1895,7 +1830,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
   if (!isRecord(value)) return {}
   const { routineId, runId, trigger, scheduledFor, outside } = value
-  if (!isString(routineId) || !isString(runId) || !isRunTrigger(trigger)) return {}
+  if (!nonBlank(routineId) || !nonBlank(runId) || !isRunTrigger(trigger)) return {}
   if (!isNullable(isTime)(scheduledFor)) return {}
   // A level that is there and does not read is the lowest: without one the run is the owner's own.
   const level = isBotGrantLevel(outside) ? outside : 'read'
@@ -1912,10 +1847,8 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
 
 function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
   if (!isRecord(value) || !isBotGrantLevel(value.level)) return {}
-  const requestedMode =
-    isString(value.requestedMode) && value.requestedMode.trim() !== ''
-      ? value.requestedMode.trim()
-      : undefined
+  if (value.requestedMode !== undefined && !nonBlank(value.requestedMode)) return {}
+  const requestedMode = value.requestedMode?.trim()
   return {
     botWorkPermission: {
       level: value.level,
@@ -1927,8 +1860,12 @@ function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermi
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
-    !isString(value.botId) ||
-    (value.role !== 'main' && value.role !== 'work')
+    !nonBlank(value.botId) ||
+    (value.role !== 'main' && value.role !== 'work') ||
+    (value.requestId !== undefined && !nonBlank(value.requestId)) ||
+    (value.homeHostId !== undefined && value.homeHostId !== null && !nonBlank(value.homeHostId)) ||
+    (value.sourceKind !== undefined && !isBotRequestSourceKind(value.sourceKind)) ||
+    (value.visibility !== undefined && !isBotWorkVisibility(value.visibility))
   ) {
     return {}
   }
@@ -1970,7 +1907,11 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...(isString(item.outsideTail) && item.outsideTail !== ''
+              ? { outsideTail: item.outsideTail }
+              : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]
@@ -2327,14 +2268,15 @@ function sessionFoldersOf(value: unknown): { folders?: string[] } {
 
 function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   if (!isRecord(value)) return null
-  if (!isString(value.hostId) || value.hostId === '') return null
-  if (!isString(value.sessionId) || value.sessionId === '') return null
+  if (!nonBlank(value.hostId) || !nonBlank(value.sessionId)) return null
+  const tools = parseBotToolSet(value.tools)
+  if (value.tools !== undefined && !tools) return null
   const hostName = isString(value.hostName) && value.hostName !== '' ? value.hostName : undefined
   return {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
-    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
+    ...(tools ? { tools } : {}),
   }
 }
 
@@ -2400,6 +2342,69 @@ export function isSessionOrigin(value: unknown): value is SessionRecord['origin'
   )
 }
 
+/** Older sessions may omit a limit. A present one must read or have a conservative fallback. */
+function sessionLimitsOf(item: Record<string, unknown>) {
+  const refs = {
+    ...taskRefOf(item.task),
+    ...routineRefOf(item.routine),
+    ...botRefOf(item.bot),
+    ...botWorkPermissionOf(item.botWorkPermission),
+    ...botTurnRestoreOf(item.botTurnRestore),
+  }
+  // Earlier copies and detached sessions kept the scope of their former Bot work.
+  const botWorkScope = item.origin === 'bot_work' ? item.botWorkScope : undefined
+  const remoteStartedBy = parseRemoteStarter(item.remoteStartedBy)
+  const stepAllowedPaths = parseStepAllowedPaths(item.stepAllowedPaths)
+  const botTools = parseBotToolSet(item.botTools)
+  let badSender = false
+  const onMalformed = () => {
+    badSender = true
+  }
+  const queue = queuedItemsOf(item.queue, onMalformed)
+  const pendingInterSession = queuedItemsOf(item.pendingInterSession, onMalformed)
+  if (
+    badSender ||
+    (item.task !== undefined && !refs.task) ||
+    (item.routine !== undefined && !refs.routine) ||
+    (item.bot !== undefined && !refs.bot) ||
+    (item.botWorkPermission !== undefined && !refs.botWorkPermission) ||
+    (item.botTurnRestore !== undefined && !refs.botTurnRestore) ||
+    (item.botTools !== undefined && !botTools) ||
+    (item.remoteStartedBy !== undefined && !remoteStartedBy) ||
+    (item.startedBy !== undefined && !nonBlank(item.startedBy)) ||
+    (item.stepAllowedPaths !== undefined && !stepAllowedPaths) ||
+    (item.stepPathBase !== undefined && !isPathBases(item.stepPathBase)) ||
+    (botWorkScope !== undefined && !isPermissionScope(botWorkScope)) ||
+    (item.permissionPolicy !== undefined && !isTaskPermissionPolicy(item.permissionPolicy)) ||
+    (item.turnRole !== undefined &&
+      (!isString(item.turnRole) || !BOT_ROLE_ID.test(item.turnRole))) ||
+    (item.startedOutside !== undefined && item.startedOutside !== true) ||
+    (item.botOutsideOnly !== undefined && item.botOutsideOnly !== true) ||
+    (item.routineAllowSubsessions !== undefined &&
+      typeof item.routineAllowSubsessions !== 'boolean')
+  ) {
+    return null
+  }
+  return {
+    ...refs,
+    ...(queue.length ? { queue } : {}),
+    ...(pendingInterSession.length ? { pendingInterSession } : {}),
+    ...(remoteStartedBy ? { remoteStartedBy } : {}),
+    ...(botTools ? { botTools } : {}),
+    ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
+    ...(item.stepPathBase ? { stepPathBase: item.stepPathBase } : {}),
+    ...(botWorkScope ? { botWorkScope } : {}),
+    ...(item.permissionPolicy ? { permissionPolicy: item.permissionPolicy } : {}),
+    ...(item.turnRole ? { turnRole: item.turnRole } : {}),
+    ...(item.startedBy ? { startedBy: item.startedBy } : {}),
+    ...(item.startedOutside ? { startedOutside: true as const } : {}),
+    ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(item.routineAllowSubsessions !== undefined
+      ? { routineAllowSubsessions: item.routineAllowSubsessions }
+      : {}),
+  }
+}
+
 /** Without `damaged`, one session that does not read makes the whole list invalid. */
 export function parseSessionsFile(
   data: Record<string, unknown>,
@@ -2409,8 +2414,10 @@ export function parseSessionsFile(
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
   for (const [index, item] of (data.sessions as unknown[]).entries()) {
+    const limits = isRecord(item) ? sessionLimitsOf(item) : null
     if (
       !isRecord(item) ||
+      !limits ||
       !isString(item.id) ||
       !isAgentId(item.agentId) ||
       !isString(item.acpSessionId) ||
@@ -2429,10 +2436,9 @@ export function parseSessionsFile(
       else damaged.push({ list: 'sessions', value: item })
       continue
     }
-    const taskField = taskRefOf(item.task)
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
     // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
-    const origin = item.origin === 'user' && taskField.task !== undefined ? 'task' : item.origin
+    const origin = item.origin === 'user' && limits.task !== undefined ? 'task' : item.origin
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -2459,26 +2465,13 @@ export function parseSessionsFile(
       ...(item.unseenError === true ? { unseenError: true as const } : {}),
       parentId: item.parentId,
       origin,
-      ...routineRefOf(item.routine),
-      ...taskField,
+      ...limits,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
-      ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
       ...(Array.isArray(item.botDroppedCalls) && item.botDroppedCalls.some(isWebhookCallId)
         ? { botDroppedCalls: item.botDroppedCalls.filter(isWebhookCallId) }
         : {}),
-      ...botTurnRestoreOf(item.botTurnRestore),
-      ...(item.origin === 'bot_work' && isPermissionScope(item.botWorkScope)
-        ? { botWorkScope: item.botWorkScope }
-        : {}),
-      ...(isTaskPermissionPolicy(item.permissionPolicy)
-        ? { permissionPolicy: item.permissionPolicy }
-        : {}),
       ...(item.modeChosen === true ? { modeChosen: true as const } : {}),
-      ...(parseStepAllowedPaths(item.stepAllowedPaths)
-        ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
-        : {}),
-      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(item.turnOrigin === 'outside' &&
       (item.turnCeiling === null || isBotGrantLevel(item.turnCeiling))
         ? { turnCeiling: item.turnCeiling }
@@ -2502,18 +2495,8 @@ export function parseSessionsFile(
                 : ('read' as const),
           }
         : {}),
-      ...(typeof item.turnRole === 'string' && BOT_ROLE_ID.test(item.turnRole)
-        ? { turnRole: item.turnRole }
-        : {}),
-      ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
       ...(item.continued === true ? { continued: true as const } : {}),
-      ...(typeof item.routineAllowSubsessions === 'boolean'
-        ? { routineAllowSubsessions: item.routineAllowSubsessions }
-        : {}),
-      ...botRefOf(item.bot),
-      ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
-      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)
         ? { missingBotTools: item.missingBotTools.filter(isString) }
         : {}),
@@ -2523,8 +2506,6 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
-      ...queueOf(item.queue),
-      ...pendingInterSessionOf(item.pendingInterSession),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
@@ -2554,12 +2535,8 @@ export function parseSessionsFile(
         : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
-      ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...ownerDelegatedFullAccessOf(item),
       ...traeEditGrantOf(item),
-      ...(parseRemoteStarter(item.remoteStartedBy)
-        ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
-        : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...pullRequestsOf(item.pullRequests),
       ...dismissedReferencesOf(item.dismissedReferences),
@@ -2795,6 +2772,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ? entry.acceptedEmail
         : null
     const limitsOwner = limitsOwnerOf(entry.limitsOwner)
+    const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
       limits.length > 0 ||
@@ -2802,7 +2780,8 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       init ||
       apiKey ||
       signIn ||
-      acceptedEmail
+      acceptedEmail ||
+      subscription
     ) {
       agents[id] = {
         account,
@@ -2816,6 +2795,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(limits.length > 0 && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
+        ...(subscription ? { subscription } : {}),
       }
     }
   }

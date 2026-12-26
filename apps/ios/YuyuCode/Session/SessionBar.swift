@@ -273,7 +273,7 @@ struct AlsoOpenOnCapsule: View {
 struct BotWorkHeaderPill: View {
   let bot: BotView?
   let botName: String
-  let homeHost: HostModel
+  let homeHost: HostModel?
   let openBotChat: (() -> Void)?
 
   var body: some View {
@@ -281,7 +281,7 @@ struct BotWorkHeaderPill: View {
       openBotChat?()
     } label: {
       HStack(spacing: 7) {
-        if let bot {
+        if let bot, let homeHost {
           BotAvatarView(
             avatar: bot.avatar, size: 18, status: bot.status, host: homeHost, botId: bot.id,
             fallbackName: bot.name, ground: Palette.card

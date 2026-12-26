@@ -14,6 +14,7 @@ import {
   applyGuardedPinFallbackChange,
   applyGuardedTimeoutChange,
   approvalAuthDecision,
+  authResultMayUnlockAppLock,
   AuthAttemptOutcome,
   AuthMethodKind,
   BiometricCapability,
@@ -40,6 +41,7 @@ import {
 export const SECURITY_LOCK_STATE_KEY: string = 'kettu_security_lock_state';
 
 const PREFS_NAME: string = 'kettu-security';
+const KEY_CONFIRM_FULL_ACCESS: string = 'confirmFullAccess';
 const KEY_ENABLED: string = 'lockEnabled';
 const KEY_TIMEOUT_MS: string = 'lockTimeoutMs';
 const KEY_ALLOW_PIN_FALLBACK: string = 'allowPinFallback';
@@ -71,6 +73,7 @@ class SecurityLockStore {
   private faceTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
   private fingerprintTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
   private pinTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+  private confirmFullAccess: boolean = false;
   private loaded: boolean = false;
   private locked: boolean = false;
   private authenticating: boolean = false;
@@ -85,6 +88,7 @@ class SecurityLockStore {
       this.prefs = undefined;
     }
     this.config = this.readPrefs();
+    this.confirmFullAccess = this.readBoolean(KEY_CONFIRM_FULL_ACCESS, false);
     this.probeCapabilities();
     this.loaded = true;
     this.locked = shouldLockOnLaunch(this.config, this.capability);
@@ -101,6 +105,7 @@ class SecurityLockStore {
   snapshot(): SecurityLockSnapshot {
     return {
       loaded: this.loaded,
+      confirmFullAccess: this.confirmFullAccess,
       enabled: this.config.enabled,
       locked: this.locked,
       authenticating: this.authenticating,
@@ -239,10 +244,11 @@ class SecurityLockStore {
    * sensitive remote actions (such as same-account discovery pairing). Falls back gracefully
    * only when UserAuthenticationKit reports all auth methods unsupported (Previewer/emulator).
    */
-  async confirmIdentity(promptTitle: string): Promise<AuthAttemptOutcome> {
+  async confirmIdentity(promptTitle: string, allowUnavailable: boolean = true): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
     const decision = approvalAuthDecision(this.capability);
     if (decision === 'fallback_unavailable') {
+      if (!allowUnavailable) return 'unsupported';
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'userAuth unavailable in this environment; allowing graceful fallback');
       return 'success';
     }
@@ -254,11 +260,31 @@ class SecurityLockStore {
     return this.authenticate(promptTitle, true);
   }
 
-  async confirmRoutineFullAccess(promptTitle: string): Promise<boolean> {
-    if (!this.config.enabled) return true;
+  async verifySensitiveAction(promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
-    if (!hasAnyEnrolledAuth(this.capability) || this.locked || this.authenticating) return false;
-    return (await this.authenticate(promptTitle, this.config.allowPinFallback)) === 'success';
+    if (!this.loaded || this.locked || this.authenticating) return 'busy';
+    if (!hasAnyEnrolledAuth(this.capability)) return 'notEnrolled';
+    const result = await this.authenticate(promptTitle, this.config.allowPinFallback);
+    return this.locked ? 'lockedOut' : result;
+  }
+
+  async setConfirmFullAccess(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
+    const result = await this.verifySensitiveAction(promptTitle);
+    if (result === 'success') {
+      this.confirmFullAccess = next;
+      this.writePref(KEY_CONFIRM_FULL_ACCESS, next);
+    }
+    this.publish();
+    return result;
+  }
+
+  async mayChooseFullAccess(promptTitle: string): Promise<boolean> {
+    return !this.confirmFullAccess || (await this.verifySensitiveAction(promptTitle)) === 'success';
+  }
+
+  async confirmRoutineFullAccess(promptTitle: string): Promise<boolean> {
+    if (!this.config.enabled && !this.confirmFullAccess) return true;
+    return (await this.verifySensitiveAction(promptTitle)) === 'success';
   }
 
   async setEnabled(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
@@ -383,7 +409,6 @@ class SecurityLockStore {
       this.publish();
       return Promise.resolve('notEnrolled');
     }
-    const mayUnlockAppLock = !allowPinFallback || this.config.allowPinFallback;
     const authTypes = this.toUserAuthTypes(methods);
     const trustLevel = this.selectTrustLevel(methods);
     const authParam: userAuth.AuthParam = {
@@ -399,7 +424,7 @@ class SecurityLockStore {
     return new Promise<AuthAttemptOutcome>((resolve: (value: AuthAttemptOutcome) => void): void => {
       let settled = false;
       let instance: userAuth.UserAuthInstance | null = null;
-      const finish = (code: number): void => {
+      const finish = (code: number, usedMethod?: AuthMethodKind): void => {
         if (settled) {
           return;
         }
@@ -408,6 +433,11 @@ class SecurityLockStore {
         this.authenticating = false;
         const lockedByBackground = this.lockedDuringAuth;
         this.lockedDuringAuth = false;
+        const mayUnlockAppLock = authResultMayUnlockAppLock(
+          allowPinFallback,
+          this.config.allowPinFallback,
+          usedMethod,
+        );
         const outcome = mapUserAuthResultCode(code);
         if (outcome === 'success' && mayUnlockAppLock) {
           this.backgroundedAt = null;
@@ -438,8 +468,9 @@ class SecurityLockStore {
             }
             const code = result !== undefined && typeof result.result === 'number' ?
               result.result : USER_AUTH_GENERAL_ERROR;
+            const usedMethod = result !== undefined ? this.mapUserAuthType(result.authType) : undefined;
             hilog.info(LOG_DOMAIN, LOG_TAG, 'userAuth result code %{public}d', code);
-            finish(code);
+            finish(code, usedMethod);
           },
         };
         instance.on('result', callback);
@@ -450,6 +481,19 @@ class SecurityLockStore {
         finish(code);
       }
     });
+  }
+
+  private mapUserAuthType(authType: userAuth.UserAuthType | undefined): AuthMethodKind | undefined {
+    if (authType === userAuth.UserAuthType.FACE) {
+      return 'face';
+    }
+    if (authType === userAuth.UserAuthType.FINGERPRINT) {
+      return 'fingerprint';
+    }
+    if (authType === userAuth.UserAuthType.PIN) {
+      return 'pin';
+    }
+    return undefined;
   }
 
   private toUserAuthTypes(methods: AuthMethodKind[]): userAuth.UserAuthType[] {

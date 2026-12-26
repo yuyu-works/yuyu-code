@@ -287,7 +287,12 @@ export function MigratorCacheRow({
         name={
           cache?.cached && cache.version ? (
             <span className="k-mig-source-head">
-              <span>{`kettu-migrate v${cache.version} (${storageBytes(cache.sizeBytes)})`}</span>
+              <span>
+                {t('migration.cache.cachedTitle', {
+                  version: cache.version,
+                  size: storageBytes(cache.sizeBytes),
+                })}
+              </span>
               {cache.verified && (
                 <span className="k-mig-pill" data-tone="verified">
                   <Icon icon={SecurityCheckIcon} size={12} />

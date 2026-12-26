@@ -39,6 +39,7 @@ function channelOf(kept: Route): DeviceChannel {
   return {
     handshakeHash: new Uint8Array(32),
     handshakeMs: 1,
+    received: 0,
     onMessage: () => {},
     onBytes: () => {},
     onPart: () => {},

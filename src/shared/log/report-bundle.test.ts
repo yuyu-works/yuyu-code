@@ -393,6 +393,25 @@ describe('buildReportFiles and personal details', () => {
     }
   })
 
+  it('tells nothing of the subscription of an account (#1484)', async () => {
+    const base = await personalParts([])
+    for (const { status } of base.host!.agents) {
+      status.subscription = {
+        date: { day: '2031-05-17', source: 'exact', asOf: '2031-04-02' },
+        renews: true,
+        renewsSet: true,
+        stopped: { at: 1_936_000_000_000 },
+        routines: 3,
+        bots: 1,
+      }
+    }
+    const files = await buildReportFiles(base)
+    expect(files.get('agents.json')).toContain('"Claude Max"')
+    for (const leaked of ['subscription', '2031-', '1936000000000']) {
+      expect(holding(files, leaked), leaked).toEqual([])
+    }
+  })
+
   it('keeps what a maintainer needs to tell what happened', async () => {
     const files = await buildReportFiles(await personalParts([]))
     const agents = JSON.parse(files.get('agents.json') as string)
@@ -574,6 +593,31 @@ describe('settingsForReport', () => {
       data: { keys: { '<relay>': '<relay>' } },
     })
     expect(JSON.parse(files.get('host-log.json') as string)[0]).toMatchObject({ at, level: 'info' })
+  })
+
+  it('leaves out what a record keeps for this computer alone', async () => {
+    const base = await parts([])
+    const record = (data: unknown): string =>
+      JSON.stringify({ time: new Date(NOW - 60_000).toISOString(), level: 'info', data })
+    const log = path.join(base.logDir!, 'remote-host.log')
+    const node = { node: 'Osaka', ms: 412 }
+    await writeFile(
+      log,
+      [
+        record({ local: node, kept: 1 }),
+        // One cut short, as when the computer lost power, cannot be told apart from it.
+        record({ local: node, kept: 2 }).slice(0, -8),
+        record({ patch: { local: 'kept 3' } }),
+      ].join('\n'),
+    )
+    await utimes(log, new Date(NOW), new Date(NOW))
+    const files = await buildReportFiles(base)
+    const kept = (files.get('logs/remote-host.log') as string).trimEnd().split('\n')
+    expect(kept.map((entry) => JSON.parse(entry).data)).toEqual([
+      { kept: 1 },
+      { patch: { local: 'kept 3' } },
+    ])
+    expect(text(files)).not.toContain('Osaka')
   })
 
   it('writes a settings change to the log without the own relays it refers to', () => {

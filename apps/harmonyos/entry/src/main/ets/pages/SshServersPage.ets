@@ -22,6 +22,7 @@ import {
   activeSshVaultCredentials,
   activeSshVaultServers,
   canTrustSshProbes,
+  visibleInlineText,
   sshServerEndpoint,
   trustableSshHostKeyEntries,
 } from '@yuyu/kit';
@@ -986,7 +987,7 @@ export struct SshServersPage {
                   Row({ space: 10 }) {
                     Column({ space: 4 }) {
                       Row({ space: 6 }) {
-                        Text(srv.alias)
+                        Text(visibleInlineText(srv.name?.trim() ? srv.name! : srv.alias))
                           .fontSize(scaledFont(15.5, this.textScaleIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink)
@@ -1011,7 +1012,7 @@ export struct SshServersPage {
                       }
 
                       Row({ space: 6 }) {
-                        Text(sshServerEndpoint(srv))
+                        Text(visibleInlineText(sshServerEndpoint(srv)))
                           .fontSize(scaledFont(12.5, this.textScaleIndex))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3)
@@ -1040,7 +1041,7 @@ export struct SshServersPage {
                   .width('100%')
                   .padding({ left: 16, right: 14, top: 13, bottom: 13 })
                   .onClick(() => this.openServerDetail(srv))
-                }, (srv: SshVaultServer) => srv.id)
+                }, (srv: SshVaultServer) => `${srv.id}:${srv.name ?? srv.alias}:${sshServerEndpoint(srv)}`)
               }
               .width('100%')
               .borderRadius(16)

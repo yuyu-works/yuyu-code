@@ -10,12 +10,14 @@ export function DiffBlock({
   full = false,
   fullKey,
   forceOpenNonce = 0,
+  countInFolds = false,
 }: {
   diff: Extract<ToolContent, { type: 'diff' }>
   projectPath: string
   full?: boolean
   fullKey?: string
   forceOpenNonce?: number
+  countInFolds?: boolean
 }) {
   const { t } = useTranslation('session')
   return (
@@ -28,7 +30,9 @@ export function DiffBlock({
         more={t('tool.showFullDiff')}
         defaultOpen={full}
         resetKey={fullKey}
+        contentKey={`${diff.path}:${diff.oldText ?? ''}:${diff.newText}`}
         forceOpenNonce={forceOpenNonce}
+        countInFolds={countInFolds}
         buttonClassName="mx-2 my-1"
       >
         <Diff

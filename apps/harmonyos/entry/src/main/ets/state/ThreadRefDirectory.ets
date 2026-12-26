@@ -1,7 +1,7 @@
 // The sessions and Bot requests the replies of one thread can name: what the app already lists of
 // every paired computer. It never asks a computer about an id.
 
-import { ownHostIdOf, threadRefMark, ThreadRefIndex } from '@yuyu/kit';
+import { botChatForSessionId, ownHostIdOf, rawSessionIdOf, threadRefMark, ThreadRefIndex } from '@yuyu/kit';
 import type {
   BotRequest,
   HostSummary,
@@ -14,6 +14,8 @@ import type {
 import type { AppLanguage } from '../theme/Strings';
 import { threadRefMarkLabel, threadRefStrings } from '../theme/ThreadRefStrings';
 import type { AppStore } from './AppStore';
+import type { HostWireEvent } from './LiveSessions';
+import { GitHubReferences } from './GitHubReferences';
 
 // Lists change several times in one update from a computer; the texts look once after them all.
 const SETTLE_MS = 50;
@@ -26,6 +28,11 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   /** Set by the thread's page: what a tap and a long press on a reference do. */
   onOpen: (target: ThreadRefTarget) => void = () => {};
   onDetails: (target: ThreadRefTarget) => void = () => {};
+
+  github?: GitHubReferences;
+  onGitHub: (url: string) => void = () => {};
+  private sessionId: string = '';
+  private stopEvents?: () => void;
 
   private index: ThreadRefIndex = new ThreadRefIndex();
   private sessionLists: SessionSummary[][] = [];
@@ -41,8 +48,30 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   private timer: number = -1;
   private disposed: boolean = false;
 
-  /** Takes the store's lists. Called on every change of the store, so it only compares them. */
-  sync(store: AppStore, threadHostId: string, language: AppLanguage): void {
+  /** Only the thread page owns the session binding and its GitHub subscription. */
+  sync(store: AppStore, threadHostId: string, language: AppLanguage, sessionId: string, folder: string): void {
+    if (this.sessionId !== sessionId) {
+      this.github?.dispose();
+      this.stopEvents?.();
+      this.sessionId = sessionId;
+      const refs = new GitHubReferences(threadHostId, (method: string, params: Object): Promise<Object | null> =>
+        store.requestHost(threadHostId, method, params), store.gitHubReferenceWatch(threadHostId));
+      refs.onOpen = this.onGitHub;
+      this.github = refs;
+      this.stopEvents = store.onHostEvent((id: string, event: HostWireEvent): void => {
+        if (event.type === 'git.reference') refs.receive(id, event.raw);
+      });
+    }
+    if (this.github !== undefined) {
+      const current = store.activeSessionId === sessionId && store.isHostConnected(threadHostId);
+      this.github.setRepository(current ? store.gitStatusFor(threadHostId, folder)?.github : undefined);
+      this.github.setActive(current && store.inForeground);
+    }
+    this.syncLists(store, threadHostId, language);
+  }
+
+  /** Detail sheets also need fresh lists, even while the thread stays unchanged. */
+  syncLists(store: AppStore, threadHostId: string, language: AppLanguage): void {
     const lists: SessionSummary[][] = [
       store.sessions, store.subSessions, store.botSessions, store.taskSessions, store.archivedSessions,
     ];
@@ -95,6 +124,8 @@ export class ThreadRefDirectory implements ThreadRefLookup {
 
   dispose(): void {
     this.disposed = true;
+    this.stopEvents?.();
+    this.github?.dispose();
     clearTimeout(this.timer);
     this.timer = -1;
   }
@@ -177,4 +208,28 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   private host(id: string): HostSummary | undefined {
     return this.hosts.find((h: HostSummary): boolean => h.id === id);
   }
+}
+
+export interface ThreadRefBotChatTarget {
+  hostId: string;
+  botId: string;
+  chatId: string;
+}
+
+/**
+ * Resolves the paired Bot chat route for a referenced `bot_main` session without ever falling back
+ * to a same-ID Bot on the session's computer or an unpaired host.
+ */
+export function resolveThreadRefBotChat(
+  store: AppStore,
+  session: SessionSummary,
+): ThreadRefBotChatTarget | undefined {
+  const bot = session.bot;
+  if (bot === undefined || bot.role !== 'main') return undefined;
+  const homeId = store.resolveBotHomeHost(session.hostId, bot);
+  if (!store.hasPairedHost(homeId)) return undefined;
+  const owner = store.botById(homeId, bot.botId);
+  const chat = owner === undefined ? undefined : botChatForSessionId(owner, rawSessionIdOf(session.id));
+  if (chat === undefined) return undefined;
+  return { hostId: homeId, botId: bot.botId, chatId: chat.id };
 }

@@ -16,6 +16,7 @@ import {
   routineChangeShowsPrompt,
   routineReadRootsEqual,
   schedulesEqual,
+  visibleInlineText,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -204,8 +205,10 @@ function formatAgentWithModel(
   store: AppStore,
 ): string {
   const parts: string[] = [store.agentDisplayName(hostId, agentId)];
-  if (model !== undefined && model.length > 0) parts.push(model);
-  if (effort !== undefined && effort.length > 0) parts.push(effort);
+  const modelLabel = store.formatModelChoiceLabel(hostId, agentId, model);
+  if (modelLabel !== null) parts.push(modelLabel);
+  const effortLabel = store.formatEffortChoiceLabel(hostId, agentId, model, effort);
+  if (effortLabel !== null) parts.push(effortLabel);
   return parts.join(' · ');
 }
 
@@ -258,7 +261,7 @@ export struct RoutineChangeLine {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.threadText);
       if (this.entry.routine.name.length > 0) {
-        Text(`· ${visibleText(this.entry.routine.name)}`)
+        Text(`· ${visibleInlineText(this.entry.routine.name)}`)
           .fontSize(13)
           .fontColor(this.palette.threadMuted)
           .maxLines(1)

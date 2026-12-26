@@ -12,7 +12,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
-import type { IdleArchiveDays } from './idle-archive'
+import type { IdleArchiveDays, IdleArchivePause } from './idle-archive'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -145,6 +145,7 @@ import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './prox
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
+import type { AgentSubscription, SubscriptionChange } from './agent-subscription'
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
 import type { CompactUnit } from './auto-compact'
 import type {
@@ -1166,6 +1167,11 @@ export interface AgentStatus {
   release?: { version: string; registry: boolean } | null
   signIn: 'unknown' | 'signed-in' | 'required'
   /**
+   * Its process keeps the account from before the last sign-in, which it takes up once no session
+   * is busy.
+   */
+  signInWaits?: true
+  /**
    * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
    * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
    * back to `'signed-in'` until real authentication or a prompt succeeds.
@@ -1179,6 +1185,11 @@ export interface AgentStatus {
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
+  /**
+   * When the account's subscription renews or ends, and whether it has stopped; absent for an agent
+   * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
+   */
+  subscription?: AgentSubscription
   providers?: AgentProvider[]
   providersError?: string | null
   /**
@@ -1315,6 +1326,7 @@ export interface AgentStatus {
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
+    rereadHistory?: true // Can replay to a separate target without resuming the session.
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
     /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
@@ -2642,6 +2654,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { agentId: AgentId; force?: boolean; afterSignIn?: boolean }
     result: void
   }
+  // Sets the day (`YYYY-MM-DD`) the account's subscription ends and whether it renews by itself,
+  // each as the user says; null goes back to what is known without them.
+  'agents.setSubscription': { params: { agentId: AgentId } & SubscriptionChange; result: void }
   'agents.listSessions': {
     params: { agentId: AgentId; projectPath: string; cursor?: string; allFolders?: boolean }
     result: { sessions: ImportableSession[]; nextCursor: string | null }
@@ -3393,7 +3408,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
   'bots.moveToFront': { params: { requestId: string }; result: BotRequest }
   // Moves a Bot whose work has finished to another home computer.
-  'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
+  'bots.moveHome': { params: { botId: string; hostId: string; skipUnread?: string }; result: void }
   // From the computer a Bot moves away from: takes the Bot in here.
   'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
@@ -4089,6 +4104,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
   'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
+  'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -4175,6 +4192,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: void }
   // Reads the native conversation branch tree inside a single session (Pi).
   'sessions.branches': {
     params: { sessionId: string }
@@ -4517,7 +4535,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The damaged files the user has not been told of; `seen` marks those with these ids as told.
   'sessions.unreadable': { params: { seen?: string[] }; result: UnreadableNotice[] }
   // How many sessions, and yuyu: tasks, archiving after these days without activity would take now.
-  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
+  'sessions.countInactive': {
+    params: { days: IdleArchiveDays }
+    result: { count: number; paused?: IdleArchivePause }
+  }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -4599,8 +4620,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: BranchGraphPage
   }
   // Switches to a local branch, or creates it from HEAD and switches to it.
+  // When `expectedHead` is set with `create: true`, refuses with `conflict` unless HEAD is still that commit.
   'git.switchBranch': {
-    params: { projectPath: string; branch: string; create: boolean }
+    params: { projectPath: string; branch: string; create: boolean; expectedHead?: string }
     result: GitOperation
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
@@ -5703,6 +5725,7 @@ export const HOST_METHODS = [
   'agents.codebuddySettings',
   'agents.setCodebuddySite',
   'agents.refreshAccount',
+  'agents.setSubscription',
   'agents.listSessions',
   'agents.options',
   'agents.pinModel',
@@ -5900,6 +5923,7 @@ export const HOST_METHODS = [
   'host.shortage.unwatch', // yuyu: ours
   'host.shortage.stop', // yuyu: ours
   'host.takeDamagedRecords', // yuyu: ours
+  'sessions.idleArchivePause', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
@@ -5919,6 +5943,7 @@ export const HOST_METHODS = [
   'sessions.previewUndoTurn',
   'sessions.undoTurn',
   'sessions.fork',
+  'sessions.rereadHistory',
   'sessions.branches',
   'sessions.switchBranch',
   'worktrees.inspect',
@@ -6474,6 +6499,9 @@ export type HostEvent =
       signInId?: string
       deviceCode?: string
     }
+  // To that port too, from Codex: the user signed in, and only the account is still to be read.
+  // Older hosts do not say so.
+  | { type: 'agents.signInAuthorized'; agentId: AgentId; signInId?: string }
   // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
   // older hosts that do not support named project groups.
   | {
@@ -6524,6 +6552,7 @@ export type HostEvent =
     }
   | { type: 'usage.status'; status: UsageStatus }
   | { type: 'idleRelease.changed'; state: IdleReleaseState }
+  | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
   // yuyu: to a port watching for a shortage; null once there is room again

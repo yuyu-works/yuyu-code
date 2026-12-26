@@ -138,7 +138,7 @@ struct GeneralSettingsPage: View {
           }
         }) {
           MenuValue(
-            text: Text(verbatim: models(pinned.agentId).first { $0.value == pinned.model }?.name ?? pinned.model))
+            text: Text(verbatim: host.formatModelChoiceLabel(agentId: pinned.agentId, model: pinned.model) ?? pinned.model))
         }
       }
       .frame(minHeight: 42)

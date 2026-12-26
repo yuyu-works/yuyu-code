@@ -57,6 +57,7 @@ import {
   reviewItemTagLabel,
   reviewItemTitle,
   reviewItemTone,
+  runningPanoramaLiveJobs,
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -109,6 +110,8 @@ export struct OverviewPage {
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenDetail?: (rowId: string, hostId: string) => void;
   onOpenTeam?: (teamId: string) => void;
+  /** For a device that waits to be let into a team. */
+  onOpenWaiting?: (teamId: string, requestId: string) => void;
   onOpenUsage?: () => void;
   onOpenComputers?: () => void;
   onOpenHostAgents?: (hostId: string) => void;
@@ -169,7 +172,7 @@ export struct OverviewPage {
       || next.some((item: UnifiedReviewItem, i: number): boolean => item.unread !== this.review[i].unread)) {
       this.review = next;
     }
-    const running = buildPanoramaLiveJobs(this.store, hostId, this.lang()).length;
+    const running = runningPanoramaLiveJobs(buildPanoramaLiveJobs(this.store, hostId, this.lang())).length;
     if (running !== this.runningCount) this.runningCount = running;
     if (hostId !== this.shownScope) {
       // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
@@ -870,7 +873,7 @@ export struct OverviewPage {
       Column({ space: 14 }) {
         if (this.visibleTeamRows().length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('team', yuyuTeamCopy(this.lang()).overviewGroup, this.palette.attDot);
+            this.TierSectionHeader('team', yuyuTeamCopy(this.lang()).overviewGroup, this.palette.att, this.palette.attTint);
             ForEach(
               this.visibleTeamRows(),
               (row: TeamOverviewRow) => {
@@ -881,7 +884,7 @@ export struct OverviewPage {
                   language: this.lang(),
                   textSizeIndex: this.textStep(),
                   onOpen: (): void => {
-                    if (this.onOpenTeam !== undefined) this.onOpenTeam(row.teamId);
+                    if (this.onOpenWaiting !== undefined) this.onOpenWaiting(row.teamId, row.requestId);
                   },
                 });
               },
@@ -894,7 +897,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('blocking').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.attDot);
+            this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.att, this.palette.attTint);
             ForEach(
               this.visibleIn('blocking'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -907,7 +910,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('delivery').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('delivery', overviewStrings(this.lang()).groupDelivery, this.palette.info);
+            this.TierSectionHeader('delivery', overviewStrings(this.lang()).groupDelivery, this.palette.info, this.palette.infoTint);
             ForEach(
               this.visibleIn('delivery'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -920,7 +923,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('failure').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('failure', overviewStrings(this.lang()).groupFailure, this.palette.dangerStrong);
+            this.TierSectionHeader('failure', overviewStrings(this.lang()).groupFailure, this.palette.dangerStrong, this.palette.dangerTint);
             ForEach(
               this.visibleIn('failure'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -943,13 +946,15 @@ export struct OverviewPage {
   }
 
   @Builder
-  private TierSectionHeader(group: ReviewGroup, title: string, dotColor: string) {
+  private TierSectionHeader(group: ReviewGroup, title: string, ink: string, tint: string) {
     Row({ space: 6 }) {
-      Column().width(7).height(7).borderRadius(3.5).backgroundColor(dotColor);
       Text(title)
-        .fontSize(scaledFont(13, this.textStep()))
+        .fontSize(scaledFont(12, this.textStep()))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink3);
+        .fontColor(ink)
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .backgroundColor(tint)
+        .borderRadius(999);
       Text(`${this.countIn(group)}`)
         .fontSize(scaledFont(12.5, this.textStep()))
         .fontColor(this.palette.faint);

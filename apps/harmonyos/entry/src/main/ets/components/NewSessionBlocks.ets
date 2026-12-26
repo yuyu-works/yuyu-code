@@ -93,6 +93,7 @@ export function buildAgentDisplayRows(
 ): AgentDisplayRow[] {
   const hs = homeNewSessionStrings(lang);
   const byId = new Map<string, AgentDisplayRow>();
+  const excluded = new Set<string>();
 
   for (let i = 0; i < liveAgents.length; i++) {
     const a = liveAgents[i];
@@ -113,6 +114,11 @@ export function buildAgentDisplayRows(
 
   for (let i = 0; i < richAgents.length; i++) {
     const r = richAgents[i];
+    if (r.hidden === true || (r.registered === false && r.installed)) {
+      byId.delete(r.id);
+      excluded.add(r.id);
+      continue;
+    }
     const existing = byId.get(r.id);
     const parts: string[] = [];
     if (r.account?.plan !== undefined && r.account.plan.length > 0) parts.push(r.account.plan);
@@ -123,7 +129,7 @@ export function buildAgentDisplayRows(
     const needsSignIn = !r.outdated && (r.signIn === 'required' ||
       (r.account !== undefined && !r.account.signedIn && r.apiKey?.set !== true));
     const busy = r.task !== undefined && (r.task.status === 'running' || r.task.status === 'pending');
-    const installed = r.available || r.outdated || r.pkg?.installed === true || existing !== undefined;
+    const installed = r.registered !== false && (r.available || r.outdated || existing !== undefined);
     byId.set(r.id, {
       id: r.id,
       name: r.name || existing?.name || r.id,
@@ -142,9 +148,13 @@ export function buildAgentDisplayRows(
 
   for (let i = 0; i < allStatuses.length; i++) {
     const st = allStatuses[i];
-    if (byId.has(st.id)) continue;
-    const installed = !st.uninstalled && (st.cliInstalled || st.packageInstalled === true || st.state === 'ready' || st.state === 'disabled');
-    const enabled = st.state !== 'disabled';
+    if (byId.has(st.id) || excluded.has(st.id)) continue;
+    if (st.hidden === true) continue;
+    const missing = st.state === 'not-installed' || st.state === 'node-missing' || st.state === 'node-outdated';
+    const canStart = !st.uninstalled && !missing && (st.packageInstalled !== false || st.cliInstalled);
+    if (st.registered === false && canStart) continue;
+    const installed = st.registered !== false && canStart;
+    const enabled = st.disabled !== true && st.state !== 'disabled';
     byId.set(st.id, {
       id: st.id,
       name: st.name || st.id,
@@ -894,18 +904,15 @@ export struct NewSessionProjectSheet {
   @State private query: string = '';
   @State private showAllRecent: boolean = false;
 
-  private sortedProjects(): LiveProject[] {
+  private matchingProjects(): LiveProject[] {
     const q = this.query.trim().toLowerCase();
-    const list = q.length === 0
-      ? this.projects.slice()
-      : this.projects.filter((p: LiveProject): boolean =>
-          p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q));
-    list.sort((a: LiveProject, b: LiveProject): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
-    return list;
+    if (q.length === 0) return this.projects;
+    return this.projects.filter((p: LiveProject): boolean =>
+      p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q));
   }
 
   private shownProjects(): LiveProject[] {
-    const all = this.sortedProjects();
+    const all = this.matchingProjects();
     if (this.query.trim().length > 0 || this.showAllRecent || all.length <= 4) {
       return all;
     }
@@ -920,7 +927,7 @@ export struct NewSessionProjectSheet {
 
   private hiddenMoreCount(): number {
     if (this.query.trim().length > 0 || this.showAllRecent) return 0;
-    return Math.max(0, this.sortedProjects().length - this.shownProjects().length);
+    return Math.max(0, this.matchingProjects().length - this.shownProjects().length);
   }
 
   build() {

@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.sshTargets
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.answerKey
@@ -127,6 +128,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
@@ -171,7 +173,7 @@ import kotlin.math.ceil
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 
 // ============================================================================
-// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）与 Home 卡片（InlinePendingRequestCard）
+// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）
 // 1:1 复刻 iOS RequestDock.swift / RequestCard.swift / WaitingCards.swift
 // ============================================================================
 
@@ -443,90 +445,6 @@ internal fun RequestDock(
             }
         }
     }
-}
-
-/**
- * A waiting request on Home's Needs you card, answered with the session dock's own bodies and the
- * request's real options. What needs the whole session to read or answer opens it instead.
- */
-@Composable
-fun InlinePendingRequestCard(
-    request: ThreadRequest,
-    failure: String?,
-    onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
-    onOpenSession: () -> Unit,
-    modifier: Modifier = Modifier,
-    hostState: HostUiState? = null,
-    onOpenRoutine: ((String) -> Unit)? = null,
-    onEditBotChange: ((com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill) -> Unit)? = null,
-    sessionId: String? = null,
-    host: HostModel? = null,
-    selectedDecisionOptionId: ((String) -> String?)? = null,
-    onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
-    onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(
-                icon = requestIcon(request),
-                size = 15.dp,
-                tint = colors.attDot,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            val inlineAgentName = resolveSessionAgentName(hostState, sessionId)
-            Text(
-                text = formatRequestHeaderHeadline(requestHeader(request, hostState?.name, inlineAgentName)),
-                style = YuyuType.buttonSmall,
-                color = colors.ink,
-                maxLines = REQUEST_HEADER_MAX_LINES,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (answersOnCard(request)) {
-            RequestInteractiveContent(
-                request = request,
-                compact = true,
-                onAnswer = onAnswer,
-                onOpenSession = onOpenSession,
-                hostState = hostState,
-                host = host,
-                onOpenRoutine = onOpenRoutine,
-                sessionId = sessionId,
-            )
-        } else {
-            YuyuButton(
-                text = YuyuStrings.t("Open session"),
-                icon = YuyuIcon.External,
-                style = YuyuButtonStyle.Primary,
-                compact = true,
-                onClick = onOpenSession,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (failure != null) HostBanner(text = failure)
-    }
-}
-
-/** An MCP server's form or page, a publish, a problem report and a workflow suggestion are answered in their session. */
-private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
-    is ThreadRequest.Elicitation,
-    is ThreadRequest.MarketPublish,
-    is ThreadRequest.ProblemReport,
-    is ThreadRequest.WorkflowProposal,
-    is ThreadRequest.GenUi,
-    is ThreadRequest.Decision,
-    -> false
-    is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation == null
-    else -> true
 }
 
 // ============================================================================
@@ -1469,7 +1387,7 @@ private fun ElicitationRequestBody(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Mcp, title = elicitation.server)
+                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(elicitation.server))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -1683,7 +1601,7 @@ private fun ElicitationRequestBody(
         }
         is PendingElicitation.Url -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Globe, title = elicitation.server, subtitle = YuyuStrings.t("Browser sign-in"))
+                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(elicitation.server), subtitle = YuyuStrings.t("Browser sign-in"))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -2226,6 +2144,9 @@ private fun ProblemReportAttachmentLine(
 // 12. MarketPublish：Marketplace 发布/下架（可见性选择 + 发布说明）
 // ----------------------------------------------------------------------------
 
+internal val MarketPublishEntry.Item.visibleName: String
+    get() = visibleRequestSingleLine(name)
+
 @Composable
 private fun MarketPublishRequestBody(
     request: ThreadRequest.MarketPublish,
@@ -2246,7 +2167,7 @@ private fun MarketPublishRequestBody(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
             icon = YuyuIcon.Marketplace,
-            title = entry.item.name,
+            title = entry.item.visibleName,
             subtitle = buildString {
                 append(entry.item.kind)
                 if (!entry.version.isNullOrBlank()) append(" · v${entry.version}")
@@ -3277,9 +3198,7 @@ internal fun PermissionRequestDetails(
         } else if (target != null && !shownInDiff) {
             RequestCodePreviewBox(text = target, maxLines = maxLines)
         }
-        if (diffPaths.isEmpty()) {
-            presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
-        }
+        presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
         if (presentation.inputCut) {
             Text(
                 text = allowUnseenMessage(presentation),
@@ -3946,8 +3865,8 @@ internal fun requestHeadline(
         ?: YuyuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> YuyuStrings.t("Plan ready")
     is ThreadRequest.Elicitation -> when (val e = request.elicitation) {
-        is PendingElicitation.Form -> e.server
-        is PendingElicitation.Url -> e.server
+        is PendingElicitation.Form -> visibleRequestSingleLine(e.server)
+        is PendingElicitation.Url -> visibleRequestSingleLine(e.server)
         PendingElicitation.Other -> YuyuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> YuyuStrings.tf("Use %@", request.entry.deviceName)
@@ -4015,9 +3934,7 @@ internal fun requestHeadline(
             }
         }
     }
-    is ThreadRequest.BotSshAccess -> request.entry.alias.ifBlank {
-        request.entry.endpoint.ifBlank { YuyuStrings.t("SSH access") }
-    }
+    is ThreadRequest.BotSshAccess -> request.entry.serverLabel()
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
     is ThreadRequest.BotWorkRequest -> {
@@ -4642,22 +4559,34 @@ private fun BotChangeRequestBody(
     val pairedHosts = host?.app?.state?.collectAsState()?.value?.hosts.orEmpty()
     val grantLookup = remember(hostState, pairedHosts) { BotGrantLookup.from(hostState, pairedHosts) }
     val allCardGrants = remember(entry) { entry.bot.grants.orEmpty() + entry.before?.grants.orEmpty() }
-    val missingLookup = remember(allCardGrants, grantLookup) { botGrantsMissingLookup(allCardGrants, grantLookup) }
-    var refreshedTargetsOnce by remember(request.id, host?.id) { mutableStateOf(false) }
-    var refreshedSshOnce by remember(request.id, host?.id) { mutableStateOf(false) }
-    LaunchedEffect(request.id, host?.id, host?.isOnline, missingLookup.needsBotTargets, missingLookup.needsSshServers) {
-        val h = host ?: return@LaunchedEffect
-        if (!h.isOnline) return@LaunchedEffect
-        if (missingLookup.needsBotTargets && !refreshedTargetsOnce) {
-            refreshedTargetsOnce = true
-            h.refreshBotTargets()
-        }
-        if (missingLookup.needsSshServers && !refreshedSshOnce) {
-            refreshedSshOnce = true
-            h.refreshSshServers()
-        }
+    val missingLookup = remember(entry, grantLookup) {
+        val missing = botGrantsMissingLookup(allCardGrants, grantLookup)
+        if (entry.sshTargets(grantLookup.selfHostId, grantLookup.sshServers) == null) {
+            missing.copy(needsSshServers = true)
+        } else missing
     }
-    val presentation = remember(entry, grantLookup) { buildBotChangePresentation(entry, grantLookup) }
+    BotGrantLookupRefresher(
+        cardKey = request.id,
+        hostId = host?.id,
+        isOnline = host?.isOnline == true,
+        missingLookup = missingLookup,
+        onRefreshBotTargets = { host?.refreshBotTargets() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+        onRefreshSshServers = { host?.refreshSshServers() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+    )
+    val presentation = remember(entry, grantLookup, hostState?.agentOptions, hostState?.providers) {
+        buildBotChangePresentation(
+            entry = entry,
+            grantLookup = grantLookup,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+            },
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val targetLabel = buildString {
@@ -4758,7 +4687,7 @@ private fun BotChangeRequestBody(
 
         if (presentation.toolRows.isNotEmpty()) {
             val maxTools = 4
-            var showAllTools by remember(request.id, presentation.toolRows) { mutableStateOf(false) }
+            var showAllTools by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.toolRows.size > maxTools && !showAllTools) {
                 showAllTools = true
             }
@@ -4825,7 +4754,7 @@ private fun BotChangeRequestBody(
 
         if (presentation.grantDiffRows.isNotEmpty()) {
             val maxGrantDiffs = 4
-            var showAllGrantDiffs by remember(request.id, presentation.grantDiffRows) { mutableStateOf(false) }
+            var showAllGrantDiffs by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.grantDiffRows.size > maxGrantDiffs && !showAllGrantDiffs) {
                 showAllGrantDiffs = true
             }
@@ -4936,7 +4865,7 @@ private fun BotChangeRequestBody(
         }
 
         if (presentation.showCreateGrantsList && presentation.createGrantRows.isNotEmpty()) {
-            var showAllGrants by remember(request.id, presentation.createGrantRows) { mutableStateOf(false) }
+            var showAllGrants by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.createGrantRows.size > 4 && !showAllGrants) { showAllGrants = true }
             val visibleGrants = if (showAllGrants) presentation.createGrantRows else presentation.createGrantRows.take(4)
             Column(
@@ -5113,6 +5042,7 @@ private fun BotChangeRequestBody(
                                     grants = grants,
                                     changeRequestId = entry.id,
                                     changeSessionId = sessionId,
+                                    changeHostId = host?.id,
                                 ),
                             )
                         },
@@ -5129,7 +5059,7 @@ private fun BotChangeRequestBody(
                         val payload = if (entry.action == BotChangeEntry.Action.DELETE) {
                             mapOf("keepSessions" to keepSessions)
                         } else {
-                            emptyMap()
+                            mapOf("sshTargets" to presentation.sshTargets)
                         }
                         onAnswer("confirm", payload)
                     },

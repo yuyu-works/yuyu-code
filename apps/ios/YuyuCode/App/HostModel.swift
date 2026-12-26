@@ -36,6 +36,8 @@ final class HostModel: Identifiable {
   /// Whether Kettu's cloud services are turned on for this host, read from `settings.get` and kept
   /// current by `settings.changed`; defaults to `true` until a host reports otherwise.
   private(set) var cloudEnabled = true
+  private(set) var agentOrder: [String] = []
+  @ObservationIgnored private var settingsRevision = 0
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
   @ObservationIgnored private var marketAccountRead: Task<Void, Never>?
@@ -95,6 +97,8 @@ final class HostModel: Identifiable {
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
   private(set) var botTargets: [BotHostTarget] = []
+  /// Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) from `remote.status` / `remote.changed`.
+  private(set) var pairedDeviceHostIds: [String: String] = [:]
   /// 宿主机上托管的 SSH 服务器列表缓存（来自 `sshVault.get`）。
   private(set) var sshServers: [ManagedSshServer] = []
   /// 宿主机当前活跃的托管 SSH 会话租约列表与 ID 集合（来自 `ssh.leases` 事件与 `ssh.listLeases` 按需拉取）。
@@ -541,6 +545,11 @@ final class HostModel: Identifiable {
   }
   /// The host removed this device; it can be paired again or removed here too.
   var wasRemoved: Bool { closing == .removed }
+
+  /// Whether this computer is still paired to this device as a recognizable Bot home host.
+  var isPairedBotHomeHost: Bool {
+    BotHomeHost.isPairedBotHomeHost(closing: closing, wasRemoved: wasRemoved)
+  }
 
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
@@ -2023,7 +2032,11 @@ final class HostModel: Identifiable {
     guard retryingBotRequests.insert(requestId).inserted else { return }
     defer { retryingBotRequests.remove(requestId) }
     do {
-      _ = try await retryBotRequest(requestId)
+      if let routineId = botRequest(requestId)?.interruptedRoutineId {
+        _ = try await client.runNow(routineId)
+      } else {
+        _ = try await retryBotRequest(requestId)
+      }
     } catch {
       actionError = botWords(for: error)
     }
@@ -2317,6 +2330,9 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.terminalsRestarted(ids))
     case .closing(let reason):
       closing = reason
+      if !BotHomeHost.isPairedBotHomeHost(closing: reason) {
+        pairedDeviceHostIds = [:]
+      }
       arrival.roundMissed()
       cache.closed(reason)
       if reason == .otherAccount {
@@ -2394,7 +2410,14 @@ final class HostModel: Identifiable {
           }
         }
         if let event = HostAdminEvent(json: json) {
-          if case .settingsChanged(let settings) = event { setCloudEnabled(settings.cloudEnabled) }
+          switch event {
+          case .settingsChanged(let settings):
+            settingsRevision += 1
+            setCloudEnabled(settings.cloudEnabled)
+            agentOrder = settings.agentOrder ?? []
+          case .remoteChanged(let status): applyRemoteStatus(status)
+          default: break
+          }
           app?.pairingRequests.receive(event, from: self)
         }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
@@ -2471,6 +2494,12 @@ final class HostModel: Identifiable {
     return stream
   }
 
+  /// Updates confirmed two-way paired device -> host ID links from `remote.status` / `remote.changed`.
+  func applyRemoteStatus(_ status: RemoteAccessStatus) {
+    let links = BotHomeHost.pairedDeviceHostIds(from: status.devices)
+    if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
+  }
+
   /// Updates cached host cloud availability from a settings read or live `settings.changed` event.
   func setCloudEnabled(_ enabled: Bool) {
     if cloudEnabled != enabled { cloudEnabled = enabled }
@@ -2525,6 +2554,67 @@ final class HostModel: Identifiable {
     providers.first { $0.id == providerId }
   }
 
+  /// Formats a stored model value (official id or `kettu-provider:...`) for display.
+  func formatModelChoiceLabel(
+    agentId: String,
+    model rawValue: String?,
+    includeProvider: Bool = true
+  ) -> String? {
+    AgentProviderRouting.formatModelChoiceLabel(
+      agentId: agentId,
+      rawValue: rawValue,
+      agentOptions: agentOptions,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Formats a stored reasoning-effort value for display using agent options or provider metadata.
+  func formatEffortChoiceLabel(
+    agentId: String,
+    model: String?,
+    effort: String?
+  ) -> String? {
+    AgentProviderRouting.formatEffortChoiceLabel(
+      agentId: agentId,
+      modelRawValue: model,
+      effortRawValue: effort,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
+  /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text.
+  func formatProviderChoicesInText(_ text: String, includeProvider: Bool = true) -> String {
+    AgentProviderRouting.formatProviderChoicesInText(
+      text,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Builds selectable model choices including bound provider models, official models (when enabled),
+  /// and a fallback entry for the currently stored model when its provider was deleted or unbound.
+  func modelPickerChoices(for agentId: String, currentModel: String?) -> [ConfigOption.Choice] {
+    AgentProviderRouting.selectableModelChoices(
+      agentId: agentId,
+      agentOptions: agentOptions,
+      providers: providers,
+      config: agentProviderConfig(for: agentId),
+      currentValue: currentModel
+    )
+  }
+
+  /// Resolves the selectable reasoning-effort option for either a provider model or an official model.
+  func selectableEffortOption(agentId: String, model: String?) -> ConfigOption? {
+    AgentProviderRouting.selectableEffortOption(
+      agentId: agentId,
+      model: model,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
   /// Returns the cached provider bindings and default selection for one agent.
   func agentProviderConfig(for agentId: String) -> AgentProvidersConfig {
     agentProviders[agentId] ?? AgentProvidersConfig()
@@ -2558,17 +2648,11 @@ final class HostModel: Identifiable {
   func boundProviders(for agentId: String) -> [(
     provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String
   )] {
-    guard AgentProviderRouting.supportsModelProviders(agentId) else { return [] }
-    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
-    for binding in agentProviderConfig(for: agentId).bindings {
-      guard var provider = byId[binding.providerId] else { continue }
-      let route = AgentProviderRouting.resolveRoute(agentId: agentId, provider: provider, binding: binding)
-      guard let proto = route.upstreamProtocol else { continue }
-      provider.models.removeAll { !AgentProviderRouting.takesModel($0.id, agentId: agentId) }
-      out.append((provider, proto, binding.mainModel))
-    }
-    return out
+    AgentProviderRouting.boundProviders(
+      for: agentId,
+      config: agentProviderConfig(for: agentId),
+      providers: providers
+    )
   }
 
   /// Resolves the agent's default provider selection for new sessions, or nil when official is default.
@@ -2768,14 +2852,17 @@ final class HostModel: Identifiable {
     let botsAskedAt = cache.botChatsTaken
     async let workRead = client.work()
     async let targetsList = try? client.botTargets()
-    async let hostCloud = try? client.cloudEnabled()
+    let settingsAskedAt = settingsRevision
+    async let hostSettings = try? client.cloudAndAgentOrder()
     async let noProjectRead = try? client.noProject()
     async let inboxList = try? client.agentInboxList(status: .all)
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
+    async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (work, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
-      workRead, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap, rdStatusTask
+    let (work, targets, settings, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+      workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
+      rdStatusTask
     )
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
     if case .success(let tasks) = work.tasks {
@@ -2791,11 +2878,15 @@ final class HostModel: Identifiable {
       app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
     }
     if let targets { botTargets = targets }
-    if let cloud { setCloudEnabled(cloud) }
+    if let settings, settingsAskedAt == settingsRevision {
+      setCloudEnabled(settings.cloudEnabled)
+      agentOrder = settings.agentOrder
+    }
     if let noProject { cache.load(noProject: noProject) }
     if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
+    if let remoteStatus { applyRemoteStatus(remoteStatus) }
     guard !work.isInterrupted else { return }
     note(work.gaps, of: [.tasks, .bots])
     if gaps.isEmpty {

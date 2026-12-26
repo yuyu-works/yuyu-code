@@ -125,6 +125,7 @@ export const HOST_METHODS_OPEN = {
     'agents.setClaudeSetting',
     'agents.setAutoCompact',
     'agents.setCodebuddySite',
+    'agents.setSubscription',
     'agents.pinModel',
     'agents.setPinnedModels',
     'projects.update',
@@ -592,6 +593,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.show',
     'sessions.attachEarly',
     'sessions.idleRelease',
+    'sessions.idleArchivePause',
     'host.load.watch',
     'host.load.unwatch',
     'host.shortage.watch',
@@ -732,6 +734,7 @@ export const HOST_METHODS_CLOSED = {
     'migration.apply',
   ],
   trust: [
+    'sessions.rereadHistory',
     'projects.changeFolder',
     'projects.cancelFolderChange',
     'market.answerMcpChange',

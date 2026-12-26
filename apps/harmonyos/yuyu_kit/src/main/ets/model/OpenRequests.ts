@@ -6,7 +6,7 @@ import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, 
 import { extensionChangeWaits } from './ExtensionChangeModels';
 import { isBotWorkHostRestrictedRequest } from './BotWorkApproval';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
-import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionTarget } from './PermissionTarget';
+import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget } from './PermissionTarget';
 import {
   decisionByEntryId,
   isFileAccessWaiting,
@@ -201,6 +201,21 @@ export function botWorkEditMissing(request: OpenRequest | undefined, isBotWork: 
     return permissionEditContentMissing(askPerm) && permissionEditContentMissing(wrPerm);
   }
   return permissionEditContentMissing(askPerm ?? wrPerm ?? request.entry?.permission);
+}
+
+/**
+ * True when inside a Bot's work session a file-edit permission request carries no diff or
+ * raw input details: the dock still allows answering here (nowhere else on the phone can),
+ * but must state that the edit content cannot be seen.
+ */
+export function botWorkSessionEditContentMissing(
+  request: OpenRequest | undefined,
+  inBotWorkSession: boolean,
+): boolean {
+  if (!inBotWorkSession || request === undefined || request.kind !== 'permission') return false;
+  const perm = request.entry?.permission;
+  if (perm === undefined || permissionLacksTarget(perm)) return false;
+  return permissionEditContentMissing(perm);
 }
 
 export function isBatchSafePermission(request: OpenRequest, isBotWork: boolean = false): boolean {

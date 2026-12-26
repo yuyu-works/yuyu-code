@@ -11,6 +11,8 @@ import {
   BOT_TOOLS_FOLD_LIMIT,
   botToolKindLabel,
   folderTrustTitleText,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
   handoffTargetDisplay,
   handoffTitleText,
   ASKED_ACCESS_FOLD_LIMIT,
@@ -29,6 +31,7 @@ import {
   visibleInlineText,
   visibleText,
   botWorkEditMissing,
+  botWorkSessionEditContentMissing,
   botWorkRequestTitle,
   canSubmitExtensionChangeAnswer,
   classifyExtensionChangeError,
@@ -221,6 +224,7 @@ export struct RequestDock {
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
   @Prop isBotWork: boolean = false;
+  @Prop inBotWorkSession: boolean = false;
   onReplyInstead: () => void = () => {};
   /** Shows a request where it can be answered: its card in the thread, or its session from a panel. */
   onOpenRequest: (entryId: string) => void = () => {};
@@ -773,9 +777,9 @@ export struct RequestDock {
         const e: McpChangeEntry | undefined = req.entry?.mcpChange;
         if (e === undefined) return '';
         if (e.action === 'add' && e.server !== undefined) {
-          return s.mcpAddTitle.replace('{name}', e.server.title).replace('{host}', this.hostName);
+          return s.mcpAddTitle.replace('{name}', visibleInlineText(e.server.title)).replace('{host}', this.hostName);
         }
-        const what = e.items.length === 1 ? e.items[0].title : String(e.items.length);
+        const what = e.items.length === 1 ? visibleInlineText(e.items[0].title) : String(e.items.length);
         return (mcpChangeTurnsOn(e) ? s.mcpSwitchOnTitle : s.mcpSwitchOffTitle).replace('{what}', what);
       }
       case 'bot_change': {
@@ -783,26 +787,29 @@ export struct RequestDock {
         if (e === undefined) return '';
         const verb = e.action === 'create' ? bs.createBotCard
           : (e.action === 'update' ? bs.updateBotCard : (e.action === 'delete' ? bs.deleteBotCard : bs.updateBotRoleCard));
-        return `${verb} · ${e.bot.name}`;
+        return `${verb} · ${visibleInlineText(e.bot.name)}`;
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
         if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
+        const botName = visibleInlineText(e.botName);
         const target = e.requestedProjectPath === undefined
-          ? `${e.hostName} (${botV2Strings(this.lang).wholeComputer})`
-          : (e.requestedProjectName ?? e.requestedProjectPath);
+          ? `${visibleInlineText(e.hostName)} (${botV2Strings(this.lang).wholeComputer})`
+          : visibleInlineText(e.requestedProjectName ?? e.requestedProjectPath);
         if (e.registerProjectOnly === true) {
           return botV2Strings(this.lang).wantsRegisterProject
-            .replace('{bot}', e.botName)
-            .replace('{target}', target);
+            .replace('{bot}', (): string => botName)
+            .replace('{target}', (): string => target);
         }
-        return this.lang === 'zh-CN' ? `放行 ${e.botName} 访问 ${target}` : `Allow ${e.botName} access to ${target}`;
+        return this.lang === 'zh-CN' ? `放行 ${botName} 访问 ${target}` : `Allow ${botName} access to ${target}`;
       }
       case 'bot_ssh_access': {
         const e = req.entry?.botSshAccess;
         if (e === undefined) return '';
-        return this.lang === 'zh-CN' ? `放行 ${e.botName} 连接 ${e.alias}` : `Allow ${e.botName} SSH to ${e.alias}`;
+        const botName = visibleInlineText(e.botName);
+        const alias = visibleInlineText(e.alias);
+        return this.lang === 'zh-CN' ? `放行 ${botName} 连接 ${alias}` : `Allow ${botName} SSH to ${alias}`;
       }
       case 'ssh_access': {
         const e: SshAccessEntry | undefined = req.entry?.sshAccess;
@@ -822,7 +829,7 @@ export struct RequestDock {
         const ss = sshSessionStrings(this.lang);
         const alias = e.canaryResult?.alias || e.canaryTargetAlias || (e.targets[0]?.alias ?? '');
         const passed = e.canaryResult?.status === 'ok';
-        return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', alias);
+        return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', (): string => visibleInlineText(alias));
       }
       case 'bot_channel_reply': {
         const e = req.entry?.botChannelReply;
@@ -869,9 +876,9 @@ export struct RequestDock {
       case 'publish': {
         const e: MarketPublishEntry | undefined = req.entry?.marketPublish;
         if (e === undefined) return '';
-        if (e.action === 'unlist') return s.unlistTitle.replace('{name}', e.item.name);
-        if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', e.item.name);
-        return s.publishNewTitle.replace('{name}', e.item.name);
+        if (e.action === 'unlist') return s.unlistTitle.replace('{name}', visibleInlineText(e.item.name));
+        if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', visibleInlineText(e.item.name));
+        return s.publishNewTitle.replace('{name}', visibleInlineText(e.item.name));
       }
       case 'report': {
         const e: ProblemReportEntry | undefined = req.entry?.problemReport;
@@ -885,7 +892,7 @@ export struct RequestDock {
         const e: RoutineChangeEntry | undefined = req.entry?.routineChange;
         if (e === undefined) return '';
         const verb = routineChangeActionHeading(e.action, this.lang);
-        return e.routine.name.length > 0 ? `${verb} · ${e.routine.name}` : verb;
+        return e.routine.name.length > 0 ? `${verb} · ${visibleInlineText(e.routine.name)}` : verb;
       }
       case 'decision': {
         const dec = req.entry !== undefined ? decisionEntryOf(req.entry) : undefined;
@@ -1446,11 +1453,17 @@ export struct RequestDock {
   }
 
   private botChangeSummaryFor(entry: BotChangeEntry): BotChangeSummary {
+    const opts = this.store.agentOptionsByHost !== undefined ? (this.store.agentOptionsByHost[this.hostId] ?? []) : [];
+    const provs = this.store.hostProvidersByHost !== undefined ? (this.store.hostProvidersByHost[this.hostId] ?? []) : [];
     return analyzeBotChange(
       entry,
       this.lang,
       (id: string): string => this.store.agentNameForHost(this.hostId, id),
       (g: BotGrant): string => this.botChangeGrantSummary(g),
+      (agentId: string, model: string | undefined): string | null =>
+        formatModelChoiceLabel(agentId, model, opts, provs),
+      (agentId: string, model: string | undefined, effort: string | undefined): string | null =>
+        formatEffortChoiceLabel(agentId, model, effort, opts, provs),
     );
   }
 
@@ -1533,6 +1546,7 @@ export struct RequestDock {
             diff: permissionDiffs(this.current()!.entry!.permission!)[0],
             palette: this.approvalPalette(),
             textSizeIndex: this.textSizeIndex,
+            language: this.lang,
           });
         }
         .width('100%')
@@ -1550,7 +1564,7 @@ export struct RequestDock {
         Scroll() {
           Column({ space: 8 }) {
             ForEach(permissionDiffs(this.current()!.entry!.permission!), (diff: DiffFile, idx: number) => {
-              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex });
+              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.lang });
             }, (diff: DiffFile, idx: number): string => `dock-diff-${diff.path}:${idx}`);
           }
           .width('100%');
@@ -1671,6 +1685,13 @@ export struct RequestDock {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
+
+      if (botWorkSessionEditContentMissing(this.current(), this.inBotWorkSession)) {
+        Text(approvalCardCopy(this.lang).workEditContentMissingInSession)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.approvalPalette().ink2)
+          .width('100%');
+      }
 
       if (this.showsPermissionLine() && this.targetOpen()) {
         Scroll() {
@@ -2624,7 +2645,7 @@ export struct RequestDock {
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
-                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}`);
+                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}:${gl.label}`);
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);

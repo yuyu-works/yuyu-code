@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Bot is and can do, opened from its picture: its tasks, memory and files, then every
 /// setting on one page, each row opening one page of its own. Beside its chat on a wide screen it
@@ -163,7 +163,11 @@ struct BotAboutView: View {
         ? String(localized: "\(waiting) need you")
         : working > 0
           ? String(localized: "\(working) working")
-          : bot.map { String(localized: "\($0.todayCount + host.handedOut(by: $0).todayDone.count) today") },
+          : bot.map {
+            let today = BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
+              + host.handedOut(by: $0).todayCount()
+            return String(localized: "\(today) today")
+          },
       warm: waiting > 0, .tasks)
     tile("Memory", .idea, memory, warm: false, .memory)
     tile("Files", .folder, space.map { $0.totalFileCount.formatted(.number) }, warm: false, .space)
@@ -230,10 +234,12 @@ struct BotAboutView: View {
       .compactMap { $0 }.joined(separator: " · ")
   }
 
-  private func places(_ bot: BotView) -> Int { bot.effectiveGrants.count { $0.isPlaceGrant } }
+  private func places(_ bot: BotView) -> Int {
+    bot.effectiveGrants.count { $0.isPlaceGrant || ($0.isUnsupported && !$0.isSshGrant) }
+  }
 
   private func servers(_ bot: BotView) -> Int {
-    bot.effectiveGrants.count { if case .ssh = $0 { true } else { false } }
+    bot.effectiveGrants.count { $0.isSshGrant }
   }
 
   private func channelsValue(_ bot: BotView) -> String? {

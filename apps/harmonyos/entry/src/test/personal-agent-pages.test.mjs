@@ -354,6 +354,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+  securityLock: { mayChooseFullAccess: async () => true }, fullAccessVerifyPrompt: () => 'Verify',
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
@@ -463,4 +464,103 @@ test('a Bot\'s settings say why the computer refused a change', async () => {
   const refused = results.filter(({ asked }) => asked.length > 0);
   assert.ok(refused.length > 30);
   assert.deepEqual(refused.filter(({ told }) => !/disk is full/.test(told.join())).map(({ label }) => label), []);
+});
+
+
+test('BotSettingsPage labels cancelled and expired handoffs distinctly instead of Failed', () => {
+  const palette = {
+    ink: '#111', ink2: '#444', ink3: '#777', subtle: '#eee',
+    success: '#0a0', successTint: '#efe', dangerStrong: '#c00', dangerTint: '#fee',
+    att: '#b50', attTint: '#ffe', warning: '#b60', warningTint: '#ffd',
+    card: '#fff', line: '#ddd', lineSubtle: '#eee', desk: '#fafafa',
+    control: '#06c', primaryBg: '#111', primaryInk: '#fff',
+  };
+  const handoffs = [
+    {
+      id: 'ho-cancelled',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Cancelled task',
+      status: 'failed',
+      summary: 'Task "Cancelled task" was cancelled.',
+      createdAt: 100,
+      endedAt: 200,
+    },
+    {
+      id: 'ho-expired',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Expired task',
+      status: 'failed',
+      summary: 'Task "Expired task" expired.',
+      createdAt: 101,
+      endedAt: 201,
+    },
+    {
+      id: 'ho-expired-by-req',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Expired via request',
+      status: 'failed',
+      createdAt: 102,
+      endedAt: 202,
+    },
+    {
+      id: 'ho-failed',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Broken task',
+      status: 'failed',
+      summary: 'Task "Broken task" failed.',
+      createdAt: 103,
+      endedAt: 203,
+    },
+  ];
+  const requests = [
+    {
+      id: 'req-exp',
+      hostId: 'h1',
+      botId: 'bot-writer',
+      status: 'expired',
+      updatedAt: 202,
+      endedAt: 202,
+      source: { kind: 'handoff', handoffId: 'ho-expired-by-req' },
+    },
+  ];
+
+  for (const [lang, expectedCancelled, expectedExpired, expectedFailed] of [
+    ['zh-CN', '已取消', '已过期', '失败'],
+    ['en', 'Cancelled', 'Expired', 'Failed'],
+  ]) {
+    const mac = paired({
+      bots: [{ ...ASSISTANT, handoffs }, WRITER],
+      requests,
+    });
+    const { store } = mac;
+    store.botRequests = requests;
+    const page = open(BotSettingsPage, {
+      store,
+      hostId: 'h1',
+      botId: 'bot-assist',
+      palette,
+      strings: { language: lang },
+    });
+    page.activeSection = 'collab';
+    const shown = textOn(page);
+    assert.ok(shown.includes(expectedCancelled), `${lang}: expected "${expectedCancelled}" in handoffs, got: ${shown}`);
+    assert.ok(shown.includes(expectedExpired), `${lang}: expected "${expectedExpired}" in handoffs, got: ${shown}`);
+    assert.ok(shown.includes(expectedFailed), `${lang}: expected "${expectedFailed}" in handoffs, got: ${shown}`);
+    assert.equal(page.handoffStatusText(handoffs[0]), expectedCancelled);
+    assert.equal(page.handoffStatusText(handoffs[1]), expectedExpired);
+    assert.equal(page.handoffStatusText(handoffs[2]), expectedExpired);
+    assert.equal(page.handoffStatusText(handoffs[3]), expectedFailed);
+    // Cancelled & expired use neutral muted ink/tint, not failure danger red.
+    assert.equal(page.handoffStatusInk(handoffs[0]), palette.ink3);
+    assert.equal(page.handoffStatusTint(handoffs[0]), palette.subtle);
+    assert.equal(page.handoffStatusInk(handoffs[1]), palette.ink3);
+    assert.equal(page.handoffStatusTint(handoffs[1]), palette.subtle);
+    assert.equal(page.handoffStatusInk(handoffs[3]), palette.dangerStrong);
+    assert.equal(page.handoffStatusTint(handoffs[3]), palette.dangerTint);
+    page.aboutToDisappear?.();
+  }
 });

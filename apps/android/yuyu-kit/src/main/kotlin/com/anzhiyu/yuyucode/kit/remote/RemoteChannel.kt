@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -186,6 +187,8 @@ class RemoteChannel private constructor(
         val isConnected: Boolean,
         val rdSession: Any? = null,
         internal val windowGeneration: Int? = null,
+        internal val rdNetwork: Long = 0,
+        internal val punchFailed: Boolean = false,
     ) {
         val supportsDataLane: Boolean
             get() = DATA_LANE_FEATURE in hostFeatures
@@ -249,7 +252,7 @@ class RemoteChannel private constructor(
         /** 在中继建连或收到新地址/区域后触发选路测速的延迟（3 秒）。 */
         val compareAfterMs: Long = 3_000L,
         /** 候选路径探测握手超时（4 秒）。 */
-        val probeMs: Long = 4_000L,
+        val probeMs: Long = PathTimes.PROBE_TIMEOUT_MS,
         /** standby 提权等待 welcome 超时（5 秒）。 */
         val promoteMs: Long = 5_000L,
         /** standby 断开后重新建立 standby 的延迟（10 秒）。 */
@@ -323,7 +326,12 @@ class RemoteChannel private constructor(
         val reach: HostReach,
         val rttMs: Long,
         val handshakeHash: ByteArray,
-    )
+    ) {
+        // A trial may leave a multi-frame answer in progress when hello takes over.
+        val channel by lazy { NoiseChannel(ciphers, handshakeMs = rttMs.toDouble()) }
+
+        fun trial(path: PathRef) = TrialPath(path, channel, transport as HandoffTransport)
+    }
 
     private data class Candidate(
         /** The path, where it is known before it opens. */
@@ -541,7 +549,8 @@ class RemoteChannel private constructor(
     private var promoting: Boolean = false
 
     private val times = PathTimes(nowMs = nowMonotonicMs)
-    private var comparing: Boolean = false
+    private var comparison: PathTrial? = null
+    private var comparisonRevision = 0L
     /** Somebody picked a relay, and no comparison has looked at it yet. */
     private var asked: Boolean = false
     private var compareTimerJob: Job? = null
@@ -553,9 +562,9 @@ class RemoteChannel private constructor(
     /** Monotonic timestamp of the most recent priority-mode failback check, for periodic rescheduling. */
     private var lastFailbackCheckMs: Long = 0L
     private var failbackTimerJob: Job? = null
-    /** When the last comparison began that slow pings asked for, and whether they ask for one now. */
-    private var lastSlowCompareAtMs: Long? = null
-    private var slowCompareWanted: Boolean = false
+    private enum class CompareReason { SLOW, WORSE, BACKLOG }
+    private val lastComparison = HashMap<CompareReason, Long>()
+    private val wanted = HashSet<CompareReason>()
     /** A comparison waits until nothing in use would end with a move. */
     private var putOff: Boolean = false
     /** Leaves the path unless the ping that went at [putOffPingAtMs] is answered. */
@@ -572,6 +581,18 @@ class RemoteChannel private constructor(
     // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
     private val p2pOffers = HashMap<String, PeerOffer>()
     private var activePeer: PeerOffer? = null
+    private class RdViewer(
+        val account: String?, val relayId: String?, val needsRelay: Boolean, val peer: Boolean,
+        val binding: RdRelayBinding?, val end: (Boolean) -> Unit,
+    )
+
+    // A live picture belongs to the resumable session. A pending preparation never does.
+    private val rdViewers = java.util.IdentityHashMap<Any, RdViewer>()
+    private val rdEnded = mutableListOf<RdRelayBinding>()
+    private val desktopNetworks = MutableStateFlow(0L)
+    val desktopNetwork = desktopNetworks.asStateFlow()
+    private var rdNetwork = 0L
+    private var rdPunchFailed = false
     private val p2pBackoff = P2pBackoff()
 
     /** 连接已知主机的构造函数（静态客户端信息快照）。 */
@@ -1036,6 +1057,7 @@ class RemoteChannel private constructor(
             if (foreground == isForeground) return
             foreground = isForeground
             if (!isForeground) {
+                giveUpComparisonLocked()
                 awaySinceMs = nowMonotonicMs()
                 releaseWindowsLocked()
                 p2pToClose = detachP2pConnectionsLocked()
@@ -1046,6 +1068,8 @@ class RemoteChannel private constructor(
                 if (isGivenUpLocked()) leftAtMs = now
                 awaySinceMs = null
                 failures = 0
+                rdNetwork++
+                rdPunchFailed = false
                 p2pBackoff.reset()
                 val current = session
                 if (current != null) {
@@ -1116,6 +1140,7 @@ class RemoteChannel private constructor(
     fun setCellularOnly(cellularOnly: Boolean) {
         synchronized(lock) {
             this.cellularOnly = cellularOnly
+            relay?.regions?.cellularOnly = cellularOnly
         }
     }
 
@@ -1129,11 +1154,18 @@ class RemoteChannel private constructor(
         val asidesToVerify: List<AsideConnection> = synchronized(lock) {
             if (cellularOnly != null) {
                 this.cellularOnly = cellularOnly
+                relay?.regions?.cellularOnly = cellularOnly
             }
             if (stopped || ended) return
+            giveUpComparisonLocked()
+            times.networkChanged()
+            pings?.networkChanged()
             leftAtMs = nowMonotonicMs()
             times.clearFailures()
             clearRegionCooldownsBeforeAttempt = true
+            rdNetwork++
+            desktopNetworks.value = rdNetwork
+            rdPunchFailed = false
             p2pBackoff.reset()
             val kept = listOfNotNull(aside, standby)
             val current = session
@@ -1168,6 +1200,7 @@ class RemoteChannel private constructor(
             if (_host.relayRoutePreference == preference) {
                 false
             } else {
+                giveUpComparisonLocked()
                 _host = _host.copy(relayRoutePreference = preference)
                 _hostState.value = _host
                 keepLocked()
@@ -1212,6 +1245,7 @@ class RemoteChannel private constructor(
             val routeChanged = relayChanged || lastChanged || hasNewRegional
             if (relayChanged || lastChanged) {
                 _host = _host.copy(relay = relay, lastRelay = nextLastRelay)
+                checkRdViewersLocked()
                 _hostState.value = _host
                 keepLocked()
                 emitMessage(ChannelMessage.Host(_host))
@@ -1272,6 +1306,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped || ended) return
+            checkRdViewersLocked()
             if (relay?.allowed() != false && relay?.isSignedIn() != false) {
                 // Re-enabling the relay mirrors a network transition: probe active or redial.
                 if (session == null) {
@@ -1321,6 +1356,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped) return
+            checkRdViewersLocked()
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
             val hostBelongsElsewhere = _host.accountId != null && _host.accountId != signedIn
@@ -1684,6 +1720,10 @@ class RemoteChannel private constructor(
                         retryFromMissed = false
                         regionUpdatedWhileAttempting = false
                         rememberWelcomeLocked(welcome, active.reach)
+                        if (resumed) {
+                            checkRdViewersLocked(welcome)
+                            tellRdEndedLocked()
+                        }
                         emitMessage(ChannelMessage.Host(_host))
                         emitMessage(ChannelMessage.Features(welcome.features))
                         emitMessage(ChannelMessage.Terminal(welcome.terminal))
@@ -1713,6 +1753,7 @@ class RemoteChannel private constructor(
                             scheduleFailbackCheckLocked()
                         } else {
                             clearFailbackTimerLocked()
+                            if (times.awayFrom(active.reach.pathKey)) compareSoonLocked(PathTimes.AWAY_COMPARE_MS)
                             shouldJoinStandby = true
                         }
                         false
@@ -1733,6 +1774,7 @@ class RemoteChannel private constructor(
                     }
 
                     val ending = serveLoop()
+                    synchronized(lock) { cancelComparisonLocked() }
                     // Before commit, a lost connection ends this attempt. Replaying an
                     // attach or rollback on a new session could affect another approval.
                     synchronized(lock) {
@@ -1821,6 +1863,9 @@ class RemoteChannel private constructor(
                     var p2pToClose: List<PeerOffer> = emptyList()
                     val (wasStopped, terminalStop) = synchronized(lock) {
                         val keepSession = resumeToken != null && ending !is Ending.Closing
+                        if (closingReason != null && (!closingReason.reconnects || closingReason == ClosingReason.REMOTE_OFF)) {
+                            endRdViewersLocked(withdrawn = true)
+                        }
                         p2pToClose = dropLocked(keepingSession = keepSession)
                         if (stopped) return@synchronized true to true
                         if (closingReason != null) {
@@ -1847,6 +1892,9 @@ class RemoteChannel private constructor(
                 }
                 is AttemptResult.Closing -> {
                     val stopAfter = synchronized(lock) {
+                        if (!result.reason.reconnects || result.reason == ClosingReason.REMOTE_OFF) {
+                            endRdViewersLocked(withdrawn = true)
+                        }
                         endSessionLocked()
                         missedFailure = null
                         manualRetryPending = false
@@ -2113,7 +2161,7 @@ class RemoteChannel private constructor(
                     handshakenFlag.set(true)
                     (opened.reach as? HostReach.Relay)?.let { joinedRelay.set(it) }
                     try {
-                        val channel = NoiseChannel(opened.ciphers)
+                        val channel = opened.channel
                         val clientSnapshot = clientProvider()
                         val hello = helloMessage(
                             client = clientSnapshot,
@@ -3195,6 +3243,22 @@ class RemoteChannel private constructor(
 
     // ==================== 智能选路、换路与 Standby ====================
 
+    /** Keep a way off a failing path. A pick interrupted during its handshake still takes precedence. */
+    private fun giveUpComparisonLocked() {
+        val current = comparison
+        if (current?.skipped == true) return
+        if (current?.picked == true && !moving && movedTarget == null) asked = true
+        cancelComparisonLocked()
+    }
+
+    private fun cancelComparisonLocked() {
+        comparisonRevision++
+        comparison?.cancel()
+        comparison = null
+        compareAgainJob?.cancel()
+        compareAgainJob = null
+    }
+
     private fun compareSoonLocked(delayMs: Long) {
         if (stopped || ended) return
         val at = nowMonotonicMs() + delayMs
@@ -3202,26 +3266,28 @@ class RemoteChannel private constructor(
         if (compareTimerJob?.isActive == true && currentAt != null && currentAt <= at) return
         compareTimerJob?.cancel()
         compareAtMs = at
-        compareTimerJob = scope.launch {
+        compareTimerJob = scope.launch(start = CoroutineStart.LAZY) {
             if (delayMs > 0L) delay(delayMs)
+            val timer = coroutineContext[Job]
+            synchronized(lock) {
+                if (compareTimerJob !== timer) return@launch
+                compareTimerJob = null
+                compareAtMs = null
+            }
             compareNow(failing = false)
         }
+        compareTimerJob?.start()
     }
 
-    /**
-     * Compares the paths as pings from [sinceMs] on were slow, once `slowCompareGapMs` (2 min) has
-     * passed since the last comparison they asked for: where round trips jitter, each opens a handshake
-     * on every other path. One begun since then may not have known of them, so that one does not count.
-     * Nothing else is held back, nor holds them back.
-     */
-    private fun compareAfterSlowPingsLocked(sinceMs: Long) {
-        slowCompareWanted = true
-        val delayMs = PathTimes.slowCompareDelayMs(
-            lastCompareAtMs = lastSlowCompareAtMs?.takeIf { it < sinceMs },
+    /** Each reason has its own cooldown. A comparison already under way may have missed this ping. */
+    private fun compareAfterLocked(reason: CompareReason, sinceMs: Long = Long.MAX_VALUE) {
+        wanted.add(reason)
+        val gap = if (reason == CompareReason.WORSE) PathTimes.WORSE_COMPARE_GAP_MS else timing.slowCompareGapMs
+        compareSoonLocked(PathTimes.slowCompareDelayMs(
+            lastCompareAtMs = lastComparison[reason]?.takeIf { it < sinceMs },
             nowMs = nowMonotonicMs(),
-            gapMs = timing.slowCompareGapMs,
-        )
-        compareSoonLocked(delayMs)
+            gapMs = gap,
+        ))
     }
 
     /** Tries the paths again that a comparison left in doubt, unless another comparison comes first. */
@@ -3230,17 +3296,22 @@ class RemoteChannel private constructor(
         compareAgainJob?.cancel()
         compareAgainJob = scope.launch {
             delay(timing.compareAgainMs)
+            val timer = coroutineContext[Job]
+            synchronized(lock) {
+                if (compareAgainJob !== timer) return@launch
+                compareAgainJob = null
+            }
             compareNow(failing = false, again = doubted)
         }
     }
 
     /**
      * Whether a move would cut off something in use: a remote desktop through a node of its own, or
-     * the view of a window an agent uses. Both belong to the connection, not to the session.
+     * the view of a window an agent uses. Older hosts also tie a desktop to its connection.
      */
     private fun isInUseLocked(): Boolean {
         val active = session ?: return false
-        return active.preparations.isNotEmpty() || active.openings.isNotEmpty() || windows.isNotEmpty()
+        return rdViewers.values.any { it.binding != null } || active.preparations.isNotEmpty() || active.openings.isNotEmpty() || windows.isNotEmpty()
     }
 
     /**
@@ -3280,6 +3351,10 @@ class RemoteChannel private constructor(
 
     /** Compares the paths as a ping is late, without waiting for the check that one may be. */
     private fun compareEarlyLocked() {
+        comparison?.let {
+            it.skip()
+            return
+        }
         earlyCompareConnectionId = connectionId
         pings?.stopWaiting()
         compareSoonLocked(0L)
@@ -3312,32 +3387,25 @@ class RemoteChannel private constructor(
      */
     private suspend fun compareNow(failing: Boolean, again: List<HostReach>? = null): Boolean {
         // The last round trip here is not to go by while it is being checked.
-        synchronized(lock) { if (failing || isEarlyCompareLocked()) null else pings?.checking }?.join()
+        val (revision, check) = synchronized(lock) {
+            comparisonRevision to (if (failing || asked || isEarlyCompareLocked()) null else pings?.checking)
+        }
+        check?.join()
         var picked = false
         val snap = synchronized(lock) {
             val active = session
             val earlyCompare = isEarlyCompareLocked()
-            if (stopped || ended || (!foreground && !failing && !earlyCompare) || comparing || holdsRequestsLocked() ||
+            if (stopped || ended || (!foreground && !failing && !earlyCompare) || comparison != null ||
+                revision != comparisonRevision || holdsRequestsLocked() || movedTarget != null ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
-            ) {
-                if (again == null) {
-                    compareTimerJob = null
-                    compareAtMs = null
-                }
-                return false
-            }
+            ) return false
             if (earlyCompareConnectionId == connectionId) earlyCompareConnectionId = null
             // A relay picked meanwhile makes it a comparison like any other.
             val doubted = again?.takeUnless { asked || earlyCompare }
             // One off a failing path takes the best there is, whatever was picked.
             if (!failing && !earlyCompare) {
                 picked = asked
-                asked = false
                 if (!picked && isInUseLocked()) {
-                    if (again == null) {
-                        compareTimerJob = null
-                        compareAtMs = null
-                    }
                     putOffCompareLocked()
                     return false
                 }
@@ -3380,17 +3448,14 @@ class RemoteChannel private constructor(
         val knownPenalties = snap.svc?.regionPenalties() ?: emptyMap()
 
         val prep = synchronized(lock) {
-            if (snap.doubted == null) {
-                compareTimerJob = null
-                compareAtMs = null
-            }
             val active = session
-            if (stopped || ended || (!foreground && !suspect) || comparing || holdsRequestsLocked() ||
+            if (revision != comparisonRevision) return false
+            if (stopped || ended || (!foreground && !suspect) || comparison != null || holdsRequestsLocked() || movedTarget != null ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
             ) {
-                if (picked) asked = true
                 return false
             }
+            if (picked) asked = false
             val fromConn = connectionId
             val currentReach = active.reach
             val effectivePolicy = resolveEffectivePolicyLocked(snap.hostRelay, snap.routePref, snap.main)
@@ -3408,10 +3473,13 @@ class RemoteChannel private constructor(
             } else {
                 null
             }
+            val automatic = !suspect && preferredOrigin == null && currentTier == null && !picked
+            val backlogMs = if (automatic && snap.doubted == null) pings?.backlogMs ?: 0L else 0L
+            val mayTry = automatic && !cellularOnly && PATH_TRIAL_FEATURE in active.features
             val failbackReady = (nowMonotonicMs() - maxOf(lastRouteTransitionMs, lastFailbackCheckMs)) >= timing.failbackCooldownMs
             // What another relay has to beat. One that would goes before those that only rank higher, as
             // few are tried; off a failing path any will do, and a preferred one is tried first anyway.
-            val toBeat = if (suspect || preferredOrigin != null) {
+            val toBeat = if (suspect || preferredOrigin != null || backlogMs > 0) {
                 null
             } else {
                 times.score(pathRefLocked(currentReach, knownPenalties))
@@ -3474,38 +3542,92 @@ class RemoteChannel private constructor(
                 return false
             }
             val key = try { deviceKey() } catch (_: Throwable) { return false }
-            comparing = true
+            val beside = if (mayTry && backlogMs == 0L && times.inQuestion(currentReach.pathKey)) {
+                when (currentReach) {
+                    is HostReach.Direct -> Candidate(currentReach) { connect(currentReach.address) to currentReach }
+                    is HostReach.Relay -> buildRelayRouteLocked(
+                        excluding = null, dialTimeoutMs = timing.probeMs, among = setOf(currentReach.origin),
+                    )?.let { Candidate(null, it) }
+                    else -> null
+                }
+            } else null
+            val trial = PathTrial(lock, times, nowMonotonicMs, suspect, picked)
+            comparison = trial
             val dialedMs = nowMonotonicMs()
-            if (slowCompareWanted) lastSlowCompareAtMs = dialedMs
-            slowCompareWanted = false
+            for (reason in wanted) lastComparison[reason] = dialedMs
+            wanted.clear()
             if (again == null) compareAgainJob?.cancel()
             compareAgainJob = null
             ComparePrep(
                 fromConn, active, currentReach, heardAtMs, dialedMs, candidates, keptStandby, _host.publicKey, key,
-                attemptedHigherFailback,
+                attemptedHigherFailback, trial, beside, mayTry, backlogMs,
             )
         }
+        try {
+            return compareOpened(prep, snap, preferredOrigin, lockedOnPreferred, failing, picked)
+        } catch (e: CancellationException) {
+            coroutineContext.ensureActive()
+            if (!synchronized(lock) { prep.trial.cancelled }) throw e
+            return false
+        } finally {
+            synchronized(lock) {
+                if (comparison === prep.trial) {
+                    comparison = null
+                    if (asked || (wanted.isNotEmpty() && compareTimerJob == null)) compareSoonLocked(0L)
+                    if (times.awayFrom(prep.currentReach.pathKey)) compareSoonLocked(PathTimes.AWAY_COMPARE_MS)
+                }
+            }
+            prep.trial.finished.complete(Unit)
+        }
+    }
 
+    private suspend fun compareOpened(
+        prep: ComparePrep,
+        snap: CompareSnapshot,
+        preferredOrigin: String?,
+        lockedOnPreferred: Boolean,
+        failing: Boolean,
+        picked: Boolean,
+    ): Boolean {
+        val trial = prep.trial
         var chosenOpened: OpenedRoute? = null
         var promoteStandby: AsideConnection? = null
         var effectiveFailing = failing
         val toClose = ArrayList<Transport>()
         try {
-            val probed = probeCandidates(prep.candidates, prep.hostKey, prep.deviceKey, timing.probeMs)
-            // Closed below if this is given up before they are compared.
+            val probed = probeCandidates(prep)
             for (result in probed) if (result is ProbeResult.Opened) toClose.add(result.route.transport)
-            probed.forEachIndexed { i, result ->
-                val missed = (result as? ProbeResult.Failed)?.let { it.reach ?: prep.candidates[i].direct }
+            val beside = if (prep.beside != null) (probed.last() as? ProbeResult.Opened)?.route else null
+            val opened = prep.candidates.indices.mapNotNull { i -> (probed[i] as? ProbeResult.Opened)?.route }
+            if (synchronized(lock) { trial.cancelled }) return false
+            for (i in prep.candidates.indices) {
+                val miss = probed[i] as? ProbeResult.Failed ?: continue
+                val missed = miss.reach ?: prep.candidates[i].direct
                 if (missed != null) failed(missed, prep.dialedMs)
             }
             val penalties = snap.svc?.regionPenalties() ?: emptyMap()
+            fun makePathRef(reach: HostReach) = pathRefLocked(reach, penalties)
+            val testing = synchronized(lock) {
+                if (trial.cancelled || session !== prep.current || holdsRequestsLocked()) return false
+                for (route in opened) times.sample(route.reach.pathKey, route.rttMs.toDouble())
+                if (!prep.mayTry || trial.skipped || isInUseLocked()) null else {
+                    val candidates = opened.map { it.trial(makePathRef(it.reach)) }.toMutableList()
+                    prep.keptStandby?.takeIf { it === standby && it.isStanding }?.let {
+                        candidates.add(it.trial(makePathRef(it.reach)))
+                    }
+                    Triple(makePathRef(prep.currentReach), candidates, pings?.countMore())
+                }
+            }
+            if (testing != null) {
+                val (current, others, burst) = testing
+                trial.run(current, others, beside?.trial(current), burst, prep.backlogMs > 0)
+            }
 
             synchronized(lock) {
-                comparing = false
-                toClose.clear()
-                val opened = ArrayList<OpenedRoute>()
+                if (trial.cancelled || stopped || session !== prep.current || holdsRequestsLocked()) return false
+                effectiveFailing = failing || trial.draining || (trial.skipped && isPingPendingLocked())
+                val backlogMs = if (trial.skipped) 0L else prep.backlogMs
                 val openedPreferredIdx = ArrayList<Int>()
-                effectiveFailing = failing || (snap.isEarlyCompare && isPingPendingLocked())
                 val effectivePolicy = resolveEffectivePolicyLocked(snap.hostRelay, snap.routePref, snap.main)
                 val currentTier = if (!effectiveFailing &&
                     effectivePolicy.mode == RelayRoutingMode.PRIORITY &&
@@ -3521,36 +3643,23 @@ class RemoteChannel private constructor(
                 } else {
                     null
                 }
-                for (i in prep.candidates.indices) {
-                    when (val res = probed[i]) {
-                        is ProbeResult.Opened -> {
-                            val route = res.route
-                            times.sample(route.reach.pathKey, route.rttMs.toDouble())
-                            val outIdx = opened.size
-                            opened.add(route)
-                            if (!effectiveFailing && !lockedOnPreferred && prep.currentReach.isRelay && preferredOrigin != null) {
-                                val origin = (route.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
-                                if (origin == preferredOrigin) openedPreferredIdx.add(outIdx)
-                            }
-                        }
-                        is ProbeResult.Failed -> Unit
+                if (!effectiveFailing && !lockedOnPreferred && prep.currentReach.isRelay && preferredOrigin != null) {
+                    for ((idx, route) in opened.withIndex()) {
+                        val origin = (route.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
+                        if (origin == preferredOrigin) openedPreferredIdx.add(idx)
                     }
                 }
-                if (stopped || connectionId != prep.fromConn || session == null || holdsRequestsLocked()) {
-                    for (o in opened) toClose.add(o.transport)
-                    return@synchronized
-                }
-                fun makePathRef(reach: HostReach): PathRef = pathRefLocked(reach, penalties)
                 val currentPath = makePathRef(prep.currentReach)
-                val keptPath = prep.keptStandby?.let { makePathRef(it.reach) }
+                val keptPath = prep.keptStandby?.takeIf { it === standby && it.isStanding }?.let { makePathRef(it.reach) }
                 val paths = ArrayList<PathRef>()
                 paths.add(currentPath)
                 if (keptPath != null) paths.add(keptPath)
                 for (o in opened) paths.add(makePathRef(o.reach))
 
-                val ranked = times.rank(paths)
-                val best = if (effectiveFailing) ranked.firstOrNull { it.key != currentPath.key } else ranked.firstOrNull()
-                val target = best?.takeIf { times.shouldMove(from = currentPath, to = it, failing = effectiveFailing) }
+                val target = when {
+                    backlogMs > 0 -> times.shouldCarry(currentPath, paths, backlogMs)
+                    else -> times.rank(paths.filter { times.shouldMove(currentPath, it, effectiveFailing) }).firstOrNull()
+                }
                 val directTargetIdx = if (target != null && !target.relay) {
                     opened.indexOfFirst { it.reach.pathKey == target.key }
                 } else {
@@ -3632,12 +3741,11 @@ class RemoteChannel private constructor(
                     chosenIdx = -1
                     takesOver = false
                 }
-                for (i in opened.indices) {
-                    if (i == chosenIdx) chosenOpened = opened[i] else toClose.add(opened[i].transport)
-                }
+                chosenOpened = opened.getOrNull(chosenIdx)
+                chosenOpened?.let { toClose.remove(it.transport) }
                 if (takesOver) promoteStandby = prep.keptStandby
-                if (snap.doubted == null) {
-                    val next = chosenOpened?.let { makePathRef(it.reach) } ?: keptPath?.takeIf { promoteStandby != null } ?: currentPath
+                val next = chosenOpened?.let { makePathRef(it.reach) } ?: keptPath?.takeIf { takesOver } ?: currentPath
+                if (snap.doubted == null && backlogMs == 0L) {
                     val others = opened.filter { it !== chosenOpened }.map { it.reach }
                     compareAgainLocked(others.filter { times.doubt(makePathRef(it), next) })
                 }
@@ -3645,21 +3753,18 @@ class RemoteChannel private constructor(
                     putOffCompareLocked()
                 } else if (chosenIdx < 0 && !takesOver) {
                     times.settled(currentPath.key)
+                } else if (!effectiveFailing && preferredOrigin == null && currentTier == null) {
+                    times.moved(currentPath.key, next.key, backlogMs > 0)
                 }
             }
         } finally {
-            synchronized(lock) {
-                comparing = false
-                // A relay picked meanwhile; during a move, its end or its welcome looks at it.
-                if (asked) compareSoonLocked(0L)
-            }
             for (tr in toClose) tr.close()
         }
 
         val targetRoute = chosenOpened
         if (targetRoute != null) {
-            val moved = moveToRoute(targetRoute, prep.fromConn, prep.dialedMs)
-            if (moved && !failing && effectiveFailing) {
+            val moved = moveToRoute(targetRoute, prep)
+            if (moved && !failing && !trial.draining && effectiveFailing) {
                 failed(prep.currentReach, prep.current.dialedAtMs, prep.heardMs)
             }
             if (!moved && prep.attemptedHigherFailback) {
@@ -3672,8 +3777,8 @@ class RemoteChannel private constructor(
         }
         val kept = promoteStandby
         if (kept != null) {
-            val took = takeOverStandby(kept, prep.fromConn)
-            if (took && !failing && effectiveFailing) {
+            val took = takeOverStandby(kept, prep)
+            if (took && !failing && !trial.draining && effectiveFailing) {
                 failed(prep.currentReach, prep.current.dialedAtMs, prep.heardMs)
             }
             return took
@@ -3693,29 +3798,42 @@ class RemoteChannel private constructor(
         val keptStandby: AsideConnection?,
         val hostKey: ByteArray,
         val deviceKey: NoiseKeyPair,
-        val attemptedHigherFailback: Boolean = false,
+        val attemptedHigherFailback: Boolean,
+        val trial: PathTrial,
+        val beside: Candidate?,
+        val mayTry: Boolean,
+        val backlogMs: Long,
     )
 
-    private suspend fun probeCandidates(
-        candidates: List<Candidate>,
-        hostKey: ByteArray,
-        key: NoiseKeyPair,
-        limitMs: Long,
-    ): List<ProbeResult> {
+    private suspend fun probeCandidates(prep: ComparePrep): List<ProbeResult> {
+        val candidates = prep.candidates + listOfNotNull(prep.beside)
         val out = Array<ProbeResult>(candidates.size) { ProbeResult.Failed(null) }
         try {
             coroutineScope {
+                val opening = coroutineContext[Job]
+                synchronized(lock) {
+                    if (prep.trial.cancelled) throw CancellationException("Comparison ended")
+                    prep.trial.opening = opening
+                }
                 val jobs = candidates.mapIndexed { idx, candidate ->
                     launch {
+                        if (candidate === prep.beside) {
+                            val job = coroutineContext[Job]
+                            synchronized(lock) {
+                                if (prep.trial.skipped) return@launch
+                                prep.trial.beside = job
+                            }
+                        }
                         var transport: Transport? = null
                         try {
-                            out[idx] = withTimeoutOrNull(limitMs) {
+                            out[idx] = withTimeoutOrNull(timing.probeMs) {
                                 var openedReach: HostReach? = null
                                 try {
-                                    val (tr, reach) = candidate.open()
+                                    val (raw, reach) = candidate.open()
+                                    val tr = if (prep.mayTry && raw !is HandoffTransport) HandoffTransport(raw, dispatcher) else raw
                                     transport = tr
                                     openedReach = reach
-                                    ProbeResult.Opened(shake(tr, reach, hostKey, key, null))
+                                    ProbeResult.Opened(shake(tr, reach, prep.hostKey, prep.deviceKey, null))
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Throwable) {
@@ -3742,11 +3860,14 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun moveToRoute(target: OpenedRoute, fromConn: Int, dialedMs: Long): Boolean {
+    private suspend fun moveToRoute(target: OpenedRoute, prep: ComparePrep): Boolean {
+        val fromConn = prep.fromConn
         val (resume, keep, standbys) = synchronized(lock) {
             val current = session
             val token = resumeToken
-            if (stopped || connectionId != fromConn || current == null || holdsRequestsLocked() || token == null) {
+            if (prep.trial.cancelled || stopped || connectionId != fromConn || current == null ||
+                holdsRequestsLocked() || token == null
+            ) {
                 target.transport.close()
                 return false
             }
@@ -3765,7 +3886,7 @@ class RemoteChannel private constructor(
         return try {
             val greeted = greet(
                 transport = target.transport,
-                ciphers = target.ciphers,
+                channel = target.channel,
                 resume = resume,
                 regions = relay?.regions != null,
                 standby = if (keep) StandbyRequest.KEEP else null,
@@ -3786,7 +3907,7 @@ class RemoteChannel private constructor(
                             transport = target.transport,
                             channel = newChannel,
                             reach = target.reach,
-                            dialedAtMs = dialedMs,
+                            dialedAtMs = prep.dialedMs,
                             sentAccount = greetedAccount,
                         ),
                         welcome = welcome,
@@ -3804,7 +3925,7 @@ class RemoteChannel private constructor(
                     true
                 }
             }
-            if (!movedOk) failed(target.reach, dialedMs)
+            if (!movedOk) failed(target.reach, prep.dialedMs)
             movedOk
         } finally {
             synchronized(lock) {
@@ -3818,9 +3939,12 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun takeOverStandby(kept: AsideConnection, fromConn: Int): Boolean {
+    private suspend fun takeOverStandby(kept: AsideConnection, prep: ComparePrep): Boolean {
+        val fromConn = prep.fromConn
         synchronized(lock) {
-            if (stopped || connectionId != fromConn || session == null || holdsRequestsLocked() || kept !== standby) {
+            if (prep.trial.cancelled || stopped || connectionId != fromConn || session == null ||
+                holdsRequestsLocked() || kept !== standby
+            ) {
                 return false
             }
             standby = null
@@ -3867,6 +3991,7 @@ class RemoteChannel private constructor(
         moveGate?.complete(Unit)
         moveGate = null
         if (movedTarget == null) {
+            tellRdEndedLocked()
             flushQueuedLocked()
             if (asked) compareSoonLocked(0L)
         }
@@ -3998,7 +4123,7 @@ class RemoteChannel private constructor(
                     ) {
                         return@synchronized
                     }
-                    val ch = NoiseChannel(opened.ciphers)
+                    val ch = opened.channel
                     val clientSnapshot = clientProvider()
                     val hello = helloMessage(
                         client = clientSnapshot,
@@ -4095,13 +4220,12 @@ class RemoteChannel private constructor(
 
     private suspend fun greet(
         transport: Transport,
-        ciphers: NoiseTransportCiphers,
+        channel: NoiseChannel,
         resume: ResumeRequest?,
         regions: Boolean,
         standby: StandbyRequest?,
         limitMs: Long,
     ): Triple<NoiseChannel, Welcome, String?>? {
-        val channel = NoiseChannel(ciphers)
         val clientSnapshot = clientProvider()
         try {
             val hello = helloMessage(
@@ -4188,6 +4312,7 @@ class RemoteChannel private constructor(
                 } catch (_: Throwable) {
                     return@synchronized Ending.Dropped
                 }
+                if (active.channel.longPart) pings?.hold()
                 if (reclaiming) {
                     val json = (message as? NoiseChannel.Message.Json)?.value ?: return@synchronized null
                     return@synchronized when (json.str("type")) {
@@ -4205,10 +4330,7 @@ class RemoteChannel private constructor(
                     }
                 }
                 when (message) {
-                    null -> {
-                        pings?.hold()
-                        return@synchronized null
-                    }
+                    null -> return@synchronized null
                     is NoiseChannel.Message.Bytes -> {
                         pings?.hold()
                         onStreamBytesLocked(message.stream, message.data)
@@ -4310,6 +4432,7 @@ class RemoteChannel private constructor(
                                         HostRelay.fromJson(movedElem) ?: return@synchronized null
                                     }
                                     _host = _host.copy(relay = updatedRelay, lastRelay = null)
+                                    checkRdViewersLocked()
                                     keepLocked()
                                     _hostState.value = _host
                                     // 主机切换中继时立即释放基于旧中继的备用连接；若当前走直连且仍有新中继则重新挂 standby
@@ -4365,6 +4488,7 @@ class RemoteChannel private constructor(
                                         )
                                         if (nextRelay != curRelay) {
                                             _host = _host.copy(relay = nextRelay)
+                                            checkRdViewersLocked()
                                             keepLocked()
                                             _hostState.value = _host
                                             emitMessage(ChannelMessage.Host(_host))
@@ -4382,7 +4506,7 @@ class RemoteChannel private constructor(
                                 pings?.hold()
                                 if (active.version >= KEEPALIVE_VERSION) sendJsonLocked(pongMessage())
                             }
-                            "pong" -> pings?.pong()
+                            "pong" -> if (!isPadded(value)) pings?.pong(behindOf(value))
                             "closing" -> {
                                 val reason = ClosingReason.fromRawValue(value.str("reason"))
                                 val rollback = pairingRollback
@@ -4464,7 +4588,9 @@ class RemoteChannel private constructor(
     private suspend fun onPreferenceChanged() {
         val snap = synchronized(lock) {
             if (stopped || ended) return
+            giveUpComparisonLocked()
             asked = true
+            pings?.stopWaiting()
             val access = relay
             val mainOrigin = access?.main ?: Relay.MAIN
             val officialAllowed = access != null && access.allowed() && access.isSignedIn() &&
@@ -4586,6 +4712,12 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun onRegionDrained(origin: String, isOwn: Boolean = false) {
+        val ongoing = synchronized(lock) {
+            if ((session?.reach as? HostReach.Relay)?.origin == origin) {
+                pings?.stopWaiting()
+                comparison?.also { it.skip(drain = true) }
+            } else null
+        }
         if (isOwn) {
             relay?.regions?.failed(origin)
         } else {
@@ -4603,6 +4735,10 @@ class RemoteChannel private constructor(
         }
         for (a in toClose) a.close()
         if (!isCurrentOnOrigin.first) return
+        ongoing?.finished?.await()
+        synchronized(lock) {
+            if (connectionId != isCurrentOnOrigin.second || movedTarget != null || session == null) return
+        }
         if (compareNow(failing = true)) return
         synchronized(lock) {
             val cur = session?.reach as? HostReach.Relay
@@ -4698,7 +4834,18 @@ class RemoteChannel private constructor(
                     synchronized(lock) { then() }
                 }
             },
-            slow = ::compareAfterSlowPingsLocked,
+            slow = { compareAfterLocked(CompareReason.SLOW, it) },
+            worse = { compareAfterLocked(CompareReason.WORSE, it) },
+            received = { active.channel.received },
+            relay = active.reach.isRelay,
+            backlog = { compareAfterLocked(CompareReason.BACKLOG) },
+            heldUp = { since ->
+                if (foreground && !cellularOnly && PATH_TRIAL_FEATURE in active.features &&
+                    relay?.regions?.currentPreferenceNow()?.let { it == RelayPreference.Automatic } != false &&
+                    resolveEffectivePolicyLocked(_host.relay, _host.relayRoutePreference).mode == RelayRoutingMode.AUTO &&
+                    times.question(active.reach.pathKey)
+                ) compareAfterLocked(CompareReason.WORSE, since)
+            },
         )
         pings = timed
         timed.begin()
@@ -4905,6 +5052,7 @@ class RemoteChannel private constructor(
     }
 
     private fun endSessionLocked() {
+        endRdViewersLocked(withdrawn = stopped)
         resumeToken = null
         keptUntilMs = null
         keptTimerJob?.cancel()
@@ -5302,7 +5450,9 @@ class RemoteChannel private constructor(
         closeConnectionLocked(closingTransport = true)
         val asides = clearAsidesLocked()
         for (a in asides) a.close()
-        val detachedPeers = detachP2pConnectionsLocked()
+        val detachedPeers = if (keepingSession && rdViewers.values.any { it.peer }) {
+            p2pOffers.values.toList().also { p2pOffers.clear() }
+        } else detachP2pConnectionsLocked()
         if (!keepingSession) {
             endSessionLocked()
             return detachedPeers
@@ -5312,7 +5462,12 @@ class RemoteChannel private constructor(
         keptTimerJob?.cancel()
         keptTimerJob = scope.launch {
             delay(keepDuration)
-            synchronized(lock) { expireKeptLocked() }
+            val timer = coroutineContext[Job]
+            synchronized(lock) {
+                // An unanswered welcome may still own the RPC resume attempt when its time is up.
+                if (session == null && keptTimerJob === timer) endRdViewersLocked(false)
+                expireKeptLocked()
+            }
         }
         return detachedPeers
     }
@@ -5452,7 +5607,7 @@ class RemoteChannel private constructor(
                 RD_RELAY_FEATURE !in active.features || DATA_LANE_FEATURE !in active.features ||
                 (binding.purpose == COMPUTER_LIVE_FEATURE &&
                     (COMPUTER_LIVE_FEATURE !in active.features || windowSessionLocked() !== active)) ||
-                binding.viewerId in active.preparations
+                rdViewers.values.any { it.binding?.viewerId == binding.viewerId } || binding.viewerId in active.preparations
             ) return "failed"
             val account = clientProvider().account
             if (account?.let(::isAccountId) != true) return "signed-out"
@@ -5483,11 +5638,15 @@ class RemoteChannel private constructor(
     }
 
     internal fun isRdRelayActive(binding: RdRelayBinding): Boolean = synchronized(lock) {
-        session?.preparations?.get(binding.viewerId)?.binding === binding
+        binding in rdViewers || session?.preparations?.get(binding.viewerId)?.binding === binding
     }
 
     internal fun cancelRdRelay(binding: RdRelayBinding) {
         synchronized(lock) {
+            if (rdViewers.remove(binding) != null) {
+                cancelOpenedRdLocked(binding)
+                return
+            }
             val active = session ?: return
             active.openings.removeAll { it === binding }
             val request = active.preparations[binding.viewerId]
@@ -5497,6 +5656,133 @@ class RemoteChannel private constructor(
                 sendJsonLocked(binding.message("rd.cancel"))
             }
             useEndedLocked()
+        }
+    }
+
+    internal fun keepRdViewer(
+        ctx: DataLaneContext, key: Any, route: DataLaneRouteKind, end: (withdrawn: Boolean) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (!rdCurrent(ctx) || holdsRequestsLocked()) return false
+        val binding = key as? RdRelayBinding
+        val needsRelay = binding != null || (route == DataLaneRouteKind.P2P && ctx.isOnOfficialRelay)
+        val viewer = RdViewer(ctx.client.account, ctx.host.relay?.id, needsRelay, route == DataLaneRouteKind.P2P, binding, end)
+        if (!permitsRdLocked(viewer)) return false
+        if (binding != null) {
+            val active = session ?: return false
+            if (binding.purpose != null || active.preparations[binding.viewerId]?.binding !== binding) return false
+            active.preparations.remove(binding.viewerId)
+        }
+        rdViewers[key] = viewer
+        true
+    }
+
+    internal fun releaseRdViewer(lane: ClientDataLane) {
+        synchronized(lock) { rdViewers.remove(lane) }
+    }
+
+    private fun permitsRdLocked(viewer: RdViewer, welcome: Welcome? = null): Boolean {
+        if (stopped || ended || _host.wasRemoved || viewer.account != clientProvider().account ||
+            (_host.accountId != null && _host.accountId != viewer.account)
+        ) return false
+        if (viewer.needsRelay && (relay == null || !relay.allowed() || !relay.isSignedIn())) return false
+        if (viewer.binding == null) return true
+        val current = _host.relay ?: return false
+        if (current.id != viewer.relayId || current.groups?.contains(RelayGroup.COMMUNITY) == false) return false
+        if (welcome != null && (welcome.relay?.id != viewer.relayId || welcome.account != viewer.account ||
+                RD_RELAY_FEATURE !in welcome.features || DATA_LANE_FEATURE !in welcome.features)
+        ) return false
+        return true
+    }
+
+    private fun cancelOpenedRdLocked(binding: RdRelayBinding) {
+        if (session != null && !holdsRequestsLocked()) sendJsonLocked(binding.message("rd.cancel"))
+        else if (resumeToken != null) rdEnded.add(binding)
+        useEndedLocked()
+    }
+
+    private fun tellRdEndedLocked() {
+        if (session == null || holdsRequestsLocked()) return
+        for (binding in rdEnded) sendJsonLocked(binding.message("rd.cancel"))
+        rdEnded.clear()
+    }
+
+    private fun checkRdViewersLocked(welcome: Welcome? = null) {
+        for (key in rdViewers.keys.toList()) {
+            val viewer = rdViewers[key] ?: continue
+            if (permitsRdLocked(viewer, welcome)) continue
+            rdViewers.remove(key)
+            viewer.binding?.let { cancelOpenedRdLocked(it) }
+            Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext) { viewer.end(true) }
+        }
+    }
+
+    private fun endRdViewersLocked(withdrawn: Boolean) {
+        rdEnded.clear()
+        for (viewer in rdViewers.values) {
+            Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext) { viewer.end(withdrawn) }
+        }
+        rdViewers.clear()
+    }
+
+    internal fun rdNodeCurrent(ctx: DataLaneContext, binding: RdRelayBinding): Boolean = synchronized(lock) {
+        val viewer = rdViewers[binding]
+        if (viewer != null) return permitsRdLocked(viewer)
+        val hostRelay = _host.relay
+        rdCurrent(ctx) && hostRelay != null && hostRelay.id == ctx.host.relay?.id &&
+            hostRelay.groups?.contains(RelayGroup.COMMUNITY) != false && !holdsRequestsLocked()
+    }
+
+    enum class DesktopReadiness { READY, WAITING, OVER }
+
+    /** Capture the identity, not the credentials, of the login which opened the page. */
+    fun desktopPermission(): (RemoteDesktopRouteKind?) -> Boolean {
+        val account = clientProvider().account
+        val login = relay?.regions?.desktopLogin
+        return { route ->
+            synchronized(lock) {
+                !stopped && !ended && !_host.wasRemoved && clientProvider().account == account &&
+                    (_host.accountId == null || _host.accountId == account) && relay?.regions?.desktopLogin == login &&
+                    (route != RemoteDesktopRouteKind.RD_RELAY ||
+                        (relay != null && relay.allowed() && relay.isSignedIn() &&
+                            _host.relay?.let { relay.regions?.allowsRdRelay(_host.id, it) } == true))
+            }
+        }
+    }
+
+    suspend fun desktopReadiness(): DesktopReadiness {
+        val connection = synchronized(lock) { session?.rdSession }
+        if (connection != null && desktopAnswers(connection)) return DesktopReadiness.READY
+        return synchronized(lock) {
+            if (stopped || ended || _host.wasRemoved) DesktopReadiness.OVER else DesktopReadiness.WAITING
+        }
+    }
+
+    internal suspend fun desktopAnswers(connection: Any?): Boolean {
+        val deadline = synchronized(lock) {
+            val active = session ?: return false
+            if (connection !== active.rdSession || stopped || ended || holdsRequestsLocked()) return false
+            if (active.version < KEEPALIVE_VERSION) return true
+            pingNowLocked(fast = uploadsByStream.isEmpty())
+            nowMonotonicMs() + (pingAnswerLimitMs ?: timing.answerMs)
+        }
+        while (true) {
+            synchronized(lock) {
+                if (session?.rdSession !== connection || stopped || ended || holdsRequestsLocked()) return false
+                if (pingedAtMs == null) return answeredAtMs != null
+                if (nowMonotonicMs() >= deadline) return false
+            }
+            delay(50)
+        }
+    }
+
+    internal fun rdCurrent(ctx: DataLaneContext): Boolean = synchronized(lock) {
+        !stopped && !ended && ctx.rdSession != null && session?.rdSession === ctx.rdSession &&
+            !_host.wasRemoved && clientProvider().account == ctx.client.account
+    }
+
+    internal fun rdPunchResult(ctx: DataLaneContext, failed: Boolean) {
+        synchronized(lock) {
+            if (rdNetwork == ctx.rdNetwork && rdCurrent(ctx)) rdPunchFailed = failed
         }
     }
 
@@ -5532,6 +5818,8 @@ class RemoteChannel private constructor(
                 isConnected = !stopped && !ended && session != null,
                 rdSession = session?.rdSession,
                 windowGeneration = _computerLiveConnection.value,
+                rdNetwork = rdNetwork,
+                punchFailed = rdPunchFailed,
             )
         }
     }
@@ -5541,7 +5829,9 @@ class RemoteChannel private constructor(
      * Reuses an established [PeerConnection] when possible, enforces backoff unless [bypassBackoff],
      * sends `p2p.*` signaling in strict FIFO order, and records anonymous daily P2P punch stats.
      */
-    suspend fun openP2pDataTransport(bypassBackoff: Boolean = false): DataChannelTransport {
+    suspend fun openP2pDataTransport(
+        bypassBackoff: Boolean = false, trace: RdDesktopTrace.Punch? = null,
+    ): DataChannelTransport {
         val (activeFeatures, existingPeer, currentConn) = synchronized(lock) {
             val active = session
             if (stopped || ended || active == null) {
@@ -5592,11 +5882,12 @@ class RemoteChannel private constructor(
         val outbound = Channel<P2pMessage>(Channel.UNLIMITED)
         // The offer starts as it is made; listing it under lock before launching forwarder ensures no answer comes first.
         val offer = synchronized(lock) {
-            PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher) { msg ->
+            PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher, trace = trace) { msg ->
                 outbound.trySend(msg)
             }.also { p2pOffers[it.id] = it }
         }
-        val forwarder = scope.launch {
+        // Drain the final p2p.close even when a different desktop path won.
+        scope.launch {
             for (msg in outbound) {
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
@@ -5609,7 +5900,6 @@ class RemoteChannel private constructor(
             } catch (e: CancellationException) {
                 transport.close()
                 offer.close()
-                forwarder.cancel()
                 throw e
             }
             val replaced = synchronized(lock) {
@@ -5623,7 +5913,6 @@ class RemoteChannel private constructor(
             return transport
         } catch (e: CancellationException) {
             offer.close()
-            forwarder.cancel()
             throw e
         } catch (e: Throwable) {
             val punchError = (e as? P2pPunchException)
@@ -5663,13 +5952,18 @@ class RemoteChannel private constructor(
     }
 
     private fun closeConnectionLocked(closingTransport: Boolean) {
+        cancelComparisonLocked()
+        compareTimerJob?.cancel()
+        compareTimerJob = null
+        compareAtMs = null
+        wanted.clear()
         val previous = session
         session = null
         // The next connection compares the paths by itself.
         clearPutOffLocked()
         releaseWindowsLocked()
         if (closingTransport) previous?.transport?.close()
-        // Do not carry a pending or live viewer through resume or standby promotion.
+        // Only pending preparations and connection-bound windows remain on this socket.
         previous?.preparations?.values?.forEach { request ->
             if (!request.reply.complete(RdPreparation.Reply("failed"))) {
                 // stop() cancels the channel scope immediately after releasing the lock.
@@ -5705,6 +5999,7 @@ class RemoteChannel private constructor(
     private fun endChannel(reason: ClosingReason?, problem: RelayProblem?, failure: ConnectionFailure? = null) {
         synchronized(lock) {
             ended = true
+            endRdViewersLocked(withdrawn = true)
             lastClosingReason = reason
             endQuietLocked(showing = false)
             setStateLocked(ConnectionState.Failed(reason = reason, problem = problem, failure = failure))

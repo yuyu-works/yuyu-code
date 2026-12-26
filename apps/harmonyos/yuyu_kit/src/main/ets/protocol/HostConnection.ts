@@ -482,6 +482,9 @@ export class HostConnection {
   private sessionListDeltaPermitted: boolean = false;
   private queueReorderPermitted: boolean = false;
   private hostFeatures: string[] = [];
+  // Saved relay addresses help redial, but cannot authorize a desktop on the new connection.
+  private offeredRelay = false;
+  get advertisesRelay(): boolean { return this.offeredRelay; }
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
   private uploading: number = 0;
@@ -617,6 +620,7 @@ export class HostConnection {
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
   /** When the ping went that ends the connection unless something comes, or 0 when none is out. */
+  get desktopProbePending(): boolean { return this.pingSending || this.pingAt !== 0; }
   get pendingPingAt(): number { return this.pingSending ? 0 : this.pingAt; }
   get isPingPending(): boolean { return this.pendingPingAt !== 0; }
   /** Whether the host has been quiet for so long that this side takes the connection for given up. */
@@ -677,6 +681,14 @@ export class HostConnection {
   finishDownloads(): void { this.downloads.close(); }
 
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
+
+  expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
+    this.downloads.expectRawResponse(request, onBytes);
+  }
+
+  clearRawResponse(request: number): void {
+    this.downloads.clearRawResponse(request);
+  }
 
   keepAsStandby(): void {
     this.pings = null;
@@ -1836,6 +1848,7 @@ export class HostConnection {
     if (this.welcome === null) {
       this.promoting = false;
       this.welcome = parseHostWelcome(value, endpoint);
+      this.offeredRelay = parseHostRelay(value.relay) !== null;
       this.protocol = value.protocol as number;
       const featureList: string[] = [];
       if (Array.isArray(value.features)) {
@@ -1891,6 +1904,7 @@ export class HostConnection {
       if (this.callbacks.expectsResponse?.(value.id) === false) {
         this.downloads.rejectStream(stream);
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
+        this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
         this.callbacks.onReceive(JSON.stringify({
           type: 'error',
@@ -1927,6 +1941,7 @@ export class HostConnection {
       }
     } else {
       if (value.type === 'response' || value.type === 'error') {
+        if (typeof value.id === 'number') this.downloads.clearRawResponse(value.id);
         for (const [stream, pending] of this.uploads.entries()) {
           if (pending.request === value.id) this.uploads.delete(stream);
         }

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -70,7 +71,6 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.PluginMentionGroup
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
-import com.anzhiyu.yuyucode.kit.client.installAgent
 import com.anzhiyu.yuyucode.kit.client.updateAgent
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BranchList
@@ -81,7 +81,6 @@ import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.PluginMentionItem
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
-import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlin.math.roundToInt
@@ -283,10 +282,9 @@ internal fun NewSessionProjectSheet(
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
 
-    val recentProjects = remember(hostState.projects) {
-        hostState.projects
-            .filterNot { it.missing || it.archivedAt != null }
-            .sortedByDescending { it.lastOpenedAt }
+    val pinnedOrder = hostState.noProject?.pinnedProjectOrder.orEmpty()
+    val recentProjects = remember(hostState.projects, pinnedOrder) {
+        newSessionProjects(hostState.projects, pinnedOrder)
     }
     val trimmed = query.trim()
     val matching = remember(recentProjects, trimmed) {
@@ -550,6 +548,7 @@ internal fun NewSessionProjectSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NewSessionAgentSheet(
+    groups: NewSessionAgentGroups,
     host: HostModel,
     hostState: HostUiState,
     selectedAgentId: String?,
@@ -567,7 +566,7 @@ internal fun NewSessionAgentSheet(
     val scope = rememberCoroutineScope()
     val busyAgents = remember(host.id) { mutableStateMapOf<String, Boolean>() }
 
-    val usableAgents = remember(hostState.agents) { hostState.agents.menuAgents() }
+    val usableAgents = groups.usable
     val configuredDefaultAgentId = remember(
         usableAgents,
         hostState.defaultAgentId,
@@ -579,18 +578,10 @@ internal fun NewSessionAgentSheet(
             disabledAgentIds = hostState.disabledAgentIds,
         )
     }
-    val outdatedAgents = remember(hostState.agents) {
-        hostState.agents.filter { NewSessionAgentFormat.isOutdatedForNewSession(it) }
-    }
-    val turnedOffAgents = remember(hostState.agents) {
-        hostState.agents.filter { NewSessionAgentFormat.isTurnedOff(it) }
-    }
-    val notInstalledAgents = remember(hostState.agents) {
-        hostState.agents.filter { NewSessionAgentFormat.isNotInstalled(it) }
-    }
-    val allListed = remember(usableAgents, outdatedAgents, turnedOffAgents, notInstalledAgents) {
-        usableAgents + outdatedAgents + turnedOffAgents + notInstalledAgents
-    }
+    val outdatedAgents = groups.outdated
+    val turnedOffAgents = groups.turnedOff
+    val notInstalledAgents = groups.notInstalled
+    val allListed = groups.all
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -784,13 +775,16 @@ internal fun NewSessionAgentSheet(
                                         } else {
                                             busyAgents[status.id] = true
                                             scope.launch {
-                                                runCatching { host.client.installAgent(status.id) }
-                                                    .onSuccess { host.refreshAll() }
-                                                    .onFailure {
-                                                        onDismiss()
-                                                        onOpenAgentDetail(status)
-                                                    }
-                                                busyAgents.remove(status.id)
+                                                try {
+                                                    host.installAndRegisterAgent(status)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    onDismiss()
+                                                    onOpenAgentDetail(status)
+                                                } finally {
+                                                    busyAgents.remove(status.id)
+                                                }
                                             }
                                         }
                                     },
@@ -829,7 +823,10 @@ internal fun NewSessionAgentSheet(
                             role.suggests.agent?.let { aid ->
                                 hostState.agents.firstOrNull { it.id == aid }?.name ?: aid
                             },
-                            role.suggests.model,
+                            hostState.formatModelChoiceLabel(
+                                role.suggests.agent ?: selectedAgentId.orEmpty(),
+                                role.suggests.model,
+                            ),
                             role.suggests.effort,
                         ).joinToString(" · ").takeIf { it.isNotEmpty() }
                         val originLabel = when (val orig = role.origin) {

@@ -176,7 +176,12 @@ sealed interface MdBlock {
 fun parseMarkdownBlocks(source: String, streaming: Boolean = false): List<MdBlock> {
     if (source.isBlank()) return emptyList()
     val normalized = if ('\r' in source) source.replace("\r\n", "\n") else source
-    return parseMarkdownTail(normalized, startOffset = 0, streaming = streaming).blocks
+    val prepared = if ('\\' in normalized) {
+        BareTexFencer.fenceBareMath(normalized, live = streaming, validate = BareTexFencer.DEFAULT_VALIDATOR)
+    } else {
+        normalized
+    }
+    return parseMarkdownTail(prepared, startOffset = 0, streaming = streaming).blocks
 }
 
 private data class LineSpan(
@@ -199,7 +204,9 @@ private data class TailParseResult(
  */
 internal class IncrementalMarkdownParser {
     private var lastNormalized: String = ""
+    private var lastPrepared: String = ""
     private var lastStreaming: Boolean = false
+    private var bareMathState: BareTexFencer.BareMathState? = null
     private var committedEnd: Int = 0
     private var committedBlocks: List<MdBlock> = emptyList()
     private var lastBlocks: List<MdBlock> = emptyList()
@@ -211,7 +218,9 @@ internal class IncrementalMarkdownParser {
     fun parse(source: String, streaming: Boolean = false): List<MdBlock> {
         if (source.isBlank()) {
             lastNormalized = ""
+            lastPrepared = ""
             lastStreaming = streaming
+            bareMathState = null
             committedEnd = 0
             committedBlocks = emptyList()
             lastBlocks = emptyList()
@@ -223,18 +232,31 @@ internal class IncrementalMarkdownParser {
             lastParsedTailLength = 0
             return lastBlocks
         }
-        val canReusePrefix = lastNormalized.isNotEmpty() &&
-            committedEnd > 0 &&
-            committedEnd <= normalized.length &&
+        val trustedAppend = lastNormalized.isNotEmpty() &&
             normalized.length >= lastNormalized.length &&
             normalized.startsWith(lastNormalized)
+        val nextBare = BareTexFencer.fenceBareMathIncremental(
+            markdown = normalized,
+            live = streaming,
+            previous = bareMathState,
+            trustedAppend = trustedAppend,
+            validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        bareMathState = nextBare
+        val prepared = nextBare.output
+
+        val canReusePrefix = lastPrepared.isNotEmpty() &&
+            committedEnd > 0 &&
+            committedEnd <= prepared.length &&
+            prepared.length >= lastPrepared.length &&
+            prepared.startsWith(lastPrepared)
         if (!canReusePrefix) {
             committedEnd = 0
             committedBlocks = emptyList()
         }
 
-        lastParsedTailLength = normalized.length - committedEnd
-        val tail = parseMarkdownTail(normalized, startOffset = committedEnd, streaming = streaming)
+        lastParsedTailLength = prepared.length - committedEnd
+        val tail = parseMarkdownTail(prepared, startOffset = committedEnd, streaming = streaming)
 
         val result = if (committedBlocks.isEmpty()) {
             tail.blocks
@@ -260,6 +282,7 @@ internal class IncrementalMarkdownParser {
         }
 
         lastNormalized = normalized
+        lastPrepared = prepared
         lastStreaming = streaming
         lastBlocks = result
         return result

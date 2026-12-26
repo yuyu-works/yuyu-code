@@ -1,8 +1,9 @@
 // What a sync takes for deleted. An item of a project that is not found may still exist: the
 // project is archived, removed, elsewhere or not read, or its files are. So memories only count as
 // deleted once they were deleted through Kettu, which the agent host notes, and a project's
-// metadata never.
+// metadata never. A plugin only counts once it was uninstalled, as its record may be lost too.
 
+import { canonicalPluginId } from '@shared/plugin-sync-id'
 import { decodeSyncItemId, type SyncRemoteItemMeta } from '@shared/config-sync'
 import type { HostSyncDeletedMemory, HostSyncMemoryEntry } from '@shared/config-sync-bridge'
 import { contentKey, sha256 } from '../../agent-host/memory/builtin-driver'
@@ -56,6 +57,30 @@ export function mayStillExist(
   return layer !== 'bot' || !items[`optional\0bot-persona:${botId}`]?.record.deleted
 }
 
+export function wasUninstalled(
+  { domain, itemId }: Pick<Tracked['record'], 'domain' | 'itemId'>,
+  { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
+): boolean {
+  return domain === 'plugins' && !!uninstalledPlugins?.includes(canonicalPluginId(itemId))
+}
+
+/**
+ * Tells whether a plugin that is not here was lost rather than uninstalled, which the agent host
+ * notes of each one. The first one is logged.
+ */
+export function lostPlugins(warn: (message: string) => void) {
+  let isSaid = false
+  return (
+    itemId: string,
+    { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
+  ): boolean => {
+    if (!uninstalledPlugins || uninstalledPlugins.includes(canonicalPluginId(itemId))) return false
+    if (!isSaid) warn('Config sync kept a plugin that is gone here, but was not uninstalled')
+    isSaid = true
+    return true
+  }
+}
+
 /**
  * The projects among deletions in the cloud. Only versions before this one send those, for a
  * project that is not open there any more, and with them deletions of all its memories.
@@ -78,4 +103,17 @@ export function isProjectLeft(domain: string, itemId: string, left: ReadonlySet<
   if (domain === 'tasks-board') return true
   if (domain !== 'memory' || !itemId.startsWith('project:')) return false
   return left.has(itemId.split(':', 2).join(':'))
+}
+
+function bareEtag(etag: string | null): string | null {
+  return etag === null ? null : etag.replace(/^W\//, '').replace(/^"|"$/g, '')
+}
+
+/** Whether `known` already stands for what the cloud lists. */
+export function isSameRevision(
+  known: { etag: string | null; revision: number },
+  meta: SyncRemoteItemMeta,
+): boolean {
+  if (known.revision !== meta.revision) return false
+  return meta.deleted === true || bareEtag(known.etag) === bareEtag(meta.etag)
 }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What a Bot can touch: projects, folders and computers, SSH servers, and its own files.
 
@@ -15,6 +15,7 @@ struct BotProjectsPage: View {
 
   private var online: Bool { host.state.isConnected }
   private var places: [BotGrant] { bot.effectiveGrants.filter(\.isPlaceGrant) }
+  private var unsupportedPlaces: [BotGrant] { bot.effectiveGrants.filter { $0.isUnsupported && !$0.isSshGrant } }
   private var tools: [BotGrant] { bot.effectiveGrants.filter(\.isMcpToolGrant) }
 
   /// What it waits for an answer to, read from the chats it asked in.
@@ -49,13 +50,16 @@ struct BotProjectsPage: View {
         }
       }
       Section {
-        if places.isEmpty {
+        if places.isEmpty && unsupportedPlaces.isEmpty {
           Text("Nothing yet").foregroundStyle(Palette.ink3)
         } else {
           ForEach(places) { grant in place(grant) }
+          ForEach(Array(unsupportedPlaces.enumerated()), id: \.offset) { _, grant in
+            unsupportedRow(grant)
+          }
         }
       } header: {
-        CountedHeader(title: Text("Granted"), count: places.count)
+        CountedHeader(title: Text("Granted"), count: places.count + unsupportedPlaces.count)
       } footer: {
         FormFootnoteMark {
           Text("Write means changing files and running commands, in a worktree of its own. Swipe a row to remove it.")
@@ -101,7 +105,9 @@ struct BotProjectsPage: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: { grant in
-      Text("\(bot.name) then edits files and runs commands in \(BotPlaces.title(grant, on: host, app: app)) without asking.")
+      Text(
+        "\(bot.name) then edits files and runs commands in \(BotPlaces.title(grant, on: host, app: app)) without asking."
+      )
     }
     .task(id: asks.key(sources)) { await asks.refresh(sources) }
     .task(id: online) { if online { await host.refreshBotTargets() } }
@@ -131,9 +137,9 @@ struct BotProjectsPage: View {
             text: Text(verbatim: BotV2Labels.grantLevelShort(level))
               .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
           )
-            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
-            .frame(minHeight: 32)
-            .contentShape(Rectangle())
+          .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+          .frame(minHeight: 32)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
@@ -179,8 +185,11 @@ struct BotProjectsPage: View {
   private func tool(_ grant: BotGrant) -> some View {
     HStack(spacing: 12) {
       Image(icon: .mcp).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 22)
-      BotRowText(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: Text(verbatim: BotPlaces.note(grant, on: host, app: app)))
-        .frame(maxWidth: .infinity, alignment: .leading)
+      BotRowText(
+        Text(verbatim: BotPlaces.title(grant, on: host, app: app)),
+        note: Text(verbatim: BotPlaces.note(grant, on: host, app: app))
+      )
+      .frame(maxWidth: .infinity, alignment: .leading)
       Button("Revoke") { remove(grant) }.buttonStyle(.secondary(.small)).disabled(!online)
     }
     .swipeActions(edge: .trailing) {
@@ -225,8 +234,20 @@ struct BotProjectsPage: View {
     host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
   }
 
+  private func unsupportedRow(_ grant: BotGrant) -> some View {
+    let row = BotPlaces.unsupportedRow(grant, on: host, app: app)
+    return HStack(alignment: .top, spacing: 12) {
+      BotPlaceMark(grant: grant, host: host)
+      BotRowText(
+        Text(verbatim: row.title),
+        note: Text(verbatim: row.note)
+      )
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: bot.effectiveGrants.filter { $0.id != grant.id }))
+    host.saveBot(bot.id, BotChanges(grants: BotGrant.removing(grant, from: bot.effectiveGrants)))
   }
 }
 
@@ -256,6 +277,7 @@ private struct BotPlaceAsk: View {
 
   private var icon: ImageResource {
     if entry.handoff != nil { return .bot }
+    if entry.unregisterProjectOnly { return .trash }
     if entry.registerProjectOnly { return .folderAdd }
     return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
   }
@@ -343,16 +365,18 @@ private struct BotPlaceAsk: View {
           }
           .buttonStyle(.secondary(.regular, fill: true))
           .disabled(disabled)
-          Button {
-            openChat()
-          } label: {
-            Label {
-              Text("Review in chat", tableName: "Yuyu")
-            } icon: {
-              Image(icon: .external)
+          if !entry.unregisterProjectOnly {
+            Button {
+              openChat()
+            } label: {
+              Label {
+                Text("Review in chat", tableName: "Yuyu")
+              } icon: {
+                Image(icon: .external)
+              }
             }
+            .buttonStyle(.secondary(.regular, fill: true))
           }
-          .buttonStyle(.secondary(.regular, fill: true))
         }
       }
     }
@@ -486,7 +510,9 @@ struct BotAddPlacesDrawer: View {
       ScrollView {
         LazyVStack(spacing: 0) {
           ForEach(folders) { grant in
-            row(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant, inset: inset)
+            row(
+              Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant,
+              inset: inset)
           }
           projects(target.projects, on: target, inset: inset)
         }
@@ -639,12 +665,14 @@ struct BotAddPlacesDrawer: View {
         hostId: target.hostId, hostName: target.name, path: project.path, name: project.name, level: level)
     }
     return ForEach(grants) { grant in
-      row(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant, inset: inset)
+      row(
+        Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant,
+        inset: inset)
     }
   }
 
   private func row(_ title: Text, note: String, grant: BotGrant, inset: CGFloat) -> some View {
-    let already = existing.contains { $0.id == grant.id }
+    let already = existing.contains { $0.matchesResource(of: grant) }
     let on = already || picked.contains { $0.id == grant.id }
     let whole = if case .computer = grant { true } else { false }
     return Button {
@@ -788,7 +816,7 @@ extension BotGrant {
   fileprivate func isPlace(on id: String?) -> Bool {
     switch self {
     case .project(let hostId, _, _, _, _), .folder(let hostId, _, _, _, _), .computer(let hostId, _, _): hostId == id
-    case .ssh, .mcpTool: false
+    case .ssh, .mcpTool, .unsupported: false
     }
   }
 }
@@ -829,15 +857,23 @@ struct BotServersPage: View {
     bot.effectiveGrants.filter { if case .ssh = $0 { true } else { false } }
   }
 
+  private var unsupportedGrants: [BotGrant] {
+    bot.effectiveGrants.filter { $0.isUnsupported && $0.isSshGrant }
+  }
+
   var body: some View {
     let grants = grants
+    let unsupportedGrants = unsupportedGrants
     Form {
       Section { BotLead(text: Text("Once added, \(bot.name) can sign in and run any command.")) }
       Section {
-        if grants.isEmpty {
+        if grants.isEmpty && unsupportedGrants.isEmpty {
           Text("No servers yet").foregroundStyle(Palette.ink3)
         } else {
           ForEach(grants) { grant in row(grant) }
+          ForEach(Array(unsupportedGrants.enumerated()), id: \.offset) { _, grant in
+            unsupportedRow(grant)
+          }
         }
       } footer: {
         FormFootnoteMark {
@@ -910,8 +946,20 @@ struct BotServersPage: View {
     host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
   }
 
+  private func unsupportedRow(_ grant: BotGrant) -> some View {
+    let row = BotPlaces.unsupportedRow(grant, on: host, app: nil)
+    return HStack(alignment: .top, spacing: 12) {
+      Image(icon: .server).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 24)
+      BotRowText(
+        Text(verbatim: row.title),
+        note: Text(verbatim: row.note)
+      )
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: bot.effectiveGrants.filter { $0.id != grant.id }))
+    host.saveBot(bot.id, BotChanges(grants: BotGrant.removing(grant, from: bot.effectiveGrants)))
   }
 }
 
@@ -962,16 +1010,19 @@ private struct BotAddServersDrawer: View {
   }
 
   private func row(_ server: ManagedSshServer) -> some View {
-    let already = existing.contains {
-      if case .ssh(let id, _, _) = $0 { id == server.id } else { false }
-    }
+    let candidate = BotGrant.ssh(serverId: server.id, name: nil, level: .read)
+    let already = existing.contains { $0.matchesResource(of: candidate) }
     let on = already || picked.contains(server.id)
     return Button {
       if !picked.insert(server.id).inserted { picked.remove(server.id) }
     } label: {
       HStack(spacing: 12) {
         TwoLineLabel(
-          title: Text(verbatim: server.alias.isEmpty ? server.host : server.alias).foregroundStyle(Palette.ink),
+          title: Text(
+            verbatim: BotTargetAccessCopy.sshServerLabel(
+              name: server.name, alias: server.alias.isEmpty ? server.host : server.alias, endpoint: server.endpoint
+            )
+          ).foregroundStyle(Palette.ink),
           note: Text(
             verbatim: server.tier == .production
               ? "\(server.endpoint) · \(String(localized: "Production"))" : server.endpoint), icon: .server
@@ -1072,6 +1123,19 @@ struct BotWorkspacePage: View {
     BotGrantDisplay.detail(for: grant, in: context(for: host, app: app))
   }
 
+  static func dialogTarget(_ grant: BotGrant, on host: HostModel, app: AppModel?) -> String {
+    BotGrantDisplay.dialogTarget(
+      for: grant, in: context(for: host, app: app), entireComputerLabel: String(localized: "Entire computer"))
+  }
+
+  static func grantedProjects(for bot: BotView, on host: HostModel, app: AppModel?) -> [BotChannelProject] {
+    BotGrantDisplay.grantedProjects(from: bot.effectiveGrants, in: context(for: host, app: app))
+  }
+
+  static func projectName(hostId: String?, path: String, on host: HostModel, app: AppModel?) -> String {
+    BotGrantDisplay.projectName(hostId: hostId, path: path, in: context(for: host, app: app))
+  }
+
   /// The path of a project or folder, short and single-line safe.
   static func path(_ grant: BotGrant) -> String {
     switch grant {
@@ -1097,7 +1161,25 @@ struct BotWorkspacePage: View {
         return "\(shown) · \(BotV2Labels.shortRowTime(Double(at)))"
       }
       return shown
+    case .unsupported(let raw):
+      return unsupportedRow(.unsupported(raw: raw), on: host, app: app).note
     }
+  }
+
+  static func unsupportedRow(
+    _ grant: BotGrant, on host: HostModel, app: AppModel?
+  ) -> (title: String, note: String) {
+    guard case .unsupported(let raw) = grant else {
+      return (title(grant, on: host, app: app), note(grant, on: host, app: app))
+    }
+    return BotGrantDisplay.unsupportedSettingsRow(
+      for: raw,
+      in: context(for: host, app: app),
+      unrecognizedLabel: String(localized: "Unrecognized grant", table: "Yuyu"),
+      entireComputerLabel: String(localized: "Entire computer"),
+      editOnComputerNote: String(
+        localized: "This phone doesn’t recognize this grant. Edit it on your computer.", table: "Yuyu")
+    )
   }
 
   /// A target's computer as the app knows it, or as the target describes it.
@@ -1113,7 +1195,7 @@ extension BotGrant {
   var placeLevel: BotGrantLevel? {
     switch self {
     case .project(_, _, _, _, let level), .folder(_, _, _, _, let level), .computer(_, _, let level): level
-    case .ssh, .mcpTool: nil
+    case .ssh, .mcpTool, .unsupported: nil
     }
   }
 }
@@ -1141,6 +1223,7 @@ struct BotPlaceMark: View {
       }
     case .ssh: Image(icon: .server).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 24)
     case .mcpTool: Image(icon: .mcp).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 24)
+    case .unsupported: Image(icon: .shield).font(Typography.icon(19)).foregroundStyle(Palette.ink3).frame(width: 24)
     }
   }
 }

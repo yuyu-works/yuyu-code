@@ -49,6 +49,8 @@ export interface ExecOptions {
   bytes?: boolean
   /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
+  /** Optional UTF-8 stdin payload written and closed immediately after spawn. */
+  input?: string
 }
 
 /** Never rejects: every outcome is in the result. */
@@ -57,6 +59,13 @@ export type Exec = (
   args: readonly string[],
   options: ExecOptions,
 ) => Promise<ExecResult>
+
+const execEnvs = new WeakMap<Exec, () => NodeJS.ProcessEnv>()
+
+/** Returns the base environment supplier for an `Exec` built by `createExec`, if known. */
+export function execBaseEnv(exec: Exec): NodeJS.ProcessEnv | undefined {
+  return execEnvs.get(exec)?.()
+}
 
 export interface ExecRunner {
   exec: Exec
@@ -569,14 +578,17 @@ export function createExec(
             armTimeout(pid, execTimeoutMs)
           }
         }
-        // Nothing here reads input; a closed stdin makes a stray prompt fail instead of hang.
+        // Nothing here reads input unless provided; a closed stdin makes a stray prompt fail instead of hang.
         child.stdin?.on('error', () => {})
-        child.stdin?.end()
+        if (options.input !== undefined) child.stdin?.end(options.input)
+        else child.stdin?.end()
       })
     } finally {
       slot.release()
     }
   }
+
+  execEnvs.set(exec, getEnv)
 
   return {
     exec,

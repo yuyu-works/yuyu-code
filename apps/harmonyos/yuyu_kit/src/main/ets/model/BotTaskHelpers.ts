@@ -159,8 +159,15 @@ export function botRequestOneLineError(req: BotRequest): string | undefined {
   return flat.length > 0 ? flat : undefined;
 }
 
+export function interruptedRoutineId(req: BotRequest | undefined): string | undefined {
+  if (req?.status !== 'failed' || req.source.kind !== 'routine' ||
+    req.errorMessage?.key !== 'bot_routine_interrupted') return undefined;
+  return req.source.routineId || undefined;
+}
+
 /** Classifies a not-done request into a short failure reason bucket for dock summaries. */
-export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory {
+export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory | 'interrupted' {
+  if (interruptedRoutineId(req)) return 'interrupted';
   if (req.status === 'approval_timeout') return 'timeout';
   if (req.status === 'expired') return 'expired';
   const text = botRequestOneLineError(req);
@@ -183,6 +190,7 @@ export function botNotDoneBuckets(
   const counts: Map<BotNotDoneCategory, number> = new Map();
   for (let i = 0; i < requests.length; i++) {
     const category = botRequestNotDoneCategory(requests[i]);
+    if (category === 'interrupted') continue;
     const prev = counts.get(category);
     if (prev === undefined) {
       order.push(category);
@@ -280,6 +288,52 @@ export function buildBotTaskSections(
     botRequestEndTimestampMs(b) - botRequestEndTimestampMs(a));
 
   return { needsYou, running, queued, waitingHost, notDone, todayDone, weekCount };
+}
+
+/**
+ * How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today.
+ * The host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+ */
+export function botTodayCount(
+  sections: BotTaskSections,
+  nowMs: number = Date.now(),
+  startOfDayMsFn: (ms: number) => number = localStartOfDayMs,
+): number {
+  const startOfTodayMs = startOfDayMsFn(nowMs);
+  const listed: BotRequest[] = sections.needsYou.concat(
+    sections.running,
+    sections.queued,
+    sections.waitingHost,
+    sections.notDone,
+    sections.todayDone,
+  );
+  let count = 0;
+  for (let i = 0; i < listed.length; i++) {
+    const req = listed[i];
+    const ended = isBotRequestTerminal(req.status) || req.status === 'approval_timeout';
+    if (req.createdAt >= startOfTodayMs || (ended && botRequestEndTimestampMs(req) >= startOfTodayMs)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** How many jobs a Bot delivered today, those cleared from its Tasks view since too. */
+export function botDoneTodayCount(
+  requests: BotRequest[],
+  nowMs: number = Date.now(),
+  startOfDayMsFn: (ms: number) => number = localStartOfDayMs,
+): number {
+  const startOfTodayMs = startOfDayMsFn(nowMs);
+  const rows = groupBotRequestAttempts(requests).rows;
+  let count = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const req = rows[i];
+    if (req.status === 'delivered' && botRequestEndTimestampMs(req) >= startOfTodayMs) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** Groups requests into descending day sections using their effective completion timestamp. */

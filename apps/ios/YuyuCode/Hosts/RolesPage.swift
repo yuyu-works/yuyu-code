@@ -323,7 +323,7 @@ private struct RoleEditor: View {
         SetMenu(
           Text("Suggested model"), lead: .icon(.cpu),
           value: draft.suggests.model.map { id in
-            Text(verbatim: models.first { $0.value == id }?.name ?? id)
+            Text(verbatim: host.formatModelChoiceLabel(agentId: draft.suggests.agent ?? "", model: id) ?? id)
           } ?? Text("Agent default")
         ) {
           [.row(String(localized: "Agent default"), on: draft.suggests.model == nil) { draft.suggests.model = nil }]

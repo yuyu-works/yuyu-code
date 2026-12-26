@@ -160,6 +160,10 @@ import {
   sessionActiveWork,
   infoOf,
   pinnedInfo,
+  planInfoOf,
+  planProgressText,
+  lastActivityAtOf,
+  lastActivityText,
   count,
   sessionLine,
   contextUsageOf,
@@ -174,7 +178,7 @@ import {
   basenameOf,
   range,
 } from './session-tools/text'
-import { agentListText } from './session-tools/agent-list'
+import { agentListText, isSubscriptionNotice, subscriptionNotice } from './session-tools/agent-list'
 import {
   callingPlugin,
   pastCeiling,
@@ -1181,6 +1185,7 @@ export class SessionTools {
           harness: status.harnessName,
           is_you: status.id === own,
           status: state,
+          ...subscriptionNotice(status),
           modes: await this.modesOf(status.id, caller, await this.standing(caller, status.id)),
           models: offer.models,
           efforts: offer.efforts,
@@ -1197,10 +1202,14 @@ export class SessionTools {
     return agentListText(agents, roles, {
       limits: withLimits ? this.deps.planLimits?.(only) : undefined,
       note: refused,
+      ends: this.mayReadLimits(caller),
     })
   }
 
-  /** Whether the caller may see plan limits: a Kettu session no channel or client outside opened. */
+  /**
+   * Whether the caller may see plan limits and when a subscription ends: a Kettu session no channel
+   * or client outside opened.
+   */
   private mayReadLimits(caller: Caller): boolean {
     return !caller.external && this.deps.cameThroughChannel?.(caller.sessionId) === false
   }
@@ -1253,6 +1262,7 @@ export class SessionTools {
         harness: entry.harnessName,
         is_you: false,
         status: entry.status,
+        ...(isSubscriptionNotice(entry.subscription) ? { subscription: entry.subscription } : {}),
         modes,
         models: entry.models,
         efforts: entry.efforts,
@@ -1267,6 +1277,7 @@ export class SessionTools {
       note: old
         ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
         : refused,
+      ends: this.mayReadLimits(caller),
     })
   }
 
@@ -1699,6 +1710,7 @@ export class SessionTools {
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
     let selfContextUsage: SessionContextUsage | null | undefined
     let inspectedRunningWork: RunningWork[] | undefined
+    let inspectedLastActivityAt: number | undefined
 
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
@@ -1727,6 +1739,7 @@ export class SessionTools {
           : null)
       choices = inspected.choices
       inspectedRunningWork = inspected.runningWork
+      inspectedLastActivityAt = inspected.lastActivityAt
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
       if (botId) await this.guardBot(caller, botId, session, remoteHost, 'read')
@@ -1779,11 +1792,17 @@ export class SessionTools {
       session.status === 'running' && session.modelWait
         ? modelWaitHeaderText(session.modelWait, now)
         : ''
+    const plan = planInfoOf(session.plan)
+    const lastActivityAt = lastActivityAtOf(
+      remoteMeta ? inspectedLastActivityAt : session.lastActivityAt,
+    )
+    const planSuffix = plan ? planProgressText(plan) : ''
+    const lastActivitySuffix = lastActivityAt !== undefined ? lastActivityText(lastActivityAt) : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
-      `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
+      `${planSuffix}${lastActivitySuffix}${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -1818,6 +1837,8 @@ export class SessionTools {
         activeWork,
       ),
       ...pinnedInfo(session),
+      ...(plan ? { plan } : {}),
+      ...(lastActivityAt !== undefined ? { last_activity_at: iso(lastActivityAt) } : {}),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
         ? {

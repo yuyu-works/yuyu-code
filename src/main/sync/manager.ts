@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { INSTALL_BY_HAND, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -89,7 +89,15 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { mayStillExist } from './deletions'
+import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
+import {
+  clearPendingApply,
+  notePendingApply,
+  pluginIssue,
+  waitingForDownload,
+  type PendingApply,
+} from './pending-apply'
+import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -226,6 +234,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'unmapped_bot',
   'not_visible',
   'plugin_field_conflict',
+  INSTALL_BY_HAND,
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -704,7 +713,7 @@ interface StagedExecutableEntry {
  */
 type Unanswered = string[]
 
-interface PersistedItemState extends BesideItem {
+interface PersistedItemState extends BesideItem, PendingApply {
   /** Before editing client preferences, so a retry can still tell which fields both sides changed. */
   preferenceBase?: Record<string, unknown>
   etag: string | null
@@ -713,18 +722,6 @@ interface PersistedItemState extends BesideItem {
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
-  /**
-   * Set when a remote item could not be applied locally yet (`'deferred'` e.g. unmapped project,
-   * `'failed'` for transient write failure). Never tombstoned as a local deletion; retried on
-   * subsequent syncs until applied.
-   */
-  pendingApply?: 'deferred' | 'failed'
-  /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
-  pendingApplyReason?: string
-  /** What this computer had when the item could not be written; null for nothing. */
-  pendingLocalChecksum?: string | null
-  /** A checksum alone cannot tell a listing drop from a user edit during a failed write. */
-  pendingProvider?: unknown
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
@@ -985,6 +982,7 @@ function exportedItem(
   domain: CollectionDomain,
   itemId: string,
 ): unknown {
+  if (domain === 'plugins') return pluginIds.pluginAt(exported.plugins, itemId)
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
 }
@@ -1051,19 +1049,6 @@ function checksumOf(value: unknown): string | null {
   return value === undefined ? null : computeSyncChecksum(value)
 }
 
-function bareEtag(etag: string | null): string | null {
-  return etag === null ? null : etag.replace(/^W\//, '').replace(/^"|"$/g, '')
-}
-
-/** Whether `known` already stands for what the cloud lists. */
-function isSameRevision(
-  known: { etag: string | null; revision: number },
-  meta: SyncRemoteItemMeta,
-): boolean {
-  if (known.revision !== meta.revision) return false
-  return meta.deleted === true || bareEtag(known.etag) === bareEtag(meta.etag)
-}
-
 /** Whether this computer has seen later revisions than the vault now has: it lost some. */
 function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
   return (
@@ -1097,6 +1082,7 @@ function arrivedBase(
 
 /** An item as this version sends it, without the addresses of a key, so those are no change. */
 function asSentHere(domain: ConfigSyncDomain, value: unknown): unknown {
+  if (isFields(value) && value.kind === 'plugin_secret') return value
   return domain === 'secrets' ? withoutLaterFields(value) : value
 }
 
@@ -1108,13 +1094,6 @@ const NOTHING_BESIDE = {
   presetOrigins: undefined,
   keyTargets: undefined,
 } satisfies Partial<PersistedItemState>
-
-function clearPendingApply(entry: PersistedItemState): void {
-  delete entry.pendingApply
-  delete entry.pendingApplyReason
-  delete entry.pendingLocalChecksum
-  delete entry.pendingProvider
-}
 
 function withoutPending(entry: PersistedItemState): PersistedItemState {
   const rest = { ...entry }
@@ -1234,6 +1213,7 @@ export class ConfigSyncManager {
   private writeAbort: AbortController | null = null
   /** What a failed round left of each setting it was to replace, and the clock it had seen. */
   private readonly notWritten = new Map<string, { checksum: string | null; lamport: number }>()
+  private readonly isPluginLost = lostPlugins((message) => this.options.log?.warn(message))
   private readonly backend: SyncStorageBackend
   private pendingPeerSync: {
     promise: Promise<SyncRunResult | null>
@@ -1396,6 +1376,7 @@ export class ConfigSyncManager {
         this.rereadLaterFields(isNoted ? parsed.laterFields : undefined)
         for (const entry of Object.values(this.state.items)) {
           const { record } = entry
+          pluginIds.normalizePluginRecord(record)
           const names: string[] = []
           if (record.domain === 'optional' && omitLegacyHeaders(record.value, names)) {
             const wasClean = record.baseChecksum === record.checksum
@@ -2455,6 +2436,7 @@ export class ConfigSyncManager {
               chosenValue = {
                 kind: 'plugin_secret',
                 pluginId,
+                sourceId: (conflict.remoteValue as { sourceId?: string }).sourceId,
                 values: resolveProfileFields(values, remote, choice),
               }
             } else if (conflict.remoteChecksum !== 'deleted') {
@@ -2953,7 +2935,7 @@ export class ConfigSyncManager {
       // cloud's side is known, so defaults and same-named files cannot overwrite it.
       let first = await this.readLocal(round.state)
       // Asked after reading, which may be what finds a file damaged and moves it aside.
-      if (await this.forgetLostContent(round.state)) {
+      if (await this.forgetLostContent(round.state, first.exported)) {
         round.hasForgotten = true
         first = await this.readLocal(round.state)
       }
@@ -3005,6 +2987,7 @@ export class ConfigSyncManager {
       if (this.cursorResetVersion === handledCursorResetVersion) this.pendingCursorReset = false
       committed = true
 
+      pluginIds.matchPluginIds(latest.exported, round.state.items)
       this.reconcileLocal(round, latest, { includeUnknown: true })
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
@@ -3187,7 +3170,10 @@ export class ConfigSyncManager {
    * deleted. Forget the affected items so they can come back from the cloud. Keep the baseline
    * of settings we can recover, so concurrent edits can still be compared.
    */
-  private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
+  private async forgetLostContent(
+    state: PersistedSyncState,
+    local: ExportedSyncItems,
+  ): Promise<boolean> {
     const losses = await this.options.adapter.losses?.()
     if (!losses) return false
     const { knownLosses: known, lastSyncAt } = state
@@ -3240,6 +3226,8 @@ export class ConfigSyncManager {
       return gone.has('settings.json') ? itemId === PREFS_ITEM : SINGLETON_ITEM_IDS.has(itemId)
     }
     for (const [key, entry] of Object.entries(state.items)) {
+      // An explicit uninstall still has a baseline even when the list of installations was lost.
+      if (wasUninstalled(entry.record, local)) continue
       if (!isKept(entry.record.itemId)) delete state.items[key]
     }
     state.lastSyncAt = null
@@ -3278,6 +3266,7 @@ export class ConfigSyncManager {
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
+    pluginIds.matchPluginIds(exported, state.items)
     const settings = (raw.settings ?? {}) as Record<string, unknown>
     const unset = new Set([...(raw.unsetSettings ?? []), ...(state.retaken ?? [])])
     // An account of this computer alone is chosen for these, which says nothing about the others.
@@ -3835,7 +3824,11 @@ export class ConfigSyncManager {
     if (knownLogical !== null) {
       const known = state.items[itemKey(domain, knownLogical)]
       // This computer's own write coming back, or one it has already taken.
-      const isTaken = known && !known.gated && !known.pendingApply && !known.reread
+      const isTaken =
+        known &&
+        !known.gated &&
+        (!known.pendingApply || (round.automatic && waitingForDownload(known, now))) &&
+        !known.reread
       if (isTaken && isSameRevision(known, meta)) {
         const needsSecret =
           domain === 'secrets' &&
@@ -4169,6 +4162,10 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
+    if (domain === 'plugins' && pluginIds.keepOtherPluginEntry(itemId, state.items)) {
+      delete state.items[key]
+      return 'merged'
+    }
     if (domain === 'secrets') delete state.localProviderKeys?.[itemId]
     if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
     if (SINGLETON_ITEM_IDS.has(itemId)) {
@@ -4307,7 +4304,7 @@ export class ConfigSyncManager {
       ) {
         continue
       }
-      if (inBatch.has(key)) continue
+      if (inBatch.has(key) || (round.automatic && waitingForDownload(entry, round.now))) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
       if (local.gaps.has(domain, itemId)) continue
       if (this.hasUnresolvedConflict(domain, itemId, round.state)) continue
@@ -4425,7 +4422,7 @@ export class ConfigSyncManager {
     const retried = retries.filter(lands)
     await this.holdProviderPairs(round, before, incoming, retried)
     this.matchKeys(state, before, batch, retried)
-    batch.upserts.push(...retried)
+    batch.upserts = pluginIds.latestUpdates([...batch.upserts, ...retried], state.items)
     if (changes() === 0) return before
     // Where two keys mean one entry, its own key goes first and the newest version last.
     const places = state.places ?? {}
@@ -5476,7 +5473,8 @@ export class ConfigSyncManager {
         ) {
           continue
         }
-        if (entry.pendingApply) {
+        if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
+        if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
           if (
@@ -5519,6 +5517,7 @@ export class ConfigSyncManager {
             continue
           }
         }
+        if (domain === 'plugins' && this.isPluginLost(itemId, local.exported)) continue
         this.markDeleted(round, entry)
       }
     }
@@ -5870,6 +5869,13 @@ export class ConfigSyncManager {
 
     if (existing.pendingApply) {
       const choice = this.choiceChecksum(local, itemId, value)
+      if (pluginIssue(existing.pendingApplyReason)) {
+        delete existing.retryPluginAt
+        delete existing.pendingApplyReason
+        // Installed as asked, it takes the settings in the cloud, unless its user chose some here.
+        if (local.exported.untouchedPlugins?.includes(itemId))
+          existing.pendingLocalChecksum = choice
+      }
       const isChangedHere =
         existing.pendingProvider !== undefined
           ? !this.isFilledInOnly(local, itemId, value, existing.pendingProvider)
@@ -6045,7 +6051,7 @@ export class ConfigSyncManager {
     }
 
     assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
-    return value
+    return domain === 'plugins' ? pluginIds.withSyncedSource(value) : value
   }
 
   private addIssue(
@@ -6094,6 +6100,9 @@ export class ConfigSyncManager {
         title: '',
         reason: 'write_failed',
       })
+    }
+    for (const { pendingApplyReason: reason, record } of Object.values(round.state.items)) {
+      if (pluginIssue(reason)) this.addIssue(round, 'plugins', record.itemId, reason)
     }
     this.state.issues = [...round.issues.values()]
   }
@@ -6286,6 +6295,7 @@ export class ConfigSyncManager {
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}
+      const outgoing = pluginIds.forUpload(entry.record)
       this.checkLive()
       const stopped = await this.upload(round, limits, {
         domain,
@@ -6294,7 +6304,7 @@ export class ConfigSyncManager {
         payload: () => ({
           kind: 'collection_item',
           itemId,
-          ...sentItem(entry.record.value),
+          ...sentItem(outgoing.value),
           lamport: entry.record.lamport,
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
@@ -6309,7 +6319,7 @@ export class ConfigSyncManager {
         isSame: (remote) =>
           computeSyncChecksum(
             portableBookmark(receivedItem(remote as SyncedCollectionItemPayload)),
-          ) === entry.record.checksum &&
+          ) === outgoing.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),
           ) &&
@@ -6820,9 +6830,7 @@ export class ConfigSyncManager {
       const outcome = outcomeByKey.get(key)
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
-          entry.pendingApply = outcome.status
-          if (outcome.reason) entry.pendingApplyReason = outcome.reason
-          else delete entry.pendingApplyReason
+          notePendingApply(entry, outcome.status, outcome.reason, this.now())
         }
       } else {
         appliedKeys.add(key)

@@ -228,7 +228,7 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   assert.match(panelSheets, /modelRequestStatusLabel\(req\.status, this\.strings\.language\)/);
   assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.tokensInputShort/);
   assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.tokensOutputShort/);
-  assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.prChecksSummary/);
+  assert.match(gitSheets, /yuyuUiCopy\(this\.language\)\.prChecksSummary/);
 
   const botAddRes = readEts('components/BotAddResourceSheet.ets');
   assert.ok(!botAddRes.includes("Text('PROD')"));
@@ -509,7 +509,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 64);
+  assert.equal(Object.keys(enOwn).length, 83);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

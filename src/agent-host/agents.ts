@@ -415,6 +415,8 @@ import {
   runsOnOldAccount,
   settleLimitsOwner,
 } from './agent-manager/limits-owner'
+import { Subscriptions } from './agent-manager/subscriptions'
+import { CodexSignIns } from './agent-manager/codex-sign-in'
 import { ConfigWatch } from './agent-manager/config-watch'
 
 export type { ServingProcess } from './agent-manager/deps'
@@ -480,7 +482,9 @@ export class AgentManager {
   /** Small models refused to an agent's account, until it signs in again or lists its models. */
   readonly refusedLightModels = new RefusedLightModels()
   private readonly usageLimits: UsageLimits
+  readonly subscriptions: Subscriptions
   private readonly configWatch: ConfigWatch
+  private readonly codexSignIns: CodexSignIns
 
   constructor(private readonly deps: AgentManagerDeps) {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
@@ -530,6 +534,14 @@ export class AgentManager {
       chosenFolder: (slot) => this.chosenFolder(slot),
       ownHome: (slot) => this.ownHome(slot),
       configFolder: (agentId) => this.configFolder(agentId),
+      limitsRead: (...args) => this.subscriptions.limitsRead(...args),
+      emit: (slot) => this.emit(slot),
+    })
+    this.subscriptions = new Subscriptions({
+      slots: this.slots,
+      registeredSlot: (agentId) => this.registeredSlot(agentId),
+      isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
+      configFolder: (agentId) => this.configFolder(agentId),
       emit: (slot) => this.emit(slot),
     })
     this.configWatch = new ConfigWatch({
@@ -554,7 +566,15 @@ export class AgentManager {
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
+      signInWaits: (slot) => this.codexSignIns.waits(slot),
       emit: (slot) => this.emit(slot),
+    })
+    this.codexSignIns = new CodexSignIns({
+      timings: this.timings,
+      stopped: () => this.stopped,
+      ensureReady: (agentId) => this.ensureReady(agentId),
+      replaceProcess: (slot) => this.configWatch.replaceCodexProcess(slot),
+      log: (message) => this.deps.diagnostics.log('warn', message),
     })
     this.pluginTrees = deps.trees
       ? new ProgramKeeper({
@@ -1353,6 +1373,7 @@ export class AgentManager {
       if (previous.agents[h.def.id]?.configDir === next.agents[h.def.id]?.configDir) continue
       const slot = this.home(h)
       slot.account = null
+      this.subscriptions.credentialsChanged(slot)
       slot.limits.clear()
       this.hooks.configChanged(slot.id)
     }
@@ -1468,6 +1489,8 @@ export class AgentManager {
       )
     }
     if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
+    // Another caller may have started it since the checks above.
+    if (slot.starting || slot.runtime) return this.ensureReady(agentId)
     const detection = h.detection
     if (detection?.state !== 'available') {
       throw new HostError(
@@ -3421,6 +3444,7 @@ export class AgentManager {
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
       }
+      this.refreshProviderStates()
     }, this.timings.limitsBackgroundMs)
     this.limitsTimer.unref?.()
   }
@@ -5738,7 +5762,11 @@ export class AgentManager {
           if (run.pid != null) this.deps.trees?.active({ pid: run.pid, startedAt: run.startedAt })
         }
       },
-      account: (account) => this.setAccount(slot, account),
+      account: (account) => {
+        // Only Codex keeps an account from before a change: others report the one they have now.
+        if (slot.def.id === 'codex' && !this.codexSignIns.takes(slot, generation, account)) return
+        this.setAccount(slot, account)
+      },
       balances: (balances) => {
         if (
           throughGateway(slot) ||
@@ -5998,6 +6026,7 @@ export class AgentManager {
     if (agyWithoutAuthStatus && account.kind === 'account') {
       void this.usageLimits.readSignInMethod(slot)
     }
+    void this.subscriptions.readDays(slot)
   }
 
   private claudeHome(env: Env): string {
@@ -6044,6 +6073,7 @@ export class AgentManager {
     ) {
       return
     }
+    this.subscriptions.began(slot, profile.began)
     const email = account.email ?? profile.email
     // `auth status` has no plan name; the file's display name is the one Settings shows.
     const label =
@@ -6331,7 +6361,10 @@ export class AgentManager {
     return this.deps.hasUsableBoundProvider?.(agentId) === true
   }
 
-  /** Re-emits agent statuses whose bound Model API provider availability changed. */
+  /**
+   * Re-emits the statuses that changed without an event of their agent's, such as the availability
+   * of a bound Model API provider or the next renewal of a subscription once its day has passed.
+   */
   refreshProviderStates(agentId?: AgentId): void {
     const targets = agentId !== undefined ? [this.slots.get(agentId)] : [...this.slots.values()]
     for (const slot of targets) {
@@ -7503,6 +7536,7 @@ export class AgentManager {
       if (this.usageLimits.sharesAntigravitySignIn(slot)) {
         slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
       }
+      slot.subscription = entry.subscription ?? null
       restoreLimitsOwner(slot, entry.limitsOwner)
       if (slot.limits.size !== kept.length) pruned = true
       slot.remembered = rememberedJson(slot, officialDisabled)
@@ -7592,13 +7626,7 @@ export class AgentManager {
     if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
       await this.stopProcess(slot)
     } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
-      // app-server reads auth.json only as it starts, so a running one keeps the old credentials.
-      const check = await this.configWatch.inspectCodexConfig(slot)
-      await this.configWatch.reconcileCodexRuntime(slot, {
-        ...check,
-        runtimeStale: true,
-        stale: true,
-      })
+      await this.configWatch.replaceCodexProcess(slot)
     }
     let authStatusRead = false
     if (
@@ -8321,7 +8349,7 @@ export class AgentManager {
 
   authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
     const slot = this.slots.get(agentId)
-    if (!slot || slot.signInCheck) return
+    if (!slot || slot.signInCheck || this.codexSignIns.pending(slot)) return
     slot.refusedBy = slot.runtime
     this.guardAuthFlip(
       slot,
@@ -8499,6 +8527,8 @@ export class AgentManager {
       portId?: string
       signInId?: string
       openLink: SignInClient['openLink']
+      /** The user signed in, and only the account is still to be read. Codex says so. */
+      authorized?: () => void
     },
   ): Promise<void> {
     const slot = this.registeredSlot(agentId)
@@ -8580,6 +8610,7 @@ export class AgentManager {
       accountMoved(slot)
       processMoved(slot, this.hooks)
     } else slot.limitsReadAt = 0
+    this.subscriptions.credentialsChanged(slot)
     this.usageLimits.resetLimitsBackoff(slot)
     if (slot.account?.kind === 'none') slot.account = null
     slot.authenticatedRun = slot.launched
@@ -8589,7 +8620,13 @@ export class AgentManager {
     slot.credentialExpired = false
     slot.accountRefused = false
     await this.usageLimits.syncAntigravityIdentity(slot)
-    if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
+    if (slot.def.id === 'codex') {
+      client.authorized?.()
+      await this.codexSignIns.readAccount(slot)
+      // The limits read below is this account's first: a failure from before it is not its own.
+      this.usageLimits.clearLimitsError(slot)
+      slot.limitsPending = true
+    } else if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
       await runtime.connection.readAuthStatus().catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',
@@ -8621,7 +8658,8 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
-    this.hooks.signedIn(agentId)
+    // While a busy session keeps the old process, that would only refuse the others again.
+    if (!this.codexSignIns.waits(slot)) this.hooks.signedIn(agentId)
     // 浏览器或委托 OAuth 完成后在后台补刷一次套餐限额，避免 Settings 停留空配额或旧缓存。
     const shouldRefreshLimits =
       this.usageLimits.hasLimits(agentId) &&
@@ -8631,12 +8669,20 @@ export class AgentManager {
           : antigravityLimitsRead(slot.signInMethod ?? methodId) === 'read')) &&
       !(slot.def.id === 'cline' && slot.account?.kind === 'api_key')
     if (shouldRefreshLimits) {
-      this.usageLimits.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-        )
-      })
+      this.usageLimits
+        .refreshLimits(agentId, { force: true })
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+          )
+        })
+        .finally(() => {
+          // A read left out, as for a gateway without a plan, does not say that it ended.
+          if (slot.def.id === 'codex') {
+            this.usageLimits.limitsReadEnded(slot, slot.limitsError, slot.limitsErrorAction)
+          }
+        })
     }
     this.configWatch.forgetOptionsFailures(slot)
     if (
@@ -8750,6 +8796,7 @@ export class AgentManager {
       slot.signIn = 'required'
       slot.credentialExpired = false
       slot.account = null
+      slot.subscription = null
       slot.agyStateEpoch++
       slot.agyTokenPresent = false
       slot.agyEmail = null
@@ -8781,10 +8828,12 @@ export class AgentManager {
     }
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
+    if (slot.def.id === 'codex') this.codexSignIns.signedOut(slot)
     slot.authenticatedRun = null
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.subscription = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
@@ -8807,6 +8856,7 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
+    if (slot.def.id === 'codex') await this.configWatch.replaceCodexProcess(slot)
   }
 
   private agyLocalLogoutError(
@@ -8904,6 +8954,7 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.subscription = null
     slot.accountRefused = false
     accountMoved(slot)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
@@ -9523,6 +9574,7 @@ export class AgentManager {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    this.subscriptions.credentialsChanged(slot)
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
     slot.providersReadAt = 0
@@ -10147,6 +10199,7 @@ export class AgentManager {
     // over the bridge for the next session once it is off.
     const started = this.running(slot) ? (slot.runtime?.kettu ?? null) : null
     const kettuActive = bridged ? started && this.kettuOn(slot.id) : started
+    const subscription = this.subscriptions.of(slot)
     return {
       id: slot.id,
       name: slot.name,
@@ -10187,6 +10240,7 @@ export class AgentManager {
         ? { version: installed.version, registry: this.release(h) !== null }
         : null,
       signIn: slot.signIn,
+      ...(this.codexSignIns.waits(slot) ? { signInWaits: true } : {}),
       ...(slot.credentialExpired ? { credentialExpired: true } : {}),
       ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,
@@ -10197,6 +10251,7 @@ export class AgentManager {
           slot.signIn === 'signed-in' &&
           h.detection?.state === 'available'),
       account: slot.account,
+      ...(subscription ? { subscription } : {}),
       ...(slot.def.id === 'opencode'
         ? {
             providers: officialDisabled
@@ -10331,6 +10386,12 @@ export class AgentManager {
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
+        ...(capabilities?.loadSession &&
+        (activeProtocol === 'codex-app-server' ||
+          activeProtocol === 'claude-sdk' ||
+          activeProtocol === 'pi-rpc')
+          ? { rereadHistory: true as const }
+          : {}),
         listSessions: capabilities?.listSessions ?? false,
         ...(supportsDiskDiscovery(slot.def.id)
           ? { diskDiscovery: true, diskListAllSessions: true }

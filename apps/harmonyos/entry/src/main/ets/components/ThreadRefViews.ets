@@ -5,7 +5,7 @@ import { text } from '@kit.ArkGraphics2D';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { threadRefMark } from '@yuyu/kit';
-import type { ConfigChoice, SessionConfig, ThreadRefMark, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
+import type { ThreadRefMark, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { botStrings } from '../theme/BotStrings';
@@ -188,7 +188,7 @@ export struct ThreadRefDetailsSheet {
 
   private record(): ThreadRefRecord | null {
     // Read here so that the sheet follows the lists while it is up.
-    this.directory?.sync(this.store, this.threadHostId(), this.language);
+    this.directory?.syncLists(this.store, this.threadHostId(), this.language);
     return this.directory?.find(this.target) ?? null;
   }
 
@@ -229,8 +229,16 @@ export struct ThreadRefDetailsSheet {
       project = this.store.projectFor(record.hostId, path)?.name ?? session?.projectName ?? request?.projectName ?? '';
     }
     const botId = request?.botId ?? session?.bot?.botId ?? '';
-    const botHost = request?.hostId ?? session?.bot?.homeHostId ?? record.hostId;
-    const bot = botId.length > 0 ? (this.store.botById(botHost, botId)?.name ?? session?.bot?.botName ?? '') : '';
+    let botHost = '';
+    if (request !== undefined) {
+      botHost = this.store.hasPairedHost(request.hostId) ? request.hostId : '';
+    } else if (session?.bot !== undefined) {
+      const resolved = this.store.resolveBotHomeHost(record.hostId, session.bot);
+      botHost = this.store.hasPairedHost(resolved) ? resolved : '';
+    }
+    const bot = botId.length > 0
+      ? ((botHost.length > 0 ? this.store.botById(botHost, botId)?.name : undefined) ?? session?.bot?.botName ?? '')
+      : '';
     return [project, bot, this.directory.hostNameOf(record)]
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }
@@ -245,9 +253,7 @@ export struct ThreadRefDetailsSheet {
     if (record === null) return '';
     const agentId = this.agentId();
     const modelId = record.session?.model || record.request?.model || '';
-    const choices = (this.store.agentOptionsByHost[record.hostId] ?? []).find((o): boolean => o.agentId === agentId)
-      ?.config.find((c: SessionConfig): boolean => c.category === 'model')?.choices ?? [];
-    const model = choices.find((c: ConfigChoice): boolean => c.value === modelId)?.name ?? modelId;
+    const model = this.store.formatModelChoiceLabel(record.hostId, agentId, modelId) ?? modelId;
     return [this.store.agentNameForHost(record.hostId, agentId), model]
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }

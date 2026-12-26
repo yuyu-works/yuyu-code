@@ -1281,7 +1281,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
     let raw = MarkdownHtmlComments.strip(String(part))
-    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming)))
+    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
     let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks
@@ -1661,14 +1661,22 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   }
 }
 
-/// A link to a session with no words, `[](kettu://…)`, which Foundation's parser drops with its
-/// address: marked before the parse, and its id put in after it, so the reference can take its place.
+/// A link to a session with no words, `[](kettu://…)` or `[](yuyu://…)`, which Foundation's parser
+/// drops with its address: marked before the parse, and its id put in after it, so the reference
+/// can take its place.
 nonisolated private enum EmptyRefLinks {
   private static let mark = "\u{F8F2}"
 
   static func marked(_ markdown: String) -> String {
-    guard markdown.contains("[](kettu://"), !markdown.contains(mark) else { return markdown }
-    return markdown.replacingOccurrences(of: "[](kettu://", with: "[\(mark)](kettu://")
+    guard !markdown.contains(mark) else { return markdown }
+    var result = markdown
+    for scheme in ThreadRefs.schemes {
+      let needle = "[](\(scheme)://"
+      if result.contains(needle) {
+        result = result.replacingOccurrences(of: needle, with: "[\(mark)](\(scheme)://")
+      }
+    }
+    return result
   }
 
   static func named(_ parsed: AttributedString) -> AttributedString {

@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
-  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient,
+  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
 } from '../main/ets/index.ts';
+import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 
 async function until(predicate) {
   for (let i = 0; i < 1000; i++) {
@@ -33,6 +38,7 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
       let channel;
       round.deliver = bytes => frameHandler(bytes);
       round.send = value => channel.send({ kind: 'json', value });
+      round.sendBytes = (stream, data) => channel.send({ kind: 'bytes', stream, data });
       round.drop = () => closeHandler(1006);
       return {
         onFrame(handler) { frameHandler = handler; },
@@ -144,6 +150,8 @@ test('peer signaling stays on encrypted control, counts for resume and opens a s
   control.drop();
   await until(() => rounds[2]?.hello !== undefined);
   assert.equal(rounds[2].hello.resume.received, 4);
+  // This host replied with a new session. Only that welcome ends the independent lane.
+  await until(() => lane.closed);
   assert.ok(peer.isClosed && data.isClosed && lane.closed);
 });
 
@@ -465,6 +473,23 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
   assert.deepEqual(f.received.slice(1).map(message => message.id), [41, 42]);
   await until(() => f.rounds[1].messages.some(message => message.type === 'ack' && message.received === 3));
   assert.equal(f.states.includes('reconnecting'), true);
+});
+
+test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
+  // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const actions = ['worktrees.retrySetup', 'worktrees.skipSetup'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: 41 + i, method, params: { sessionId: 's' + i } }))
+      .then(() => 'answered', () => 'unconfirmed'));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 43, method: 'sessions.list', params: {} }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'sessions.list'));
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests.at(-1).id, result: [] });
+  await read;
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['sessions.list']);
+  assert.deepEqual(await Promise.all(actions), ['unconfirmed', 'unconfirmed']);
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
@@ -1052,4 +1077,739 @@ test('RD node excludes listed sponsor origins even when a peer advertises them a
     { rdAccess: { isSponsorOrigin: value => value === origin } });
   const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
   assert.deepEqual(binding.options.relayTargets, []);
+});
+
+
+test('resumed connection re-registers expectRawResponse and clears stale raw handlers on failed move reclaim', async t => {
+  // 1. Reconnect with resumed request: wire <= read must re-register expectRawResponse on the new connection.
+  {
+    const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+    const rawGot = [];
+    const req = f.link.send(
+      JSON.stringify({ type: 'request', id: 77, method: 'sessions.snapshot', params: { sessionId: 's1' } }),
+      undefined,
+      bytes => rawGot.push(Buffer.from(bytes).toString('utf8')),
+    );
+    await until(() => f.rounds[0].requests.length === 1);
+    assert.equal(f.rounds[0].requests[0].id, 1);
+
+    f.rounds[0].drop();
+    await until(() => f.connections.length === 2);
+
+    const payload = new Uint8Array(Buffer.from(JSON.stringify({ ok: 'resumed-raw' }), 'utf8'));
+    await f.rounds[1].send({ type: 'response.stream', id: 1, stream: 2, size: payload.length });
+    await f.rounds[1].sendBytes(2, payload);
+    await f.rounds[1].send({ type: 'stream.end', stream: 2 });
+    await req;
+
+    assert.deepEqual(rawGot, [JSON.stringify({ ok: 'resumed-raw' })]);
+    assert.deepEqual(f.received, []);
+  }
+
+  // 2. Failed move reclaiming original standby-capable connection: wire > read clears stale raw handler before resending.
+  {
+    const crypto = currentCryptoPrimitives();
+    const hostKey = await crypto.generateX25519KeyPair();
+    const key = await crypto.generateX25519KeyPair();
+    const id = encodeBase64Url(hostKey.publicKey);
+    const originA = 'https://a.example.test';
+    const originB = 'https://b.example.test';
+    const relay = { id: 'a'.repeat(26), urls: [originA, originB] };
+    const received = [];
+    const connections = [];
+    let allowDirect = false;
+    const dialedRounds = [];
+
+    const makeTransport = async (kind, shouldFailPromote) => {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      const round = { kind, requests: [], closed: false };
+      dialedRounds.push(round);
+      let frameHandler;
+      let closeHandler;
+      let channel;
+      round.send = value => channel.send({ kind: 'json', value });
+      round.sendBytes = (stream, data) => channel.send({ kind: 'bytes', stream, data });
+      round.drop = () => { round.closed = true; closeHandler?.(1006); };
+      return {
+        onFrame(h) { frameHandler = h; },
+        onClose(h) { closeHandler = h; },
+        close() { round.closed = true; },
+        async send(frame) {
+          if (round.closed) throw new Error('Transport closed');
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const response = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler?.(bytes); },
+              message(msg) {
+                if (msg.kind !== 'json') return;
+                const value = msg.value;
+                if (value.type === 'hello' || value.type === 'standby.promote') {
+                  if (shouldFailPromote && (value.resume !== undefined || value.type === 'standby.promote')) {
+                    round.drop();
+                    return;
+                  }
+                  const resumed = (value.resume !== undefined || value.type === 'standby.promote') ? { request: 1 } : undefined;
+                  void round.send({
+                    type: 'welcome',
+                    protocol: 4,
+                    features: ['bytes', 'standby'],
+                    resume: 'tok',
+                    host: { name: 'Desktop', platform: 'linux', version: '1' },
+                    device: { id: 'phone' },
+                    addresses: [{ host: '127.0.0.1', port: 1234 }],
+                    relay,
+                    ...(resumed ? { resumed } : {}),
+                  });
+                  return;
+                }
+                if (value.type === 'ping') {
+                  void round.send({ type: 'pong' });
+                  return;
+                }
+                if (value.type === 'request') {
+                  round.requests.push(value);
+                }
+              },
+              end() {},
+            });
+            frameHandler?.(response);
+            return;
+          }
+          await channel.receive(frame);
+        },
+      };
+    };
+
+    const link = new HostLink(
+      {
+        dialDirect: () => allowDirect ? makeTransport('direct', true) : Promise.reject(new Error('No direct')),
+        dialRelay: () => makeTransport('relay', false),
+      },
+      {
+        appVersion: '1',
+        osVersion: 'HarmonyOS',
+        device: { name: 'Phone', model: 'Test' },
+        resolveRelayEndpoints: () => [originA],
+      },
+      {
+        onState() {},
+        onConnected(host, resumed, deviceId) { connections.push({ host, resumed, deviceId }); },
+        onReceive(raw) { received.push(JSON.parse(raw)); },
+      },
+    );
+    t.after(() => link.close());
+
+    link.start({
+      id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+      addresses: [{ host: '127.0.0.1', port: 1234 }], relay,
+    }, key);
+    await until(() => connections.length === 1);
+    const fromRound = dialedRounds.find(r => r.kind === 'relay' && !r.closed);
+    assert.ok(fromRound);
+
+    const raw1 = [];
+    const raw2 = [];
+    const p1 = link.send(
+      JSON.stringify({ type: 'request', id: 81, method: 'sessions.snapshot', params: { sessionId: 's1' } }),
+      undefined,
+      b => raw1.push(Buffer.from(b).toString('utf8')),
+    );
+    const p2 = link.send(
+      JSON.stringify({ type: 'request', id: 82, method: 'sessions.snapshot', params: { sessionId: 's2' } }),
+      undefined,
+      b => raw2.push(Buffer.from(b).toString('utf8')),
+    );
+    await until(() => fromRound.requests.length === 2);
+    assert.deepEqual(fromRound.requests.map(r => r.id), [1, 2]);
+
+    // Trigger a move to direct whose promote fails, forcing from.promote() reclaim with resumed.request = 1.
+    allowDirect = true;
+    const fromConn = link.connection;
+    const directRoutes = fromConn.routes(link.host, false).filter(r => r.kind === 'direct');
+    const directCandidate = link.makeConnection();
+    await directCandidate.prepare(link.host, key, directRoutes);
+    const moved = await link.move(fromConn, directCandidate, false);
+    assert.equal(moved, false);
+    await until(() => fromRound.requests.length === 3);
+
+    // Wire 2 (> read = 1) must have had its stale raw handler cleared on fromConn and resent as wire 3.
+    assert.equal(fromRound.requests[2].id, 3);
+    assert.equal(fromConn.downloads.hasRawResponse(2), false, 'stale wire 2 raw handler must be cleared on reclaim');
+    assert.equal(fromConn.downloads.hasRawResponse(1), true);
+    assert.equal(fromConn.downloads.hasRawResponse(3), true);
+
+    const b1 = new Uint8Array(Buffer.from(JSON.stringify({ s: 1 }), 'utf8'));
+    const b2 = new Uint8Array(Buffer.from(JSON.stringify({ s: 2 }), 'utf8'));
+    await fromRound.send({ type: 'response.stream', id: 1, stream: 2, size: b1.length });
+    await fromRound.sendBytes(2, b1);
+    await fromRound.send({ type: 'stream.end', stream: 2 });
+    await fromRound.send({ type: 'response.stream', id: 3, stream: 4, size: b2.length });
+    await fromRound.sendBytes(4, b2);
+    await fromRound.send({ type: 'stream.end', stream: 4 });
+    await Promise.all([p1, p2]);
+
+    assert.deepEqual(raw1, [JSON.stringify({ s: 1 })]);
+    assert.deepEqual(raw2, [JSON.stringify({ s: 2 })]);
+    assert.deepEqual(received, []);
+  }
+});
+
+async function resumableDesktop(t, change = '', route = 'rdRelay') {
+  const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
+  let allowed = true, account = 'alice';
+  const rdAccess = {
+    rdAccountCurrent: id => id === account, allowsRdRelay: () => allowed, isSponsorOrigin: () => false,
+  };
+  const gate = Promise.withResolvers();
+  t.after(gate.resolve);
+  const f = await fixture(t, async round => {
+    if (round > 1) await gate.promise;
+    return { role: 'owner', features: round > 1 && change === 'unsupported' ? ['data-lane'] :
+      ['data-lane', 'rd-relay-v1'], relay: round > 1 && change === 'no-relay' ? null :
+        round > 1 && change === 'no-nodes' ? { ...relay, groups: [] } : relay, account,
+      ...round > 1 && change !== 'forgotten' ? { resumed: { request: 0 } } : {} };
+  }, { rdAccess, getAccount: () => account, isOfficialRelayAllowed: () => allowed });
+  const ends = [];
+  const binding = f.link.desktopConnection(f.host.id, () => {}, why => ends.push(why));
+  const rd = binding.options.rd;
+  const info = { regionId: 's-test', generation: 7, viewerId: 'rd_one' };
+  if (route === 'rdRelay') {
+    const pending = rd.prepare(info);
+    await until(() => f.rounds[0].messages.some(m => m.type === 'rd.prepare'));
+    await f.rounds[0].send({ type: 'rd.prepared', ...info });
+    assert.equal(await pending, undefined);
+  }
+  binding.options.selected(route);
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.hello);
+  assert.equal(binding.options.signal.aborted, false, 'an open data lane survives a dropped session path');
+  return { ...f, ends, binding, rd, info, resume: gate.resolve,
+    withdraw: action => {
+      if (action === 'relay-off') { allowed = false; f.link.relayChanged(); }
+      else if (action === 'locked') f.link.setDesktopLocked(true);
+      else if (action === 'removed') f.link.close();
+      else { account = action === 'sign-out' ? undefined : 'bob'; f.link.accountChanged(); }
+    } };
+}
+
+test('a viewer registration moves with a resumed session, including a cancel while offline', async t => {
+  for (const away of [true, false]) {
+    const f = await resumableDesktop(t);
+    assert.equal(f.rd.check(), undefined);
+    if (away) f.binding.dispose();
+    f.resume();
+    await until(() => f.connections.length === 2);
+    if (!away) {
+      assert.equal(f.rd.check(), undefined);
+      assert.ok(!f.binding.options.signal.aborted);
+      f.binding.dispose();
+    }
+    await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+    assert.deepEqual(f.rounds[1].messages.filter(m => m.type.startsWith('rd.')), [{ type: 'rd.cancel', ...f.info }]);
+    assert.deepEqual(f.ends, []);
+  }
+});
+
+test('a new session or a resumed computer that no longer permits a node ends its viewer', async t => {
+  for (const change of ['forgotten', 'no-relay', 'no-nodes', 'unsupported']) {
+    const f = await resumableDesktop(t, change);
+    f.resume();
+    await until(() => f.connections.length === 2);
+    assert.ok(f.binding.options.signal.aborted, change);
+    assert.equal(f.ends.length, 1);
+    if (change === 'forgotten') assert.ok(!f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+    else await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+  }
+});
+
+test('account, policy, lock and unpairing end the picture even between session paths', async t => {
+  for (const action of ['sign-out', 'switch', 'relay-off', 'locked', 'removed']) {
+    const f = await resumableDesktop(t);
+    f.withdraw(action);
+    assert.ok(f.binding.options.signal.aborted, action);
+    assert.deepEqual(f.ends, ['over']);
+    f.resume();
+  }
+});
+
+test('resume expiry ends even a direct picture while a new welcome is outstanding', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const f = await resumableDesktop(t, '', 'direct');
+  t.mock.timers.tick(60000);
+  assert.ok(f.binding.options.signal.aborted);
+  assert.equal(f.ends.length, 1);
+  f.resume();
+});
+
+test('failed punches belong to one network and a late attempt cannot blame a new one', async t => {
+  const f = await fixture(t, peerWelcome);
+  const open = () => f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const first = open();
+  first.options.notePunch(false);
+  first.dispose();
+  const second = open();
+  assert.equal(second.options.punchFailed, true);
+  f.link.networkChanged(true);
+  second.options.notePunch(false);
+  const third = open();
+  assert.equal(third.options.punchFailed, false);
+  third.options.notePunch(false);
+  f.link.setForeground(false);
+  f.link.setForeground(true);
+  assert.equal(open().options.punchFailed, false);
+});
+
+test('a live data lane remains usable through a control reconnect, then ends on unpairing', async t => {
+  const resumed = Promise.withResolvers();
+  t.after(resumed.resolve);
+  const f = await fixture(t, async (round, hello) => {
+    if (hello.role !== 'data' && round > 1) await resumed.promise;
+    return { ...peerWelcome(), ...(round > 2 ? { resumed: { request: 0 } } : {}) };
+  });
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const lane = await ClientDataLane.dial(binding.options);
+  const [control, picture] = f.rounds;
+  control.drop();
+  await until(() => f.rounds[2]?.hello);
+  assert.equal(lane.closed, false, 'keep the independent picture');
+  await picture.send({ type: 'ping' });
+  await until(() => picture.messages.some(m => m.type === 'pong'));
+  resumed.resolve();
+  await until(() => f.connections.length === 2);
+  assert.equal(lane.closed, false);
+  f.link.close();
+  assert.ok(lane.closed && picture.closed);
+});
+
+test('only the original control connection can answer for a closing viewer', async t => {
+  const f = await fixture(t, (n) => ({ ...peerWelcome(), ...(n > 1 ? { resumed: { request: 0 } } : {}) }));
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  binding.options.selected('p2p');
+  assert.equal(await binding.link.hostAnswers(), true);
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[0].blockWrites = blocked.promise;
+  const checking = binding.link.hostAnswers();
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  assert.equal(await checking, false);
+  assert.equal(await binding.link.hostAnswers(), false);
+  binding.dispose();
+  assert.ok(binding.allowed());
+  f.link.accountChanged();
+  assert.equal(binding.allowed(), false, 'a queued retry must not outlive a sign-in');
+});
+
+test('a forbidden desktop status reply survives the control adapter as a refusal', async t => {
+  const f = await fixture(t, peerWelcome);
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const pending = binding.link.request('remoteDesktop.status', {});
+  const rejected = assert.rejects(pending, error => error instanceof LaneRequestError && error.code === 'forbidden');
+  await until(() => f.rounds[0].requests.length);
+  await f.rounds[0].send({ type: 'error', id: f.rounds[0].requests[0].id,
+    error: { code: 'forbidden', message: 'private host text' } });
+  await rejected;
+  binding.dispose();
+});
+
+test('changing an owner relay only retires a viewer whose winning way used it', async t => {
+  for (const way of ['direct', 'p2p', 'ownRelay']) {
+    const origin = 'https://owner.invalid';
+    const pin = encodeBase64Url(new Uint8Array(32));
+    const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin, pin } };
+    let allowed = true;
+    const f = await fixture(t, () => ({ ...peerWelcome(), relay }), {
+      resolveRelayTargets: () => allowed ? [{ origin, pin, sendsToken: false }] : [],
+    });
+    f.dialer.dialRelay = async () => { throw new Error('unreachable'); };
+    const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+    await assert.rejects(binding.options.dialer.dialRelay(origin, relay.id, null, undefined, pin, {}));
+    binding.options.selected(way);
+    allowed = false;
+    f.link.relayChanged();
+    assert.equal(binding.options.signal.aborted, way === 'ownRelay', way);
+    binding.dispose();
+  }
+});
+
+for (const change of ['background', 'network', 'drop']) {
+  test('an old host demotion during video setup survives ' + change, async t => {
+    const { link, host, rounds } = await fixture(t, () => ({ role: 'owner', features: ['data-lane'] }));
+    const [control] = rounds;
+    const choices = new DesktopChoices();
+    choices.lostId = 'previous';
+    async function start() {
+      const viewer = new RemoteDesktopViewer({
+        update() {}, cursor() {}, video() {}, resetDisplay() {}, depth: () => 0, nowMs: Date.now,
+      });
+      const binding = link.desktopConnection(host.id, e => viewer.event(e), why => viewer.disconnected(why));
+      const index = control.requests.length;
+      const opening = viewer.start(binding, choices, true);
+      await until(() => control.requests[index]);
+      await control.send({ type: 'response', id: control.requests[index].id,
+        result: { supported: true, installed: true, enabled: true, permissionsReady: true } });
+      const lane = () => rounds.find(r => !r.closed && r.hello?.role === 'data');
+      await until(() => lane()?.messages.some(m => m.target?.channel === 'rd/control'));
+      const data = lane();
+      const { stream, meta } = data.messages.find(m => m.target?.channel === 'rd/control');
+      return { viewer, opening, data, stream, meta };
+    }
+    const { opening, data, stream, meta } = await start();
+    assert.equal(meta.mode, 'control');
+    await data.send({ type: 'lane.ack', stream, ok: true, initWindow: 262144 });
+    await until(() => data.messages.some(m => m.target?.channel === 'rd/video'));
+    await data.sendBytes(stream, encodeRemoteDesktopControlMessage({
+      type: 'mode.changed', mode: 'view', viewerId: meta.viewerId,
+    }));
+    await data.send({ type: 'ping' });
+    await until(() => data.messages.some(m => m.type === 'pong'));
+    const saved = [choices.viewOnly, choices.lostId];
+    if (change === 'background') link.setForeground(false);
+    else if (change === 'network') link.networkChanged(false);
+    else data.drop();
+    await opening;
+    link.setForeground(true);
+    const next = await start();
+    next.viewer.close('paused');
+    await next.opening;
+    assert.equal(next.meta.mode, 'view');
+    assert.equal(next.meta.takeOver, undefined);
+    assert.equal(next.meta.replaces, undefined);
+    assert.deepEqual(saved, [true, ''], 'remember the decision before the path ends');
+  });
+}
+
+for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
+  test('an official-only relay update when the sponsored node is ' + stage, async t => {
+    const vectors = JSON.parse(readFileSync(
+      new URL('../../../../../src/shared/remote/rd-relay-vectors.json', import.meta.url), 'utf8'));
+    t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+    const entry = JSON.parse(Buffer.from(vectors.sponsors.payload, 'base64url')).regions[0];
+    const claims = JSON.parse(Buffer.from(vectors.token.split('.')[1], 'base64url'));
+    const grant = {
+      node: { id: entry.id, name: 'Node', names: {}, generation: entry.rd.generation, maxStreams: entry.rd.maxStreams,
+        ordinary: entry.url, pin: entry.pin, origin: entry.url.replace(/:\d+$/, ':' + entry.rd.port) },
+      token: vectors.token, expiresAtMs: claims.e, account: claims.a, family: claims.f, authorization: {},
+    };
+    const account = 'alice';
+    const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
+    const rdAccess = {
+      rdAccountCurrent: id => id === account, allowsRdRelay: () => true, isSponsorOrigin: () => false,
+      rdGrant: async () => grant, isRdGrantCurrent: () => true, onRdChange: () => () => {},
+      rdApproval: async () => ({ approved: () => true }),
+    };
+    const { link, host, rounds, dialer } = await fixture(t, () => ({
+      role: 'owner', features: ['data-lane', 'p2p-data', 'rd-relay-v1'], relay, account,
+    }), { account, rdAccess });
+    const control = rounds[0], ends = [];
+    const binding = link.desktopConnection(host.id, () => {}, why => ends.push(why));
+    const options = binding.options;
+    options.relayed = true;
+    const punch = Promise.withResolvers();
+    if (stage !== 'preparing') options.host.addresses = [];
+    if (stage === 'waiting' || stage === 'opening') options.openPeer = () => punch.promise;
+    options.punchFailed = stage === 'opening';
+    dialer.dialRdRelay = () => dialer.dialDirect();
+    let nodeReady = false;
+    options.onStage = route => { if (route === 'rdRelay') nodeReady = true; };
+    const result = new RemoteDesktopClient(binding.link).open(options, { mode: 'view' }, {
+      consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+    });
+    void result.catch(() => {});
+    const open = (lane, name) => lane.messages.find(m => m.target?.channel === 'rd/' + name);
+    const ack = async (lane, name) => {
+      await until(() => open(lane, name));
+      await lane.send({ type: 'lane.ack', stream: open(lane, name).stream, ok: true, initWindow: 262144 });
+    };
+    const prepare = () => control.messages.find(m => m.type === 'rd.prepare');
+    await until(prepare);
+    if (stage !== 'preparing') {
+      await control.send({ ...prepare(), type: 'rd.prepared' });
+      await until(() => nodeReady);
+    }
+    if (stage === 'waiting') punch.resolve(await dialer.dialDirect());
+    const node = rounds.find(r => r.hello?.rd);
+    const lane = stage === 'opening' || stage === 'live' ? node : rounds.at(-1);
+    await ack(lane, 'control');
+    await until(() => open(lane, 'video'));
+    if (stage === 'live') {
+      await ack(lane, 'video');
+      await result;
+    }
+    await control.send({ type: 'relay', relay: { ...relay, groups: ['official'] } });
+    await until(() => control.messages.some(m => m.type === 'rd.cancel'));
+    assert.equal(options.rd.bindingActive, false);
+    if (node) assert.ok(node.closed, 'close even a waiting socket');
+    if (stage === 'live') {
+      assert.deepEqual(ends, ['over']);
+      assert.equal((await result).closed, true);
+    } else {
+      assert.deepEqual(ends, [], 'only a selected node can end the desktop');
+      assert.equal(options.signal.aborted, false);
+      if (stage === 'preparing') await control.send({ ...prepare(), type: 'rd.prepared' });
+      if (stage === 'opening') {
+        punch.resolve(await dialer.dialDirect());
+        await ack(rounds.at(-1), 'control');
+      }
+      await ack(rounds.at(-1), 'video');
+      const session = await result;
+      assert.equal(session.closed, false);
+      assert.equal(session.viewerId, open(rounds.at(-1), 'control').meta.viewerId);
+      session.close();
+    }
+    assert.deepEqual(control.messages.filter(m => m.type === 'rd.cancel'), [{ ...prepare(), type: 'rd.cancel' }]);
+  });
+}
+
+/** The store's connection callbacks and cancellation path, with the real request queue. */
+async function gitWatchFixture(t, resumeFirst = true) {
+  const f = await fixture(t, round => ({
+    relay: { id: 'a'.repeat(26), urls: ['https://relay.invalid'] },
+    features: ['bytes'], ...(round > 1 && (resumeFirst || round > 2) ? { resumed: { request: 0 } } : {}),
+  }));
+  const { store } = openApp(new Map(), {
+    GitHubReferenceWatch, deviceInfo: {}, getAppVersionName: () => '1',
+    LiveHost: class {
+      constructor(_, callbacks) { this.callbacks = callbacks; }
+      get connectionGeneration() { return f.link.connectionGeneration; }
+      setForeground() {}
+      networkChanged() {}
+    },
+  });
+  const host = { ...store.hosts[0], addresses: [], platform: 'linux', route: 'direct' };
+  const link = store.newLink(host.id);
+  store.connections.set(host.id, link);
+  store.savedHosts.set(host.id, host);
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+    'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};
+  const client = new HostSessions(host.id, host.name, raw => f.link.send(raw),
+    update => store.receiveUpdate(host.id, update), id => f.link.cancelRequest(id));
+  store.clients.set(host.id, client);
+  t.after(() => client.close());
+  const connected = f.link.callbacks.onConnected;
+  f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onReceive = link.callbacks.onReceive;
+  f.link.callbacks.onConnected = (next, resumed, device) => {
+    connected(next, resumed, device);
+    link.callbacks.onConnected(host, resumed, device);
+  };
+  link.callbacks.onConnected(host, false, 'phone');
+  // A request behind the watches proves the queue has drained, even when no watch should arrive.
+  const delivered = async round => {
+    await until(() => f.rounds[round]?.hello && f.link.welcomed);
+    const peer = f.rounds[round];
+    const start = peer.requests.length;
+    const barrier = () => peer.requests.slice(start).find(r => r.method === 'sessions.list');
+    const sent = f.link.send(JSON.stringify({ type: 'request', id: 9999, method: 'sessions.list', params: {} }));
+    await until(barrier);
+    await peer.send({ type: 'response', id: barrier().id, result: [] });
+    await sent;
+    return peer.requests.filter(r => r.method.startsWith('git.'));
+  };
+  const offline = async () => {
+    f.link.setForeground(false);
+    f.rounds.at(-1).drop();
+    await until(() => !store.hostOnline(host.id));
+  };
+  return { ...f, store, delivered, offline, callbacks: link.callbacks, hostInfo: host };
+}
+
+test('Git panel reads do not accumulate across four resumes with unread requests', async t => {
+  const f = await gitWatchFixture(t);
+  void f.store.watchPanelGit('h1', '/work');
+  const counts = [];
+  for (let round = 0; round <= 4; round++) {
+    if (round) f.rounds[round - 1].drop();
+    const received = await f.delivered(round);
+    counts.push(received.filter(r => r.method === 'git.status' && r.params.projectPath === '/work').length);
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 1]);
+});
+
+for (const resume of [true, false]) {
+  test(`GitHub watches queued behind an upload die on disconnect before ${resume ? 'resume' : 'a fresh connection'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    const blocked = Promise.withResolvers();
+    t.after(blocked.resolve);
+    f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+    const upload = f.link.send(attachment(9000), Uint8Array.of(1)).catch(() => {});
+    await until(() => f.rounds[0].wireMessages.some(msg => msg.kind === 'bytes'));
+    const watch = f.store.gitHubReferenceWatch('h1');
+    const page = new GitHubReferences('h1', async () => null, watch);
+    watch.update(page, ['https://github.com/Acme/demo/issues/2']);
+    assert.equal(f.rounds[0].requests.length, 0);
+    await f.offline();
+    page.dispose();
+    blocked.resolve();
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    if (resume) {
+      const request = f.rounds[1].requests.find(r => r.method === 'attachments.add');
+      await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+    }
+    await upload;
+    assert.deepEqual(received.map(r => r.params.urls), resume ? [[]] : []);
+  });
+}
+
+async function openGitPanel(f) {
+  const first = f.store.watchPanelGit('h1', '/one');
+  const [request] = await f.delivered(0);
+  await f.rounds[0].send({ type: 'response', id: request.id, result: { projectPath: '/one' } });
+  await first;
+}
+
+for (const resume of [true, false]) {
+  test(`Git panel folders left offline are ${resume ? 'unwatched once on resume' : 'forgotten on a fresh link'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    await openGitPanel(f);
+    await f.offline();
+    const left = ['/one', '/two', '/three'];
+    for (const [index, folder] of left.entries()) {
+      f.store.unwatchPanelGit('h1', folder);
+      await f.store.watchPanelGit('h1', left[index + 1] ?? '/four');
+    }
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    const paths = method => received.filter(r => r.method === method && r.params.watcher === 'panel')
+      .map(r => r.params.projectPath).sort();
+    assert.deepEqual(paths('git.unwatch'), resume ? left.sort() : []);
+    assert.deepEqual(paths('git.status'), ['/four']);
+    for (const request of received) {
+      await f.rounds[1].send({ type: 'response', id: request.id, result: { projectPath: request.params.projectPath } });
+    }
+    f.rounds[1].drop();
+    assert.deepEqual((await f.delivered(2)).map(r => r.method), ['git.status']);
+  });
+}
+
+for (const offline of [true, false]) {
+  test(`Git panel reopened offline cancels an ${offline ? 'offline' : 'unacknowledged'} unwatch`, async t => {
+    const f = await gitWatchFixture(t);
+    await openGitPanel(f);
+    if (offline) await f.offline();
+    f.store.unwatchPanelGit('h1', '/one');
+    if (!offline) {
+      await until(() => f.rounds[0].requests.some(r => r.method === 'git.unwatch'));
+      await f.offline();
+    }
+    await f.store.watchPanelGit('h1', '/one');
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    assert.deepEqual(received.map(r => [r.method, r.params.projectPath]), [['git.status', '/one']]);
+  });
+}
+
+test('Git watches restore once per welcome even with relay.own and a rename', async t => {
+  const f = await gitWatchFixture(t);
+  for (const folder of ['/one', '/two', '/closed']) void f.store.watchPanelGit('h1', folder);
+  const sent = [];
+  for (let round = 0; round <= 4; round++) {
+    if (round) {
+      await f.offline();
+      if (round === 1) f.store.unwatchPanelGit('h1', '/closed');
+      f.link.setForeground(true);
+      await until(() => f.rounds[round]?.hello && f.link.welcomed);
+    }
+    const peer = f.rounds[round];
+    const before = f.connections.length;
+    await peer.send({ type: 'relay.own', own: null });
+    await until(() => f.connections.length > before);
+    if (round === 2) {
+      await peer.send({ type: 'host.renamed', name: 'Updated' });
+      await until(() => f.connections.length === before + 2);
+    }
+    const received = await f.delivered(round);
+    sent.push(received.map(r => r.method + r.params.projectPath).sort());
+    for (const { id, params } of received) {
+      await peer.send({ type: 'response', id, result: { projectPath: params.projectPath } });
+    }
+    await until(() => f.link.requests.size === 0);
+  }
+  const reads = ['git.status/one', 'git.status/two'];
+  assert.deepEqual(sent, [['git.status/closed', ...reads], [...reads, 'git.unwatch/closed'], reads, reads, reads]);
+});
+
+test('Git watches cancel the old queue before moving from relay to direct without a disconnect', async t => {
+  const f = await gitWatchFixture(t);
+  const { link, store } = f;
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const move = async kind => {
+    const from = link.connection;
+    const target = link.makeConnection();
+    const routes = from.routes(link.host, false).filter(r => r.kind === kind);
+    await target.prepare(link.host, f.key, routes);
+    assert.equal(await link.move(from, target, false), true);
+    assert.equal(link.host.route, kind);
+  };
+  await move('relay');
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[1].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = link.send(attachment(9000), Uint8Array.of(1)).catch(() => {});
+  await until(() => f.rounds[1].wireMessages.some(msg => msg.kind === 'bytes'));
+  const watch = store.gitHubReferenceWatch('h1');
+  const page = new GitHubReferences('h1', async () => null, watch);
+  watch.update(page, ['https://github.com/Acme/demo/issues/2']);
+  page.dispose();
+  void store.watchPanelGit('h1', '/open');
+  void store.watchPanelGit('h1', '/closed');
+  store.unwatchPanelGit('h1', '/closed');
+  assert.equal(f.rounds[1].requests.length, 0);
+  const client = store.clients.get('h1');
+  const connected = client.setConnected.bind(client);
+  let queued;
+  client.setConnected = online => {
+    if (online) queued = [...link.requests.values()].map(r => r.message.method);
+    connected(online);
+  };
+  await move('direct');
+  blocked.resolve();
+  const received = await f.delivered(2);
+  const request = f.rounds[2].requests.find(r => r.method === 'attachments.add');
+  await f.rounds[2].send({ type: 'response', id: request.id, result: {} });
+  await upload;
+  const lists = received.filter(r => r.method === 'git.watchReferences');
+  assert.deepEqual(lists.map(r => r.params.urls), [[]]);
+  await f.rounds[2].send({ type: 'response', id: lists[0].id, result: {} });
+  assert.deepEqual(await f.delivered(2), received);
+  assert.deepEqual(queued, ['attachments.add']);
+  assert.deepEqual(received.filter(r => r.method !== 'git.watchReferences').map(r => [r.method, r.params.projectPath]),
+    [['git.status', '/open'], ['git.unwatch', '/closed']]);
+});
+
+for (const replacement of [false, true]) {
+  test(`Git watches restore once when ${replacement ? 'a new link has the same generation' : 'computer live is ready first'}`, async t => {
+    const f = await gitWatchFixture(t);
+    await openGitPanel(f);
+    if (replacement) {
+      const next = f.store.newLink('h1');
+      f.store.connections.set('h1', next);
+      next.callbacks.onConnected(f.hostInfo, true, 'phone');
+      next.callbacks.onConnected(f.hostInfo, true, 'phone');
+    } else {
+      const connected = f.link.callbacks.onConnected;
+      f.link.callbacks.onConnected = (...args) => {
+        f.callbacks.onComputerLiveReady();
+        assert.equal(f.store.hostConnectionGenByHost.get('h1'), f.link.connectionGeneration);
+        connected(...args);
+      };
+      f.rounds[0].drop();
+      await until(() => f.connections.length === 2);
+      f.callbacks.onConnected(f.hostInfo, true, 'phone');
+    }
+    const received = await f.delivered(replacement ? 0 : 1);
+    assert.deepEqual(received.slice(replacement ? 1 : 0).map(r => r.params.projectPath), ['/one']);
+  });
+}
+
+test('Git watches forget a folder when its last page closes after host removal', async t => {
+  const f = await gitWatchFixture(t);
+  await openGitPanel(f);
+  f.store.closeClient('h1');
+  f.store.unwatchPanelGit('h1', '/one');
+  assert.equal(f.store.gitPanelWatches.size, 0);
 });

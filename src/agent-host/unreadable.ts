@@ -22,6 +22,7 @@ interface Copy {
   kind: UnreadableKind
   /** Null when nothing of the original read. */
   entries: number | null
+  sessionNames?: string[]
   told?: true
 }
 
@@ -54,14 +55,35 @@ const idOf = (value: unknown): string | null =>
 
 const keyOf = (entry: UnreadableEntry): string => `${entry.list}\n${JSON.stringify(entry.value)}`
 
+function sessionNamesOf(entries: readonly UnreadableEntry[]): string[] {
+  const names: string[] = []
+  for (const { value } of entries) {
+    if (!isRecord(value)) continue
+    const id = idOf(value)?.slice(0, 128)
+    const title = [value.customTitle, value.title].find(
+      (text): text is string => typeof text === 'string' && text.trim() !== '',
+    )
+    const name = title?.trim().replace(/\s+/g, ' ').slice(0, 80)
+    if (name) names.push(id && name !== id ? `${name} (${id})` : name)
+    else if (id) names.push(id)
+    if (names.length === 3) break
+  }
+  return names
+}
+
 export class UnreadableEntries implements UnreadableSource {
   private copies: Copy[] = []
   private entries: UnreadableEntry[] = []
+  private readonly dealtIds = new Set<string>()
   /** Unreadable rows observed from a live database whose file stays untouched. */
   private live: UnreadableEntry[] = []
   private rev = 0
-  /** Written by a newer version, so this one leaves it alone. */
+  /** Written by a newer version, so this one leaves it alone. yuyu: So is one that did not read. */
   private newer = false
+  /** yuyu: Strict state writes failed, so bad records stay in the live file until a strict write succeeds. */
+  private stateStuck = false
+  private fileStuck = false
+  private lostStuck = false
   private readonly stateFile: string
   private readonly dir: string
 
@@ -82,6 +104,7 @@ export class UnreadableEntries implements UnreadableSource {
       text = await readFile(this.stateFile, 'utf8')
     } catch (error) {
       if (errorCode(error) === 'ENOENT') return
+      this.leaveAlone()
       throw error
     }
     let state: unknown
@@ -91,16 +114,22 @@ export class UnreadableEntries implements UnreadableSource {
       state = null
     }
     if (isRecord(state) && typeof state.version === 'number' && state.version > VERSION) {
-      this.newer = true
-      this.rev++
+      this.leaveAlone()
       return
     }
     if (!isRecord(state) || !Array.isArray(state.copies) || !Array.isArray(state.entries)) {
-      const aside = await this.copyOf(this.stateFile)
+      const aside = await this.copyOf(this.stateFile).catch((error: unknown) => {
+        this.leaveAlone()
+        throw error
+      })
       this.copies = [{ name: path.basename(aside), kind: this.kind, entries: null }]
       this.rev++
+      this.stateStuck = true
       await this.write(true)
       return
+    }
+    if (Array.isArray(state.dealtIds)) {
+      for (const id of state.dealtIds) if (typeof id === 'string') this.dealtIds.add(id)
     }
     this.entries = state.entries.filter(isEntry)
     const savedCopies = state.copies.filter(isCopy)
@@ -110,10 +139,16 @@ export class UnreadableEntries implements UnreadableSource {
     )
     this.copies = there.flat()
     if (savedCopies.length > 0 && this.copies.length === 0) {
-      this.entries = []
+      this.releaseEntries()
       await this.write()
     }
     if (this.entries.length > 0 || this.lost) this.rev++
+  }
+
+  /** yuyu: Nobody knows what the ledger holds, so it stays as it is and everything is held. */
+  private leaveAlone(): void {
+    this.newer = true
+    this.rev++
   }
 
   /** Incremented whenever unreadable entries or damaged copies are recorded. */
@@ -136,15 +171,86 @@ export class UnreadableEntries implements UnreadableSource {
     if (added) this.rev++
   }
 
+  /** yuyu: Drops live entries in `list` that are no longer among `kept`. */
+  keepLive(list: string, kept: readonly unknown[]): void {
+    const keep = new Set(kept.map((value) => keyOf({ list, value })))
+    this.live = this.live.filter((entry) => entry.list !== list || keep.has(keyOf(entry)))
+  }
+
   /** Whether something of the file is missing from what was read of it, now or in an earlier run. */
   get any(): boolean {
     return this.entries.length > 0 || this.live.length > 0 || this.lost
   }
 
+  /** yuyu: Whether any kept unreadable entry (not whole-file loss) satisfies `predicate`. */
+  hasEntry(predicate: (value: unknown) => boolean, list?: string): boolean {
+    return this.entries.some(
+      (entry) => (list === undefined || entry.list === list) && predicate(entry.value),
+    )
+  }
+
+  /** yuyu: Whether the ledger itself did not read, or a newer version wrote it. */
+  get stateUnread(): boolean {
+    const own = `${path.basename(this.stateFile)}.corrupt-`
+    return this.newer || this.stateStuck || this.copies.some((copy) => copy.name.startsWith(own))
+  }
+
+  /** yuyu: Files representing an unreadable-state ledger that itself could not be read. */
+  stateHoldFiles(): string[] {
+    const files: string[] = []
+    if (this.newer || this.stateStuck) files.push(this.stateFile)
+    const own = `${path.basename(this.stateFile)}.corrupt-`
+    for (const copy of this.copies) {
+      if (copy.name.startsWith(own)) files.push(path.join(this.dir, copy.name))
+    }
+    return files
+  }
+
+  /** yuyu: Backup copies or live files currently holding back cleanup for this store. */
+  holdFiles(): string[] {
+    if (!this.lost && !this.fileStuck && this.entries.length === 0) return []
+    const files: string[] = []
+    if (this.newer || this.stateStuck) files.push(this.stateFile)
+    for (const copy of this.copies) files.push(path.join(this.dir, copy.name))
+    if (this.fileStuck || this.lostStuck || (this.entries.length > 0 && files.length === 0)) {
+      files.push(this.file)
+    }
+    return [...new Set(files)]
+  }
+
+  /** yuyu: Re-checks backup copies on disk so removing them clears this ledger without restart. */
+  async refresh(): Promise<void> {
+    if (this.copies.length === 0) return
+    const snapshot = [...this.copies]
+    const kept = await Promise.all(snapshot.map((copy) => this.exists(copy)))
+    const gone = new Set(snapshot.filter((_, index) => !kept[index]))
+    if (gone.size === 0) return
+    this.copies = this.copies.filter((copy) => !gone.has(copy))
+    const stuck = this.fileStuck || this.lostStuck || this.stateStuck
+    if (this.copies.length === 0 && !stuck) this.releaseEntries()
+    if (!stuck) await this.write()
+  }
+
+  /** Releasing cleanup does not establish the origin of descendants of missing work. */
+  private releaseEntries(): void {
+    for (const entry of this.entries) {
+      if (entry.list !== 'requests') continue
+      const id = idOf(entry.value)
+      if (id) this.dealtIds.add(id)
+    }
+    this.entries = []
+  }
+
+  releasedId(id: string): boolean {
+    return this.dealtIds.has(id)
+  }
+
   private get lost(): boolean {
     // Database backups noted via noteDatabase belong to this ledger too (e.g. botRecords for
     // botRequests), so any full-file loss copy here holds cleanup until the user removes it.
-    return this.newer || this.copies.some((c) => c.entries === null)
+    return (
+      this.newer || this.stateStuck || this.lostStuck || this.copies.some((c) => c.entries === null)
+    )
   }
 
   /** Whether the entry with this id, which was not read, may be one of these. */
@@ -174,12 +280,12 @@ export class UnreadableEntries implements UnreadableSource {
   }
 
   /** Whether an unreadable entry explicitly names `id` in `field`. */
-  namesField(field: string, id: string, list?: string): boolean {
+  namesField(field: string, id: string, list?: string, fileOnly = false): boolean {
     const matches = (entry: UnreadableEntry): boolean =>
       (list === undefined || entry.list === list) &&
       isRecord(entry.value) &&
       entry.value[field] === id
-    return this.entries.some(matches) || this.live.some(matches)
+    return this.entries.some(matches) || (!fileOnly && this.live.some(matches))
   }
 
   /** `data` with the entries kept from earlier runs back in their lists, to be read again. */
@@ -202,15 +308,17 @@ export class UnreadableEntries implements UnreadableSource {
    */
   async settle(
     left: readonly UnreadableEntry[],
-  ): Promise<{ changed: boolean; finish: () => Promise<void> }> {
+  ): Promise<{ changed: boolean; copy: string | null; finish: () => Promise<void> }> {
     const known = new Set(this.entries.map(keyOf))
     const still = new Set(left.map(keyOf))
     const fresh = left.filter((entry) => !known.has(keyOf(entry)))
     const readNow = this.entries.some((entry) => !still.has(keyOf(entry)))
+    let copy: string | null = null
     if (fresh.length > 0) {
-      const copy = await this.keep(fresh.length)
+      copy = await this.keep(fresh)
       append(this.entries, fresh)
       this.rev++
+      this.fileStuck = true
       await this.write(true)
       this.log(
         'error',
@@ -219,6 +327,7 @@ export class UnreadableEntries implements UnreadableSource {
     }
     return {
       changed: fresh.length > 0 || readNow,
+      copy,
       finish: async () => {
         if (!readNow) return
         this.entries = this.entries.filter((entry) => still.has(keyOf(entry)))
@@ -249,6 +358,7 @@ export class UnreadableEntries implements UnreadableSource {
   async lose(): Promise<string> {
     const copy = await this.keep(null)
     this.rev++
+    this.lostStuck = true
     await this.write(true)
     return copy
   }
@@ -271,10 +381,15 @@ export class UnreadableEntries implements UnreadableSource {
   notices(): UnreadableNotice[] {
     return this.copies
       .filter((copy) => !copy.told)
-      .map(({ name, kind, entries }) => ({
+      .map(({ name, kind, entries, sessionNames }) => ({
         id: name,
         kind,
         entries,
+        ...(kind === 'sessions' &&
+        Array.isArray(sessionNames) &&
+        sessionNames.every((s) => typeof s === 'string')
+          ? { sessionNames }
+          : {}),
         copy: path.join(this.dir, name),
       }))
   }
@@ -286,11 +401,17 @@ export class UnreadableEntries implements UnreadableSource {
     await this.write()
   }
 
-  private async keep(entries: number | null): Promise<string> {
+  private async keep(fresh: readonly UnreadableEntry[] | null): Promise<string> {
     const copy = await this.copyOf(this.file)
     const name = path.basename(copy)
     if (!this.copies.some((item) => item.name === name)) {
-      this.copies.push({ name, kind: this.kind, entries })
+      const sessionNames = this.kind === 'sessions' && fresh ? sessionNamesOf(fresh) : []
+      this.copies.push({
+        name,
+        kind: this.kind,
+        entries: fresh?.length ?? null,
+        ...(sessionNames.length ? { sessionNames } : {}),
+      })
     }
     return copy
   }
@@ -336,11 +457,26 @@ export class UnreadableEntries implements UnreadableSource {
   }
 
   private async write(strict = false): Promise<void> {
-    if (this.newer) return
-    const state = { version: VERSION, copies: this.copies, entries: this.entries }
+    if (this.newer) {
+      if (strict) {
+        this.stateStuck = false
+        this.fileStuck = false
+        this.lostStuck = false
+      }
+      return
+    }
+    const state = {
+      version: VERSION,
+      copies: this.copies,
+      entries: this.entries,
+      ...(this.dealtIds.size ? { dealtIds: [...this.dealtIds] } : {}),
+    }
     const written = writeFileAtomic(this.stateFile, `${JSON.stringify(state)}\n`)
     if (strict) {
       await written
+      this.stateStuck = false
+      this.fileStuck = false
+      this.lostStuck = false
       return
     }
     // The copy is there either way; a later write of this has it all again.

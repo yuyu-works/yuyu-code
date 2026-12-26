@@ -127,6 +127,7 @@ import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 import { UnreadableEntries } from '../unreadable'
+import type { UnreadSource } from '../host/idle-archive-pause'
 import { UnreadableRows } from '../unreadable-rows'
 import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
@@ -1979,6 +1980,7 @@ export class BotStorage {
       log,
       (values) => requests.noteLive('requests', values),
       this.now,
+      (keptRows) => requests.keepLive('requests', keptRows),
     )
     this.unreadable = [requests, handoffs, rows]
     this.records = new BotRecords(
@@ -2583,6 +2585,41 @@ export class BotStorage {
       this.unreadable[0].any ||
       this.unreadable[1].any
     )
+  }
+
+  /** yuyu: Damaged Bot ledger files or copies still holding back auto-archive. */
+  unreadWorkFiles(): string[] {
+    if (!this.workUnread) return []
+    const files: string[] = []
+    const botRecordsFile = path.join(path.dirname(this.requestsFile), BOT_RECORDS_FILE)
+    // One stuck on a ledger that did not read may not even be there; the ledger is listed below.
+    if (this.handoffsStuck && !this.unreadable[1].stateUnread) files.push(this.handoffsFile)
+    if (this.requests.isStuck && !this.unreadable[0].stateUnread) files.push(this.requestsFile)
+    if (!this.requests.windowLoaded) files.push(botRecordsFile)
+    files.push(
+      ...this.unreadable[0].holdFiles(),
+      ...this.unreadable[1].holdFiles(),
+      ...this.unreadable[2].holdFiles(),
+    )
+    return files.length > 0 ? [...new Set(files)] : [botRecordsFile]
+  }
+
+  /** yuyu: Rechecks whether damaged Bot ledger backups still sit on disk. */
+  async refreshWorkUnread(): Promise<boolean> {
+    await Promise.all([
+      this.unreadable[0].refresh(),
+      this.unreadable[1].refresh(),
+      this.unreadable[2].refresh(),
+    ])
+    return this.workUnread
+  }
+
+  /** yuyu: Unread Bot ledger files holding back auto-archive, as an `UnreadSource`. */
+  unreadWorkSource(loaded: () => boolean = () => true): UnreadSource {
+    return {
+      holdFiles: () => (loaded() ? this.unreadWorkFiles() : []),
+      refresh: () => this.refreshWorkUnread(),
+    }
   }
 
   /** Whether the hand-offs ledger did not all read or could not be backed up. */

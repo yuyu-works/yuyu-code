@@ -136,6 +136,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.heading
+import com.anzhiyu.yuyucode.android.ui.requests.visibleName
+import com.anzhiyu.yuyucode.android.ui.requests.serverLabel
 import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
@@ -1259,7 +1261,12 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        StepCheckCard(tool = tool, showSpinner = showSpinner)
+        val hostState by host.state.collectAsState()
+        StepCheckCard(
+            tool = tool,
+            showSpinner = showSpinner,
+            formatText = hostState::formatProviderChoicesInText,
+        )
         return
     }
 
@@ -4600,7 +4607,7 @@ private fun RequestEntryCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Marketplace,
-                title = e.item.name,
+                title = e.item.visibleName,
                 detail = extraDetail,
                 statusText = label,
                 tone = tone,
@@ -4752,7 +4759,7 @@ private fun RequestEntryCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Terminal,
-                title = e.alias.ifBlank { e.endpoint.ifBlank { YuyuStrings.t("SSH access") } },
+                title = e.serverLabel(),
                 detail = e.reason.ifBlank { e.endpoint },
                 statusText = label,
                 tone = tone,

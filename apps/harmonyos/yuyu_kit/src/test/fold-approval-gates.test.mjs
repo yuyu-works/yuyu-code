@@ -7,7 +7,7 @@ import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts'
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { waiting } from './asking-store.mjs';
@@ -17,6 +17,7 @@ const noopTracker = class {
   isGroupPending() { return false; }
   isShowingSpinner() { return false; }
   pendingKeyForGroup() { return ''; }
+  reset() {}
   dispose() {}
   async run(_k, fn, opts) { try { await fn(); } catch (err) { opts?.onError?.(err, false); } }
 };
@@ -57,7 +58,7 @@ const parts = {
   HostCallError: class extends Error {},
   submitDecisionAnswer: async () => {},
   copyPlainText: () => {},
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '', askedQuestion: '', youSkipped: '', youAnswered: '' }),
+  personalAgentCopy,
   TurnDots: () => {},
   MarkdownText: () => {},
   BotSourceBadge: () => {},
@@ -86,6 +87,7 @@ for (const path of [
   'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/McpStrings.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',
@@ -1064,5 +1066,392 @@ test('Item 3: ApprovalCard with diffs includes the diff region in TargetSight an
   } finally {
     card.aboutToDisappear?.();
     kit.setTargetSightViewportHeight(0);
+  }
+});
+
+
+test('Bot work session RequestDock states when edit content is missing while still allowing approval', async () => {
+  const realNow = Date.now;
+  let now = 500_000;
+  Date.now = () => now;
+  try {
+    const makeEditReq = (extra = {}) => {
+      const perm = {
+        requestId: 'r-bot-edit',
+        sessionId: 's-work',
+        actionKind: 'edit',
+        toolKind: 'edit',
+        title: 'Edit file',
+        filePath: '/repo/src/main.ts',
+        locationPaths: ['/repo/src/main.ts'],
+        summary: '',
+        options: [
+          { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+          { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+        ],
+        ...extra,
+      };
+      return {
+        id: 'entry-bot-edit',
+        entryId: 'entry-bot-edit',
+        kind: 'permission',
+        entry: { id: 'entry-bot-edit', kind: 'permission', createdAt: 1, permission: perm },
+      };
+    };
+
+    const bareEdit = makeEditReq();
+    const bareMove = makeEditReq({ requestId: 'r-bot-move', toolKind: 'move', actionKind: 'move', title: 'Move file' });
+    const withDiff = makeEditReq({
+      requestId: 'r-bot-diff',
+      diff: { path: '/repo/src/main.ts', added: 1, removed: 0, lines: [{ kind: 'add', text: '+1' }] },
+    });
+    const withBody = makeEditReq({
+      requestId: 'r-bot-body',
+      rawInput: JSON.stringify({ filePath: '/repo/src/main.ts', new_string: 'const x = 1;' }),
+    });
+    const delWithPath = makeEditReq({ requestId: 'r-bot-del', toolKind: 'delete', actionKind: 'delete', title: 'Delete file' });
+    const readWithPath = makeEditReq({ requestId: 'r-bot-read', toolKind: 'read', actionKind: 'read', title: 'Read file' });
+    const pathlessEdit = makeEditReq({ requestId: 'r-bot-empty', filePath: undefined, locationPaths: [] });
+
+    // 1. Pure helper checks
+    assert.equal(kit.botWorkSessionEditContentMissing(bareEdit, true), true);
+    assert.equal(kit.botWorkSessionEditContentMissing(bareMove, true), true);
+    assert.equal(kit.botWorkSessionEditContentMissing(bareEdit, false), false);
+    assert.equal(kit.botWorkSessionEditContentMissing(withDiff, true), false);
+    assert.equal(kit.botWorkSessionEditContentMissing(withBody, true), false);
+    assert.equal(kit.botWorkSessionEditContentMissing(delWithPath, true), false);
+    assert.equal(kit.botWorkSessionEditContentMissing(readWithPath, true), false);
+    assert.equal(kit.botWorkSessionEditContentMissing(pathlessEdit, true), false);
+
+    // 2. Inside a Bot work session (inBotWorkSession: true, isBotWork: false):
+    //    bare edit shows the localized notice AND still offers Allow once (not blocked).
+    for (const [lang, expectedNotice, allowLabel] of [
+      ['zh-CN', '看不到改动内容。', '允许一次'],
+      ['en', 'Edit details are not shown.', 'Allow once'],
+    ]) {
+      const resolved = [];
+      const store = {
+        ...waiting(),
+        resolvePermission: async (_sid, reqId, optId) => { resolved.push([reqId, optId]); },
+      };
+      const dock = open(RequestDock, {
+        store,
+        sessionId: 'mac/s-work',
+        hostId: 'mac',
+        hostName: 'Mac',
+        agentName: 'Claude',
+        folder: '/repo',
+        requests: [bareEdit],
+        online: true,
+        palette,
+        lang,
+        inBotWorkSession: true,
+        hideReplyInstead: true,
+      });
+      const shown = textOn(dock);
+      assert.ok(shown.includes(expectedNotice), `${lang}: expected "${expectedNotice}" in dock text: ${shown}`);
+
+      now += kit.SECOND_TAP_MS + 100;
+      const allowBtn = controls(dock).find((c) => c.label.includes(allowLabel));
+      assert.ok(allowBtn, `${lang}: Bot work session dock must still allow approving bare edit`);
+      allowBtn.press();
+      await new Promise(setImmediate);
+      assert.deepEqual(resolved, [['r-bot-edit', 'once']]);
+      dock.aboutToDisappear?.();
+    }
+
+    // 3. Complete edit, delete with path, read, or regular session do NOT show the missing-content notice.
+    for (const [label, req, inBotWork] of [
+      ['edit with diff', withDiff, true],
+      ['edit with rawInput', withBody, true],
+      ['delete with path', delWithPath, true],
+      ['read with path', readWithPath, true],
+      ['regular session bare edit', bareEdit, false],
+    ]) {
+      const dock = open(RequestDock, {
+        store: waiting(),
+        sessionId: 'mac/s-work',
+        hostId: 'mac',
+        hostName: 'Mac',
+        agentName: 'Claude',
+        folder: '/repo',
+        requests: [req],
+        online: true,
+        palette,
+        lang: 'zh-CN',
+        inBotWorkSession: inBotWork,
+      });
+      assert.ok(!textOn(dock).includes('看不到改动内容'), `${label}: must not show missing edit content notice`);
+      dock.aboutToDisappear?.();
+    }
+
+    // 4. Outside the work session (isBotWork: true, inSheet: true): still blocked as Open, never Allow once.
+    const sheetDock = open(RequestDock, {
+      store: waiting(),
+      sessionId: 'mac/s-work',
+      hostId: 'mac',
+      hostName: 'Mac',
+      agentName: 'Claude',
+      folder: '/repo',
+      requests: [bareEdit],
+      online: true,
+      palette,
+      lang: 'en',
+      inSheet: true,
+      isBotWork: true,
+    });
+    now += kit.SECOND_TAP_MS + 100;
+    const sheetLabels = controls(sheetDock).map((c) => c.label);
+    assert.ok(!sheetLabels.some((l) => l.includes('Allow once')), `sheet dock must still block bare Bot edit: ${sheetLabels}`);
+    assert.ok(sheetLabels.some((l) => l.includes('Open')), `sheet dock must offer Open: ${sheetLabels}`);
+    sheetDock.aboutToDisappear?.();
+
+    // 5. Real SessionDetailPage wiring: renders RequestDock with inBotWorkSession=true (and not isBotWork=true)
+    //    for a bot_work session, and inBotWorkSession=false for a regular session.
+    let capturedDock = null;
+    const stubComp = () => {};
+    const noopFn = () => '';
+    const detailParts = new Proxy({
+      ...parts,
+      ...swarmProtocol,
+      ...load('theme/WorkbenchSwarmStrings.ets', parts),
+      RequestDock: (props) => { capturedDock = props; },
+      ThreadPlace: class {
+        reset() {}
+        restore() {}
+        scroll() {}
+        shouldFollow() { return false; }
+        dispose() {}
+      },
+      ThreadRefDirectory: class {
+        onOpen = () => {};
+        onDetails = () => {};
+        clear() {}
+        register() {}
+        sync() {}
+        dispose() {}
+      },
+      getAppRouter: () => ({ pushUrl: () => {}, back: () => {} }),
+      pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}), MIMETYPE_TEXT_PLAIN: 'text/plain' },
+      Scroller: class {
+        scrollEdge() {}
+        scrollTo() {}
+        scrollBy() {}
+        scrollToIndex() {}
+        isAtEnd() { return true; }
+        currentOffset() { return { yOffset: 0 }; }
+      },
+      ListScroller: class {
+        scrollEdge() {}
+        scrollTo() {}
+        scrollBy() {}
+        scrollToIndex() {}
+        isAtEnd() { return true; }
+        currentOffset() { return { yOffset: 0 }; }
+      },
+      TextAreaController: class {},
+      RichEditorController: class {},
+      TextInputController: class {},
+      ATTACHMENT_COUNT: 4,
+      THREAD_HORIZONTAL_INSET_VP: 0,
+      BOTTOM_INSET_KEY: 'bottom_inset',
+      planStripVisible: () => false,
+      isBackupAccountAvailable: () => false,
+      resolveComposerTightestLimit: () => null,
+      resolveSessionLimitNotice: () => null,
+      resolveLimitBackupAccount: () => null,
+      usageLimitsBarName: () => '',
+      agentAccountLabel: () => '',
+      flattenPluginSources: () => [],
+      sessionWorktreeQuestion: () => undefined,
+      askWorktreeRemoval: () => {},
+      botWorkStartFailedTitleText: noopFn,
+      legacyPausedQueueRetryBlockedText: noopFn,
+      noticeContinuePromptText: noopFn,
+      noticeRetryWithBackupText: noopFn,
+      noticeSwitchAgentText: noopFn,
+      connectionDroppedUnansweredText: noopFn,
+      ArchivedBar: stubComp, EmptyReplyNotice: stubComp, BotWorkReadOnlyBar: stubComp,
+      CodexDeviceSignInSheet: stubComp, ComposerBar: stubComp, ContextSheet: stubComp,
+      EditFromHereSheet: stubComp, NoticeCard: stubComp, SwitchAgentRetrySheet: stubComp,
+      WorktreeGoneBar: stubComp, WorktreeGoneNote: stubComp, OutlineScrubber: stubComp,
+      BotJobSheet: stubComp, RoutineRunBanner: stubComp, ComposerMenuLayer: stubComp,
+      PlanStrip: stubComp, SessionHeader: stubComp, SessionBarMenus: stubComp,
+      SessionSubagentBar: stubComp, ThreadContent: stubComp, ThreadRow: stubComp,
+      WorkLine: stubComp, DiffSheet: stubComp, FileViewerSheet: stubComp,
+      ArtifactSheet: stubComp, MediaViewerSheet: stubComp, SearchSheet: stubComp,
+      RateLimitCard: stubComp, AwayBar: stubComp, SessionSheets: stubComp,
+      DelegateSheet: stubComp, SessionInfoSheet: stubComp, BranchSheet: stubComp,
+      WorkflowSuggestionCard: stubComp, ApprovalCard: stubComp, BotWorkRequestCard: stubComp,
+      BotChannelReplyCard: stubComp, BotDeliveryCard: stubComp,
+    }, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop === 'string' && /^[A-Z]/.test(prop)) return stubComp;
+        return undefined;
+      },
+    });
+    const { SessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
+    for (const [origin, expectedFlag] of [['bot_work', true], ['user', false]]) {
+      capturedDock = null;
+      const detailStore = {
+        ...waiting(),
+        textSizeIndex: 2,
+        reduceMotion: true,
+        returnToSend: false,
+        runningSendMode: 'queue',
+        planLimitDisplayMode: 'auto',
+        activeHost: { id: 'mac', name: 'Mac', signal: 'online' },
+        activeSummary: {
+          id: 'mac/s-work', hostId: 'mac', hostName: 'Mac', title: 'Work',
+          agentId: 'claude', agentName: 'Claude', projectPath: '/repo', projectName: 'repo',
+          origin, status: 'awaiting_permission',
+        },
+        activeThread: {
+          sessionId: 'mac/s-work', origin, status: 'awaiting_permission', heldOutside: false,
+          projectPath: '/repo', entries: [bareEdit.entry],
+        },
+        activeTiles: [],
+        activeDraft: { text: '', switchAgentId: '', attachments: [] },
+        activeRows: [],
+        findSession: () => undefined,
+        cancelSessionSwitch: () => {},
+        subagentsForSession: () => [],
+        activeSubagents: [],
+        activeChanges: { hasRepo: false, files: [] },
+        sessionChangesFor: () => null,
+        sessionOutputsFor: () => ({ artifacts: [], media: [] }),
+        sessionConfigFor: () => ({ options: [], commands: [] }),
+        sessionViewersFor: () => [],
+        sessionCostFor: () => null,
+        sessionMcpFor: () => [],
+        activeSwarmSnapshot: () => null,
+        swarmSnapshotFor: () => null,
+        swarmApprovalsFor: () => [],
+        hasSwarmForSession: () => false,
+        sessionOutlineFor: () => [],
+        activeBotWorkFailure: () => null,
+        botWorkFailureFor: () => null,
+        usageLimitsForHost: () => null,
+        hostRichAgentsFor: () => [],
+        hostProvidersFor: () => [],
+        boundProvidersFor: () => [],
+        canRewindSession: () => false,
+        queuedMessagesFor: () => [],
+        queueFor: () => [],
+        isHostOnline: () => true,
+        hostById: () => ({ id: 'mac', name: 'Mac', signal: 'online' }),
+        activeNoticeCards: [],
+        activeContext: null,
+        activeConfig: { options: [], commands: [] },
+        activeGitStatus: { hasRepo: false, files: [] },
+        activeSessionCost: null,
+        activeThreadRows: [],
+        activeSessionOutputs: { artifacts: [], media: [] },
+        hosts: [{ id: 'mac', name: 'Mac', signal: 'online' }],
+        hasSwarmFor: () => false,
+        swarmBadgeFor: () => null,
+        swarmCoordinatorIdFor: () => '',
+        gitStatusFor: () => ({ hasRepo: false, files: [] }),
+        hostRichAgents: () => [],
+        hostRichAgent: () => undefined,
+        providersForHost: () => [],
+        boundProviders: () => [],
+        providerForHost: () => undefined,
+        baseSessionProvider: () => undefined,
+        effectiveSessionProvider: () => undefined,
+        isOfficialDisabled: () => false,
+        allHostSessions: () => [],
+        browserTabsForSession: () => [],
+        surfaceNamesForSession: () => [],
+        viewersForSession: () => [],
+        waitingElsewhereCount: () => 0,
+        slowNoticeForHost: () => '',
+        hostSignal: () => 'online',
+        isSessionMuted: () => false,
+        canMuteHost: () => false,
+        canForkSession: () => false,
+        canUpload: () => false,
+        hasDevicesForSession: () => false,
+        hostSupportsPersonalAgent: () => false,
+        offersCodexDeviceSignInFor: () => false,
+        isHostQueueReorderSupported: () => false,
+        agentCapabilitiesFor: () => ({}),
+        requestsForBot: () => [],
+        botById: () => undefined,
+        routineFor: () => undefined,
+        botJobContext: () => ({ hostId: 'mac', bots: [], requests: [], chatBotId: '', personalBotId: '', sessionId: 's-work' }),
+        refreshHostAgents: async () => {},
+        refreshAgentOptions: async () => {},
+        refreshBrowserTabs: async () => {},
+        refreshHostNotifications: async () => {},
+        refreshPluginRefs: async () => {},
+        refreshSurfaces: async () => {},
+        refreshSwarmMemberAsks: async () => {},
+        ensureSwarmSnapshot: async () => null,
+        listProjectFiles: async () => [],
+        activeUsageLimits: null,
+        activeHostUsageLimits: null,
+        usageLimits: { cards: [] },
+        activeSessionId: 'mac/s-work',
+        artifacts: [],
+        conversation: [],
+        botRequests: [],
+        toolTimes: {},
+        pageLoading: false,
+        threadError: '',
+        sessionIssue: '',
+        sessionSyncPending: false,
+        agentOptionsByHost: {},
+        agentProvidersByHost: {},
+        allAgentsByHost: {},
+        hostAgentsByHost: {},
+        pluginRefsByHost: {},
+        sessionBlobsByKey: {},
+        sessionBlobsRevision: 0,
+        sessionDevicesByHost: {},
+        sessionTerminalsByHost: {},
+        usageLimitHosts: {},
+        hostAdminRevision: 0,
+        providersRevision: 0,
+        swarmRevision: 0,
+        watchPanelGit: () => {},
+        unwatchPanelGit: () => {},
+        refreshArtifacts: async () => {},
+        ensureSessionLimits: async () => {},
+        fetchSessionOutline: async () => [],
+        parentSummaryOf: () => undefined,
+        readySession: () => {},
+        dropArtifactLink: () => {},
+        queuedSend: null,
+        hostOfflineSince: {},
+        isLive: () => true,
+        isHostConnected: () => true,
+        isHostSlow: () => false,
+        canSend: () => true,
+        isBotWorkDirectRestricted: () => false,
+        workflowSuggestionsFor: () => [],
+        dismissedExtensionChangesFor: () => [],
+        hostPromptSuggestionsEnabled: () => false,
+        agentNameForHost: () => 'Claude',
+        projectIconFor: () => undefined,
+        projectIsRepo: () => false,
+        openSession: () => {},
+        onHostEvent: () => () => {},
+      };
+      const page = open(SessionDetailPage, {
+        store: detailStore,
+        sessionId: 'mac/s-work',
+        palette: { ...palette, app: '#ffffff', desk: '#fafafa', attTint: '#fff7ed' },
+        strings: { language: 'zh-CN' },
+      });
+      textOn(page);
+      assert.ok(capturedDock, `${origin}: SessionDetailPage must render RequestDock`);
+      assert.equal(capturedDock.inBotWorkSession, expectedFlag, `${origin}: inBotWorkSession`);
+      assert.notEqual(capturedDock.isBotWork, true, `${origin}: SessionDetailPage must not block dock via isBotWork`);
+      page.aboutToDisappear?.();
+    }
+  } finally {
+    Date.now = realNow;
   }
 });

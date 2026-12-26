@@ -28,6 +28,7 @@ import {
   buildPanoramaDeliveries,
   buildPanoramaLiveJobs,
   buildPanoramaRecentArtifacts,
+  runningPanoramaLiveJobs,
 } from './OverviewReviewTypes';
 import type {
   PanoramaDeliveryRow,
@@ -121,7 +122,7 @@ export struct OverviewPanoramaView {
     if (this.tickTimer !== -1) return;
     this.tickTimer = setInterval((): void => {
       const jobs = buildPanoramaLiveJobs(this.store, this.hostScope, this.lang);
-      if (jobs.length > 0) {
+      if (jobs.some((j: PanoramaLiveJob): boolean => j.state !== 'paused')) {
         this.tickNow = Date.now();
       }
     }, 1000);
@@ -252,13 +253,14 @@ export struct OverviewPanoramaView {
 
   private liveBreakdownSummary(jobs: PanoramaLiveJob[]): string {
     const s = overviewStrings(this.lang);
-    if (jobs.length === 0) return s.pulseLiveIdle;
+    const atWork = runningPanoramaLiveJobs(jobs);
+    if (atWork.length === 0) return s.pulseLiveIdle;
     let wf = 0;
     let bot = 0;
     let sess = 0;
     let rt = 0;
-    for (let i = 0; i < jobs.length; i++) {
-      const k = jobs[i].kind;
+    for (let i = 0; i < atWork.length; i++) {
+      const k = atWork[i].kind;
       if (k === 'workflow') wf++;
       else if (k === 'bot') bot++;
       else if (k === 'session') sess++;
@@ -418,7 +420,7 @@ export struct OverviewPanoramaView {
   private PulseLiveCard(jobs: PanoramaLiveJob[]) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        if (jobs.length > 0) {
+        if (runningPanoramaLiveJobs(jobs).length > 0) {
           TurnDots({
             phase: 'chase',
             color: this.palette.fox,
@@ -435,7 +437,7 @@ export struct OverviewPanoramaView {
       .alignItems(VerticalAlign.Center);
 
       Row({ space: 4 }) {
-        Text(`${jobs.length}`)
+        Text(`${runningPanoramaLiveJobs(jobs).length}`)
           .fontSize(scaledFont(24, this.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink);
@@ -767,7 +769,7 @@ export struct OverviewPanoramaView {
               : (job.projectName.length > 0 ? `${job.stepText} · ${job.projectName}` : job.stepText)
           )
             .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(job.state === 'needs-you' ? this.palette.att : (job.state === 'running' ? this.palette.ink3 : this.palette.warning))
+            .fontColor(job.state === 'needs-you' ? this.palette.att : (job.state === 'paused' ? this.palette.warning : this.palette.ink3))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -798,8 +800,8 @@ export struct OverviewPanoramaView {
         this.onOpenTask(job.hostId, job.taskId);
       } else if (job.sessionId !== undefined) {
         this.onOpenSession(job.sessionId);
-      } else if (job.botId.length > 0) {
-        this.onOpenBot(job.hostId, job.botId);
+      } else if (job.botId.length > 0 && job.botHostId !== undefined && this.store.hasPairedHost(job.botHostId)) {
+        this.onOpenBot(job.botHostId, job.botId);
       }
     });
   }

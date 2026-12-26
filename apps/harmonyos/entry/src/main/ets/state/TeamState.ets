@@ -4,7 +4,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRequest, AccountResponse, OFFICIAL_INSTANCE_ID, SavedInstanceRecord, ServerSigner,
-  storageScopeKeyForInstance, TEAM_INSTANCES, TeamDesk, TeamDeskState, TeamSeat, TeamServer,
+  storageScopeKeyForInstance, TEAM_INSTANCES, TeamDesk, TeamDeskState, TeamInvitation, TeamSeat, TeamServer,
 } from '@yuyu/kit';
 import { accountScopeKey, accountSession, observeAccountState } from './AccountState';
 import { instanceStore } from './InstanceStore';
@@ -13,7 +13,21 @@ import { AppTeamFiles, SystemTeamSafe } from './TeamVault';
 /** What pages show: a TeamDeskState, there from the first team on. */
 export const TEAM_STATE_KEY: string = 'yuyu_team_state';
 
+export const TEAM_INVITE_ARRIVAL_KEY: string = 'yuyu_team_invite_arrival';
 let desk: TeamDesk | null = null;
+let arrivingInvite: TeamInvitation | null = null;
+let arrivals = 0;
+
+export function receiveTeamInvite(invite: TeamInvitation): void {
+  arrivingInvite = invite;
+  AppStorage.setOrCreate<number>(TEAM_INVITE_ARRIVAL_KEY, ++arrivals);
+}
+
+export function takeTeamInvite(): TeamInvitation | null {
+  const invite = arrivingInvite;
+  arrivingInvite = null;
+  return invite;
+}
 
 function knownServers(): TeamServer[] {
   if (instanceStore.gate() !== '') {
@@ -24,6 +38,7 @@ function knownServers(): TeamServer[] {
     .map((record: SavedInstanceRecord): TeamServer => {
       const server: TeamServer = {
         id: record.id, scope: storageScopeKeyForInstance(record), isHosted: record.mode === 'hosted',
+        origin: record.origin,
       };
       return server;
     });
@@ -65,6 +80,7 @@ export function initializeTeams(filesDir: string): void {
   instanceStore.onServersChanged = (): void => {
     void teams.follow();
   };
+  instanceStore.onServerLeaving = (scopeKey: string): Promise<void> => teams.leave(scopeKey);
   instanceStore.onServerRemoved = (scopeKey: string): Promise<void> => teams.forget(scopeKey);
   observeAccountState((): void => {
     void teams.follow();

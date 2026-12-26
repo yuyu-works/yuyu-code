@@ -40,6 +40,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepKind
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -499,6 +500,102 @@ class OverviewWorkbenchModelTest {
     }
 
     @Test
+    fun `runningLiveJobs counts only actively running jobs, excluding waiting paused interrupted and queued`() {
+        val host = testHost("Mini", 16)
+        val runningSession = SessionSummary(
+            id = "s-run",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Working session",
+            status = SessionStatus.RUNNING,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val interruptedSession = SessionSummary(
+            id = "s-paused",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Cut off session",
+            status = SessionStatus.READY,
+            interrupted = SessionInterrupted(at = BASE_NOW_MS, reason = "restart"),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val waitingSession = SessionSummary(
+            id = "s-wait",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Waiting session",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            attention = SessionAttention.PERMISSION,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val queuedBot = BotRequest(
+            id = "req-q",
+            botId = "b1",
+            title = "Queued Bot job",
+            status = BotRequestStatus.Queued,
+            createdAt = BASE_NOW_MS.toDouble() - 5_000.0,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val stuckTask = TaskSummary(
+            id = "t-stuck",
+            projectPath = "/work/app",
+            title = "Stuck flow",
+            workflowId = "wf-1",
+            workflowName = "Release",
+            status = TaskStatus.RUNNING,
+            needsYou = true,
+            error = true,
+            steps = listOf(
+                TaskStepSummary(id = "st1", name = "Build", state = StepState.DONE),
+                TaskStepSummary(id = "st2", name = "Docs", state = StepState.RUNNING),
+                TaskStepSummary(id = "st3", name = "Merge", state = StepState.ERROR),
+            ),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val queuedRoutine = Routine(
+            id = "rt-q",
+            name = "Queued audit",
+            prompt = "Audit",
+            agentId = "codex",
+            trigger = RoutineTrigger(schedule = Schedule.CronExpr("0 9 * * *")),
+            enabled = true,
+            activeRun = RoutineRun(
+                id = "run-q",
+                routineId = "rt-q",
+                trigger = RunTrigger.ScheduleTrigger,
+                status = RunStatus.Queued,
+                startedAt = BASE_NOW_MS.toDouble() - 10_000.0,
+            ),
+        )
+        val state = HostUiState(
+            id = host.id,
+            name = "Mini",
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(runningSession, interruptedSession, waitingSession),
+            tasks = listOf(stuckTask),
+            botRequests = listOf(queuedBot),
+            loaded = true,
+        )
+
+        val jobs = buildOverviewLiveJobs(
+            scopedHosts = listOf(host to state),
+            routinesByHost = mapOf(host.id to listOf(queuedRoutine)),
+        )
+        assertEquals(6, jobs.size)
+        assertEquals(OverviewLiveJobState.Queued, jobs.first { it.id == "botreq:${host.id}/req-q" }.state)
+        assertEquals(OverviewLiveJobState.NeedsYou, jobs.first { it.id == "task:${host.id}/t-stuck" }.state)
+        assertEquals("Merge", jobs.first { it.id == "task:${host.id}/t-stuck" }.statusLine)
+        assertEquals(OverviewLiveJobState.Paused, jobs.first { it.id == "session:${host.id}/s-paused" }.state)
+        assertEquals(OverviewLiveJobState.NeedsYou, jobs.first { it.id == "session:${host.id}/s-wait" }.state)
+        assertEquals(OverviewLiveJobState.Queued, jobs.first { it.id == "routine:${host.id}/rt-q:run-q" }.state)
+
+        val running = runningLiveJobs(jobs)
+        assertEquals(listOf("session:${host.id}/s-run"), running.map { it.id })
+        host.stop()
+    }
+
+    @Test
     fun `OverviewInboxModel recognizes decoded SessionInterrupted objects and legacy boolean for live jobs and offline alerts`() {
         val onlineHost = testHost("OnlineMac", 17)
         val offlineHost = testHost("OfflineMac", 18)
@@ -823,6 +920,93 @@ class OverviewWorkbenchModelTest {
         assertEquals("npm test", row(short).title)
         assertEquals("npm test", row(short).wholeTitle)
         assertEquals("npm test", permissionDetail(short))
+    }
+
+    @Test
+    fun `cross-host Bot dispatch from host A to host B counts once, scopes to target host, and keeps open and stop host IDs intact`() {
+        val hostA = testHost("Mac", 21)
+        val hostB = testHost("Linux", 22)
+        val bot = BotView(id = "bot-a", name = "Deployer")
+        val remoteDispatch = BotRequest(
+            id = "req-remote",
+            botId = bot.id,
+            title = "Deploy on Linux",
+            targetHostId = hostB.id,
+            targetHostName = "Linux",
+            sessionId = "s-remote",
+            status = BotRequestStatus.Running,
+            createdAt = BASE_NOW_MS.toDouble(),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val remoteSession = session(
+            id = "s-remote",
+            status = SessionStatus.RUNNING,
+        ).copy(origin = SessionOrigin.BOT_WORK)
+        val stateA = HostUiState(
+            id = hostA.id,
+            name = "Mac",
+            linkVisual = HostLinkVisual.Online,
+            bots = listOf(bot),
+            botRequests = listOf(remoteDispatch),
+            loaded = true,
+        )
+        val stateB = HostUiState(
+            id = hostB.id,
+            name = "Linux",
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(remoteSession),
+            loaded = true,
+        )
+        val allHosts = listOf(hostA to stateA, hostB to stateB)
+
+        // All computers view deduplicates the home-A request and target-B session into one running job on B.
+        val allJobs = buildOverviewLiveJobs(
+            scopedHosts = allHosts,
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = null,
+        )
+        assertEquals(1, allJobs.size)
+        assertEquals(1, runningLiveJobs(allJobs).size)
+        assertEquals(hostB.id, allJobs[0].host.id)
+        assertEquals(hostA.id, allJobs[0].botHost?.id)
+        assertEquals("s-remote", allJobs[0].sessionId)
+        assertTrue(allJobs[0].canStop)
+
+        // Filtering by target host B shows the job; filtering by home host A excludes it.
+        val onlyB = buildOverviewLiveJobs(
+            scopedHosts = listOf(hostB to stateB),
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = hostB.id,
+        )
+        assertEquals(1, onlyB.size)
+        assertEquals(hostB.id, onlyB[0].host.id)
+        assertEquals(hostA.id, onlyB[0].botHost?.id)
+
+        val onlyA = buildOverviewLiveJobs(
+            scopedHosts = listOf(hostA to stateA),
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = hostA.id,
+        )
+        assertTrue(onlyA.isEmpty())
+
+        // Waiting target session on host B downgrades the dispatch to NeedsYou (0 running).
+        val waitingStateB = stateB.copy(
+            sessions = listOf(remoteSession.copy(status = SessionStatus.AWAITING_PERMISSION)),
+        )
+        val waitingAll = listOf(hostA to stateA, hostB to waitingStateB)
+        val waitingJobs = buildOverviewLiveJobs(
+            scopedHosts = waitingAll,
+            routinesByHost = emptyMap(),
+            allHosts = waitingAll,
+            hostFilter = null,
+        )
+        assertEquals(1, waitingJobs.size)
+        assertEquals(OverviewLiveJobState.NeedsYou, waitingJobs[0].state)
+        assertEquals(0, runningLiveJobs(waitingJobs).size)
+        assertFalse(waitingJobs[0].canStop)
     }
 
     companion object {

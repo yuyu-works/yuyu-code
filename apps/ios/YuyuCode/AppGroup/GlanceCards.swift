@@ -11,7 +11,20 @@ extension AppModel {
   private static let mostRecent = 8
   private static let mostProjects = 24
 
-  func addCards(to snapshot: inout SessionsSnapshot, waiting: [SessionsSnapshot.Row], hosts: [HostModel]) {
+  func addCards(
+    to snapshot: inout SessionsSnapshot,
+    waiting: [SessionsSnapshot.Row],
+    hosts: [HostModel],
+    snapshotsProvider: (() -> [BotHomeHostSnapshot])? = nil
+  ) {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    let snapshots: () -> [BotHomeHostSnapshot] =
+      snapshotsProvider ?? {
+        if let cachedSnapshots { return cachedSnapshots }
+        let built = self.botHomeHostSnapshots()
+        cachedSnapshots = built
+        return built
+      }
     snapshot.hostSystems = Dictionary(
       hosts.compactMap { host in host.info.system.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a })
     let offline = hosts.compactMap { host -> (String, Double)? in
@@ -32,9 +45,11 @@ extension AppModel {
         !$0.status.isRunning && !$0.waits && $0.lastTurn != nil && $0.prepared == nil
       }
       .sorted { ($0.lastTurn?.endedAt ?? 0) > ($1.lastTurn?.endedAt ?? 0) }
-      recent += ended.prefix(Self.mostRecent).compactMap { SessionsSnapshot.Row(ended: $0, on: host) }
-      bots += host.bots.map { card($0, on: host, waiting: waiting) }
-      projects += projectCards(on: host, waiting: waiting)
+      recent += ended.prefix(Self.mostRecent).compactMap {
+        SessionsSnapshot.Row(ended: $0, on: host, faceKey: botFaceKey(for: $0, on: host, snapshotsProvider: snapshots))
+      }
+      bots += host.bots.map { card($0, on: host, waiting: waiting, snapshotsProvider: snapshots) }
+      projects += projectCards(on: host, waiting: waiting, snapshotsProvider: snapshots)
     }
     recent.sort { a, b in
       if (a.unread == true) != (b.unread == true) { return a.unread == true }
@@ -48,16 +63,30 @@ extension AppModel {
   // MARK: Bots
 
   /// A Bot with its own requests, its jobs on every computer and what it said last.
-  func card(_ bot: BotView, on home: HostModel, waiting: [SessionsSnapshot.Row]) -> BotCard {
+  func card(
+    _ bot: BotView,
+    on home: HostModel,
+    waiting: [SessionsSnapshot.Row],
+    snapshotsProvider: (() -> [BotHomeHostSnapshot])? = nil
+  ) -> BotCard {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    let snapshots: () -> [BotHomeHostSnapshot] =
+      snapshotsProvider ?? {
+        if let cachedSnapshots { return cachedSnapshots }
+        let built = self.botHomeHostSnapshots()
+        cachedSnapshots = built
+        return built
+      }
     let key = BotCard.key(hostId: home.id, botId: bot.id)
     let asks = waiting.filter { $0.faceKey == key }
     var jobs: [SessionsSnapshot.Row] = []
     for host in hosts where host.loaded {
       for summary in host.summaries.values
-      where summary.origin == .botWork && summary.archivedAt == nil && summary.bot?.botId == bot.id
-        && (summary.status.isRunning || summary.waits)
-      {
-        jobs.append(SessionsSnapshot.Row(running: summary, on: host))
+      where summary.origin == .botWork && summary.archivedAt == nil && (summary.status.isRunning || summary.waits) {
+        guard let ref = summary.bot, ref.botId == bot.id else { continue }
+        let resolvedHomeId = resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)
+        guard pairedBotHomeHost(resolvedHomeId)?.id == home.id else { continue }
+        jobs.append(SessionsSnapshot.Row(running: summary, on: host, faceKey: key))
       }
     }
     jobs.sort { $0.since > $1.since }
@@ -93,7 +122,7 @@ extension AppModel {
       line = last?.error
       since = last?.endedAt
     case .working:
-      line = jobs.first?.title ?? main?.activity?.displayText
+      line = jobs.first?.title ?? main?.activity?.shownText
       since = jobs.last?.since ?? main?.turnStartedAt.map(home.clock.local)
     case .done, .free, .paused:
       line = state == .paused ? nil : said
@@ -110,7 +139,19 @@ extension AppModel {
 
   // MARK: Projects
 
-  func projectCards(on host: HostModel, waiting: [SessionsSnapshot.Row]) -> [ProjectCard] {
+  func projectCards(
+    on host: HostModel,
+    waiting: [SessionsSnapshot.Row],
+    snapshotsProvider: (() -> [BotHomeHostSnapshot])? = nil
+  ) -> [ProjectCard] {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    let snapshots: () -> [BotHomeHostSnapshot] =
+      snapshotsProvider ?? {
+        if let cachedSnapshots { return cachedSnapshots }
+        let built = self.botHomeHostSnapshots()
+        cachedSnapshots = built
+        return built
+      }
     let shown = Set(host.bots.filter(\.showsWorkInProjects).map(\.id))
     var byPath: [String: [SessionSummary]] = [:]
     for summary in host.summaries.values
@@ -140,9 +181,16 @@ extension AppModel {
         hostId: host.id, path: project.path, name: host.projectName(project.path),
         isRepo: project.isRepository ? true : nil, needs: asks.count,
         working: running.count + workflows.count, unread: unread.count,
-        rows: asks + running.map { SessionsSnapshot.Row(running: $0, on: host) }
-          + workflows.map(SessionsSnapshot.Row.init)
-          + ended.prefix(ProjectCard.mostRows).compactMap { SessionsSnapshot.Row(ended: $0, on: host) },
+        rows: asks
+          + running.map {
+            SessionsSnapshot.Row(
+              running: $0, on: host, faceKey: botFaceKey(for: $0, on: host, snapshotsProvider: snapshots))
+          }
+          + workflows.map { SessionsSnapshot.Row($0) }
+          + ended.prefix(ProjectCard.mostRows).compactMap {
+            SessionsSnapshot.Row(
+              ended: $0, on: host, faceKey: botFaceKey(for: $0, on: host, snapshotsProvider: snapshots))
+          },
         files: files > 0 ? files : nil,
         pullRequest: sessions.sorted { $0.updatedAt > $1.updatedAt }.lazy.compactMap(\.openPullRequest).first,
         updatedAt: sessions.map(\.updatedAt).max() ?? project.lastOpenedAt, hostName: host.displayName,
@@ -196,15 +244,28 @@ extension AppModel {
   }
 
   private var faceSubjects: [BotFaceWriter.Subject] {
-    hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in host.bots.map { (host, $0) } }
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    return hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in host.bots.map { (host, $0) } }
       .sorted { ($0.1.lastActivityAt ?? $0.1.createdAt) > ($1.1.lastActivityAt ?? $1.1.createdAt) }
       .prefix(BotFaces.most)
       .map { host, bot in
         BotFaceWriter.Subject(
           key: BotCard.key(hostId: host.id, botId: bot.id), name: bot.name, avatar: bot.avatar,
           updatedAt: bot.updatedAt,
-          sessions: hosts.flatMap { $0.summaries.values.filter { $0.bot?.botId == bot.id && $0.archivedAt == nil } }
-            .sorted { $0.updatedAt > $1.updatedAt }.prefix(40).map(\.id).sorted(),
+          sessions: hosts.flatMap { sessionHost in
+            sessionHost.summaries.values.filter { summary in
+              guard summary.archivedAt == nil, let ref = summary.bot, ref.botId == bot.id else { return false }
+              let resolvedHomeId = resolveBotHomeHost(for: ref, on: sessionHost.id, snapshotsProvider: snapshots)
+              return pairedBotHomeHost(resolvedHomeId)?.id == host.id
+            }
+          }
+          .sorted { $0.updatedAt > $1.updatedAt }.prefix(40).map(\.id).sorted(),
           load: { [weak host] file in await host?.botAvatarImage(bot.id, file: file) })
       }
   }
@@ -314,13 +375,13 @@ extension SessionSummary {
 
 extension SessionsSnapshot.Row {
   /// A session whose last turn ended.
-  init?(ended summary: SessionSummary, on host: HostModel) {
+  init?(ended summary: SessionSummary, on host: HostModel, faceKey: String? = nil) {
     guard let turn = summary.lastTurn else { return nil }
     self.init(
       hostId: host.id, itemId: summary.id, title: summary.shownTitle, agentId: summary.agentId, waits: false,
       line: turn.summary, since: turn.endedAt, hostName: host.displayName, platform: host.info.system,
       isBot: summary.isBotWork ? true : nil)
-    self = placed(summary, on: host)
+    self = placed(summary, on: host, faceKey: faceKey)
     endedAt = turn.endedAt
     unread = summary.attention == .unread ? true : nil
     failed = summary.attention == .error || turn.reason == .failed ? true : nil

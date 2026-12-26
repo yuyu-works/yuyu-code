@@ -1,6 +1,45 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Remove projects from the sidebar?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从侧边栏移除项目？"
+          }
+        }
+      }
+    },
+    "Files on disk and session history will be kept. Review on the computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不会删除磁盘上的文件或会话记录。请到电脑上处理。"
+          }
+        }
+      }
+    },
+    "ssh.serverLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ (%2$@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（%2$@）"
+          }
+        }
+      }
+    },
     "%@ asks %@ for the sync key": {
       "extractionState": "manual",
       "localizations": {
@@ -342,6 +381,17 @@
         }
       }
     },
+    "The download didn't finish. Please try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没下完，请再试一次。"
+          }
+        }
+      }
+    },
     "The other computer": {
       "extractionState": "manual",
       "localizations": {
@@ -393,6 +443,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "这份产物"
+          }
+        }
+      }
+    },
+    "This phone doesn’t recognize this grant. Edit it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机不认识，要到电脑上改"
+          }
+        }
+      }
+    },
+    "Unrecognized grant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "认不出的授权"
           }
         }
       }
