@@ -1,6 +1,9 @@
 // Plan-card arithmetic and reset confirmation state, ported from Kettu for iOS.
 
 import { currentCryptoPrimitives, encodeHex, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentSubscriptionInfo } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { applySubscription, needsPlanLogin, SUBSCRIPTION_DATES } from './UsageSubscriptions';
+import type { LimitsError, SubscriptionMember } from './UsageSubscriptions';
 
 export type PlanLimitDisplayMode = 'used' | 'left';
 
@@ -51,6 +54,7 @@ export interface UsageLimitsResets {
 }
 
 export interface UsageLimitsAccount {
+  id?: string;
   kind: string;
   label: string;
   email?: string | null;
@@ -89,6 +93,11 @@ export interface UsageLimitsAgent {
   providers?: UsageLimitsProvider[] | null;
   resets?: UsageLimitsResets | null;
   resetsError?: string | null;
+  subscription?: AgentSubscriptionInfo;
+  credentialExpired?: boolean;
+  officialDisabled?: boolean;
+  signIn?: string;
+  limitsError?: LimitsError;
 }
 
 export interface UsageLimitsHost {
@@ -134,6 +143,12 @@ export interface UsageLimitsCard {
   readOn: string | null;
   places: UsageLimitsPlace[];
   provider: boolean;
+  subscription?: AgentSubscriptionInfo;
+  targets?: UsageLimitsPlace[];
+  stoppedPlaces?: UsageLimitsPlace[];
+  loginRequired?: boolean;
+  loginHosts?: string[];
+  limitsError?: LimitsError;
 }
 
 export type ExternalQuotaState = 'ready' | 'reading' | 'needs_setup' | 'disabled' | 'error' | 'stale';
@@ -197,7 +212,16 @@ export function usageLimitsAccountKey(agent: UsageLimitsAgent): string | null {
   const account = agent.account;
   const email = account?.email?.trim().toLowerCase();
   if (account?.kind !== 'account' || !email) return null;
-  return [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''].join('\n');
+  const parts = [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''];
+  if (account.id) parts.push(account.id);
+  return parts.join('\n');
+}
+
+// An unnamed account stays local to its agent. If the host knows its owner, a sign-in change
+// must invalidate the open sheet even when this agent has never reported an email.
+export function localLimitsKey(hostId: string, agent: UsageLimitsAgent): string {
+  const local = `${hostId}/${agent.id}`;
+  return agent.account?.id ? local + '\n' + agent.account.id : local;
 }
 
 export function usageLimitsPlanTier(account: UsageLimitsAccount | null | undefined): string | null {
@@ -232,13 +256,24 @@ function accountResets(agent: UsageLimitsAgent, host: UsageLimitsHost): UsageLim
   };
 }
 
+function usagePlace(host: UsageLimitsHost, agent: UsageLimitsAgent): UsageLimitsPlace {
+  return { hostId: host.id, hostName: host.name, connected: host.connected,
+    agentId: agent.id, agentName: agent.name, harnessName: agent.harnessName ?? agent.name };
+}
+
 /** Pass all hosts separately when the page filters computers, so newer readings remain authoritative. */
 export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimitsHost[] = hosts,
-  reads: Map<string, UsageLimitsReadState> = new Map()): UsageLimitsCards {
+  reads: Map<string, UsageLimitsReadState> = new Map(), subscriptions: boolean = SUBSCRIPTION_DATES): UsageLimitsCards {
+  const members = new Map<string, SubscriptionMember[]>();
   const readings = new Map<string, UsageLimitsReading>();
   for (const host of allHosts) {
     for (const agent of host.agents) {
       const key = usageLimitsAccountKey(agent);
+      if (subscriptions && key !== null && agent.registered !== false && !agent.disabled) {
+        const group: SubscriptionMember[] = members.get(key) ?? [];
+        group.push({ place: usagePlace(host, agent), agent });
+        members.set(key, group);
+      }
       const readAt = lastRead(agent.limits);
       if (key !== null && readAt !== null && (readings.get(key)?.readAt ?? -Infinity) < readAt) {
         readings.set(key, { limits: agent.limits, readAt: readAt, hostId: host.id });
@@ -250,10 +285,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
   for (const host of hosts) {
     for (const agent of host.agents) {
       if (agent.registered === false || agent.disabled === true) continue;
-      const place: UsageLimitsPlace = {
-        hostId: host.id, hostName: host.name, connected: host.connected,
-        agentId: agent.id, agentName: agent.name, harnessName: agent.harnessName ?? agent.name,
-      };
+      const place = usagePlace(host, agent);
       const used = host.usedAgentIds?.includes(agent.id) === true;
       if (agent.providers && (agent.harnessId ?? agent.id.split('~')[0]) === 'opencode') {
         const before = cards.length;
@@ -276,7 +308,10 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       const reading = accountKey === null ? undefined : readings.get(accountKey);
       const limits = reading?.limits ?? agent.limits;
       const balances = agent.balances ?? [];
-      if (limits.length === 0 && balances.length === 0) {
+      const group: SubscriptionMember[] = accountKey === null ? [{ place, agent }] : members.get(accountKey) ?? [];
+      const hasStatus = subscriptions && group.some(item => item.agent.subscription !== undefined ||
+        needsPlanLogin(item.agent) || item.agent.limitsError !== undefined || (item.agent.resets?.count ?? 0) > 0);
+      if (!hasStatus && limits.length === 0 && balances.length === 0) {
         if (!used) continue;
         if (agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway' || agent.capabilities?.reports !== true) {
           unreported.push(agent);
@@ -291,18 +326,20 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
         if (resets && (!existing.resets || resets.observedAt > existing.resets.observedAt)) existing.resets = resets;
         continue;
       }
-      const key = accountKey === null ? `${host.id}/${id}` : id;
+      const key = accountKey === null ? localLimitsKey(host.id, agent) : id;
       const read = reads.get(key);
       const state: UsageLimitsReadState = read === 'failed' ? 'failed' :
         limits.length > 0 || balances.length > 0 ? 'ready' : read === 'reading' ? 'reading' : 'notYet';
       const tier = planTier(agent.account);
-      cards.push({
+      const card: UsageLimitsCard = {
         id: id, key: key, hostId: host.id, agentId: agent.id, name: agent.name,
         plan: tier === null ? null : `${agent.account?.label.trim().split(/\s+/)[0]} ${tier}`,
         tier: tier, email: agent.account?.email ?? null, limits: limits, balances: balances,
         resets: resets, state: state, readAt: lastRead(limits), readOn: reading?.hostId ?? host.id,
         places: [place], provider: false,
-      });
+      };
+      if (subscriptions) applySubscription(card, group);
+      cards.push(card);
     }
   }
   return { cards: cards, unreported: unreported };
@@ -801,6 +838,19 @@ export function usageLimitsSpendable(resets: UsageLimitsAccountResets | null, no
 }
 
 export async function refreshUsageLimits(card: UsageLimitsCard, refresh: UsageLimitsRefresh): Promise<boolean> {
+  if (card.stoppedPlaces?.length) {
+    // Stops are recorded per agent. Another machine's successful read cannot clear them.
+    let checked = true;
+    for (const place of card.stoppedPlaces) {
+      if (!place.connected) {
+        checked = false;
+        continue;
+      }
+      try { await refresh(place.hostId, place.agentId); }
+      catch { checked = false; }
+    }
+    return checked;
+  }
   const places = card.places.filter(place => place.connected).slice()
     .sort((a, b) => Number(b.hostId === card.hostId) - Number(a.hostId === card.hostId));
   for (const place of places) {

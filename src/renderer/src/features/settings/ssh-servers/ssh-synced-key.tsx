@@ -3,6 +3,7 @@
 
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Trans } from '@renderer/components/trans'
@@ -46,7 +47,9 @@ export function SshSyncedKeyNotice({ server }: { server: ManagedSshServer }) {
               values={{
                 here,
                 there: conflict.hostKeys.remote,
-                device: conflict.remoteDeviceName || t('sync.pending.unnamedComputer'),
+                device: conflict.remoteDeviceName
+                  ? markHidden(conflict.remoteDeviceName)
+                  : t('sync.pending.unnamedComputer'),
               }}
               components={{
                 code1: <code className="ss-code" data-selectable="" />,

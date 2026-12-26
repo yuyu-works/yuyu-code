@@ -5149,6 +5149,171 @@ describe('side questions', () => {
   })
 })
 
+describe('holding a running Codex turn to a lower level', () => {
+  const threadId = 'thread-1'
+  const turnId = 'turn-1'
+
+  async function running(mode: string) {
+    const { connection, server } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption(threadId, 'mode', mode)
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    const finish = async () => {
+      expect(server.sent('turn/interrupt')).toEqual([])
+      expect(server.sent('turn/start')).toHaveLength(1)
+      server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+      await answer
+    }
+    return { server, connection, finish }
+  }
+
+  it.each([
+    ['agent-full-access', 'read-only', false],
+    ['agent-full-access', 'workspace-write', false],
+    ['agent-full-access', 'agent', false],
+    ['workspace-write', 'read-only', false],
+    ['agent', 'read-only', false],
+    ['workspace-write', 'workspace-write', true],
+    ['workspace-write', 'agent', true],
+    ['read-only', 'agent-full-access', true],
+  ] as const)('compares the opening sandbox in %s with %s', async (before, after, held) => {
+    const { server, connection, finish } = await running(before)
+    await connection.setConfigOption(threadId, 'mode', after)
+    expect(await connection.holdTurn(threadId)).toBe(held)
+    expect(server.sent('turn/settings/update')).toEqual([])
+    await finish()
+  })
+
+  it.each([
+    ['shared directories', {}, true],
+    ['stricter temporary directories', { excludeTmpdirEnvVar: true, excludeSlashTmp: true }, true],
+    ['an unshared directory', { writableRoots: ['/other'] }, false],
+    ['an unknown TMPDIR policy', { excludeTmpdirEnvVar: undefined }, false],
+    ['an unknown /tmp policy', { excludeSlashTmp: undefined }, false],
+    ['an unknown network policy', { networkAccess: undefined }, false],
+  ] as const)('checks the actual turn request with %s', async (_, overrides, held) => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => ({
+      ...threadResponse(threadId),
+      approvalsReviewer: 'auto_review',
+      sandbox: {
+        type: 'workspaceWrite',
+        networkAccess: false,
+        writableRoots: [],
+        excludeTmpdirEnvVar: false,
+        excludeSlashTmp: false,
+        ...overrides,
+      },
+    }))
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    await connection.newSession('/project', { additionalDirectories: ['/shared'] })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(held)
+    expect(server.sent('turn/settings/update')).toHaveLength(held ? 1 : 0)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
+  it('uses the requested sandbox even when an earlier thread setting was constrained', async () => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => threadResponse(threadId, { approvalPolicy: 'never' }))
+    await connection.newSession('/project', { fullAccess: true })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0].sandboxPolicy).toEqual({ type: 'dangerFullAccess' })
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
+  it('changes only the reviewer and remembers the answer for this turn', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(true)
+    expect(await connection.holdTurn(threadId)).toBe(true)
+    expect(server.sent('turn/settings/update')).toEqual([
+      { threadId, turnId, approvalsReviewer: 'user' },
+    ])
+    await finish()
+  })
+
+  it('reports an unsupported reviewer change', async () => {
+    const { server, connection, finish } = await running('agent')
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update')).toHaveLength(1)
+    await finish()
+  })
+
+  it.each([{ status: 'targetUnavailable' }, {}])(
+    'requires confirmation that the reviewer changed, got %j',
+    async (result) => {
+      const { server, connection, finish } = await running('agent')
+      server.on('turn/settings/update', () => result)
+      await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+      expect(await connection.holdTurn(threadId)).toBe(false)
+      await finish()
+    },
+  )
+
+  it('gives up on a reviewer change when its deadline expires', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => new Promise(() => {}))
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    const deadline = new AbortController()
+    const held = connection.holdTurn(threadId, deadline.signal)
+    await until(() => server.sent('turn/settings/update').length === 1)
+    deadline.abort()
+    expect(await held).toBe(false)
+    await finish()
+  })
+
+  it('does not assume an autonomous turn took the new mode', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    connection.register(threadId, threadTarget().target)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'read-only')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update')).toEqual([])
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+  })
+
+  it('does not count a reviewer change for a child that is still running', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    server.notify('thread/started', {
+      thread: { ...threadResponse('sub-1').thread, parentThreadId: threadId },
+    })
+    server.notify('turn/started', { threadId: 'sub-1', turn: turn('child') })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update').every((p) => p.threadId === threadId)).toBe(true)
+    await finish()
+  })
+
+  it("keeps an owner's mode selection a thread update alone", async () => {
+    const { server, connection, finish } = await running('agent')
+    const before = server.requests.length
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(server.requests.slice(before).map((request) => request.method)).toEqual([
+      'thread/settings/update',
+    ])
+    await finish()
+  })
+})
+
 describe('limits and subagents', () => {
   it('reports a subagent thread to its parent, with its turns, and stops it on its own', async () => {
     const { server, connection } = await connect()

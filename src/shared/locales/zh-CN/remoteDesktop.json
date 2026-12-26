@@ -29,6 +29,7 @@
     "controlling": "控制中",
     "captureShortcuts": "捕获快捷键",
     "captureShortcutsHint": "将 Cmd/Ctrl+W、Tab、Esc 等系统快捷键转发至远端电脑",
+    "shortcutAccess": "给了辅助功能权限，⌘Tab 这类快捷键也能送过去。",
     "more": "更多",
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
