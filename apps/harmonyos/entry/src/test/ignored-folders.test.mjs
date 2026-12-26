@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
@@ -16,7 +17,7 @@ function browser(listing, read, kept = {}, extra = {}) {
   }) } });
   prefs.initializeAppearancePrefs({});
   const { FilesPage } = load('components/FilesPage.ets', {
-    ...kit, ...prefs, fileDrafts, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
+    ...kit, ...prefs, fileDrafts, projectFilesText, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
   });
   const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
     hostOnline: () => true,
