@@ -24,6 +24,7 @@ import {
   emptyCapability,
   emptySecuritySnapshot,
   hasAnyEnrolledAuth,
+  hasNoDeviceAuth,
   mapUserAuthResultCode,
   normalizeTimeoutMs,
   SecurityLockPrefs,
@@ -34,7 +35,6 @@ import {
   USER_AUTH_CANCELED,
   USER_AUTH_GENERAL_ERROR,
   USER_AUTH_NOT_ENROLLED,
-  USER_AUTH_PIN_EXPIRED,
   USER_AUTH_SUCCESS,
   USER_AUTH_TRUST_LEVEL_NOT_SUPPORT,
   USER_AUTH_TYPE_NOT_SUPPORT,
@@ -155,12 +155,25 @@ class SecurityLockStore {
     };
   }
 
+  // A notification can be consumed immediately, before onForeground publishes the next snapshot.
+  get notificationAllowNeedsReview(): boolean {
+    return this.config.enabled && !this.locked && !hasAnyEnrolledAuth(this.capability);
+  }
+
+  private releaseWithoutCredentials(): void {
+    if (!this.locked || !hasNoDeviceAuth(this.capability)) return;
+    this.downgradePendingNotificationAllow();
+    this.invalidateAuth();
+    this.locked = false;
+    this.backgroundedAt = null;
+    this.lastErrorCode = 0;
+  }
+
   refreshCapability(): BiometricCapability {
     this.probeCapabilities();
-    if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
-      this.locked = false;
-    }
+    this.releaseWithoutCredentials();
     this.publish();
+    this.applyWindowPrivacy();
     return this.capability;
   }
 
@@ -214,9 +227,7 @@ class SecurityLockStore {
     this.inactive = false;
     this.backgroundedAt = null;
     this.probeCapabilities();
-    if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
-      this.locked = false;
-    }
+    this.releaseWithoutCredentials();
     this.publish();
     this.applyWindowPrivacy();
   }
@@ -224,7 +235,11 @@ class SecurityLockStore {
   lockNow(): void {
     this.downgradePendingNotificationAllow();
     this.probeCapabilities();
-    if (!this.config.enabled || !hasAnyEnrolledAuth(this.capability)) {
+    if (!this.config.enabled) return;
+    if (hasNoDeviceAuth(this.capability)) {
+      this.releaseWithoutCredentials();
+      this.publish();
+      this.applyWindowPrivacy();
       return;
     }
     this.backgroundedAt = null;
@@ -252,14 +267,19 @@ class SecurityLockStore {
     if (!this.locked) {
       return 'success';
     }
-    if (!hasAnyEnrolledAuth(this.capability)) {
-      this.locked = false;
-      this.lastErrorCode = 0;
+    if (hasNoDeviceAuth(this.capability)) {
+      this.releaseWithoutCredentials();
       this.publish();
       this.applyWindowPrivacy();
       return 'success';
     }
     if (this.authenticating) return 'busy';
+    if (selectAuthMethods(this.capability, this.config.allowPinFallback).length === 0) {
+      // The lock stays interactive. A tap probes again without showing an authentication error.
+      this.lastErrorCode = 0;
+      this.publish();
+      return 'canceled';
+    }
     const epoch = this.authEpoch;
     const outcome = await this.authenticate(promptTitle, this.config.allowPinFallback);
     if (epoch !== this.authEpoch) return 'canceled';
@@ -338,13 +358,17 @@ class SecurityLockStore {
       this.publish();
       return 'success';
     }
+    if (!hasAnyEnrolledAuth(this.capability) && !hasNoDeviceAuth(this.capability)) {
+      this.publish();
+      return 'canceled';
+    }
     if (next && !hasAnyEnrolledAuth(this.capability)) {
       this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
       this.publish();
       return 'notEnrolled';
     }
     // Disabling while the user removed all system credentials must remain possible so they are never stuck.
-    if (!next && !hasAnyEnrolledAuth(this.capability)) {
+    if (!next && hasNoDeviceAuth(this.capability)) {
       this.config = {
         enabled: false,
         timeoutMs: this.config.timeoutMs,
@@ -599,14 +623,14 @@ class SecurityLockStore {
         if (code === USER_AUTH_TRUST_LEVEL_NOT_SUPPORT) {
           continue;
         }
-        if (code === USER_AUTH_NOT_ENROLLED || code === USER_AUTH_PIN_EXPIRED) {
+        if (code === USER_AUTH_NOT_ENROLLED) {
           return { status: 'notEnrolled', trustLevel: level };
         }
         if (code === USER_AUTH_TYPE_NOT_SUPPORT) {
           return { status: 'unsupported', trustLevel: level };
         }
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'getAvailableStatus(%{public}d) error %{public}d', authType, code);
-        return { status: 'unsupported', trustLevel: level };
+        return { status: 'unknown', trustLevel: level };
       }
     }
     return { status: 'unsupported', trustLevel: userAuth.AuthTrustLevel.ATL2 };

@@ -502,7 +502,7 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
   });
   page.consumeNotificationAction = LockedPage.prototype.consumeNotificationAction;
   const Incoming = part('entryability/EntryAbility.ets', '  private captureIncomingWant', '\n}\n', {
-    ...kit, AppStorage, notificationController: app.controller, securityLock: lock,
+    ...kit, ...answers, AppStorage, notificationController: app.controller, securityLock: lock,
     SYSTEM_SHARE_ACTION: 'ohos.want.action.sendData',
     PENDING_PAIRING_LINK_KEY: 'pairing', PENDING_DEEP_LINK_KEY: 'page', PENDING_NOTIFICATION_ACTION_KEY: pressKey,
   });
@@ -512,7 +512,7 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
 
   const settle = () => new Promise((rest) => setTimeout(rest, 0));
   return {
-    ...app, on, lock, clock, prompt, settle,
+    ...app, on, lock, clock, prompt, settle, auth: names.userAuth,
     launch: async (want) => { lock.initialize({}); ability.captureIncomingWant(want ?? {}); ability.onForeground(); await settle(); },
     /** Leaves for `away`, and is brought back by `want`; `seen` is what was done before the app is in front. */
     back: async (away, want) => {
@@ -918,4 +918,65 @@ test('The lock screen covers every page (26)', async () => {
   assert.equal(app.page.security.locked, true);
   assert.equal(await app.unlock(), 'success');
   assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-req-1']]);
+});
+
+const unavailable = (code) => () => { throw Object.assign(new Error('status'), { code }); };
+const openRequest = [['open', 'mac/s1', 'entry-req-1']];
+
+test('Retry the app lock when authentication status is pending', async () => {
+  for (const entry of ['launch', 'foreground', 'manual', 'refresh', 'unlock']) {
+    const app = entry === 'launch' ? await lockable(0) : await inUse(0);
+    const press = app.on.button('notifActionAllowOnce');
+    const before = app.prompt.shown;
+    if (entry === 'refresh' || entry === 'unlock') await app.back(100, press);
+    app.auth.getAvailableStatus = unavailable(lockRules.USER_AUTH_GENERAL_ERROR);
+    if (entry === 'launch') await app.launch(press);
+    if (entry === 'foreground') await app.back(100, press);
+    if (entry === 'manual') app.lock.lockNow();
+    if (entry === 'refresh') app.lock.refreshCapability();
+    assert.notEqual(await app.unlock(), 'success', entry);
+    assert.equal(app.page.security.locked, true, entry);
+    assert.equal(app.prompt.shown, before);
+    assert.equal(app.page.security.lastErrorCode, 0);
+    assert.deepEqual(app.done, []);
+    app.auth.getAvailableStatus = () => {};
+    assert.equal(await app.unlock(), 'success');
+    assert.equal(app.prompt.shown, before + 1);
+    assert.equal(app.page.security.locked, false);
+  }
+});
+
+test('Open the requested session when the device has no credentials', async () => {
+  for (const entry of ['launch', 'beforeWant', 'foreground', 'unlock', 'refresh', 'manual']) {
+    const app = entry === 'launch' ? await lockable(0) : await inUse(0);
+    const press = app.on.button('notifActionAllowOnce');
+    const before = app.prompt.shown;
+    if (entry === 'foreground') {
+      app.ability.onBackground();
+      app.ability.onNewWant(press, {});
+    } else if (!['launch', 'beforeWant'].includes(entry)) {
+      await app.back(100, press);
+    }
+    app.auth.getAvailableStatus = (type) => unavailable(type === 1
+      ? lockRules.USER_AUTH_NOT_ENROLLED : lockRules.USER_AUTH_TYPE_NOT_SUPPORT)();
+    if (entry === 'launch') await app.launch(press);
+    if (entry === 'beforeWant') await app.back(100, press);
+    if (entry === 'foreground') app.ability.onForeground();
+    if (entry === 'unlock') await app.unlock();
+    if (entry === 'refresh') app.lock.refreshCapability();
+    if (entry === 'manual') app.lock.lockNow();
+    await app.settle();
+    assert.equal(app.page.security.locked, false, entry);
+    assert.equal(app.prompt.shown, before);
+    assert.deepEqual(app.done, openRequest, entry);
+  }
+});
+
+test('Use the normal notification action with the app lock off', async () => {
+  const app = await lockable(0, { enabled: false });
+  app.auth.getAvailableStatus = unavailable(lockRules.USER_AUTH_GENERAL_ERROR);
+  await app.launch(app.on.button('notifActionAllowOnce'));
+  app.lock.lockNow();
+  assert.equal(app.page.security.locked, false);
+  assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'yes']]);
 });

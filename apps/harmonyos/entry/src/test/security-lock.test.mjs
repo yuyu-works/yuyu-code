@@ -321,7 +321,7 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
   });
   store.initialize({});
   return {
-    store,
+    store, userAuth,
     advance(ms) { now += ms; },
     emitAuthResult(code, authType) {
       assert.ok(pendingCallback, 'expected active userAuth prompt callback');
@@ -569,4 +569,38 @@ test('The lock screen covers every page (25)', async () => {
   h.emitAuthResult(USER_AUTH_SUCCESS);
   assert.notEqual(await pending, 'success');
   await unlockFreshStore(h);
+});
+
+test('The lock button retries a pending credential check quietly', async () => {
+  const { load, open } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const h = createSecurityLockHarness();
+  h.userAuth.getAvailableStatus = (type) => {
+    throw Object.assign(new Error('status'), { code: type === 1 ? USER_AUTH_BUSY : USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.refreshCapability();
+  const { AppLockOverlay } = load('components/AppLockOverlay.ets', {
+    ...securityModel, securityLock: h.store, securityOutcomeMessage: () => 'Error',
+  });
+  const overlay = open(AppLockOverlay, { security: h.store.snapshot(), strings: { retry: 'Retry', secPromptUnlock: 'Unlock' } });
+  assert.equal(overlay.unlockHint(), 'Retry');
+  overlay.requestUnlock();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(overlay.statusNote, '');
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => {};
+  overlay.requestUnlock();
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.store.snapshot().locked, false);
+});
+
+test('Keep the selected biometric policy until the device reports its methods', async () => {
+  const cap = { face: 'unknown', fingerprint: 'notEnrolled', pin: 'available' };
+  assert.deepEqual(selectAuthMethods(cap, false), []);
+  assert.deepEqual(selectAuthMethods(cap, true), ['pin']);
+  const h = createSecurityLockHarness();
+  await unlockFreshStore(h);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('status'), { code: USER_AUTH_TIMEOUT }); };
+  assert.notEqual(await h.store.setEnabled(false, 'Disable'), 'success');
+  assert.equal(h.store.snapshot().enabled, true);
 });

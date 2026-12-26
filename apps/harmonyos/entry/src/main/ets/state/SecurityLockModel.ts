@@ -1,7 +1,7 @@
 // Pure security & biometric app-lock model shared between the HarmonyOS native store and Node tests.
 // Kept free of HarmonyOS kit imports so timeout, capability, and error-code rules are unit-testable.
 
-export type BiometricStatus = 'available' | 'notEnrolled' | 'unsupported';
+export type BiometricStatus = 'available' | 'notEnrolled' | 'unsupported' | 'unknown';
 
 export type AuthMethodKind = 'face' | 'fingerprint' | 'pin';
 
@@ -119,6 +119,10 @@ export function hasAnyEnrolledAuth(cap: BiometricCapability): boolean {
   return hasBiometricAvailable(cap) || cap.pin === 'available';
 }
 
+export function hasNoDeviceAuth(cap: BiometricCapability): boolean {
+  return !hasAnyEnrolledAuth(cap) && cap.face !== 'unknown' && cap.fingerprint !== 'unknown' && cap.pin !== 'unknown';
+}
+
 export function isAuthUnavailable(cap: BiometricCapability): boolean {
   return cap.face === 'unsupported' && cap.fingerprint === 'unsupported' && cap.pin === 'unsupported';
 }
@@ -159,7 +163,8 @@ export function selectAuthMethods(cap: BiometricCapability, allowPinFallback: bo
   if (cap.fingerprint === 'available') {
     methods.push('fingerprint');
   }
-  if (cap.pin === 'available' && (allowPinFallback || methods.length === 0)) {
+  const onlyPin = methods.length === 0 && cap.face !== 'unknown' && cap.fingerprint !== 'unknown';
+  if (cap.pin === 'available' && (allowPinFallback || onlyPin)) {
     methods.push('pin');
   }
   return methods;
@@ -189,7 +194,7 @@ export function primaryAuthKind(cap: BiometricCapability, allowPinFallback: bool
 }
 
 export function shouldLockOnLaunch(prefs: SecurityLockPrefs, cap: BiometricCapability): boolean {
-  return prefs.enabled && hasAnyEnrolledAuth(cap);
+  return prefs.enabled && !hasNoDeviceAuth(cap);
 }
 
 export function shouldLockOnForeground(
@@ -199,7 +204,7 @@ export function shouldLockOnForeground(
   timeoutMs: number,
   cap: BiometricCapability,
 ): boolean {
-  if (!enabled || backgroundedAt === null || !hasAnyEnrolledAuth(cap)) {
+  if (!enabled || backgroundedAt === null || hasNoDeviceAuth(cap)) {
     return false;
   }
   const normalized = normalizeTimeoutMs(timeoutMs);

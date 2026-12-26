@@ -44,7 +44,7 @@ import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
-import { PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
+import { downgradePendingAllowEnvelope, PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
 import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAnswers';
 import { AppLockWindow } from '../state/AppLockWindow';
 import { securityLock } from '../state/SecurityLockStore';
@@ -558,7 +558,9 @@ export default class EntryAbility extends UIAbility {
       const pressed: PendingPressEnvelope = locked
         ? { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs(), queuedLocked: true }
         : { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs() };
-      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, JSON.stringify(pressed));
+      const raw = JSON.stringify(pressed);
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY,
+        securityLock.notificationAllowNeedsReview ? downgradePendingAllowEnvelope(raw) : raw);
       return;
     }
     // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.

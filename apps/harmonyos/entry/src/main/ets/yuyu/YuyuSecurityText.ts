@@ -2,6 +2,7 @@
 // Upstream's Strings.ets is replaced verbatim on sync, so Yuyu-only keys live here.
 
 export interface YuyuSecurityStrings {
+  statusUnknown: string;
   sensitiveActions: string;
   confirmApprovals: string;
   confirmFullAccess: string;
@@ -15,6 +16,7 @@ export interface YuyuSecurityStrings {
 }
 
 const EN: YuyuSecurityStrings = {
+  statusUnknown: 'Temporarily unavailable',
   sensitiveActions: 'Sensitive actions',
   confirmApprovals: 'Require verification to allow a request',
   confirmFullAccess: 'Require verification for Full access',
@@ -28,6 +30,7 @@ const EN: YuyuSecurityStrings = {
 };
 
 const ZH: YuyuSecurityStrings = {
+  statusUnknown: '暂时无法查询',
   sensitiveActions: '敏感授权确认',
   confirmApprovals: '允许权限请求前需要验证',
   confirmFullAccess: '切换至「完全访问」前需要验证',

@@ -92,6 +92,7 @@ export struct AppLockOverlay {
       return this.strings.secVerifying;
     }
     const kind = primaryAuthKind(this.security.capability, this.security.allowPinFallback);
+    if (kind === 'none') return this.strings.retry;
     if (kind === 'face') {
       return this.st().lockTapFace;
     }
