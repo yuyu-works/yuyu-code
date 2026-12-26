@@ -10,6 +10,7 @@ import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
 const info = (id, projectPath = '/p') => protocol.parseTerminalInfoFull({ id, projectPath, title: id });
 
 function surfaces(options = {}) {
@@ -32,7 +33,7 @@ function surfaces(options = {}) {
   };
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
     ...kit, ...protocol, ...prefs, hasNoDeviceAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
-    securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent,
+    securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent, deviceDisconnectLabel,
     formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
   });
   const store = {
@@ -786,4 +787,14 @@ test('terminal mode changes and interrupts invalidate pending bytes at both writ
     assert.equal(page.inputDraft, '');
     assert.equal(page.pausedDraft, undefined);
   }
+});
+
+test('project terminals identify their directory only while unlocked', async () => {
+  const file = '/Projects/One';
+  const { page } = surfaces({ project: file, list: async () => [info('t', file)] });
+  await tick();
+  assert.ok(textOn(page).includes(file));
+  page.locked = true;
+  assert.ok(!textOn(page).includes(file));
+  page.aboutToDisappear();
 });

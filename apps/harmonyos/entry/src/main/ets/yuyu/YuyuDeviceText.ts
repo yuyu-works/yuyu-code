@@ -12,6 +12,12 @@ export interface DevicePreviewText {
   devices: string;
   inUse: string;
   free: string;
+  simulator: string;
+  emulator: string;
+  physical: string;
+  usb: string;
+  network: string;
+  usedBy: string;
   chooseSession: string;
   noSessions: string;
   noDevices: string;
@@ -37,6 +43,12 @@ const EN: DevicePreviewText = {
   devices: 'Devices',
   inUse: 'In use',
   free: 'Free',
+  simulator: 'Simulator',
+  emulator: 'Emulator',
+  physical: 'Physical device',
+  usb: 'Connected by USB',
+  network: 'On the same Wi-Fi',
+  usedBy: 'Used by {session}',
   chooseSession: 'Choose a session on this computer',
   noSessions: 'Create a session on this computer first.',
   noDevices: 'No devices found. Connect a phone or start a simulator.',
@@ -62,6 +74,12 @@ const ZH: DevicePreviewText = {
   devices: '设备',
   inUse: '使用中',
   free: '空闲',
+  simulator: '模拟器',
+  emulator: '仿真器',
+  physical: '真机',
+  usb: '通过 USB 连接',
+  network: '在同一 Wi-Fi 下',
+  usedBy: '会话“{session}”使用中',
   chooseSession: '选择这台电脑上的会话',
   noSessions: '请先在这台电脑上创建会话。',
   noDevices: '未发现设备。请连接手机或启动模拟器。',

@@ -3,6 +3,7 @@ import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/Volc
 export interface VoiceText {
   title: string;
   system: string;
+  onDevice: string;
   cloud: string;
   unavailable: string;
   consentTitle: string;
@@ -51,6 +52,7 @@ export interface VoiceText {
 const zh: VoiceText = {
   title: '语音输入',
   system: '系统识别',
+  onDevice: '本机识别',
   cloud: '火山引擎',
   unavailable: '当前环境无法使用火山引擎。',
   consentTitle: '允许火山引擎识别语音？',
@@ -99,6 +101,7 @@ const zh: VoiceText = {
 const en: VoiceText = {
   title: 'Voice input',
   system: 'System recognition',
+  onDevice: 'On-device',
   cloud: 'Volcengine',
   unavailable: 'Volcengine is unavailable in this environment.',
   consentTitle: 'Allow Volcengine to transcribe audio?',

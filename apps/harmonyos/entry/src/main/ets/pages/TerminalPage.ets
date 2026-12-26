@@ -470,6 +470,7 @@ export struct TerminalPage {
   }
 
   private async handleRestart(): Promise<void> {
+    if (this.locked || this.info?.id !== this.terminalId || !this.isEnded()) return;
     try {
       const next = await this.store.terminalRestart(this.hostId, this.terminalId);
       if (next !== null) this.updateInfo(next);
@@ -497,6 +498,27 @@ export struct TerminalPage {
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  private terminalMenu(): MenuElement[] {
+    const items: MenuElement[] = [{
+      value: this.copy().rename,
+      action: (): void => {
+        this.renameText = this.info !== null ? terminalDisplayName(this.info) : '';
+        this.renaming = true;
+      },
+    }];
+    if (this.isEnded()) {
+      items.push({ value: this.copy().restart, action: (): void => { void this.handleRestart(); } });
+    }
+    items.push({
+      value: this.copy().killTerminal,
+      action: (): void => {
+        if (this.info?.id !== this.terminalId || terminalNeedsCloseConfirm(this.info)) this.killConfirmOpen = true;
+        else void this.handleKill();
+      },
+    });
+    return items;
   }
 
   @Builder
@@ -545,23 +567,7 @@ export struct TerminalPage {
           Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
-            .bindMenu([
-              {
-                value: this.copy().rename,
-                action: (): void => {
-                  this.renameText = this.info !== null ? terminalDisplayName(this.info) : '';
-                  this.renaming = true;
-                },
-              },
-              { value: this.copy().restart, action: (): void => { void this.handleRestart(); } },
-              {
-                value: this.copy().killTerminal,
-                action: (): void => {
-                  if (this.info?.id !== this.terminalId || terminalNeedsCloseConfirm(this.info)) this.killConfirmOpen = true;
-                  else void this.handleKill();
-                },
-              },
-            ]);
+            .bindMenu(this.terminalMenu());
         }
         .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 10 }).backgroundColor(this.palette.app);
       }
