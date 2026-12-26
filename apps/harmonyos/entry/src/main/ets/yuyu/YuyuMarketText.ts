@@ -57,6 +57,10 @@ export interface MarketControls {
   installRetry: string;
   installUnconfirmed: string;
   installCheck: string;
+  replaceServer: string;
+  replace: string;
+  serverChanged: string;
+  restoreFailed: string;
   serverRuns: string;
   serverConnects: string;
   incompleteServers: string;
@@ -78,6 +82,10 @@ const CONTROLS_EN: MarketControls = {
   installRetry: "Check again and retry",
   installUnconfirmed: "Installation not confirmed",
   installCheck: "Check installation status",
+  replaceServer: "Replace the existing MCP server “{name}” on {host} with “{new}”?",
+  replace: "Replace",
+  serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
+  restoreFailed: "Couldn’t restore the MCP configuration. Check the connection and retry.",
   serverRuns: "Runs",
   serverConnects: "Connects to",
   incompleteServers: "Some MCP commands or destinations are missing. Multiple computers can’t be selected.",
@@ -99,6 +107,10 @@ const CONTROLS_ZH: MarketControls = {
   installRetry: "重新检查并重试",
   installUnconfirmed: "结果待确认",
   installCheck: "检查安装结果",
+  replaceServer: "要将「{host}」上已有的 MCP 服务「{name}」替换为「{new}」吗？",
+  replace: "替换",
+  serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
+  restoreFailed: "未能恢复 MCP 配置，请检查连接后重试。",
   serverRuns: "运行命令",
   serverConnects: "连接主机",
   incompleteServers: "部分 MCP 服务缺少命令或目标主机，不能同时安装到多台电脑。",

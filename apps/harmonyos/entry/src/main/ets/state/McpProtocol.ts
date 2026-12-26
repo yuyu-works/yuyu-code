@@ -213,6 +213,24 @@ export function parseMcpLibraryServer(raw: unknown): McpLibraryServer | null {
   };
 }
 
+export interface McpInstallChange {
+  hostId: string;
+  id: string;
+  previous: Object | null;
+  written: Object;
+}
+
+/** An incomplete list cannot prove absence or be sent back as a legacy full patch. */
+export function mcpInstallServers(settings: Object | null): McpLibraryServer[] | null {
+  const list = obj(obj(settings)?.marketplace)?.mcp;
+  if (!Array.isArray(list)) return null;
+  const servers = parseMcpLibraryServersFromSettings(settings);
+  if (servers.length !== list.length || new Set(servers.map((s: McpLibraryServer): string => s.id)).size !== list.length) {
+    return null;
+  }
+  return servers;
+}
+
 export function parseMcpLibraryServersFromSettings(rawSettings: unknown): McpLibraryServer[] {
   const s = obj(rawSettings);
   const market = obj(s?.marketplace);
