@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { openApp } from './app-store.mjs';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -18,6 +19,7 @@ for (const path of ['theme/Strings', 'theme/ProjectStrings', 'theme/RoutineStrin
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE } = load('theme/Palette.ets', scope);
 const { YuyuRoutinesPage } = load('yuyu/parity/YuyuRoutinesPage.ets', scope);
+Object.assign(scope, load('yuyu/parity/YuyuRoutineActions.ets', scope));
 const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', { ...scope, YuyuRoutinesPage });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -153,4 +155,172 @@ test('reconnection reloads visible history once and an event wins over an old re
   await tick();
   assert.match(textOn(page), /Live run/);
   assert.doesNotMatch(textOn(page), /Earlier run|Old connection/);
+});
+
+function writes(t, data = {}) {
+  const saved = [];
+  const opened = [];
+  const notices = [];
+  const gate = Promise.withResolvers();
+  const write = action => async (hostId, id, arg) => {
+    saved.push([action, hostId, id, arg]);
+    return gate.promise;
+  };
+  const view = mount(t, {
+    routines: [{ ...routine('a', 'Sunrise'), sessions: 2 }, routine('b', 'Evening')],
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: { 'a/daily': [], 'b/daily': [] },
+    showToast: text => notices.push(text), fetchFreshRoutine: async () => view.store.routines[0],
+    runRoutineNow: write('run'), updateRoutine: write('toggle'), duplicateRoutine: write('duplicate'),
+    deleteRoutine: write('delete'), ...data,
+  }, { onOpenSession: (...args) => opened.push(args) });
+  const act = action => {
+    if (action === 'run') view.child.onRunNow('a', 'daily');
+    if (action === 'duplicate') view.child.onDuplicate('a', 'daily');
+    if (action === 'toggle') view.child.onToggle('a', 'daily', false);
+    if (action === 'delete') view.child.onConfirmDelete('a', 'daily');
+  };
+  return { ...view, saved, notices, opened, act, gate };
+}
+
+for (const action of ['run', 'toggle', 'duplicate', 'delete']) {
+  test(action + ' uses the selected computer once and reports failure', async t => {
+    for (const fail of [false, true]) {
+      const { act, page, saved, notices, opened, gate } = writes(t);
+      act(action);
+      act(action);
+      if (action === 'delete') {
+        assert.deepEqual(saved, []);
+        assert.match(textOn(page), /Delete Sunrise.*2 run sessions/);
+        const confirm = controls(page).find(c => c.label === 'Delete');
+        confirm.press();
+        confirm.press();
+      }
+      await tick();
+      assert.equal(saved.length, 1);
+      const [[kind, hostId, row, arg]] = saved;
+      assert.deepEqual([kind, hostId, action === 'duplicate' ? row.id : row], [action, 'a', 'daily']);
+      if (action === 'toggle') assert.deepEqual(arg, { enabled: false });
+      if (action === 'duplicate') assert.equal(arg, scope.routineCopy('en').copySuffix);
+      if (fail) gate.reject(new Error('computer busy'));
+      else gate.resolve(action === 'run' ? { ...run('OK'), sessionId: 's' } : undefined);
+      await tick();
+      assert.deepEqual(opened, action === 'run' && !fail ? [['a', 'a/s']] : []);
+      assert.deepEqual(notices, fail ? ['computer busy'] : []);
+      if (action === 'delete' && !fail) assert.doesNotMatch(textOn(page), /Delete Sunrise/);
+    }
+  });
+
+  test(action + ' stops at an offline or removed row and ignores stale results', async t => {
+    for (const change of ['offline', 'removed', 'owner', 'reconnect', 'exit']) {
+      const { act, page, gate, saved, notices, opened, store, reconnect, close } = writes(t);
+      if (change === 'offline') store.hosts[0].online = false;
+      if (change === 'removed') store.routines.shift();
+      act(action);
+      await tick();
+      if (change === 'offline' || change === 'removed') {
+        assert.deepEqual(saved, []);
+        assert.doesNotMatch(textOn(page), /Delete Sunrise/);
+        continue;
+      }
+      if (action !== 'delete') assert.equal(saved.length, 1);
+      if (change === 'owner') store.workflowOwner = () => 'other';
+      if (change === 'reconnect') reconnect('a');
+      if (change === 'exit') close();
+      if (action === 'delete') {
+        controls(page).find(c => c.label === 'Delete')?.press();
+        assert.deepEqual(saved, []);
+      } else if (action === 'run') gate.resolve({ ...run('OK'), sessionId: 's' });
+      else gate.reject(new Error('stale reply'));
+      await tick();
+      assert.deepEqual([opened, notices], [[], []]);
+    }
+  });
+}
+
+test('toggle reads the current setting and never writes after a change or reconnect', async t => {
+  for (const change of ['changed', 'offline', 'gone', 'reconnect', 'failed']) {
+    const read = Promise.withResolvers();
+    const { saved, act, store, reconnect, notices } = writes(t, { fetchFreshRoutine: () => read.promise });
+    act('toggle');
+    assert.deepEqual(saved, []);
+    if (change === 'offline') store.hosts[0].online = false;
+    if (change === 'gone') store.routines.shift();
+    if (change === 'reconnect') reconnect('a');
+    if (change === 'changed') store.routines[0].enabled = false;
+    if (change === 'failed') read.reject(new Error('cannot read'));
+    else read.resolve(store.routines[0]);
+    await tick();
+    assert.deepEqual(saved, []);
+    if (change === 'failed') assert.deepEqual(notices, ['cannot read']);
+  }
+});
+
+test('cancel or a changed run count invalidates an old delete confirmation', async t => {
+  for (const cancel of [true, false]) {
+    const { act, page, saved, store } = writes(t);
+    act('delete');
+    const confirm = controls(page).find(c => c.label === 'Delete');
+    if (cancel) controls(page).find(c => c.label === 'Cancel').press();
+    else store.routines[0].sessions++;
+    confirm.press();
+    await tick();
+    assert.deepEqual(saved, []);
+  }
+});
+
+test('routine links resolve a raw request only on its own computer or open that list', t => {
+  const opened = [];
+  const items = ['a', 'b'].map(hostId => ({
+    hostId, id: hostId + '/s/entry', request: { id: 'entry' },
+  }));
+  const { child, store } = mount(t, {
+    globalNeedItems: () => items, openRequestSheet: (...args) => opened.push(args), showToast() {},
+  });
+  child.onOpenRequest('a', 'entry');
+  child.onOpenRequest('a', 'entry');
+  items.push({ hostId: 'b', id: 'b/t/entry', request: { id: 'entry' } });
+  child.onOpenRequest('b', 'entry');
+  child.onOpenRequest('a', 'gone');
+  store.hosts[1].online = false;
+  child.onOpenRequest('b', 'gone');
+  assert.deepEqual(opened, [['a/s/entry', 'a'], ['', 'b'], ['', 'a']]);
+});
+
+test('adding a computer opens pairing once only while the empty page is active', t => {
+  let count = 0;
+  const { child, close } = mount(t, { hosts: [], routines: [], openPairingSheet: () => count++ });
+  child.onAddComputer();
+  child.onAddComputer();
+  assert.equal(count, 1);
+  close();
+  child.onAddComputer();
+  assert.equal(count, 1);
+});
+
+test('duplicate never changes a new connection after the first write', async () => {
+  const { store } = openApp();
+  const methods = [];
+  const gate = Promise.withResolvers();
+  store.hostOnline = () => true;
+  store.clients.get('h1').call = (request, upload, guard, mode) => {
+    methods.push([request.method, guard(), mode]);
+    return gate.promise;
+  };
+  const row = { ...routine('h1', 'Daily'), options: [], scope: { level: 'read' }, prompt: 'Review' };
+  let connected = true;
+  const pending = store.duplicateRoutine('h1', row, 'copy', () => connected);
+  connected = false;
+  gate.resolve({ routineChanged: { ...row, id: 'copy' } });
+  await assert.rejects(pending);
+  assert.deepEqual(methods, [['routines.create', true, 'noReplay']]);
+  assert.deepEqual(store.routines, []);
+});
+
+test('an unreadable computer list or a newly paired host invalidates the empty-state action', t => {
+  for (const change of ['unread', 'paired']) {
+    const { child, store } = mount(t, { hosts: [], routines: [], openPairingSheet: () => assert.fail('unexpected pairing') });
+    if (change === 'unread') store.hostsUnread = true;
+    else store.hosts = [{ id: 'other', name: 'Other' }];
+    child.onAddComputer();
+  }
 });

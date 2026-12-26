@@ -1,18 +1,26 @@
+import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
 import { initialAccountState } from '@yuyu/kit';
 import type { AccountViewState } from '@yuyu/kit';
+import { showAppToast } from '../../components/ToastOverlay';
+import { UsageLimitsResetSheet } from '../../components/UsageLimitsResetSheet';
 import type { UsageFile } from '../../components/UsageExport';
-import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { UsageCalendar } from '../../state/UsageCalendar';
 import { UsageFeed } from '../../state/UsageFeed';
 import { reportedPlans, UsageLimitsFeed } from '../../state/UsageLimitsFeed';
 import type { UsageLimitsFeedState } from '../../state/UsageLimitsFeed';
+import { refreshUsageLimits, usageLimitsTitle } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
+import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, recordHost, resetCard,
+  spendConfirmedReset, UsageRecordsSheet } from './YuyuUsageActions';
+import type { UsageTarget } from './YuyuUsageActions';
+import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
 import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
@@ -34,23 +42,19 @@ export struct YuyuUsageRoute {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   onLeave: () => void = () => {};
-  onRefresh: (hostId: string) => void = () => {};
-  onSelectHost: (hostId: string) => void = () => {};
-  onRangeChange: (range: UsageRange) => void = () => {};
-  onScopeChange: (scope: UsageScope) => void = () => {};
-  onFocusChange: (focus: UsageFocus | null) => void = () => {};
-  onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
-  onSpendReset: (card: UsageLimitsCard) => void = () => {};
-  onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
-  onExport: (file: UsageFile) => void = () => {};
 
+  @State private target: UsageTarget | null = null;
+  @State private busy: boolean = false;
+  @State private exporting: boolean = false;
+  private sequence: number = 0;
+  private permitWrite?: () => boolean;
   @State private selected: string = '';
   @State private focus: UsageFocus | null = null;
   @State private input: UsageInput | null = null;
   private feed?: UsageFeed;
   private limits?: UsageLimitsFeed;
-  private owner: number = -1;
+  private owner: string = '';
   private epoch: number = 0;
   private query: number = 0;
   private hosts: UsageHost[] = [];
@@ -65,7 +69,7 @@ export struct YuyuUsageRoute {
   aboutToAppear(): void {
     this.stopConnections = this.store.onHostConnectionChange((): void => this.syncHosts());
     this.stopEvents = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
-      if (!this.current(id, this.epoch)) return;
+      if (!this.current(id, this.epoch) || (this.selected && id !== this.selected)) return;
       const raw = event.raw as Record<string, Object>;
       if (!this.feed?.receive(id, raw)) this.limits?.receive(id, raw);
     });
@@ -83,6 +87,8 @@ export struct YuyuUsageRoute {
 
   private stop(): void {
     this.epoch++;
+    this.dismiss();
+    this.exporting = false;
     this.feed?.close();
     this.limits?.close();
     this.pending.forEach((read: ActiveRead): void => read.cancel());
@@ -103,8 +109,9 @@ export struct YuyuUsageRoute {
 
   private select(id: string): void {
     if (!this.stopConnections) return;
+    if (id !== this.selected) this.dismiss();
     this.selected = id;
-    if (this.owner !== accountSession.sessionGeneration || this.focus) {
+    if (this.owner !== this.ownerKey() || this.focus) {
       this.focus = null;
       this.start();
     } else {
@@ -112,21 +119,30 @@ export struct YuyuUsageRoute {
     }
   }
 
+  private ownerKey(): string {
+    return JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner()]);
+  }
+
   private current(id: string, epoch: number): boolean {
-    return epoch === this.epoch && this.owner === accountSession.sessionGeneration &&
+    return epoch === this.epoch && this.owner === this.ownerKey() &&
       this.connections.get(id) === this.store.hostConnectionGeneration(id) && this.store.hostOnline(id);
   }
 
   private async read(id: string, method: string, params: Object | null, epoch: number): Promise<Object | null> {
     const generation = this.connections.get(id);
-    const valid = (): boolean => this.current(id, epoch) && generation === this.connections.get(id);
-    if (!valid()) throw new Error('Cancelled');
+    const valid = (): boolean => this.current(id, epoch) && generation === this.connections.get(id) &&
+      (method === 'usage.total' || !this.selected || this.selected === id);
+    // The connection can wait for a transport slot after the confirmation has been checked.
+    const write = method === 'usage.clearRecord' || method === 'usage.reimport' || method === 'agents.spendReset';
+    const permit = this.permitWrite;
+    const canSend = (): boolean => valid() && (!write || (permit !== undefined && this.permitWrite === permit && permit()));
+    if (!canSend()) throw new Error('offline');
     let request: ActiveRead | undefined;
     try {
       const reply = await this.store.requestHost(id, method, params, (cancel: () => void): void => {
         request = { hostId: id, cancel };
         this.pending.add(request);
-      }, valid);
+      }, canSend, write ? 'noReplay' : undefined);
       if (!valid()) throw new Error('Cancelled');
       if (method === 'agents.list') {
         reportedPlans(id, reply);
@@ -151,20 +167,27 @@ export struct YuyuUsageRoute {
 
   private syncHosts(): void {
     if (!this.stopConnections) return;
-    if (this.owner !== accountSession.sessionGeneration) {
+    if (this.owner !== this.ownerKey()) {
       this.select(this.hostId);
       return;
     }
+    if (this.target && !this.sameTarget(this.target)) this.dismiss();
     const hosts = this.store.hosts.map((h): UsageHost =>
       ({ id: h.id, name: h.name, online: this.store.hostOnline(h.id) }));
     const selected = hosts.filter(h => !this.selected || this.selected === h.id);
+    for (const old of this.hosts) {
+      if (!hosts.some(h => h.id === old.id)) {
+        this.feed?.forget(old.id);
+        this.limits?.forget(old.id);
+      }
+    }
+    const replaced = new Set<string>();
     let changed = false;
     this.connections.forEach((generation: number, id: string): void => {
-      if (selected.some(h => h.id === id && h.online) && generation === this.store.hostConnectionGeneration(id)) return;
+      if (hosts.some(h => h.id === id && h.online) && generation === this.store.hostConnectionGeneration(id)) return;
       this.connections.delete(id);
       this.pending.forEach((read: ActiveRead): void => { if (read.hostId === id) read.cancel(); });
-      this.feed?.forget(id);
-      this.limits?.forget(id);
+      if (selected.some(h => h.id === id && h.online)) replaced.add(id);
       this.unsupported.delete(id);
       this.failed.delete(id);
       this.missing.delete(id);
@@ -175,26 +198,33 @@ export struct YuyuUsageRoute {
       hosts.length === this.hosts.length && hosts.every((h, i) =>
       h.id === this.hosts[i].id && h.name === this.hosts[i].name && h.online === this.hosts[i].online)) return;
     this.hosts = hosts;
-    for (const h of selected) if (h.online) this.connections.set(h.id, this.store.hostConnectionGeneration(h.id));
+    for (const h of hosts) if (h.online) this.connections.set(h.id, this.store.hostConnectionGeneration(h.id));
     if (!this.input) {
       this.input = { hosts, usage: null, limits: { cards: [], unreported: [] }, phase: 'reading',
         busy: true, failedHosts: [], limitHosts: [], actions: [] };
-      this.feed?.open(selected);
+      this.feed?.open(selected, hosts);
       this.limits?.open(selected);
     } else {
-      this.feed?.updateHosts(selected);
+      // A new connection can replace the old one without an intervening offline event.
+      if (replaced.size) {
+        const offline = selected.map((h): UsageHost =>
+          ({ id: h.id, name: h.name, online: h.online && !replaced.has(h.id) }));
+        this.feed?.updateHosts(offline, hosts);
+        this.limits?.updateHosts(offline);
+      }
+      this.feed?.updateHosts(selected, hosts);
       this.limits?.updateHosts(selected);
     }
   }
 
   private start(): void {
     this.stop();
-    this.owner = accountSession.sessionGeneration;
+    this.owner = this.ownerKey();
     const epoch = this.epoch;
     const call = (id: string, method: string, params: Object | null): Promise<Object | null> =>
       this.read(id, method, params, epoch);
     this.limits = new UsageLimitsFeed(call, (state: UsageLimitsFeedState): void => {
-      if (!this.input || epoch !== this.epoch || this.owner !== accountSession.sessionGeneration) return;
+      if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const failures = this.hosts.filter(h => this.failed.has(h.id)).map(h => h.name);
       this.input = { hosts: this.hosts, usage: this.input.usage, unsupported: this.input.unsupported,
         actions: this.input.actions, limits: state.limits, limitHosts: state.hosts, busy: state.busy,
@@ -217,7 +247,7 @@ export struct YuyuUsageRoute {
     };
     this.feed = new UsageFeed(call, (state: UsageState): void => {
       if (query !== this.query) return;
-      if (!this.input || epoch !== this.epoch || this.owner !== accountSession.sessionGeneration) return;
+      if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const actions: UsageRecordActions[] = [];
       for (const host of state.hosts) {
         if (!host.online || !host.status || host.status.unavailable || host.error) continue;
@@ -242,32 +272,180 @@ export struct YuyuUsageRoute {
     if (!this.stopConnections) return;
     this.focus = focus;
     this.startStats();
-    this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected));
-    this.onFocusChange(focus);
+    this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected), this.hosts);
+  }
+
+  private active(): boolean {
+    return this.stopConnections !== undefined && this.owner === this.ownerKey();
+  }
+
+  private display(mode: PlanLimitDisplayMode): void {
+    if (!this.active() || this.store.planLimitDisplayMode === mode) return;
+    try { this.store.setPlanLimitDisplayMode(mode); }
+    catch { showAppToast(usageWords(this.language).saveFailed); }
+  }
+
+  private async share(file: UsageFile): Promise<void> {
+    if (this.exporting || !this.active() || !this.input?.usage?.page) return;
+    this.exporting = true;
+    const epoch = this.epoch;
+    const current = (): boolean => epoch === this.epoch && this.active();
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await exportUsageFile(context, file, usageWords(this.language), current);
+    } catch {
+      if (current()) showAppToast(usageWords(this.language).exportFailed);
+    } finally {
+      if (epoch === this.epoch) this.exporting = false;
+    }
+  }
+
+  private present(hostId: string, kind: 'logs' | 'clear' | 'reset', card?: UsageLimitsCard): void {
+    if (this.target || this.busy || !this.active()) return;
+    const host = this.input?.usage?.hosts.find(h => h.id === hostId);
+    if (!host || !this.current(hostId, this.epoch)) {
+      showAppToast(usageWords(this.language).changed);
+      return;
+    }
+    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name,
+      connection: this.store.hostConnectionGeneration(hostId), kind, account: card?.key ?? '',
+      agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
+    if (!this.available(target)) {
+      showAppToast(usageWords(this.language).changed);
+      return;
+    }
+    this.target = target;
+  }
+
+  private sameTarget(target: UsageTarget): boolean {
+    return this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
+      this.store.hostConnectionGeneration(target.hostId) === target.connection &&
+      this.store.hosts.some(h => h.id === target.hostId && h.name === target.hostName) &&
+      (!this.selected || this.selected === target.hostId);
+  }
+
+  private available(target: UsageTarget, choice?: string): boolean {
+    if (!this.input) return false;
+    if (target.kind === 'reset') return resetCard(target, this.input.limits, choice) !== undefined;
+    const host = recordHost(target, this.input);
+    return !!host && recordAvailable(target, host.status, choice);
+  }
+
+  private dismiss(): void {
+    this.target = null;
+    this.busy = false;
+    this.permitWrite = undefined;
+  }
+
+  private async spend(target: UsageTarget, host: string, agent: string, credit: string, request: string): Promise<string> {
+    if (!this.limits || this.permitWrite || host !== target.hostId || agent !== target.agentId) return 'no_credit';
+    const valid = (): boolean => this.sameTarget(target) && this.available(target, credit);
+    this.permitWrite = valid;
+    try {
+      return await spendConfirmedReset(this.store, this.limits, target, credit, request, valid);
+    } finally {
+      if (this.permitWrite === valid) this.permitWrite = undefined;
+    }
+  }
+
+  private async importOrClear(target: UsageTarget, agent: string): Promise<void> {
+    if (this.busy || !this.feed || !this.sameTarget(target)) return;
+    const feed = this.feed;
+    const clear = target.kind === 'clear';
+    const valid = (): boolean => this.sameTarget(target) && this.feed === feed && this.available(target, agent);
+    const words = usageWords(this.language);
+    let submitted = false;
+    this.busy = true;
+    try {
+      if (!await checkUsageRecord(this.store, target, agent, valid) || !valid()) {
+        if (this.sameTarget(target)) showAppToast(words.changed);
+        return;
+      }
+      this.permitWrite = valid;
+      submitted = true;
+      if (clear) await feed.clearRecord(target.hostId);
+      else await feed.reimportAgent(target.hostId, agent);
+      if (this.sameTarget(target)) {
+        showAppToast(clear ? words.cleared : words.importing, '', undefined, clear ? 'check' : 'refresh');
+      }
+    } catch (error) {
+      if (this.sameTarget(target)) showAppToast(recordFailure(words, clear, submitted, error as Error));
+    } finally {
+      if (this.target?.id === target.id) this.dismiss();
+    }
+  }
+
+  @Builder
+  private Confirm(target: UsageTarget) {
+    if (target.kind === 'reset' && this.input && resetCard(target, this.input.limits)) {
+      UsageLimitsResetSheet({
+        card: resetCard(target, this.input!.limits)!,
+        title: usageLimitsTitle(resetCard(target, this.input!.limits)!, this.input!.limits.cards),
+        connected: this.sameTarget(target), palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
+        spendReset: (host: string, agent: string, credit: string, request: string) =>
+          this.spend(target, host, agent, credit, request),
+        refreshAfterReset: async (card: UsageLimitsCard): Promise<void> => {
+          const limits = this.limits;
+          if (limits && this.sameTarget(target)) {
+            await refreshUsageLimits(card, (host: string, agent: string) => limits.refreshAgent(host, agent));
+          }
+        },
+        onBusyChange: (busy: boolean): void => { if (this.target?.id === target.id) this.busy = busy; },
+        onCancel: (): void => this.dismiss(),
+        onSpent: (): void => {
+          if (this.sameTarget(target)) {
+            this.dismiss();
+            showAppToast(usageWords(this.language).resetDone);
+          }
+        },
+      });
+    } else if (target.kind !== 'reset' && recordHost(target, this.input)) {
+      UsageRecordsSheet({ host: recordHost(target, this.input)!, limitHosts: this.input!.limitHosts,
+        clear: target.kind === 'clear', language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
+        busy: this.busy, onConfirm: (agent: string): void => { void this.importOrClear(target, agent); },
+        onClose: (): void => this.dismiss() });
+    } else {
+      Text(usageWords(this.language).changed).fontColor(this.palette.ink2).padding(18);
+    }
+  }
+
+  @Builder
+  private Sheet() {
+    if (this.target) {
+      this.Confirm(this.target!);
+    }
   }
 
   build() {
-    YuyuUsagePage({
-      store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
-      topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-      input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
-      onRefresh: (id: string): void => {
-        if (id !== this.selected || !this.stopConnections) return;
-        if (this.owner !== accountSession.sessionGeneration) {
-          this.select(this.hostId);
-        } else {
-          this.clearIssues();
-          void this.feed?.refresh();
-          void this.limits?.refresh();
-        }
-        this.onRefresh(id);
-      },
-      onSelectHost: (id: string): void => { this.select(id); this.onSelectHost(id); },
-      onScopeChange: (scope: UsageScope): void => { this.feed?.setScope(scope); this.onScopeChange(scope); },
-      onRangeChange: (range: UsageRange): void => { this.feed?.setRange(range); this.onRangeChange(range); },
-      onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
-      onDisplayModeChange: this.onDisplayModeChange, onOpenCard: this.onOpenCard, onSpendReset: this.onSpendReset,
-      onOpenRecords: this.onOpenRecords, onExport: this.onExport,
-    });
+    Stack() {
+      YuyuUsagePage({
+        store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
+        topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
+        input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        onOpenFilters: (): void => this.feed?.readTodayForFilters(),
+        onRefresh: (id: string): void => {
+          if (id !== this.selected || !this.stopConnections) return;
+          if (!this.active()) {
+            this.select(this.hostId);
+          } else {
+            this.clearIssues();
+            void this.feed?.refresh();
+            void this.limits?.refresh();
+          }
+        },
+        onSelectHost: (id: string): void => this.select(id),
+        onScopeChange: (scope: UsageScope): void => this.feed?.setScope(scope),
+        onRangeChange: (range: UsageRange): void => this.feed?.setRange(range),
+        onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
+        onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.display(mode),
+        onOpenCard: this.onOpenCard,
+        onSpendReset: (card: UsageLimitsCard): void => this.present(card.resets?.hostId ?? '', 'reset', card),
+        onOpenRecords: (id: string, kind: 'logs' | 'clear'): void => this.present(id, kind),
+        exporting: this.exporting, onExport: (file: UsageFile): void => { void this.share(file); },
+      });
+    }.width('100%').height('100%')
+    .bindSheet(this.target !== null, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
+      onWillDismiss: (action: DismissSheetAction): void => { if (!this.busy) action.dismiss(); },
+      onDisappear: (): void => this.dismiss(), backgroundColor: this.palette.card });
   }
 }

@@ -20,6 +20,7 @@ import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefus
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
+import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -385,7 +386,8 @@ function phone(mac) {
   const published = [];
   const muted = [];
   const system = {
-    ...parts, ...noticeAnswers, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
+    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },

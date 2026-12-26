@@ -8,6 +8,7 @@ import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { subscriptionNotice } from '../../../entry/src/main/ets/state/SubscriptionNotices.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
+import { waitingNotification } from '../../../entry/src/main/ets/yuyu/YuyuWaitingText.ts';
 import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
 import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
@@ -29,7 +30,7 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   }) };
   const parts = {
     ...kit, subscriptionNotice, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
-    AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption,
+    AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
@@ -120,14 +121,30 @@ test('a reached plan limit sounds like an error, and news with a notification so
   assert.equal(phone.played.length, 1);
 });
 
+test('the waiting notification uses the same count in its title and hidden details', async () => {
+  const phone = controller();
+  const app = phone.start();
+  app.createWantAgent = async () => undefined;
+  const { systemTabletStrings } = load('theme/SystemTabletStrings.ets');
+  for (const [lang, count, expected] of [
+    ['en', 1, '1 needs you'], ['en', 2, '2 need you'], ['en', 8, '8 need you'],
+    ['zh-CN', 1, '1 项等你处理'], ['zh-CN', 8, '8 项等你处理'],
+  ]) {
+    await app.publishWaitingSummary([], count, systemTabletStrings(lang), lang);
+    const { title, text } = phone.notices.at(-1).content.normal;
+    assert.equal(title, expected);
+    assert.equal(text, expected + (lang === 'zh-CN' ? ' · 点击进入鱼鱼 Code 回复' : ' · Tap to answer in Yuyu Code'));
+  }
+});
+
 test('the count of waiting requests is silent once they have a tone of their own', async () => {
   const phone = controller();
   const app = phone.start();
   app.createWantAgent = async () => undefined;
-  const copy = { notifNeedYouCount: '{n}', notifHiddenSummary: '{n}', notifActionViewAll: '' };
-  await app.publishWaitingSummary([], 2, copy);
+  const copy = load('theme/SystemTabletStrings.ets').systemTabletStrings('en');
+  await app.publishWaitingSummary([], 2, copy, 'en');
   app.setSoundChoice('approval', 'glass');
-  await app.publishWaitingSummary([], 2, copy);
+  await app.publishWaitingSummary([], 2, copy, 'en');
   assert.deepEqual(phone.published, [undefined, 'yuyu_sound_none.wav']);
 });
 

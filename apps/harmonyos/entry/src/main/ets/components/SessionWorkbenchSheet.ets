@@ -42,6 +42,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
 import { ComputerLiveView } from '../pages/ComputerUsePage';
 import { AddPluginPanelSheet, PluginPanelPage } from '../pages/PluginPanelPage';
@@ -442,20 +443,20 @@ export struct SessionWorkbenchGrid {
     // 9. Sub-sessions (session-scoped)
     if (hasSession) {
       const subs = this.subSessions();
-      const needsYou = subs.some((s: SessionSummary): boolean => sessionNeedsAnswer(s));
+      const waiting = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
       const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
       out.push({
         id: 'tile:subSessions',
         kind: 'subSessions',
         icon: 'subsession',
         title: c.tileSubSessions,
-        subtitle: needsYou
-          ? c.subNeedsYou
+        subtitle: waiting > 0
+          ? projectWaitingCount(this.strings.language, waiting)
           : (subs.length > 0 ? `${subs.length}` : c.subNone),
         agentRunning: runningSubs,
         highlight: false,
         dashed: false,
-        badgeDot: needsYou ? this.palette.attDot : '',
+        badgeDot: waiting > 0 ? this.palette.attDot : '',
       });
     }
 
