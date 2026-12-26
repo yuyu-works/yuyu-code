@@ -193,6 +193,7 @@ export struct PopMenu {
   private run: number = 0;
   private step: number = 0;
   private wanted: boolean = false;
+  private trigger: string = '';
   private animator: AnimatorResult | null = null;
   @State private path: number[] = [];
   @State private shown: PopEntry[] = [];
@@ -224,11 +225,16 @@ export struct PopMenu {
     this.stopMotion();
     backSteps.close(this.step);
     if (this.open) {
-      this.path = [];
+      // Reversing a close must keep the subpage's rectangle as well as the spring position.
+      const trigger = this.anchor.id ?? '';
+      if (!this.mounted || this.trigger !== trigger) {
+        this.trigger = trigger;
+        this.path = [];
+        this.frame = closedPop();
+      }
       this.read();
       this.step = backSteps.open((): void => this.onClose(), true, true);
       if (!this.mounted) {
-        this.frame = closedPop();
         this.mounted = true;
         this.onMountChange(true);
       }

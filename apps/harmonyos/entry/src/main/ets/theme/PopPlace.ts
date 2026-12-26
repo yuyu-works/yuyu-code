@@ -41,6 +41,8 @@ export interface PopRect {
 }
 
 export interface PopAnchor extends PopRect {
+  /** Distinguishes triggers sharing the same overlay when an exit is interrupted. */
+  id?: string;
   hostWidth: number;
   hostHeight: number;
   prefer?: 'up' | 'down';

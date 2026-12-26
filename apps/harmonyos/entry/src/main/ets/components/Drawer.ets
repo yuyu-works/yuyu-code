@@ -1,9 +1,10 @@
 // Every half sheet: a drawer out of the screen's bottom edge, touching the left, right and bottom
 // edges and round only at the top. Drag down, tap outside or go back to put it away; drag up for
 // more when it has more. In a wide window it is a card under the control that opened it.
+// A side drawer instead follows a horizontal drag back to its own edge.
 
 import { curves } from '@kit.ArkUI';
-import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, SYSTEM_REDUCE_MOTION_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
 import { backSteps } from '../state/BackSteps';
 import { DrawerSize, Motion, TypeSize } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
@@ -21,6 +22,7 @@ export interface DrawerAnchor {
 
 @Component
 export struct Drawer {
+  @Prop side: 'bottom' | 'left' | 'right' = 'bottom';
   /** Whether it is wanted; it leaves with its motion once this turns false. */
   @Prop @Watch('onWanted') open: boolean = false;
   /** Its height at rest without the bottom inset; 0 for as tall as its content. */
@@ -39,6 +41,7 @@ export struct Drawer {
   onPutAway: () => void = () => {};
   @StorageProp(BOTTOM_INSET_KEY) private bottomInset: number = 0;
   @StorageProp(TOP_INSET_KEY) private topInset: number = 0;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private systemReduceMotion: boolean = false;
   @State private mounted: boolean = false;
   @State private out: boolean = false;
   @State private pull: number = 0;
@@ -56,18 +59,21 @@ export struct Drawer {
   }
 
   aboutToDisappear(): void {
+    this.round++;
     backSteps.close(this.step);
+    this.step = 0;
   }
 
   onWanted(): void {
+    if (this.open === (this.step !== 0)) return;
     const round = ++this.round;
     backSteps.close(this.step);
-    if (this.open) this.step = backSteps.open((): void => this.onPutAway(), true);
+    this.step = this.open ? backSteps.open((): void => this.onPutAway(), true, true) : 0;
     if (this.open) {
       this.pull = 0;
       this.pulledUp = false;
       this.mounted = true;
-      // The panel is placed under the edge first, and moves from there.
+      // The panel starts beyond its edge.
       setTimeout((): void => {
         if (round !== this.round) return;
         this.move(Motion.drawerOpen, 0.12, (): void => { this.out = true; });
@@ -82,14 +88,34 @@ export struct Drawer {
 
   private move(duration: number, bounce: number, change: () => void, done?: () => void): void {
     this.getUIContext().animateTo({
-      duration: this.reduceMotion ? Motion.reduced : duration,
-      curve: this.reduceMotion ? Curve.EaseOut : curves.springMotion(duration / 1000, 1 - bounce),
+      duration: this.reduced() ? Motion.reduced : duration,
+      curve: this.reduced() ? Curve.EaseOut : curves.springMotion(duration / 1000, 1 - bounce),
       onFinish: done,
     }, change);
   }
 
+  private reduced(): boolean {
+    return this.reduceMotion || this.systemReduceMotion;
+  }
+
+  private sideways(): boolean {
+    return this.side !== 'bottom';
+  }
+
+  private sideWidth(): number {
+    return Math.min(DrawerSize.cardWidth, Math.max(0, this.stageWidth() - 44));
+  }
+
+  private offsetX(): number {
+    if (!this.sideways()) return 0;
+    const sign = this.side === 'left' ? -1 : 1;
+    const width = this.sideWidth();
+    if (!this.out && !this.reduced()) return sign * (width + 24);
+    return sign * this.pull <= 0 ? 0 : sign * Math.min(width, sign * this.pull);
+  }
+
   private card(): boolean {
-    return this.anchor !== undefined;
+    return !this.sideways() && this.anchor !== undefined;
   }
 
   private hasMore(): boolean {
@@ -111,7 +137,7 @@ export struct Drawer {
   }
 
   private bottomRoom(): number {
-    return this.card() ? 0 : this.bottomInset;
+    return this.card() || this.sideways() ? 0 : this.bottomInset;
   }
 
   private resting(): number {
@@ -121,12 +147,14 @@ export struct Drawer {
   }
 
   private panelHeight(): number {
+    if (this.sideways()) return this.stageHeight();
     if (this.pull >= 0) return this.resting();
     const more = this.hasMore() && !this.pulledUp ? -this.pull : -this.pull / 8;
     return Math.min(this.resting() + more, this.room() + 24);
   }
 
   private cardLeft(): number {
+    if (!this.card()) return 0;
     const anchor = this.anchor;
     if (anchor === undefined) return 0;
     const width = this.stageWidth();
@@ -137,6 +165,7 @@ export struct Drawer {
   }
 
   private cardTop(): number {
+    if (!this.card()) return 0;
     const anchor = this.anchor;
     if (anchor === undefined) return 0;
     const below = anchor.y + anchor.height + DrawerSize.cardGap;
@@ -145,6 +174,12 @@ export struct Drawer {
   }
 
   private settle(translation: number, velocity: number): void {
+    if (this.sideways()) {
+      const distance = this.side === 'left' ? -translation : translation;
+      if (distance > this.sideWidth() / 2) this.onPutAway();
+      else this.move(Motion.drawerSettle, 0.1, (): void => { this.pull = 0; });
+      return;
+    }
     const thrown = translation + velocity * 0.2;
     if (thrown > 120 && !(this.hasMore() && this.pulledUp)) {
       this.onPutAway();
@@ -160,6 +195,11 @@ export struct Drawer {
   }
 
   private corners(): BorderRadiuses {
+    if (this.sideways()) {
+      const start = this.side === 'left' ? 0 : DrawerSize.cardRadius;
+      const end = this.side === 'right' ? 0 : DrawerSize.cardRadius;
+      return { topLeft: start, bottomLeft: start, topRight: end, bottomRight: end };
+    }
     const r = this.card() ? DrawerSize.cardRadius : DrawerSize.radius;
     const low = this.card() ? r : 0;
     return { topLeft: r, topRight: r, bottomLeft: low, bottomRight: low };
@@ -171,17 +211,19 @@ export struct Drawer {
   }
 
   private offsetY(): number {
-    if (this.card() || this.reduceMotion) return Math.max(0, this.pull);
+    if (this.sideways()) return 0;
+    if (this.card() || this.reduced()) return Math.max(0, this.pull);
     return this.out ? Math.max(0, this.pull) : this.panelHeight() + 24;
   }
 
   build() {
     if (this.mounted) {
-      Stack({ alignContent: this.card() ? Alignment.TopStart : Alignment.Bottom }) {
+      Stack({ alignContent: this.sideways() ? (this.side === 'left' ? Alignment.Start : Alignment.End) :
+        this.card() ? Alignment.TopStart : Alignment.Bottom }) {
         Column()
           .width('100%')
-          .height(this.stageHeight() + this.topInset)
-          .margin({ top: -this.topInset })
+          .height(this.stageHeight() + (this.sideways() ? 0 : this.topInset))
+          .margin({ top: this.sideways() ? 0 : -this.topInset })
           .backgroundColor(this.shade())
           .accessibilityText(this.closeLabel)
           .onClick((): void => this.onPutAway());
@@ -203,9 +245,9 @@ export struct Drawer {
           .padding({ bottom: this.bottomRoom() })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
-          .enableScrollInteraction(this.half <= 0 && this.natural + this.bottomRoom() > this.room());
+          .enableScrollInteraction(this.sideways() || (this.half <= 0 && this.natural + this.bottomRoom() > this.room()));
 
-          if (!this.card()) {
+          if (!this.sideways() && !this.card()) {
             Column()
               .width(36)
               .height(5)
@@ -215,7 +257,7 @@ export struct Drawer {
               .hitTestBehavior(HitTestMode.None);
           }
         }
-        .width(this.card() ? DrawerSize.cardWidth : '100%')
+        .width(this.sideways() ? this.sideWidth() : this.card() ? DrawerSize.cardWidth : '100%')
         .height(this.panelHeight())
         .backgroundColor(this.ground.length > 0 ? this.ground : this.palette.desk)
         .borderRadius(this.corners())
@@ -227,23 +269,25 @@ export struct Drawer {
           offsetY: this.card() ? 8 : -4,
         })
         .margin({ left: this.cardLeft(), top: this.cardTop() })
-        .translate({ y: this.offsetY() })
+        .translate({ x: this.offsetX(), y: this.offsetY() })
         .scale(this.card() && !this.out ? { x: 0.9, y: 0.9, centerX: '0%', centerY: '0%' } : { x: 1, y: 1 })
-        .opacity(this.out || (!this.card() && !this.reduceMotion) ? 1 : 0)
+        .opacity(this.out || (!this.card() && !this.reduced()) ? 1 : 0)
         .onClick((): void => {})
         .gesture(
-          PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+          PanGesture({ direction: this.sideways() ? PanDirection.Horizontal : PanDirection.Vertical, distance: 8 })
             .onActionUpdate((event: GestureEvent): void => {
-              if (!this.card()) this.pull = event.offsetY;
+              if (!this.card()) this.pull = this.sideways() ? event.offsetX : event.offsetY;
             })
             .onActionEnd((event: GestureEvent): void => {
-              if (!this.card()) this.settle(event.offsetY, event.velocityY);
+              if (!this.card()) this.settle(this.sideways() ? event.offsetX : event.offsetY, event.velocityY);
             })
             .onActionCancel((): void => this.settle(0, 0)),
         );
       }
       .width('100%')
       .height('100%')
+      .hitTestBehavior(this.open ? HitTestMode.Default : HitTestMode.None)
+      .enabled(this.open)
       .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
         this.stage = next;
       });
