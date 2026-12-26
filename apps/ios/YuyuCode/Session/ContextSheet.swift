@@ -798,6 +798,10 @@ private struct OutputSpeedRows: View {
   var body: some View {
     let last = speed.last.ms > 0 ? Double(speed.last.tokens) * 1000 / speed.last.ms : 0
     let top = max(1, speed.recent.map(\.rate).max() ?? 1)
+    let generationRate = OutputSpeed.generationSpeed(speed.last)
+    let firstToken = speed.firstToken.flatMap { totals in
+      totals.averageMs.map { (averageMs: $0, requests: totals.requests) }
+    }
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .bottom) {
         VStack(alignment: .leading, spacing: 0) {
@@ -829,6 +833,21 @@ private struct OutputSpeedRows: View {
         Spacer()
         stat(rate(speed.session), Text("This session"))
       }
+      if generationRate != nil || firstToken != nil {
+        VStack(alignment: .leading, spacing: 0) {
+          if let generationRate {
+            ContextValue(label: Text("Generation only", tableName: "Yuyu")) {
+              Text(verbatim: "\(Int(generationRate.rounded())) tok/s")
+            }
+          }
+          if let firstToken {
+            ContextValue(label: Text("Average first token", tableName: "Yuyu")) {
+              Self.firstTokenAverage(firstToken.averageMs, requests: firstToken.requests)
+            }
+          }
+        }
+        .padding(.top, 4)
+      }
     }
     .accessibilityElement(children: .combine)
   }
@@ -844,7 +863,18 @@ private struct OutputSpeedRows: View {
     }
   }
 
+  private static func firstTokenAverage(_ ms: Double, requests: Int) -> Text {
+    let value = secondsValue(ms)
+    return requests == 1
+      ? Text("\(value) s · \(requests) request", tableName: "Yuyu")
+      : Text("\(value) s · \(requests) requests", tableName: "Yuyu")
+  }
+
+  static func secondsValue(_ ms: Double) -> String {
+    (ms / 1000).formatted(.number.precision(.fractionLength(1)))
+  }
+
   static func seconds(_ ms: Double) -> String {
-    (ms / 1000).formatted(.number.precision(.fractionLength(1))) + " s"
+    secondsValue(ms) + " s"
   }
 }

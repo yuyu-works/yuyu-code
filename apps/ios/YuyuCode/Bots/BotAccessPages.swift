@@ -1015,7 +1015,11 @@ private struct BotAddServersDrawer: View {
     } label: {
       HStack(spacing: 12) {
         TwoLineLabel(
-          title: Text(verbatim: server.alias.isEmpty ? server.host : server.alias).foregroundStyle(Palette.ink),
+          title: Text(
+            verbatim: BotTargetAccessCopy.sshServerLabel(
+              name: server.name, alias: server.alias.isEmpty ? server.host : server.alias, endpoint: server.endpoint
+            )
+          ).foregroundStyle(Palette.ink),
           note: Text(
             verbatim: server.tier == .production
               ? "\(server.endpoint) · \(String(localized: "Production"))" : server.endpoint), icon: .server

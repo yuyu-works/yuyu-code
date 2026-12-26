@@ -541,6 +541,8 @@ export interface RemoteSessionInspect {
   outside?: boolean
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
+  /** In-memory epoch ms of the latest activity in the active turn; absent when idle or from older hosts. */
+  lastActivityAt?: number
 }
 
 /**

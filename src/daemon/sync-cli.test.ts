@@ -157,6 +157,12 @@ describe('kettu sync CLI report formatting', () => {
             title: 'Studio Relay',
             reason: 'legacy_provider_headers',
           },
+          {
+            domain: 'plugins',
+            itemId: 'kettu:notes',
+            title: 'Notes',
+            reason: 'plugin_download_failed',
+          },
         ],
       }),
     )
@@ -165,6 +171,9 @@ describe('kettu sync CLI report formatting', () => {
     expect(report).toContain('settings Other: invalid')
     expect(report).toContain('Provider Studio Relay: custom request headers')
     expect(report).toContain('remove those headers')
+    expect(report).toContain('Plugin Notes: download failed')
+    expect(report).toContain('try again later')
+    expect(report).not.toContain('plugin_download_failed')
   })
 
   it.each([

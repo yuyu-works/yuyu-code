@@ -41,6 +41,7 @@ internal data class BotGrantLookup(
     val projectNamesByHostAndPath: Map<Pair<String, String>, String> = emptyMap(),
     val sshNamesById: Map<String, String> = emptyMap(),
     val sshEndpointsById: Map<String, String> = emptyMap(),
+    val namedSshIds: Set<String> = emptySet(),
 ) {
     private fun hostNameCount(name: String): Int {
         var count = 0
@@ -134,7 +135,7 @@ internal data class BotGrantLookup(
     }
 
     /**
-     * Trusted SSH server alias/endpoint for [serverId]; null falls back to [serverId].
+     * A named server always shows its address. Older hosts supply only the alias.
      * When multiple servers share an alias, appends username and address (and ID if identical)
      * so each server stays distinguishable on approval cards and grant pickers.
      */
@@ -142,8 +143,16 @@ internal data class BotGrantLookup(
         val cleanId = serverId.trim()
         if (cleanId.isEmpty()) return null
         val name = sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (sshNameCount(name) <= 1) return name
         val endpoint = sshEndpointsById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId in namedSshIds) {
+            val target = when {
+                endpoint == null -> cleanId
+                sshNameAndEndpointCount(name, endpoint) > 1 -> "$endpoint, $cleanId"
+                else -> endpoint
+            }
+            return namedSshServerLabel(name, target)
+        }
+        if (sshNameCount(name) <= 1) return name
         if (endpoint == null || endpoint == name) {
             return "$name ($cleanId)"
         }
@@ -213,16 +222,16 @@ internal data class BotGrantLookup(
 
             val ssh = linkedMapOf<String, String>()
             val sshEndpoints = linkedMapOf<String, String>()
+            val namedSshIds = mutableSetOf<String>()
             hostState?.sshServers.orEmpty().forEach { srv ->
                 val id = srv.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
                 val address = formatSshServerAddress(srv)
                 if (address != null) {
                     sshEndpoints.putIfAbsent(id, address)
                 }
-                val name = srv.alias.trim().takeIf { it.isNotEmpty() }
-                    ?: address
-                    ?: return@forEach
-                ssh.putIfAbsent(id, name)
+                val displayName = srv.name?.takeIf { it.isNotBlank() }?.let(::visibleRequestSingleLine)
+                val name = displayName ?: srv.alias.trim().ifEmpty { address } ?: return@forEach
+                if (ssh.putIfAbsent(id, name) == null && displayName != null) namedSshIds += id
             }
 
             return BotGrantLookup(
@@ -232,6 +241,7 @@ internal data class BotGrantLookup(
                 projectNamesByHostAndPath = projects,
                 sshNamesById = ssh,
                 sshEndpointsById = sshEndpoints,
+                namedSshIds = namedSshIds,
             )
         }
     }
@@ -295,6 +305,9 @@ internal fun formatBotLimitsSummary(limits: BotLimits): String {
     }
     return if (parts.isEmpty()) YuyuStrings.t("Unlimited") else parts.joinToString(" · ")
 }
+
+internal fun namedSshServerLabel(name: String, endpoint: String): String =
+    visibleRequestSingleLine(if (YuyuStrings.isChinese()) "$name（$endpoint）" else "$name ($endpoint)")
 
 private fun formatSshServerAddress(server: ManagedSshServer): String? {
     val host = server.host.trim()

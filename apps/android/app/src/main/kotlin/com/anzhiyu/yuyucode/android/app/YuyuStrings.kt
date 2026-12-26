@@ -13179,5 +13179,9 @@ object YuyuStrings {
         m["Includes a native program that runs directly on the computer."] = "包含在电脑上直接运行的本机程序。"
         m["Open Yuyu Code to answer this question."] = "请打开鱼鱼 Code 回答此问题。"
         m["Source: %@"] = "源码仓库：%@"
+        m["Generation only"] = "只算生成"
+        m["Average first token"] = "平均等首 token"
+        m["%@ s · %lld request"] = "%1\$@ 秒 · %2\$lld 次请求"
+        m["%@ s · %lld requests"] = "%1\$@ 秒 · %2\$lld 次请求"
     }
 }
