@@ -305,6 +305,7 @@ import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { FROM_HANDOFF_MAX_FILES } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { startModeIn } from '../agent-options'
+import { BOT_DISPATCH_PERMISSIONS } from '../guide/bot-dispatch'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -10641,9 +10642,8 @@ export class BotManager {
         ? 'When the owner explicitly asks you to push a message to a paired external channel (e.g. Telegram or Feishu), discover verified targets with list_bot_channel_targets and deliver with send_bot_channel_message(channelKey, chatId, body, title?). Never proactively push without the owner asking.'
         : '',
       `You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, ${PRODUCT_NAME} wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).`,
-      'On this computer and paired computers, omit mode in start_session by default to inherit your effective permissions within the target grant. Set mode only when the user explicitly specifies one. Always honor a narrower mode they choose.',
+      `On this computer and paired computers, omit mode in start_session by default to inherit your effective permissions. Set mode only when the user explicitly specifies one. If they choose "read-only", pass it. ${BOT_DISPATCH_PERMISSIONS} For an ungranted project, folder or computer, use start_session or request_bot_target_access to request access.`,
       'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules). Put task constraints in the prompt. For reviews or inspections, say "Review and verify. Do not edit files."',
-      'A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.',
       'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: ' +
         `${PRODUCT_NAME} shows its live status and opens it on a click.`,
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',

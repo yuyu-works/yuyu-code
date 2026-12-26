@@ -14978,6 +14978,9 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
       expect(mainPreamble).toContain('do not inherit your ROLE.md orchestration instructions')
       expect(mainPreamble).toMatch(/omit mode.*inherit.*effective permissions/i)
       expect(mainPreamble).toMatch(/mode only when the user explicitly/i)
+      expect(mainPreamble).toMatch(/owner.*higher of.*chat level.*target grant/i)
+      expect(mainPreamble).toMatch(/explicit.*read-only/i)
+      expect(mainPreamble).not.toContain('within the target grant')
       expect(mainPreamble).toMatch(/prompt.*review.*do not edit/i)
       expect(mainPreamble).not.toContain('pass mode: "read-only" for read-only inspection tasks')
 
