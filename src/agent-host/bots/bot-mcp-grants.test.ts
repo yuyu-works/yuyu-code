@@ -1,4 +1,13 @@
-import { access, chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -1164,9 +1173,13 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     },
   )
 
-  async function registrationCard(now?: () => number) {
+  async function registrationCard(options: { now?: () => number; viaLink?: boolean } = {}) {
     const dir = path.join(fakeHome, 'workspace', 'app')
     await mkdir(dir, { recursive: true })
+    const requested = options.viaLink ? dir + '-link' : dir
+    if (options.viaLink) {
+      await symlink(dir, requested, process.platform === 'win32' ? 'junction' : 'dir')
+    }
     const file = projectsFile(tmpDir, () => {})
     const projects = new Projects({ file, platform: 'darwin' })
     await projects.load()
@@ -1179,7 +1192,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       agentId: 'claude-code',
       grants: [],
     })
-    const { sessions } = await createSessionHarness({ botManager: manager, now })
+    const { sessions } = await createSessionHarness({ botManager: manager, now: options.now })
     const { sessionId } = await sessions.createBotMainSession({
       bot,
       workspaceDir: tmpDir,
@@ -1188,7 +1201,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     const inspected = await manager.inspectRegisterProject({
       botId: bot.id,
-      path: dir,
+      path: requested,
       reason: 'Read docs',
     })
     if (inspected.kind !== 'ask') throw new Error('expected a registration card')
@@ -1222,6 +1235,38 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       grants,
     }
   }
+
+  it('keeps registration pending when the reviewed directory changes', async () => {
+    const h = await registrationCard()
+    const save = vi.spyOn(h.storage, 'saveBotConfig')
+    const moved = h.dir + '-new'
+    await rename(h.dir, moved)
+    await symlink(moved, h.dir, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(h.confirm()).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringMatching(/changed.*review/i),
+    })
+    expect(save).not.toHaveBeenCalled()
+    expect(h.projects.list()).toEqual([])
+    expect(await h.grants()).toEqual([])
+    expect(h.sessions.pendingBotTargetAsks(h.botId)).toHaveLength(1)
+    await h.decline()
+    expect(await h.answer).toEqual({ decision: 'decline' })
+    await h.file.flush()
+  })
+
+  it('registers the reviewed directory when opened through a link', async () => {
+    const h = await registrationCard({ viaLink: true })
+    const canonical = await realpath(h.dir)
+    expect((await h.sessions.snapshot(h.sessionId)).entries).toContainEqual(
+      expect.objectContaining({ kind: 'bot_target_access', requestedProjectPath: canonical }),
+    )
+    await h.confirm()
+    expect(await h.answer).toMatchObject({ decision: 'allow_permanent' })
+    expect(h.projects.list()).toMatchObject([{ path: canonical }])
+    expect(await h.grants()).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+    await h.file.flush()
+  })
 
   it.each(['decline', 'retry', 'existing'])(
     'keeps project registration consistent with saved grants on %s',
@@ -1260,7 +1305,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     'settles the project card and saved grant together on %s',
     async (phase) => {
       let now = Date.now()
-      const h = await registrationCard(() => now)
+      const h = await registrationCard({ now: () => now })
       const reached = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       const pause = () => {

@@ -43,6 +43,7 @@ import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispat
 import { hostReachable, HOSTS_UNANSWERED, staleHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../errors'
+import { t } from '../i18n'
 import { canonicalizePath } from '../paths'
 import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
@@ -1746,6 +1747,10 @@ export class BotTargets {
       }
       const checked = await this.checkFolder({ hostId: null, path: folder.path })
       if (!checked.ok) throw invalidParams(checked.reason)
+      // The card already holds the real path resolved when it was issued.
+      if (review && checked.path !== folder.path) {
+        throw new HostError('conflict', t('permission.botFolderChanged'))
+      }
       registrationPath = checked.path
     }
     const paths = registrationPath ? [folder.path, registrationPath] : [folder.path]
@@ -1787,7 +1792,7 @@ export class BotTargets {
           normalizeBotProjectPath(target.path, host.platform) !==
             normalizeBotProjectPath(registrationPath, host.platform)
         ) {
-          throw invalidParams('Only the folder on the grant card may be registered.')
+          throw new HostError('conflict', t('permission.botFolderChanged'))
         }
         review?.check(plan)
         project = target

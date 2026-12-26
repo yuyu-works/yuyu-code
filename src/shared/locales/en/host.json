@@ -1075,6 +1075,7 @@
   },
   "permission": {
     "botGrantsChanged": "Access has changed. Review the updated card before confirming again.",
+    "botFolderChanged": "The folder has changed. Review the path and ask for a new card.",
     "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
