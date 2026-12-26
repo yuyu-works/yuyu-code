@@ -6,6 +6,7 @@ import {
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { MediaHost } from './host'
+import { PING } from './packet'
 import { MediaViewer } from './viewer'
 import type { MediaConnection, MediaClock } from './line'
 import { clock, signals } from './testing'
@@ -69,7 +70,7 @@ function path(timer: MediaClock) {
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
       if (
         seed / 2 ** 32 >= link.loss &&
-        !(feedback ? link.dropReports : link.dropPictures && p.length > 13)
+        !(feedback ? link.dropReports : link.dropPictures && p[12] !== PING)
       ) {
         timer.after(115, () => {
           // A full outage also cuts packets still in flight.
@@ -383,6 +384,24 @@ it('falls back on track close, suppressing deltas until the next key', () => {
   expect(s.video).not.toContain(last + 1)
   expect(s.video.slice(-3)).toEqual([last + 2, last + 3, last + 4])
   expect(s.events.filter((e) => e.kind === 'auto')).toHaveLength(1)
+  s.close()
+})
+
+it('recovers a completely lost first media key on a still desktop within a second', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(120)
+  expect(s.events.at(-1)?.kind).toBe('key')
+  s.link.dropPictures = true
+  const first = s.send(true, 30_000)
+  s.advance(120)
+  expect(s.shown).toEqual([])
+  s.link.dropPictures = false
+  s.advance(880)
+  expect(s.shown.map((p) => p.seq)).toEqual([first])
+  expect(s.video).toEqual([])
+  expect(s.reasons).toEqual([])
   s.close()
 })
 

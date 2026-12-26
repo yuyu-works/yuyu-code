@@ -8,7 +8,7 @@ import {
   type MediaConnection,
   type BackReason,
 } from './line'
-import { newer } from './packet'
+import { HEADER, newer } from './packet'
 import { decodePicture, matchesConfig } from './picture'
 import { MediaReceiver } from './receiver'
 import { MediaTicks } from './ticks'
@@ -57,8 +57,14 @@ export class MediaViewer {
           this.receiver.tick()
         },
         packet: (bytes) => {
-          if (bytes.length > 1) this.ticks.wake()
-          this.receiver?.receive(bytes)
+          const receiver = this.receiver
+          if (!receiver) return
+          receiver.receive(bytes)
+          if (
+            this.receiver === receiver &&
+            (bytes.length > HEADER || receiver.waitingSince !== null)
+          )
+            this.ticks.wake()
         },
         back: (reason) => {
           this.disconnect()
