@@ -276,7 +276,7 @@ async function setupMultiRelay(
         })),
   }
 
-  const lan = { up: false, silent: false }
+  const lan: { up: boolean; dial?: () => Promise<Transport> } = { up: false }
   const hosts = await HostStore.load(tempDir(), log)
   const host = (await hosts.add({
     publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
@@ -300,10 +300,8 @@ async function setupMultiRelay(
     },
     pairing: () => {},
     log,
-    connect: async (address, signal) => {
-      if (lan.silent) {
-        await new Promise((_, reject) => signal.addEventListener('abort', reject, { once: true }))
-      }
+    connect: async (address) => {
+      if (lan.dial) return lan.dial()
       if (!lan.up || address.host !== LAN.host) throw new Error('ECONNREFUSED')
       const [a, b] = memoryTransports()
       server.accept(b, 'direct')
@@ -579,17 +577,30 @@ describe('a node picked on this computer, with a host that orders its relays', (
     const states = new Set<string>()
     t.client.options.changed = () => states.add(t.connection().state)
 
-    // A direct address that never answers keeps the comparison open for some seconds.
-    t.lan.silent = true
+    // Hold the direct probe open until the preference changes, then end it instead of waiting for PROBE_TIMEOUT_MS.
+    let lanDialed: () => void = () => {}
+    const comparing = new Promise<void>((resolve) => {
+      lanDialed = resolve
+    })
+    let failLan: (error: Error) => void = () => {}
+    t.lan.dial = () => {
+      lanDialed()
+      return new Promise((_, reject) => {
+        failLan = reject
+      })
+    }
     t.client.setAddresses(t.host.id, [LAN])
     t.client.resume()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await comparing
     t.client.setRelayPreference('official:sh-1')
+    // Let the scheduled compareSoon(0) fire while the first comparison is still running.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    t.lan.dial = undefined
+    failLan(new Error('ECONNREFUSED'))
     await online(t, SH)
     expect([...states]).toEqual(['online'])
 
     // The faster node does not take it back.
-    t.lan.silent = false
     t.client.resume()
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(t.connection()).toMatchObject({ state: 'online', relay: SH })
@@ -747,29 +758,48 @@ describe('shared HostLink manual relay preference locking', () => {
   )
 
   it('moves to a relay picked while it compares its routes', { timeout: 20_000 }, async () => {
+    let onMainDial: (() => void) | null = null
+    let closeMain: () => void = () => {}
     const t = await sharedLink(
       [`relay ${HK}`, `relay ${SH}`, `relay ${MAIN}`],
       null,
       (key, open) => {
         if (key === `relay ${SH}`) return open(80)
-        // Nobody answers on it, which keeps the comparison open for some seconds.
-        if (key === `relay ${MAIN}`) return memoryTransports()[0]
+        // Hold the comparison open until a relay is picked, then close it instead of waiting for PROBE_TIMEOUT_MS.
+        if (key === `relay ${MAIN}`) {
+          const [clientEnd, serverEnd] = memoryTransports()
+          closeMain = () => serverEnd.close()
+          onMainDial?.()
+          return clientEnd
+        }
         return open()
       },
     )
     t.link.start()
     await t.onRoute(`relay ${HK}`)
+    const comparing = new Promise<void>((resolve) => {
+      onMainDial = resolve
+    })
     t.link.wake()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await comparing
     t.pick(`relay ${SH}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    closeMain()
     await t.onRoute(`relay ${SH}`)
   })
 
   it('moves to a relay picked while it connects or moves', { timeout: 20_000 }, async () => {
     const keys = [`relay ${HK}`, `relay ${SH}`, `relay ${MAIN}`]
-    const t = await sharedLink(keys, `relay ${HK}`, (_, open) => open(100))
+    let dialedHk: () => void = () => {}
+    const connecting = new Promise<void>((resolve) => {
+      dialedHk = resolve
+    })
+    const t = await sharedLink(keys, `relay ${HK}`, (key, open) => {
+      if (key === `relay ${HK}`) dialedHk()
+      return open(100)
+    })
     t.link.start()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await connecting
     t.pick(`relay ${SH}`)
     await t.onRoute(`relay ${SH}`)
 

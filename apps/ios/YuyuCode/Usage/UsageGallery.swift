@@ -7,7 +7,7 @@
   /// reset credits, two API providers, an offline computer and a year of usage that adds up over
   /// every filter. A Debug build launched with `-KettuGallery usage` opens on them; `usage-out`,
   /// `usage-workspaces` (one email in two workspaces),
-  /// `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-fail` (a reset that fails
+  /// `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-reading`, `usage-fail` (a reset that fails
   /// once) and `usage-old` (a computer without the newer methods) show the other states. None of
   /// it is in a Release build.
   enum UsageGallery {
@@ -22,7 +22,8 @@
     /// What the page sets up once it shows, launched with `-KettuUsageStage`: `stats`,
     /// `stats-dates`, or `limit`, as a limit's notice opens it.
     static var stage: String? {
-      SessionBench.isUsage ? "stats" : UserDefaults.standard.string(forKey: "KettuUsageStage")
+      if SessionBench.isUsage { return "stats" }
+      return UserDefaults.standard.string(forKey: "KettuUsageStage") ?? (reading ? "stats" : nil)
     }
     /// The first computer's, through which the usage bench sends events.
     private(set) static var channel: Channel?
@@ -92,6 +93,9 @@
       ]
     }
 
+    nonisolated private static var reading: Bool { page == "usage-first" || page == "usage-reading" }
+    nonisolated private static let extraAccounts = (1...11).map { "codex~sample\($0)" }
+
     /// The agents of one of the two computers; the same accounts are signed in on both.
     private static func agents(_ now: Double, box: Bool) -> [JSONValue] {
       let out = page == "usage-out"
@@ -149,6 +153,13 @@
               in: 49 * hour + 19 * minute, now: now),
             limit("five_hour_claude_and_gpt_models", "5-hour · Claude and GPT models", 0, in: nil, now: now),
           ])
+      if reading {
+        return [claude, codex, antigravity, work]
+          + extraAccounts.enumerated().map { index, id in
+            let email = "sample\(index + 1)@example.com"
+            return agent(id, email, account: account("ChatGPT Pro", email: email))
+          }
+      }
       if page == "usage-workspaces" {
         return [("codex", "Codex", "a1", 18.0), ("codex~work", "Codex Work", "b2", 91.0)].map {
           id, name, workspace, used in
@@ -396,15 +407,22 @@
       func status(now: Double, page: String?) throws -> JSONValue {
         let first = page == "usage-first"
         let since = now - Double(Self.since) * 86_400_000
+        let scan: JSONValue?
+        switch page {
+        case "usage-first": scan = ["files": 412, "bytes": 1_900_000_000, "doneFiles": 157, "doneBytes": 722_000_000]
+        case "usage-reading": scan = ["files": 64, "bytes": 310_000_000, "doneFiles": 41, "doneBytes": 198_000_000]
+        default: scan = nil
+        }
+        let ids =
+          scan == nil
+          ? ["claude-code", "codex", "opencode"]
+          : ["claude-code", "codex", "antigravity", "claude-code~work"] + extraAccounts
         return try JSONValue(
           encoding: UsageStatus(
-            fromComputer: page != "usage-none",
-            scanning: first
-              ? try? (["files": 5, "bytes": 1000, "doneFiles": 3, "doneBytes": 600] as JSONValue).decode() : nil,
-            recordSince: nil,
+            fromComputer: page != "usage-none", scanning: try scan?.decode(), recordSince: nil,
             logs: page == "usage-none"
               ? []
-              : ["claude-code", "codex", "opencode"].map {
+              : ids.map {
                 UsageLogStatus(
                   agentId: $0, locations: [], found: true, rows: 4_200, first: since, last: now,
                   syncedAt: first ? nil : now - 2 * 60_000, error: nil)
@@ -444,8 +462,7 @@
         case "agents.list": return .array(agents.withLock { $0 })
         case "sessions.list", "tasks.list", "artifacts.list": return []
         case "usage.summary":
-          if page == "usage-first" { try await Task.sleep(for: .seconds(3600)) }
-          return page == "usage-none"
+          return page == "usage-none" || page == "usage-first"
             ? try JSONValue(encoding: Usage.empty) : try usage.summary(params, now: now, filters: page != "usage-old")
         case "usage.status": return try usage.status(now: now, page: page)
         case "usage.sync": return .null

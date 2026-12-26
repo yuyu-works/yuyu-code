@@ -582,3 +582,60 @@ test('pairing confirmIdentity with PIN fallback disabled unlocks App Lock when c
     assert.equal(h2.store.snapshot().locked, true, `${label}: must still lock on foreground when allowPinFallback is false`);
   }
 });
+
+test('verification settings default off and Full access still honors app lock', async () => {
+  const h = createSecurityLockHarness({});
+  assert.equal(h.store.snapshot().confirmFullAccess, false);
+  assert.equal(await h.store.confirmRoutineFullAccess('Grant'), true);
+  const change = h.store.setConfirmFullAccess(true, 'Change');
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await change, 'success');
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().confirmFullAccess, true);
+  const disable = h.store.setConfirmFullAccess(false, 'Change');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await disable, 'canceled');
+  assert.equal(h.store.snapshot().confirmFullAccess, true);
+  const mode = h.store.mayChooseFullAccess('Mode');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await mode, false);
+  const pick = h.store.confirmRoutineFullAccess('Grant');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await pick, false);
+  const locked = createSecurityLockHarness();
+  await unlockFreshStore(locked);
+  assert.equal(await locked.store.mayChooseFullAccess('Mode'), true);
+  const existing = locked.store.confirmRoutineFullAccess('Grant');
+  locked.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await existing, false);
+});
+
+test('sensitive switches are independent and require verification to change', async () => {
+  const { load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const updates = [];
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    providersThemesStrings: () => ({}), scaledFont: (size) => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /Require verification to allow a request/);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /切换至「完全访问」前需要验证/);
+  const chinese = open(SecuritySettings, { store: page.store, palette: {}, strings: page.strings, security: h.store.snapshot() });
+  assert.match(textOn(chinese), /通知上只有「拒绝」/);
+  const denied = page.changeVerification(false, true);
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  await denied;
+  assert.deepEqual(updates, []);
+  const allowed = page.changeVerification(false, true);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await allowed;
+  assert.deepEqual(updates, [true]);
+  assert.equal(h.store.snapshot().confirmFullAccess, false);
+});

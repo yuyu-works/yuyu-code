@@ -16,6 +16,7 @@ export type PermissionResolveStatus = 'answered' | 'already_answered' | 'failed'
 
 export interface PermissionResolveResult {
   status: PermissionResolveStatus;
+  verificationFailed?: boolean;
   error?: string;
 }
 
