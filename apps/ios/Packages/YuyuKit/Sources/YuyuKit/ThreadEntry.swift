@@ -728,6 +728,9 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var kind: PermissionKind
+    /// A session grant may also change the session's access mode.
+    public var choosesFullAccess: Bool { kind.allows && id == kettuAllowSessionOptionId }
+
     /// What the option does, or what a question's answer means, in the agent's words.
     public var description: String?
     /// The option a card that confirms starts with chosen, such as the mode a plan builds in.

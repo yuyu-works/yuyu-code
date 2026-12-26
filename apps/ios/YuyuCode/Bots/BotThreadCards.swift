@@ -554,6 +554,7 @@ struct BotChangeGrantsSection: View {
   var indent: CGFloat = 0
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAllGrants = false
   @State private var showsAllTools = false
 
@@ -684,26 +685,26 @@ struct BotChangeGrantsSection: View {
       }
     }
     .onChange(of: grantsFoldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAllGrants = false
-      foldGate?.report(new, whole: !foldsGrants) {
+      foldGate?.report(new, owner: foldOwner, whole: !foldsGrants) {
         withAnimation(.snappy(duration: 0.22)) { showsAllGrants = true }
       }
     }
     .onChange(of: grantsWhole, initial: true) { _, next in
-      foldGate?.report(grantsFoldId, whole: next) {
+      foldGate?.report(grantsFoldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAllGrants = true }
       }
     }
     .onChange(of: toolsFoldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAllTools = false
-      foldGate?.report(new, whole: !foldsTools) {
+      foldGate?.report(new, owner: foldOwner, whole: !foldsTools) {
         withAnimation(.snappy(duration: 0.22)) { showsAllTools = true }
       }
     }
     .onChange(of: toolsWhole, initial: true) { _, next in
-      foldGate?.report(toolsFoldId, whole: next) {
+      foldGate?.report(toolsFoldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAllTools = true }
       }
     }
@@ -713,8 +714,8 @@ struct BotChangeGrantsSection: View {
       if hasSshGrants && host.sshServers.isEmpty { await host.refreshSshServers() }
     }
     .onDisappear {
-      foldGate?.remove(grantsFoldId)
-      foldGate?.remove(toolsFoldId)
+      foldGate?.remove(grantsFoldId, owner: foldOwner)
+      foldGate?.remove(toolsFoldId, owner: foldOwner)
     }
   }
 
