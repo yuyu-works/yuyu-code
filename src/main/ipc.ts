@@ -1748,6 +1748,7 @@ export function registerIpcHandlers({
   })
   registerNativePluginIpc(handle, nativePlugins)
   registerUnreadFilesIpc(handle)
+  handle('unread-files:take-remote-desktop-notice', 0, () => settings.takeRemoteDesktopNotice())
   registerCaretIpc(handle)
 
   handle('update:get-status', 0, () => updater.getStatus())

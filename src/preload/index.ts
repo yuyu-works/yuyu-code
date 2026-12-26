@@ -992,6 +992,7 @@ const api: YuyuApi = {
   caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
+    takeRemoteDesktopNotice: () => invoke('unread-files:take-remote-desktop-notice'),
     retry: () => invoke('unread-files:retry'),
     onChanged: subscribe('unread-files:changed'),
   },
