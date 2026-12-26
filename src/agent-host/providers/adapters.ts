@@ -64,6 +64,7 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
+import type { ProviderAccess } from './access'
 import { clientDiscovery } from './client-view'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import type { ProviderDaemon } from './hermes-gateway'
@@ -229,6 +230,8 @@ export interface SessionProviderLaunchSpec {
   effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
   bridgeLease?: SessionBridgeLease
+  /** What the launch, or the lease, reaches the provider with, to tell when that has changed. */
+  access?: ProviderAccess
 }
 
 export interface TerminalConfigContext {

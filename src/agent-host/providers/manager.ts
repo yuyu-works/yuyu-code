@@ -55,6 +55,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
@@ -338,7 +339,7 @@ export class AgentProviderManager {
   }
 
   /** What the providers list now, and when that changes. */
-  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'accessOf' | 'onProvidersChanged'> {
     return this.port
   }
 
@@ -1732,6 +1733,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
+    const access = providerAccess(provider, protocol, apiKey)
 
     const piUserCompat =
       harnessId === 'pi'
@@ -1793,7 +1795,7 @@ export class AgentProviderManager {
       }
 
       return {
-        launch,
+        launch: { ...launch, access },
         providerId: params.providerId,
         protocol,
         model: resolvedModel,
@@ -1924,6 +1926,7 @@ export class AgentProviderManager {
       launch: {
         ...launch,
         bridgeLease,
+        access,
       },
       providerId: params.providerId,
       protocol: route.upstreamProtocol,

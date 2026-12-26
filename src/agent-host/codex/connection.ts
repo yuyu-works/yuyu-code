@@ -201,6 +201,7 @@ import type {
   SkillMetadata,
   SkillsListResponse,
   Thread,
+  ThreadBackgroundTerminalsListResponse,
   ThreadGoalSetResponse,
   ThreadItem,
   ThreadItemsListResponse,
@@ -3150,6 +3151,22 @@ export class CodexConnection implements AgentConnection {
     } finally {
       record.sampling = Math.max(0, record.sampling - 1)
       if (onAbort) signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Codex tells of no command a turn leaves running, and ends it as the thread unloads. */
+  async runsUntoldCommands(sessionId: string): Promise<boolean> {
+    try {
+      const { data } = await this.call<ThreadBackgroundTerminalsListResponse>(
+        'thread/backgroundTerminals/list',
+        { threadId: sessionId },
+      )
+      return data.length > 0
+    } catch (error) {
+      // A thread that is not loaded runs none, and a Codex without the method never tells.
+      if (isUnsupportedRpcError(error)) return false
+      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) return false
+      throw error
     }
   }
 
