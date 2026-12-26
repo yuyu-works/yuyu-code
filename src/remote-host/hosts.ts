@@ -16,7 +16,7 @@ import { DamagedRecords } from '../agent-host/damaged-records'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 
-const HOSTS_VERSION = 1
+export const HOSTS_VERSION = 1
 const HOSTS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 const MAX_HOSTS = 100
 
@@ -37,9 +37,11 @@ async function parseHostsFile(
   const hosts: KnownHost[] = []
   for (const item of data.hosts) {
     const host = parseKnownHost(item)
-    const key = host && publicKeyBytes(host.publicKey)
-    if (!host || !key || (await deviceId(key)) !== host.id) {
-      damaged(item)
+    const key = publicKeyBytes(item?.publicKey)
+    const mismatch = key && (await deviceId(key)) !== item.id
+    if (!host || !key || mismatch) {
+      // A conflicting id cannot tell sync which computer went missing.
+      damaged(mismatch ? null : item)
       continue
     }
     hosts.push(host)

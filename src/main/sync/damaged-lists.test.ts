@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { deviceId } from '@shared/remote/device'
@@ -166,7 +166,7 @@ async function aliasComputer(gateway: FakeSyncGateway, client: string) {
         id: await deviceId(key),
         publicKey: key.toString('base64'),
         name: 'Computer ' + n,
-        platform: 'linux',
+        platform: 'linux' as const,
         addedAt: 1,
         version: '1',
         deviceName: 'Laptop',
@@ -180,6 +180,8 @@ async function aliasComputer(gateway: FakeSyncGateway, client: string) {
   return {
     ...local,
     file,
+    hosts,
+    add: (peer: (typeof hosts)[number]) => store.add(peer),
     sync: manager(local, gateway, client, { enabledDomains: ['hosts-network'] }),
     names: () =>
       store
@@ -197,34 +199,85 @@ async function aliasComputer(gateway: FakeSyncGateway, client: string) {
   }
 }
 
-it.each(['known', 'unknown', 'old copy'])(
+async function aliasPair() {
+  const gateway = new FakeSyncGateway()
+  const a = await aliasComputer(gateway, 'dev-a')
+  const b = await aliasComputer(gateway, 'dev-b')
+  await a.sync.initializeNewKey()
+  const keys = await a.keys.loadKey('acc')
+  if (!keys) throw new Error('Expected a sync key')
+  await b.keys.saveKey('acc', keys.masterKey)
+  a.rename(1, 'first')
+  a.rename(2, 'bad')
+  a.rename(3, 'last')
+  expect((await a.sync.sync()).status).toBe('ok')
+  expect((await b.sync.sync()).status).toBe('ok')
+  expect(b.names()).toEqual(['bad', 'first', 'last'])
+  return { a, b, gateway }
+}
+
+it('skips host alias sync for a newer hosts file', async () => {
+  const { a, b, gateway } = await aliasPair()
+  const text = JSON.stringify({ version: 999, hosts: a.hosts })
+  await writeFile(a.file, text)
+  await a.restart()
+  gateway.requests.length = 0
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+  expect(gateway.requests.some(({ step }) => step === 'delete')).toBe(false)
+  expect((await a.adapter.readLocalInput()).unavailableScopes).toContain('hostsNetwork.hostAliases')
+  expect((await b.sync.sync()).status).toBe('ok')
+  expect(b.names()).toEqual(['bad', 'first', 'last'])
+  expect(await readFile(a.file, 'utf8')).toBe(text)
+})
+
+it('syncs a cleared alias after pairing the same host again and keeps the original', async () => {
+  const { a, b } = await aliasPair()
+  const peer = a.hosts[1]
+  if (!peer) throw new Error('Expected a second computer')
+  const raw = JSON.parse(await readFile(a.file, 'utf8')) as {
+    hosts: { id: string; name: string }[]
+  }
+  for (const host of raw.hosts) if (host.id === peer.id) host.name = ''
+  const text = JSON.stringify(raw)
+  await writeFile(a.file, text)
+  await a.restart()
+  const remote = join(a.dir, 'remote')
+  const copy = (await readdir(remote)).find((name) => name.startsWith('hosts.json.corrupt-'))
+  if (!copy) throw new Error('Expected an original')
+  expect(await a.add(peer)).toMatchObject({ id: peer.id })
+  a.rename(2, 'back')
+  expect((await a.sync.sync()).status).toBe('ok')
+  expect((await b.sync.sync()).status).toBe('ok')
+  expect(b.names()).toContain('back')
+  await a.restart()
+  a.rename(2, undefined)
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok', deleted: 1 })
+  expect((await b.sync.sync()).status).toBe('ok')
+  expect(b.names()).not.toContain('back')
+  expect(await readFile(join(remote, copy), 'utf8')).toBe(text)
+})
+
+it.each(['known', 'unknown', 'mismatch', 'lost ledger', 'old copy'])(
   'syncs healthy host aliases across restarts with %s damage',
   async (how) => {
-    const gateway = new FakeSyncGateway()
-    const a = await aliasComputer(gateway, 'dev-a')
-    const b = await aliasComputer(gateway, 'dev-b')
-    await a.sync.initializeNewKey()
-    const keys = await a.keys.loadKey('acc')
-    if (!keys) throw new Error('Expected a sync key')
-    await b.keys.saveKey('acc', keys.masterKey)
-    a.rename(1, 'first')
-    a.rename(2, 'bad')
-    a.rename(3, 'last')
-    expect((await a.sync.sync()).status).toBe('ok')
-    expect((await b.sync.sync()).status).toBe('ok')
-    expect(b.names()).toEqual(['bad', 'first', 'last'])
+    const { a, b, gateway } = await aliasPair()
     const raw = JSON.parse(await readFile(a.file, 'utf8')) as {
       hosts: { id: string; name: string; displayName: string }[]
     }
     for (const item of raw.hosts) {
       if (item.displayName !== 'bad') continue
       if (how === 'unknown') item.id = '???'
+      else if (how === 'mismatch') item.id = '0'.repeat(32)
       else item.name = ''
     }
     await writeFile(
       how === 'old copy' ? corruptName(a.file, 1700000000000) : a.file,
       JSON.stringify(raw),
     )
+    if (how === 'lost ledger') {
+      await a.restart()
+      await writeFile(join(a.dir, 'remote', 'damaged-hosts.json'), '{')
+    }
     const added: string[] = []
     for (let pass = 1; pass <= 2; pass++) {
       await a.restart()
@@ -234,7 +287,9 @@ it.each(['known', 'unknown', 'old copy'])(
       b.rename(3 + pass, 'new' + pass)
       added.push('new' + pass)
       expect((await b.sync.sync()).status).toBe('ok')
+      gateway.requests.length = 0
       expect(await a.sync.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+      expect(gateway.requests.some(({ step }) => step === 'delete')).toBe(false)
       expect((await b.sync.sync()).status).toBe('ok')
       const healthy = ['first' + pass, 'last' + pass, ...added]
       const all = [pass === 2 ? 'bad2' : 'bad', ...healthy]
@@ -248,7 +303,9 @@ it.each(['known', 'unknown', 'old copy'])(
     a.rename(1, undefined)
     expect((await a.sync.sync()).status).toBe('ok')
     expect((await b.sync.sync()).status).toBe('ok')
-    expect(b.names().includes('first2')).toBe(how === 'unknown')
+    expect(b.names().includes('first2')).toBe(
+      how === 'unknown' || how === 'mismatch' || how === 'lost ledger',
+    )
     expect(b.names()).toContain('bad2')
   },
 )

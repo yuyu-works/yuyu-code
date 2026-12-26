@@ -10,6 +10,7 @@ import { JsonFile, type DamagedFile, type LogFn } from './storage'
 
 export type DamagedKind = DamagedRecordsNotice['kind']
 
+const HOST_LEDGER_COPY = 'damaged-hosts.json.corrupt-'
 const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs', ...DAMAGED_LISTS]
 
 /** The files that tell which work is still open and what waits for the user. */
@@ -87,7 +88,8 @@ async function remoteEntries(dir: string, kind: 'devices' | 'hosts'): Promise<Da
     ({ kind: owner, backup }) =>
       owner === kind &&
       path.basename(backup) === backup &&
-      backup.startsWith(kind + '.json.corrupt-'),
+      (backup.startsWith(kind + '.json.corrupt-') ||
+        (kind === 'hosts' && backup.startsWith(HOST_LEDGER_COPY))),
   )
 }
 
@@ -321,7 +323,12 @@ export class DamagedRecords {
         'hosts',
       )
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null
+      // Recovery moves a corrupt ledger aside before its replacement reaches disk.
+      const names = await readdir(path.join(dir, 'remote')).catch((cause: NodeJS.ErrnoException) =>
+        cause.code === 'ENOENT' ? [] : null,
+      )
+      return names && !names.some((name) => name.startsWith(HOST_LEDGER_COPY)) ? [] : null
     }
   }
 

@@ -104,6 +104,21 @@ it('drops the temporary host ledger writer after checking for stored hosts', asy
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('protects missing hosts while the replacement ledger is still unwritten', async () => {
+  const { dir, remote } = await setup()
+  const ledger = join(remote, 'damaged-hosts.json')
+  await writeFile(ledger, '{')
+  const unblock = blockFileWrites(ledger)
+  const store = await HostStore.load(dir, log)
+  try {
+    expect(await DamagedRecords.hostIds(dir)).toBeNull()
+  } finally {
+    unblock()
+    await store.release()
+  }
+  expect(await DamagedRecords.hostIds(dir)).toBeNull()
+})
+
 it.each(['devices', 'hosts'] as const)(
   'keeps the other %s and one original across owners',
   async (kind) => {
