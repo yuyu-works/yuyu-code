@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
@@ -46,6 +47,11 @@ class PathMovesTest {
 
         /** Whether nothing that the computer sends comes any more. */
         var hangs = false
+        val pads = ArrayList<Int>()
+        var capacity = 0
+        var loss = 0
+        var trialDelay: Long? = null
+        var loseEvery = 0
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -72,7 +78,173 @@ class PathMovesTest {
 
     /** How often the computer sends something on its own, if it does. */
     private var newsEveryMs = 0L
+    private var trials = false
+    private var demand = 0
     private lateinit var channel: RemoteChannel
+
+    @Test
+    fun `moves no more than thrice an hour between two bad lines`() = onTestClock {
+        trials = true
+        lan.ms = 230
+        lan.capacity = 18
+        lan.loss = 15
+        there.ms = 250
+        there.capacity = 30
+        there.loss = 17
+        connect(ADDRESS, by = lan, relay = HostRelay(id = relayId, urls = listOf(there.name)))
+        demand = 20
+        val trail = arrayListOf(path())
+        repeat(3_600) {
+            delay(1_000)
+            if (path() != trail.last()) trail.add(path())
+        }
+        assertEquals(listOf(1, 16_384, 16_384, 16_384, 16_384), there.pads.take(5))
+        assertTrue(trail.size - 1 in 1..3, "$trail")
+    }
+
+    @Test
+    fun `moves to the path that gets it through and later returns to the quickest one`() = onTestClock {
+        trials = true
+        lan.ms = 230
+        lan.capacity = 18
+        there.ms = 520
+        there.capacity = 286
+        connect(ADDRESS, by = lan, relay = HostRelay(id = relayId, urls = listOf(there.name)))
+        demand = 24
+        delay(120_000)
+        assertEquals(there.name, path())
+        delay(35 * 60_000L)
+        assertEquals(there.name, path())
+        demand = 0
+        delay(20 * 60_000L)
+        assertEquals(there.name, path())
+        delay(25 * 60_000L)
+        assertEquals(lan.name, path())
+    }
+
+    @Test
+    fun `old hosts get no padded pings and still move`() = onTestClock {
+        here.ms = 250
+        there.ms = 40
+        connect()
+        delay(5_000)
+        assertEquals(there.name, path())
+        assertTrue(relays.all { it.pads.isEmpty() })
+    }
+
+    @Test
+    fun `asks beside the session when a ping is held up`() = onTestClock {
+        trials = true
+        here.ms = 230
+        there.ms = 300
+        connect()
+        delay(6_000)
+        here.heldUp += 660L
+        delay(12_000)
+        assertTrue(here.dials > 1)
+        assertTrue(here.pads.size in 1..40)
+        assertTrue(there.pads.size in 1..40)
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `leaves the shorter path when its separate connection also loses packets`() = onTestClock {
+        trials = true
+        here.ms = 230
+        there.ms = 300
+        here.loseEvery = 7
+        connect()
+        delay(6_000)
+        here.heldUp += 660L
+        delay(12_000)
+        assertEquals(there.name, path())
+        assertTrue(here.pads.size in 1..40)
+        assertTrue(there.pads.size in 1..40)
+    }
+
+    @Test
+    fun `stops asking in the background and uses just the handshake on cellular`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 40
+        connect()
+        until { there.pads.isNotEmpty() }
+        channel.setForeground(false)
+        val sent = there.pads.size
+        delay(10_000)
+        assertEquals(sent, there.pads.size)
+        assertEquals(here.name, path())
+        channel.setCellularOnly(true)
+        channel.setForeground(true)
+        delay(1_000)
+        assertEquals(there.name, path())
+        assertEquals(sent, there.pads.size)
+    }
+
+    @Test
+    fun `keeps a manual pick when a network change cuts its handshake short`() = onTestClock {
+        trials = true
+        val own = Line("https://own.example.com", 30)
+        relays = listOf(here, own)
+        connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
+        // A comparison while the desktop is in use would wait unless the pick is remembered.
+        openDesktop()
+        own.dials = 0
+        own.ms = 3_000
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { own.dials > 0 }
+        runCurrent()
+        val first = own.end
+        own.ms = 30
+        channel.networkChanged()
+        runCurrent()
+        assertTrue(first.isClosed)
+        delay(500)
+        assertEquals(own.name, path())
+        assertTrue(own.pads.isEmpty())
+    }
+
+    @Test
+    fun `cuts a trial short on drop drain silence network change or a manual pick`() {
+        for (cause in Cause.entries) onTestClock {
+            trials = true
+            here.ms = 250
+            here.hangs = false
+            val own = Line("https://own.example.com", 30)
+            relays = listOf(here, own)
+            own.trialDelay = NEVER
+            connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
+            until { own.pads.isNotEmpty() }
+            val probe = own.end
+            val start = currentTime
+            when (cause) {
+                Cause.DROP -> here.end.close()
+                Cause.DRAIN -> here.end.send(OUT_OF_SERVICE)
+                Cause.UNANSWERED -> {
+                    here.hangs = true
+                    backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+                }
+                Cause.NETWORK_CHANGE -> {
+                    own.trialDelay = 30
+                    channel.networkChanged()
+                }
+                Cause.PICK -> channel.setRelayRoutePreference(HostRelayPreference.OWN)
+            }
+            if (cause == Cause.DROP || cause == Cause.NETWORK_CHANGE || cause == Cause.PICK) {
+                // The old comparison releases the socket before even the next handshake can finish.
+                runCurrent()
+                assertTrue(probe.isClosed, "$cause")
+            }
+            until { path() == own.name }
+            assertTrue(currentTime - start < (if (cause == Cause.UNANSWERED) 5_500 else cause.withinMs), "$cause")
+            if (cause == Cause.PICK) {
+                val sent = own.pads.size
+                delay(60_000)
+                assertEquals(sent, own.pads.size)
+                assertEquals(own.name, path())
+            }
+        }
+    }
 
     @Test
     fun `leaves a relay for two slow pings in a row, not for one`() = onTestClock {
@@ -294,7 +466,8 @@ class PathMovesTest {
                 delay(30_000)
             }
             assertEquals(0, here.heldUp.size)
-            assertEquals(tries, there.dials)
+            // One delay every three pings warrants a comparison, but no move without a clear gain.
+            assertTrue(there.dials > tries)
             assertEquals(here.name, path())
         }
     }
@@ -336,7 +509,10 @@ class PathMovesTest {
             }
             here.ms = 60
             delay(60_000)
-            assertEquals(tries, there.dials, "$traffic after $second s")
+            // Sustained multi-frame messages look like a backlog at an older host. It may check
+            // once during the gap, but cannot move for a delayed ping.
+            if (traffic == Traffic.MESSAGES) assertTrue(there.dials in tries..(tries + 1))
+            else assertEquals(tries, there.dials, "$traffic after $second s")
             assertEquals(here.name, path(), "$traffic after $second s")
         }
     }
@@ -707,10 +883,38 @@ class PathMovesTest {
                     }
                 }
 
-                val resumed = if (next().obj("resume") == null) null else 0
-                val welcome = peer.welcomeJson(resumedRequest = resumed, features = FEATURES, addresses = addresses)
+                var hello = next()
+                val random = Random(1611)
+                var free = currentTime
+                while (hello.str("type") == "ping") {
+                    val pad = hello.int("pad") ?: error("Expected a trial")
+                    line.pads.add(pad)
+                    val cost = if (pad == 1 || line.capacity == 0) 0L else 16_000L / line.capacity
+                    val lost = line.loseEvery > 0 && line.pads.size % line.loseEvery == 0
+                    free = maxOf(free, currentTime + line.ms) + cost + (if (lost) line.ms + 200 else 0L)
+                    val wait = line.trialDelay ?: (free - currentTime)
+                    val text = Base64Url.encode(random.nextBytes(pad)).take(pad)
+                    launch {
+                        delay(wait)
+                        say(NoiseChannel.Message.Json(jsonObj("type" to "pong", "pad" to text)))
+                    }
+                    hello = next()
+                }
+                val resumed = if (hello.obj("resume") == null) null else 0
+                val features = if (trials) FEATURES + "path-trial" else FEATURES
+                val welcome = peer.welcomeJson(resumedRequest = resumed, features = features, addresses = addresses)
                 val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
                 say(NoiseChannel.Message.Json(JsonObject(welcome + ("relay" to named))))
+                val connectedAt = currentTime
+                // A stream at the offered rate, limited by the link, on the test clock.
+                if (line.capacity > 0) launch {
+                    val data = NoiseChannel.Message.Bytes(1u, ByteArray(16_000))
+                    while (!end.isClosed) {
+                        val rate = minOf(line.capacity, demand)
+                        delay(if (rate == 0) 1_000L else 16_000L / rate)
+                        if (rate > 0) say(data)
+                    }
+                }
                 if (newsEveryMs > 0) launch {
                     while (!end.isClosed) {
                         delay(newsEveryMs)
@@ -720,7 +924,13 @@ class PathMovesTest {
                 while (true) {
                     val message = next() as? JsonObject ?: continue
                     val answer = when (message.str("type")) {
-                        "ping" -> pongMessage().also { line.pinged += currentTime }
+                        "ping" -> {
+                            line.pinged += currentTime
+                            if (!trials) pongMessage() else jsonObj(
+                                "type" to "pong",
+                                "behind" to if (demand > line.capacity) currentTime - connectedAt else 0L,
+                            )
+                        }
                         "request" -> jsonObj("type" to "response", "id" to message["id"], "result" to JsonObject(emptyMap()))
                         "rd.prepare" -> {
                             say(NoiseChannel.Message.Json(JsonObject(message + ("type" to JsonPrimitive("rd.prepared")))))
@@ -728,7 +938,8 @@ class PathMovesTest {
                         }
                         else -> continue
                     }
-                    delay(line.takes())
+                    val resend = if (line.loss > 0 && random.nextInt(100) < line.loss) line.ms + 200 else 0L
+                    delay(line.takes() + resend)
                     say(NoiseChannel.Message.Json(answer))
                 }
             }

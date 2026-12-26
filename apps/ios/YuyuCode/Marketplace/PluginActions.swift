@@ -131,6 +131,8 @@ extension MarketplaceModel {
       let now = found.first { $0.id == plugin.id }
       if let error = now?.updateError {
         show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false)
+      } else if now?.held?.requiresDesktopUpdate == true {
+        show(yuyuText("Update on your computer."))
       } else if now?.held != nil {
         show(String(localized: "\(name) has an update that asks for more. Review it to update."))
       } else if let now, now.revision != plugin.revision {
@@ -148,7 +150,9 @@ extension MarketplaceModel {
   /// Installs the update the user agreed to. Throws why it could not, which the card shows.
   @discardableResult
   func applyHeldUpdate(_ plugin: InstalledYuyuPlugin, verified: Bool = false) async throws -> Bool {
+    guard let held = plugin.held, !held.requiresDesktopUpdate else { return false }
     if !verified, !(await AppLock.mayAllow()) { return false }
+    guard kettuPlugins.plugin(plugin.id)?.held == held else { return false }
     do {
       let next = try await host.client.applyPluginUpdate(id: plugin.id)
       kettuPlugins.keep(next)

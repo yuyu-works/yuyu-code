@@ -622,7 +622,7 @@ extension SessionsSnapshot.Row {
     running summary: SessionSummary, on host: HostModel, title: String? = nil,
     isBot: Bool? = nil, botName: String? = nil, faceKey: String? = nil
   ) {
-    let activityText = summary.activity?.displayText
+    let activityText = summary.activity?.shownText
     let planStep = summary.plan?.current?.text
     let fallbackPhase = Self.runningPhaseText(
       summary.phase, planAllDone: summary.plan.map { $0.total > 0 && $0.done >= $0.total } ?? false)
