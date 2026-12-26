@@ -458,6 +458,68 @@ it('falls back when pings arrive but missing pictures never recover', () => {
   s.close()
 })
 
+it('resumes with a fresh key after a partial key and a hidden outage', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  const lost = s.send(true, 200_000)
+  s.advance(260)
+  expect(s.link.pictures).toBeGreaterThan(0)
+  expect(s.shown).toEqual([])
+  s.viewer.setHidden(true)
+  s.link.loss = 1
+  s.advance(1000)
+  s.link.loss = 0
+  // Capture stays paused while the window is hidden.
+  s.advance(10_000)
+  expect(s.reasons).toEqual([])
+  expect(s.shown).toEqual([])
+  s.viewer.setHidden(false)
+  const before = s.events.length
+  s.advance(600)
+  expect(s.events.slice(before).some((event) => event.kind === 'key')).toBe(true)
+  s.run(20)
+  expect(s.shown[0]).toMatchObject({ key: true, seq: lost + 2 })
+  expect(s.shown.at(-1)?.key).toBe(false)
+  expect(s.video).toEqual([])
+  expect(s.reasons).toEqual([])
+  s.close()
+})
+
+it('starts a fresh five second stall deadline when the viewer becomes visible', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  s.send(true, 200_000)
+  s.advance(260)
+  s.link.dropPictures = true
+  s.viewer.setHidden(true)
+  s.advance(3000)
+  s.viewer.setHidden(false)
+  s.advance(4900)
+  expect(s.reasons).toEqual([])
+  s.viewer.setHidden(false)
+  s.advance(160)
+  expect(s.reasons).toEqual(['stuck'])
+  s.close()
+})
+
+it('still detects four seconds of silence while hidden', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.run(30)
+  s.viewer.setHidden(true)
+  s.tracks[1].sendMessageBinary = () => true
+  s.advance(3900)
+  expect(s.reasons).toEqual([])
+  s.advance(300)
+  expect(s.reasons).toEqual(['silent'])
+  s.close()
+})
+
 it('uses slower idle timers, throttles hidden reports and wakes on the first picture', () => {
   const s = setup()
   s.link.loss = 0
