@@ -1461,7 +1461,11 @@ export async function handleBotRemoteCall(params: {
         return await stopRemoteBotSession({ call, callHost })
       case 'count_bot_requests': {
         // Older hosts return the work of all Bots together. Only the total needs to cross the bridge.
-        const list = (await callHost(call.hostId, 'bots.list', undefined)) as Partial<BotList> | null
+        const list = (await callHost(
+          call.hostId,
+          'bots.list',
+          undefined,
+        )) as Partial<BotList> | null
         return Array.isArray(list?.requests)
           ? { ok: true, data: list.requests.length }
           : { ok: false, code: 'failed', message: 'Work history is unavailable.' }
