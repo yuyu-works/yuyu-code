@@ -18,7 +18,7 @@ import { notificationPermissionOption } from '../main/ets/state/NotificationActi
 import * as noticeAnswers from '../main/ets/state/NotificationAnswers.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
-import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -250,6 +250,27 @@ test('a failed draft write keeps the share open and retries without repeating te
     assert.equal(writes[1].attachments.length, 20);
     assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
   }
+});
+
+test('a replaced computer offers removal and explains how to share again in both languages', async () => {
+  const mac = paired({ signal: 'offline' });
+  const { store } = mac;
+  store.savedHosts.set('h1', { id: 'h1' });
+  await sharing(mac, shared([note])).page.submitHandToIt();
+  store.hostPairingKey = () => JSON.stringify(['official', 'h1', 'repaired']);
+  await store.flushOfflineBotShares('h1');
+  const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', { ...parts, shareFailureReason, shareFailureTitle });
+  for (const lang of ['en', 'zh']) {
+    const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: store.offlineBotShares });
+    const words = personalAgentCopy(lang);
+    assert.match(textOn(card), lang === 'zh' ? /没送到/ : /not delivered/i);
+    assert.match(textOn(card), lang === 'zh' ? /这台电脑重新配对过，请重新分享/ : /paired again.*share/i);
+    assert.ok(!labels(card).includes(words.shareQueueRetry));
+    assert.ok(labels(card).includes(words.shareQueueRemove));
+    if (lang === 'zh') await press(card, words.shareQueueRemove);
+  }
+  assert.deepEqual(store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
 });
 
 test('a share goes to the assistant while its computer is there', async () => {
@@ -741,4 +762,88 @@ test('an incoming share can choose a session even with a personal Bot', async ()
   assert.deepEqual(ends, ['drafted', 'h1/second']);
   assert.equal(mac.store.loadDraft('h1/second').text, 'Quote for Li');
   assert.deepEqual(mac.asked, []);
+});
+
+for (const action of ['handed_over', 'drafted']) {
+  test('a completed ' + action + ' share stays private when access changes', async () => {
+    const mac = paired({ signal: 'offline' });
+    const { page, ends } = sharing(mac, shared([note]));
+    mac.store.connections.get('h1').setDesktopLocked = () => {};
+    const complete = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const method = action === 'drafted' ? 'saveSharedToDraft' : 'handOverToBot';
+    mac.store[method] = () => { started.resolve(); return complete.promise; };
+    const submitting = action === 'drafted' ? page.submitSaveDraft() : page.submitHandToIt();
+    await started.promise;
+    mac.store.setDesktopLocked(true);
+    complete.resolve(true);
+    await submitting;
+    assert.deepEqual(ends, [action]);
+    assert.deepEqual(mac.told, []);
+    assert.equal(page.submitting, false);
+  });
+}
+
+for (const [bot, method] of [[ASSISTANT, 'bots.sendChat'], [WRITER, 'bots.sendMain']]) {
+  for (const fail of [false, true]) {
+    test('a rebuilt share sheet shares one ' + method + ' save' + (fail ? ' and can retry its failure' : ''), async () => {
+      const mac = paired({ personal: bot.id, bots: [bot] });
+      const payload = shared([note]);
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const writes = [];
+      mac.store.botShareQueue().io.save = async items => {
+        writes.push(structuredClone(items));
+        if (writes.length === 1) {
+          started.resolve();
+          await finish.promise;
+          if (fail) throw new Error('Disk full');
+        }
+      };
+      mac.store.connections.get('h1').setDesktopLocked = () => {};
+      const first = sharing(mac, payload);
+      const saving = first.page.submitHandToIt();
+      await started.promise;
+      mac.store.setDesktopLocked(true);
+      first.page.aboutToDisappear();
+      await mac.store.flushOfflineBotShares('h1');
+      mac.store.setDesktopLocked(false);
+      const second = sharing(mac, payload);
+      const repeated = second.page.submitHandToIt();
+      await settled();
+      const beforeSave = [writes.length, mac.asked.length, second.ends.length];
+      finish.resolve();
+      await Promise.all([saving, repeated]);
+      await settled();
+      assert.deepEqual(beforeSave, [1, 0, 0]);
+      if (fail) {
+        assert.equal(first.page.submitError, copy.shareNotStored);
+        assert.equal(second.page.submitError, copy.shareNotStored);
+        assert.deepEqual(mac.asked, []);
+        assert.deepEqual(mac.store.offlineBotShares, []);
+        await second.page.submitHandToIt();
+        await settled();
+      }
+      assert.deepEqual(second.ends, ['handed_over', 'h1/' + bot.id]);
+      await sharing(mac, payload).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method]);
+      await sharing(mac, shared([note], 'another')).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method, method]);
+    });
+  }
+}
+
+test('a covered share sheet leaves its original item available', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.connections.get('h1').setDesktopLocked = () => {};
+  mac.store.setDesktopLocked(true);
+  await page.submitHandToIt();
+  await page.submitSaveDraft();
+  assert.deepEqual(ends, []);
+  assert.deepEqual(mac.store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
+  assert.deepEqual(mac.told, []);
 });

@@ -731,3 +731,25 @@ test('lock settings reflect only flushed values, including when disabling withou
   assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
   assert.equal(h.store.snapshot().enabled, true);
 });
+
+test('sharing waits for foreground and any unlock due on return', async () => {
+  const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN });
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(100);
+  assert.equal(h.store.canProcessShares, false);
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN);
+  h.store.lockIfDue();
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  const off = createSecurityLockHarness({ lockEnabled: false });
+  off.store.onBackground();
+  assert.equal(off.store.canProcessShares, true);
+});

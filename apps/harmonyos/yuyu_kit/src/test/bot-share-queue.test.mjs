@@ -226,7 +226,7 @@ test('a share being sent cannot be cancelled, and a cancelled one never comes ba
   await queue.add(share('a'));
   const sending = queue.flush('h1');
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(queue.cancel('a'), false);
+  assert.equal(await queue.cancel('a'), false);
   assert.deepEqual(p.discarded, []);
 
   // Its computer is removed while it is out: the failure that follows must not bring it back.
@@ -239,12 +239,98 @@ test('a share being sent cannot be cancelled, and a cancelled one never comes ba
 
   p.online.clear();
   await queue.add(share('b'));
-  assert.equal(queue.cancel('b'), true);
+  assert.equal(await queue.cancel('b'), true);
   p.online.add('h1');
   p.deliver = async (item) => { p.sent.push(item.id); };
   await queue.flush('h1');
   assert.deepEqual(p.sent, []);
 });
+
+test('earlier queue writes cannot accept another share before its own save', async () => {
+  const p = phone();
+  const save = p.io.save;
+  let writes = 0;
+  p.io.save = async items => {
+    if (++writes === 2) throw new Error('Disk full');
+    await save(items);
+  };
+  const queue = new BotShareQueue(p.io);
+  await Promise.all([queue.add(share('a')), assert.rejects(queue.add(share('b')))]);
+  assert.deepEqual(p.shown.map(item => item.id), ['a']);
+  assert.deepEqual(p.disk.map(item => item.id), ['a']);
+});
+
+test('an uncertain receipt cannot be retried while removal is pending', async () => {
+  const p = phone();
+  const queue = new BotShareQueue(p.io);
+  await queue.add(share('a', { status: 'failed', failure: { kind: 'uncertain' } }));
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const save = p.io.save;
+  p.io.save = async () => {
+    entered.resolve();
+    await finish.promise;
+    throw new Error('Disk full');
+  };
+  const cancelling = queue.cancel('a');
+  await entered.promise;
+  const retry = queue.retry('a');
+  finish.resolve();
+  assert.equal(await cancelling, false);
+  await retry;
+  assert.deepEqual(p.sent, []);
+  assert.equal(p.shown[0].failure.kind, 'uncertain');
+  p.io.save = save;
+  assert.equal(await queue.cancel('a'), true);
+  assert.deepEqual(p.disk, []);
+});
+
+for (const fail of [false, true]) {
+  test('cancellation keeps its files and blocks dispatch until disk ' + (fail ? 'fails' : 'confirms'), async () => {
+    const p = phone();
+    const queue = new BotShareQueue(p.io);
+    await queue.add(share('a'));
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const save = p.io.save;
+    let writes = 0;
+    p.io.save = async items => {
+      if (++writes === 1) {
+        entered.resolve();
+        await finish.promise;
+        if (fail) throw new Error('Disk full');
+      }
+      await save(items);
+    };
+    let result;
+    const cancelling = Promise.resolve(queue.cancel('a')).then(value => { result = value; });
+    await entered.promise;
+    await queue.flush('h1');
+    await queue.retry('a');
+    const during = [result, p.shown.map(item => item.id), [...p.discarded], [...p.sent]];
+    const adding = queue.add(share('b', { hostId: 'h2' }));
+    finish.resolve();
+    await Promise.all([cancelling, adding]);
+    assert.deepEqual(during, [undefined, ['a'], [], []]);
+    assert.equal(result, !fail);
+    if (fail) {
+      assert.deepEqual(p.shown.map(item => item.id), ['a', 'b']);
+      assert.deepEqual(p.discarded, []);
+      assert.equal(p.shown[0].failure?.kind, 'cancel_failed');
+      await queue.flush('h1');
+      assert.deepEqual(p.sent, []);
+      assert.equal(await queue.cancel('a'), true);
+    }
+    assert.deepEqual(p.disk.map(item => item.id), ['b']);
+    assert.equal(p.discarded.filter(uri => uri === 'file://share/a.png').length, 1);
+    const restarted = new BotShareQueue(p.io);
+    restarted.load(p.disk);
+    p.online.add('h2');
+    await restarted.flush('h1');
+    await restarted.flush('h2');
+    assert.deepEqual(p.sent, ['b']);
+  });
+}
 
 test('shares for one computer go out one at a time, in the order they were shared', async () => {
   const p = phone();
@@ -273,8 +359,8 @@ test('content of one account is never sent under another', async () => {
   // The account is still being read: hold what belongs to one, drop nothing.
   queue.accountChanged();
   await queue.flush('h1');
-  assert.deepEqual(p.sent, ['paired']);
-  assert.deepEqual(p.discarded, ['file://share/paired.png']);
+  assert.deepEqual(p.sent, []);
+  assert.deepEqual(p.discarded, []);
 
   p.account = { known: true, id: 'acc-2' };
   queue.accountChanged();
@@ -335,7 +421,8 @@ test('a full queue refuses a new share and keeps the old ones', async () => {
 });
 
 test('stored shares are read back whole, and only files no share needs are swept', () => {
-  const stored = [share('a', { accountId: 'acc-1', status: 'failed', failure: { kind: 'uncertain' } })];
+  const stored = [share('a', { accountId: 'acc-1', pairingKey: 'one', hostAccountId: 'acc-1',
+    status: 'failed', failure: { kind: 'uncertain' } })];
   assert.deepEqual(parseStoredBotShares(JSON.stringify(stored)), stored);
   assert.deepEqual(parseStoredBotShares(''), []);
   // Damaged records say nothing about which files are still needed.
@@ -343,4 +430,52 @@ test('stored shares are read back whole, and only files no share needs are swept
 
   assert.deepEqual(orphanStagedShareFiles(['a.png', 'left-over.pdf'], stored), ['left-over.pdf']);
   assert.deepEqual(orphanStagedShareFiles(['a.png', 'left-over.pdf'], undefined), []);
+});
+
+test('sharing waits for access before a flush, after saving, and between items', async () => {
+  for (const pause of ['before', 'save', 'between']) {
+    const p = phone();
+    let ready = pause !== 'before';
+    p.io.canProcess = () => ready;
+    const save = p.io.save;
+    p.io.save = async items => {
+      await save(items);
+      if (pause === 'save' && items[0]?.status === 'sending') ready = false;
+    };
+    p.io.delivered = () => { if (pause === 'between') ready = false; };
+    const queue = new BotShareQueue(p.io);
+    await queue.add(share('one'));
+    await queue.add(share('two'));
+    await queue.flush('h1');
+    assert.deepEqual(p.sent, pause === 'between' ? ['one'] : []);
+    assert.ok(p.disk.every(item => item.status === 'waiting_host'));
+    p.io.save = save;
+    p.io.delivered = () => {};
+    ready = true;
+    await queue.flush('h1');
+    assert.deepEqual(p.sent, ['one', 'two']);
+    assert.deepEqual(p.disk, []);
+  }
+});
+
+test('a removed delivery cannot report a result for its replacement', async () => {
+  for (const remove of ['host', 'account', 'bot']) {
+    const p = phone();
+    const queue = new BotShareQueue(p.io);
+    p.deliver = async (item, dispatch) => {
+      dispatch();
+      if (remove === 'host') queue.removeHost(item.hostId);
+      if (remove === 'bot') queue.removeBot(item.hostId, item.botId);
+      if (remove === 'account') {
+        p.account = { known: true, id: 'other' };
+        queue.accountChanged();
+      }
+      await queue.add(share('one', { status: 'failed' }));
+    };
+    await queue.add(share('one', { accountId: p.account.id }));
+    await queue.flush('h1');
+    assert.equal(p.disk[0]?.status, 'failed');
+    assert.deepEqual(p.delivered, []);
+    assert.deepEqual(p.discarded, ['file://share/one.png']);
+  }
 });

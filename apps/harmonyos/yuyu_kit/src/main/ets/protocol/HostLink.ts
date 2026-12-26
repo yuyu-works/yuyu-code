@@ -23,7 +23,7 @@ import {
   HostUploadError, parseHostAddresses, RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
 import type { ResponseFailure } from './HostDownloads';
-import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
+import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions, UploadGate } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
 import { RELAY_STABLE_MS } from './RelayRest';
@@ -152,6 +152,7 @@ interface LinkRequest {
   canSend?: HostSendCheck;
   awaitingWrite?: boolean;
   mode?: 'noReplay';
+  uploadGate?: UploadGate;
   wire: number;
   unread?: boolean;
   sentOn: HostConnection | null;
@@ -749,6 +750,7 @@ export class HostLink {
     onRawResponse?: (bytes: Uint8Array) => void,
     canSend?: HostSendCheck,
     mode?: 'noReplay',
+    uploadGate?: UploadGate,
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -761,7 +763,7 @@ export class HostLink {
     if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode,
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate,
         wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
@@ -777,6 +779,7 @@ export class HostLink {
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
     request.reject(new Error(reason));
+    if (request.uploadGate) request.sentOn?.cancelUpload(request.wire);
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -2332,7 +2335,7 @@ export class HostLink {
         } : undefined;
         if (guarded) request.awaitingWrite = true;
         try {
-          await link.send(JSON.stringify(message), request.upload, canSend);
+          await link.send(JSON.stringify(message), request.upload, canSend, request.uploadGate);
         } catch (error) {
           if (this.connection !== link) break;
           if (guarded && this.requests.get(id) !== request) continue;

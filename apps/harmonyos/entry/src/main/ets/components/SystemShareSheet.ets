@@ -420,10 +420,14 @@ export struct SystemShareSheet {
     this.onClose('discarded', id);
   }
 
+  private canShowResult(id: string): boolean {
+    return this.active && this.shownPayloadId === id && !this.store.sharesBlocked;
+  }
+
   private async submitHandToIt(): Promise<void> {
     const bot = this.selectedBot();
     const p = this.payload;
-    if (bot === undefined || p === null || !this.canSubmitNow()) return;
+    if (bot === undefined || p === null || this.store.sharesBlocked || !this.canSubmitNow()) return;
     const c = this.copy();
     this.setSubmitting(true, p.id);
     this.submitError = '';
@@ -435,18 +439,19 @@ export struct SystemShareSheet {
         this.fileUrisOf(p),
         this.fileNamesOf(p),
         this.fileKindsOf(p),
+        p.id,
       );
       if (!accepted) {
         this.submitError = c.shareQueueFull.replace('{n}', String(BOT_SHARE_QUEUE_MAX));
         return;
       }
-      if (!this.store.isHostConnected(bot.hostId)) {
+      if (this.canShowResult(p.id) && !this.store.isHostConnected(bot.hostId)) {
         this.store.showToast((this.isConnecting() ? c.shareQueuedConnectingToast : c.shareQueuedOfflineToast)
           .replace('{host}', this.selectedBotHost()?.name ?? '')
           .replace('{name}', bot.name), '', undefined, 'clock');
       }
       this.onClose('handed_over', p.id);
-      if (this.active && this.shownPayloadId === p.id) this.onOpenBot(bot.hostId, bot.id);
+      if (this.canShowResult(p.id)) this.onOpenBot(bot.hostId, bot.id);
     } catch {
       this.submitError = c.shareNotStored;
     } finally {
@@ -456,7 +461,7 @@ export struct SystemShareSheet {
 
   private async submitSaveDraft(): Promise<void> {
     const p = this.payload;
-    if (p === null || !this.canSaveDraft()) return;
+    if (p === null || this.store.sharesBlocked || !this.canSaveDraft()) return;
     if (this.newSession) {
       const host = this.selectedHostId;
       const path = this.projectPath;
@@ -469,7 +474,7 @@ export struct SystemShareSheet {
       try {
         await this.store.importSessionShare(p.id, host, path, composeSharedPrompt(p, this.noteText),
           this.fileUrisOf(p), this.fileNamesOf(p), this.fileKindsOf(p), current);
-        if (current()) this.onNewSession(host, path, p.id);
+        if (current() && this.canShowResult(p.id)) this.onNewSession(host, path, p.id);
       } catch (error) {
         const reason = (error as Error).message;
         if (current() && reason === 'projects_unsupported') {
@@ -507,9 +512,11 @@ export struct SystemShareSheet {
         this.fileKindsOf(p),
         p.id,
       );
-      this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
+      if (this.canShowResult(p.id)) {
+        this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
+      }
       this.onClose('drafted', p.id);
-      if (!this.active || this.shownPayloadId !== p.id) return;
+      if (!this.canShowResult(p.id)) return;
       if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
       else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {

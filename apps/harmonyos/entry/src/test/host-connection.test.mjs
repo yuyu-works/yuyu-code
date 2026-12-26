@@ -1945,11 +1945,29 @@ const desk = { id: hostKeyOf(0x11), hostKey: hostKeyOf(0x11), name: 'desk-linux'
 const damagedAttic = { id: hostKeyOf(0x22), hostKey: hostKeyOf(0x22), name: 'attic-pc', platform: 'win32', addresses: 'front door', shelf: [1, 2] };
 const travel = { id: hostKeyOf(0x33), hostKey: hostKeyOf(0x33), name: 'travel-mac', platform: 'darwin', addresses: [] };
 
+test('a pairing identity survives metadata updates and restarts but changes on replacement', async () => {
+  const f = pairedFixture(desk);
+  const prior = f.LiveHost.pairingKey(desk.id);
+  const save = async phone => {
+    const review = await phone.LiveHost.beginPairingReview();
+    await phone.LiveHost.savePairedHost(desk, new Uint8Array(32).fill(4), { review, current: () => true });
+    await phone.LiveHost.clearPairingReview(review);
+    return phone.LiveHost.pairingKey(desk.id);
+  };
+  const initial = await save(f);
+  assert.notEqual(initial, prior);
+  await f.LiveHost.updatePairedHost({ ...desk, name: 'New name' });
+  const restarted = f.restart();
+  await restarted.LiveHost.loadPairedHosts();
+  assert.equal(restarted.LiveHost.pairingKey(desk.id), initial);
+  assert.notEqual(await save(restarted), initial);
+});
+
 /** The store of the app over the real `LiveHost` storage and a made-up asset store. */
 function pairedFixture(...records) {
   const f = storeFixture();
   f.regions.onStateChange = () => {};
-  const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', SECRET: 'secret',
+  const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', DATA_LABEL_NORMAL_3: 'version', SECRET: 'secret',
     ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
   const NOT_FOUND = 24000002;
   const rows = new Map();

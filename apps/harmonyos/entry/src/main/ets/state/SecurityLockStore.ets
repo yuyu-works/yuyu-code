@@ -163,6 +163,11 @@ class SecurityLockStore {
     return this.locks;
   }
 
+  // A grace period is settled on foreground, even when the app has not yet locked.
+  get canProcessShares(): boolean {
+    return this.loaded && !this.locked && (!this.config.enabled || this.backgroundedAt === null);
+  }
+
   get isLocked(): boolean {
     return this.locked;
   }
