@@ -1,5 +1,6 @@
 import { parsePluginLinks } from './PluginPanelProtocol';
 import type { PluginLinkDecl } from './PluginPanelProtocol';
+import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
@@ -5475,7 +5476,7 @@ export class LiveSessions {
       return { pluginMentions: parsePluginMentionSearch(result) };
     }
     if (request.method === 'browser.tabs') {
-      return { browserTabs: parseSessionBrowserTabs(result) };
+      return { browserTabs: parseBrowserTabsRpcResult(result) };
     }
     if (request.method === 'agents.draftReport') {
       const raw = optionalObject(result);
