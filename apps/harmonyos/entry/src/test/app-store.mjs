@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
@@ -40,7 +41,7 @@ export function openApp(disk = new Map(), system = {}) {
   }
   const deps = {
     ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions, isUnsentHostRequest,
-    joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
+    appStoreFallbackError, joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
     deleteAppearancePref(key) { disk.delete(key); },

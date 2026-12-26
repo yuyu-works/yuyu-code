@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
@@ -10,7 +11,7 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', {
 });
 
 function workflowPage() {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), { writeAppearancePref() {} });
   const reply = Promise.withResolvers();
   const requests = [];
   store.clients.get('h1').call = (request) => { requests.push(request); return reply.promise; };
@@ -70,4 +71,55 @@ test('switching to workflows blocks even a late file picker tap', async () => {
   page.modeTab = 'workflow';
   assert.equal(page.canAttach(), false);
   await page.pickAttachment('files');
+});
+
+const { WorkflowSheet } = load('components/WorkflowSheet.ets', {
+  ...kit, ...copy, ...load('theme/WorkflowStrings.ets'), ...load('theme/SessionStrings.ets'),
+});
+
+test('the workflow picker hides old entries until retry succeeds and closes only on a valid pick', async () => {
+  const { page, store } = workflowPage();
+  const entry = { ...store.workflows[0], workflow: { name: 'Publish', description: '' } };
+  const disabled = { ...entry, id: 'off', enabled: false, workflow: { name: 'Disabled', description: '' } };
+  store.workflows = [entry, disabled];
+  let closed = 0;
+  const sheet = Object.assign(new WorkflowSheet.struct(), {
+    store, hostId: 'h1', palette: {}, onClose: () => closed++,
+    onPickWorkflow: wf => page.chooseWorkflow(wf.id),
+  });
+  page.selectedWorkflowId = '';
+  const pick = () => controls(sheet).find(c => c.label.includes('Publish'));
+  const previous = pick();
+  assert.ok(previous);
+  assert.ok(!textOn(sheet).includes('Disabled'));
+  const pending = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  client.call = () => pending.promise;
+  const load = store.refreshWorkflows('h1');
+  assert.equal(pick(), undefined);
+  assert.ok(textOn(sheet).includes('Loading'));
+  previous.press();
+  assert.equal(closed, 0);
+  pending.reject(new Error('List failed'));
+  await load;
+  assert.equal(pick(), undefined);
+  assert.ok(textOn(sheet).includes('List failed'));
+  const retry = Promise.withResolvers();
+  client.call = () => retry.promise;
+  controls(sheet).find(c => c.label.includes('Retry')).press();
+  assert.ok(textOn(sheet).includes('Loading'));
+  retry.resolve({ workflows: [entry, disabled] });
+  await new Promise(setImmediate);
+  assert.equal(page.chooseWorkflow('off'), false);
+  pick().press();
+  assert.equal(closed, 1);
+  assert.equal(page.selectedWorkflowId, 'one');
+  client.call = async () => ({ workflows: [] });
+  await store.refreshWorkflows('h1');
+  assert.ok(textOn(sheet).includes('No workflows'));
+  client.call = async () => ({});
+  await store.refreshWorkflows('h1');
+  assert.ok(controls(sheet).some(c => c.label.includes('Retry')));
+  store.hostOnline = () => false;
+  assert.ok(textOn(sheet).includes('offline'));
 });

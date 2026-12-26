@@ -460,6 +460,7 @@ import {
   ParsedSkillUpdateInfo,
   ParsedVersionFile,
   computeUniqueMcpServerName,
+  isWorkflowUsable,
   parseAgentOwnPlugins,
   parseBuiltinSkillsResult,
   parseBundlePlan,
@@ -3923,6 +3924,12 @@ export class AppStore implements BotGrantLabelStore {
     return this.workflows.filter((w: WorkflowEntry): boolean => w.hostId === hostId);
   }
 
+  startableWorkflows(hostId: string): WorkflowEntry[] {
+    if (!hostId || !this.workflowsLoadedByHost[hostId] || this.workflowsErrorByHost[hostId]) return [];
+    return this.workflowsForHost(hostId).filter((entry: WorkflowEntry): boolean =>
+      entry.enabled !== false && isWorkflowUsable(entry));
+  }
+
   workflowFor(hostId: string, workflowId: string): WorkflowEntry | undefined {
     for (let i = 0; i < this.workflows.length; i++) {
       if (this.workflows[i].hostId === hostId && this.workflows[i].id === workflowId) return this.workflows[i];
@@ -3951,6 +3958,8 @@ export class AppStore implements BotGrantLabelStore {
     let request: LiveSessionRequest | undefined;
     const generation = this.hostConnectionGeneration(hostId);
     this.workflowsLoadedByHost = recordDropKey(this.workflowsLoadedByHost, hostId);
+    this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
     const current = (): boolean => this.clients.get(hostId) === client && this.workflowReads.get(hostId) === request &&
       generation === this.hostConnectionGeneration(hostId);
     try {
@@ -3958,15 +3967,12 @@ export class AppStore implements BotGrantLabelStore {
       this.workflowReads.set(hostId, request);
       const res = await client.call(request);
       if (!current()) return;
-      if (res.workflows !== undefined) {
-        this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
-        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
-        this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
-        this.workflowsFallbackErrorByHost.delete(hostId);
-      }
+      if (res.workflows === undefined) throw new Error();
+      this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
+      this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
     } catch (error) {
-      if (!current() || this.isMethodUnavailable(error)) return;
-      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      if (!current()) return;
+      const hasMsg = error instanceof Error && error.message.trim().length > 0 && !this.isMethodUnavailable(error);
       const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
       if (hasMsg) {
         this.workflowsFallbackErrorByHost.delete(hostId);

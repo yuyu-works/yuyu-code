@@ -100,3 +100,7 @@ export function workflowAttachmentHint(language: string): string {
     ? '工作流只接受文字，请先移除附件。'
     : 'Workflows accept text only. Remove the attachments to start.';
 }
+
+export function noStartableWorkflows(language: string): string {
+  return isZh(language) ? '这台电脑上没有可用的工作流。' : 'No workflows are available on this computer.';
+}

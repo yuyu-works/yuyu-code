@@ -41,7 +41,6 @@ import {
   sanitizeDraftPicks,
   smartSwitchComputerSelection,
   startValues,
-  isWorkflowUsable,
   workflowEntryShownName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
@@ -978,29 +977,17 @@ export struct NewSessionPage {
     this.applyWorkflow('');
   }
 
-  private usableWorkflow(id: string): WorkflowEntry | undefined {
-    if (!id || !this.hostId || !this.store.workflowsLoadedByHost[this.hostId] ||
-      this.store.workflowsErrorByHost[this.hostId]) return undefined;
-    const entry = this.store.workflowFor(this.hostId, id);
-    return entry !== undefined && entry.enabled !== false && isWorkflowUsable(entry) ? entry : undefined;
-  }
-
-  private chooseWorkflow(id: string): void {
-    if (id && this.usableWorkflow(id) === undefined) return;
+  private chooseWorkflow(id: string): boolean {
+    if (id && !this.store.startableWorkflows(this.hostId).some((wf: WorkflowEntry): boolean => wf.id === id)) return false;
     this.store.projectWorkflow(this.hostId, this.project()?.path ?? '', id);
     this.applyWorkflow(id);
+    return true;
   }
 
   private selectedWorkflow(): WorkflowEntry | undefined {
     if (this.workflowOwner.length > 0 && this.workflowOwner !== this.store.workflowOwner()) return undefined;
-    return this.usableWorkflow(this.selectedWorkflowId);
-  }
-
-  private hasUsableWorkflows(): boolean {
-    if (this.hostId.length === 0) return false;
-    return this.store.workflowsForHost(this.hostId).some((wf: WorkflowEntry): boolean =>
-      wf.enabled !== false && isWorkflowUsable(wf),
-    );
+    if (!this.selectedWorkflowId) return undefined;
+    return this.store.startableWorkflows(this.hostId).find((wf: WorkflowEntry): boolean => wf.id === this.selectedWorkflowId);
   }
 
   private setStepPin(stepId: string, pick: StepPick | null): void {
@@ -1639,7 +1626,7 @@ export struct NewSessionPage {
           workflowName: this.modeTab === 'workflow' && this.selectedWorkflow() !== undefined
             ? workflowEntryShownName(this.selectedWorkflow()!, this.strings.language)
             : '',
-          hasWorkflows: !this.shareId && this.hasUsableWorkflows(),
+          hasWorkflows: !this.shareId && this.store.startableWorkflows(this.hostId).length > 0,
           onText: (text: string): void => {
             if (this.shareId && (!this.visible || !this.shareCurrent() || this.starting)) return;
             this.failed = false;
@@ -1850,9 +1837,7 @@ export struct NewSessionPage {
           onPickChat: (): void => {
             this.chooseWorkflow('');
           },
-          onPickWorkflow: (wf: WorkflowEntry): void => {
-            this.chooseWorkflow(wf.id);
-          },
+          onPickWorkflow: (wf: WorkflowEntry): boolean => wf.hostId === this.hostId && this.chooseWorkflow(wf.id),
           onOpenLibrary: this.onOpenWorkflowLibrary !== undefined
             ? (): void => {
               if (this.onOpenWorkflowLibrary !== undefined) this.onOpenWorkflowLibrary(this.hostId);

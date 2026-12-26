@@ -2,7 +2,6 @@
 // ported 1:1 from Kettu for iOS WorkflowSheet.swift and TaskSteps.swift.
 
 import {
-  workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
   workflowStepDisplayName,
@@ -22,6 +21,8 @@ import {
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { Scrim } from './Scrim';
+import { sessionStrings } from '../theme/SessionStrings';
+import { noStartableWorkflows } from '../yuyu/YuyuSessionText';
 
 const PACE_OPTIONS: WorkflowPace[] = ['quick', 'balanced', 'thorough'];
 
@@ -35,13 +36,11 @@ export struct WorkflowSheet {
   @Prop lang: AppLanguage = 'en';
   onClose: () => void = () => {};
   onPickChat: () => void = () => {};
-  onPickWorkflow: (workflow: WorkflowEntry) => void = () => {};
+  onPickWorkflow: (workflow: WorkflowEntry) => boolean = () => false;
   onOpenLibrary?: () => void;
 
   private availableWorkflows(): WorkflowEntry[] {
-    return this.store.workflowsForHost(this.hostId).filter((wf: WorkflowEntry): boolean =>
-      wf.problems.length === 0 && !workflowAwaitsApproval(wf) && wf.workflow !== undefined,
-    );
+    return this.store.hostOnline(this.hostId) ? this.store.startableWorkflows(this.hostId) : [];
   }
 
   build() {
@@ -109,7 +108,18 @@ export struct WorkflowSheet {
               this.onClose();
             });
 
-            // Approved workflows on this host
+            if (!this.store.hostOnline(this.hostId)) {
+              Text(sessionStrings(this.lang).remoteHostOffline).fontColor(this.palette.ink3);
+            } else if (this.store.workflowsErrorByHost[this.hostId]) {
+              Text(this.store.workflowsErrorByHost[this.hostId]).fontColor(this.palette.ink2);
+              Button(workflowCopy(this.lang).retry)
+                .onClick((): void => { void this.store.refreshWorkflows(this.hostId); });
+            } else if (!this.store.workflowsLoadedByHost[this.hostId]) {
+              Text(sessionStrings(this.lang).loading).fontColor(this.palette.ink3);
+            } else if (this.availableWorkflows().length === 0) {
+              Text(noStartableWorkflows(this.lang)).fontColor(this.palette.ink3);
+            }
+
             ForEach(
               this.availableWorkflows(),
               (wf: WorkflowEntry) => {
@@ -153,11 +163,12 @@ export struct WorkflowSheet {
                   color: this.selectedWorkflowId === wf.id ? this.palette.control : this.palette.lineSubtle,
                 })
                 .onClick((): void => {
-                  this.onPickWorkflow(wf);
-                  this.onClose();
+                  if (wf.hostId === this.hostId && this.store.hostOnline(this.hostId) && this.onPickWorkflow(wf)) {
+                    this.onClose();
+                  }
                 });
               },
-              (wf: WorkflowEntry): string => wf.id,
+              (wf: WorkflowEntry): string => JSON.stringify([wf.hostId, wf.id]),
             );
           }
           .width('100%');
