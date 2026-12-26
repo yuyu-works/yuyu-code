@@ -1,5 +1,5 @@
 import {
-  allBotChats, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -19,6 +19,9 @@ export interface HomeReading {
   missing?: string[];
   offlineSince?: number;
   updateRequired?: boolean;
+  personalBotId?: string;
+  mutedSessions?: string[];
+  noForkAgents?: string[];
 }
 
 export interface HomeInput {
@@ -512,4 +515,112 @@ export function homeNested(line: HomeLine): HomeNested[] {
     });
   }
   return result;
+}
+
+export type HomeAction =
+  'onlyHost' | 'computerSettings' | 'reorder' | 'display' | 'retry' | 'newBot' | 'bots' | 'idleBots' |
+  'openBot' | 'newChat' | 'botTasks' | 'botSettings' | 'personal' | 'unsetPersonal' | 'pause' | 'resume' |
+  'openProject' | 'newSession' | 'allRead' | 'pinProject' | 'unpinProject' | 'editProject' | 'worktree' |
+  'archived' | 'import' | 'files' | 'changes' | 'artifacts' | 'archiveProject' | 'removeProject' |
+  'stop' | 'pin' | 'unpin' | 'read' | 'unread' | 'rename' | 'mute' | 'unmute' | 'fork' | 'subSession' |
+  'pullRequest' | 'copyResume' | 'archive' | 'archiveAll' | 'archiveOnly' | 'delete' | 'mainChat';
+
+export interface HomeTarget {
+  hostId: string;
+  path: string | null;
+  botId?: string;
+  chatId?: string;
+  sessionId?: string;
+  taskId?: string;
+}
+
+export function homeTarget(block: HomeBlock, line?: HomeLine): HomeTarget {
+  return { hostId: block.host.id, path: block.project?.project?.path ?? null, botId: block.bot?.id,
+    chatId: line?.chat?.id, sessionId: line?.session?.id, taskId: line?.node?.task?.id };
+}
+
+export function hostActions(host: HostSummary, reading?: HomeReading): HomeAction[] {
+  const actions: HomeAction[] = ['onlyHost', 'computerSettings', 'reorder', 'display'];
+  if (!homeOnline(host)) actions.push('retry');
+  if (!reading?.missing?.includes('bots.list')) {
+    actions.push('bots');
+    if (homeCan(host, reading, 'bots.create')) actions.push('newBot');
+    if (homeCan(host, reading, 'bots.archiveDone')) actions.push('idleBots');
+  }
+  if (!reading?.missing?.includes('sessions.list')) actions.push('archived');
+  return actions;
+}
+
+export function blockActions(block: HomeBlock): HomeAction[] {
+  const can = (method: string): boolean => homeCan(block.host, block.reading, method);
+  const actions: HomeAction[] = [];
+  const bot = block.bot;
+  if (bot) {
+    if (can('bots.get')) actions.push('openBot', 'botTasks');
+    if (can('bots.newChat') && !bot.paused) actions.push('newChat');
+    if (can('bots.setPersonal') && block.host.personalAgentSupported) {
+      actions.push(block.reading?.personalBotId === bot.id ? 'unsetPersonal' : 'personal');
+    }
+    if (can('bots.setPaused')) actions.push(bot.paused ? 'resume' : 'pause');
+    if (can('bots.update')) actions.push('botSettings');
+    if (can('bots.setOrder')) actions.push('reorder');
+    if (can('bots.create')) actions.push('newBot');
+    if (can('bots.archiveDone')) actions.push('idleBots');
+    actions.push('bots');
+    return actions;
+  }
+  const project = block.project?.project;
+  actions.push('openProject');
+  if (can('sessions.create')) actions.push('newSession');
+  if (block.project?.hasUnread && can('sessions.markUnread')) actions.push('allRead');
+  if (project) {
+    if (can('projects.update')) actions.push(project.pinnedAt !== undefined ? 'unpinProject' : 'pinProject', 'editProject');
+    if (can('projects.worktreeSettings')) actions.push('worktree');
+    if (can('sessions.import')) actions.push('import');
+    if (can('files.list')) actions.push('files');
+    if (can('git.changes')) actions.push('changes');
+    if (can('artifacts.list')) actions.push('artifacts');
+    if (can('projects.move')) actions.push('reorder');
+    if (can('projects.update')) actions.push('archiveProject');
+    if (can('projects.remove')) actions.push('removeProject');
+  }
+  actions.push('archived', 'display');
+  return actions;
+}
+
+export function lineActions(block: HomeBlock, line: HomeLine): HomeAction[] {
+  const can = (method: string): boolean => homeCan(block.host, block.reading, method);
+  const s = line.session;
+  const actions: HomeAction[] = [];
+  if (line.batch) return actions;
+  if (line.bot && line.chat) {
+    if (can('bots.renameChat')) actions.push('rename');
+    if (can('bots.setDefaultChat') && !isBotDefaultChat(line.bot, line.chat) &&
+      isBotChatDefaultCandidate(line.chat)) actions.push('mainChat');
+    if (s && can('sessions.markUnread')) actions.push(line.fresh ? 'read' : 'unread');
+    if (can('bots.archiveChat') && can('bots.restoreChat')) actions.push('archive');
+    if (can('bots.deleteChat')) actions.push('delete');
+    return actions;
+  }
+  if (s && hasOpenTurn(s) && can('sessions.cancel')) actions.push('stop');
+  const task = line.node?.task;
+  if (!s?.parentId && can(task ? 'tasks.update' : 'sessions.pin')) {
+    actions.push(line.node?.pinnedAt !== undefined || s?.pinned ? 'unpin' : 'pin');
+  }
+  if (can(task ? 'tasks.update' : 'sessions.markUnread')) actions.push(line.fresh ? 'read' : 'unread');
+  if (s) {
+    if (can('sessions.rename')) actions.push('rename');
+    const muted = block.reading?.mutedSessions;
+    if (muted && can('notifications.set')) actions.push(muted.includes(s.id) ? 'unmute' : 'mute');
+    if (can('sessions.fork') && !block.reading?.noForkAgents?.includes(s.agentId)) actions.push('fork');
+    if (can('sessions.create')) actions.push('subSession');
+    if (s.pr?.url || s.prs?.[0]?.url) actions.push('pullRequest');
+    if (resumeCommandOf(s)) actions.push('copyResume');
+  }
+  if (!s?.parentId && (task ? can('tasks.update') : can('sessions.archive') && can('sessions.unarchive'))) {
+    if (s && line.node?.children.length) actions.push('archiveAll', 'archiveOnly');
+    else actions.push('archive');
+  }
+  if (can(task ? 'tasks.delete' : 'sessions.delete')) actions.push('delete');
+  return actions;
 }

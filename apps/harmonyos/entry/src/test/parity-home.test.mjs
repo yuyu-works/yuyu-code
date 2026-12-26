@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -92,9 +94,13 @@ test('pinning, no project, Bot defaults and current computer capabilities', () =
 });
 
 function makePage(extra = {}) {
-  const scope = { ...parts, ...cards, ...model, ...words, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
+  const scope = { ...parts, ...cards, ...model, ...words, partsWords, personalAgentCopy,
+    ...load('theme/HomeNewSessionStrings.ets'), ...load('theme/ProjectStrings.ets'),
+    PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
+    ListScroller: class { closeAllSwipeActions() {} }, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
     LazyForEach(rows, draw) {
       for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i));
+      return { onMove() {} };
     },
   };
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
@@ -229,4 +235,44 @@ test('workflow steps include future and human steps without a session target', (
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);
   controls(page).find(c => c.label.includes('Round 2')).press();
   assert.deepEqual(picked, [['a', 'a/go']]);
+});
+
+test('full swipe can only archive, restore uses the same target, delete waits for confirmation', () => {
+  const seen = [];
+  let undo;
+  let confirm;
+  const page = makePage({
+    input: input({ sessions: [session('a', 'Original')] }),
+    onArchive: (target, action, restore) => { seen.push([target.sessionId, action]); undo = restore; },
+    onRestore: target => seen.push([target.sessionId, 'restored']),
+    onConfirmDelete: (target, proceed) => { confirm = proceed; },
+    onDelete: target => seen.push([target.sessionId, 'deleted']),
+    getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({
+      getRectangleById: () => ({ size: { width: 320, height: 66 }, windowOffset: { x: 0, y: 0 } }),
+    }) }),
+  });
+  const swipe = all(page, 'ListItem').at(-1).swipeAction[0];
+  assert.equal(swipe.start.onAction, undefined);
+  swipe.end.onAction();
+  undo();
+  controls(page).find(c => c.label.includes('Original')).hold();
+  assert.equal(page.menuOpen, true);
+  page.commands.find(entry => entry.name === 'Delete').action();
+  assert.deepEqual(seen, [['a/Original', 'archive'], ['a/Original', 'restored']]);
+  confirm();
+  assert.deepEqual(seen.at(-1), ['a/Original', 'deleted']);
+});
+
+test('menus drop unsupported writes, keep child archive choices and preserve host boundaries', () => {
+  const source = input({ readings: [{ hostId: 'a', phase: 'ready', missing: [
+    'sessions.delete', 'sessions.fork', 'projects.move', 'bots.newChat', 'bots.archiveChat',
+  ] }], bots: [bot], sessions: [session('a', 'root'), session('a', 'child', { parentId: 'root' })] });
+  const [chats, folder] = model.homeView(source).sections[0].blocks;
+  assert.ok(!model.blockActions(folder).includes('reorder'));
+  assert.ok(!model.blockActions(chats).includes('newChat'));
+  assert.ok(!model.lineActions(chats, chats.lines[1]).includes('archive'));
+  const actions = model.lineActions(folder, folder.lines[0]);
+  assert.ok(!actions.includes('fork') && !actions.includes('delete'));
+  assert.ok(actions.includes('archiveAll') && actions.includes('archiveOnly'));
+  assert.deepEqual(model.lineActions({ ...folder, host: host('a', { connection: 'offline' }) }, folder.lines[0]), []);
 });
