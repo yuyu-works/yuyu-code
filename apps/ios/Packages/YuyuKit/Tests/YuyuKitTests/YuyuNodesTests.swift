@@ -848,6 +848,53 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     await channel.stop()
   }
 
+  @Test func priorityKeepsThePickedPremiumNodeUntilAnotherIsChosen() async throws {
+    let cloud = FakeCloud()
+    let ordinary = "https://192.0.2.1:24443"
+    let premium = "https://192.0.2.2:24443"
+    let sponsors = try cloud.sponsors(pro: true, otherPool: "sponsor")
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = sponsors
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [ordinary: 10, premium: 110, cloud.main: 300]
+    }
+    let service = try await cloud.running()
+    let setup = await Setup(addresses: [])
+    await service.hostRegions(setup.known.id, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(
+      setup.known.id, message: message("relay.sponsors", sponsors, ["s-1a2b3c4d", "s-5e6f7a8b"]))
+    await service.setPreference(.official(id: "s-5e6f7a8b"))
+    var relay = hostRelay(cloud.main)
+    relay.id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    relay.policy = RelayPolicy(mode: .priority, order: ["community"])
+    await setup.host.useRelay(relay)
+    await setup.host.speak(3)
+    var known = setup.known
+    known.relay = relay
+    let relays = FakeRelays()
+    relays.online(relay.id, host: setup.host)
+    relays.paces.withLock { $0 = [premium: (.milliseconds(120), []), ordinary: (.milliseconds(20), [])] }
+    var timing = fastTiming
+    timing.now = relays.usePathClock()
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { setup.device },
+      store: setup.store,
+      relay: RemoteChannel.RelayAccess(
+        main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open),
+      timing: timing, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await waitFor { await channel.times.rtt("relay \(premium)") != nil }
+    await channel.comparePaths()
+    #expect(relays.opened.map { $0.host() } == ["192.0.2.2"])
+    #expect(recorder.reaches.last?.pathKey == "relay \(premium)")
+
+    await service.setPreference(.official(id: "s-1a2b3c4d"))
+    try await recorder.until { $0.reaches.last?.pathKey == "relay \(ordinary)" }
+    await channel.stop()
+  }
+
   @Test func aPickedNodeCarriesSessionsAndFilesThoughItJoinsLastAndHandsOverWhenItRefuses() async throws {
     let cloud = FakeCloud()
     let service = try await cloud.running()
