@@ -23,6 +23,8 @@ import { createExec } from '../git/exec'
 import type { Exec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './api'
+import { inspection } from '../validate/git'
+import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
 import { createWorktreeGit } from './git'
 
 const PLATFORM = process.platform as Platform
@@ -578,6 +580,107 @@ const ELSEWHERE_TOO: [string, Put][] = [
     },
   ],
 ]
+
+describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
+  async function prepare() {
+    const work = await makeWork(names)
+    const { project: projectPath, record } = work
+    const removal = taskWorktreeRemoval(worktrees, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath, record, into: [] }
+    const state = await removal.inspect(target)
+    const remove = (hiddenWork?: string) =>
+      removal.remove(
+        target,
+        'delete',
+        inspection(hiddenWork === undefined ? state : { ...state, hiddenWork }, PLATFORM),
+      )
+    const warning = async (previous = '') => {
+      const error = await remove(previous).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 'conflict', data: { hiddenWork: expect.any(String) } })
+      for (const folder of work.folders) expect(await isThere(folder)).toBe(true)
+      const { message, data } = error as { message: string; data: { hiddenWork: string } }
+      expect(data.hiddenWork).not.toBe(previous)
+      return { message, token: data.hiddenWork }
+    }
+    return { work, remove, warning, state }
+  }
+
+  it('explains hidden work on repeated phone and older desktop requests', async () => {
+    const { work, remove, warning } = await prepare()
+    const folder = clone(work, 'copy')
+    await commit(folder, 'new.txt')
+    const file = path.join(work.at, 'a.txt')
+    git(work.at, 'update-index', '--skip-worktree', 'a.txt')
+    await writeFile(file, 'draft')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const error = await remove().catch((e: unknown) => e)
+      expect(error).toMatchObject({
+        code: 'restricted',
+        found: { path: work.at, reason: 'uncommitted' },
+        data: { reason: expect.stringMatching(/^worktree\./), params: expect.any(Object) },
+      })
+      expect(error).not.toHaveProperty('data.hiddenWork')
+      const { message } = error as Error
+      expect(message).toContain(folder)
+      expect(message).toContain(file)
+      expect(message).toMatch(/uncommitted/i)
+      expect(message).toMatch(/unpushed/i)
+      expect(message).toMatch(/latest version.*computer|computer.*latest version/i)
+      expect(await readFile(file, 'utf8')).toBe('draft')
+    }
+    const { token } = await warning()
+    expect(await remove(token)).toMatchObject({ removed: true })
+  })
+
+  it('asks again for the exact unpushed commits in an ignored repository', async () => {
+    const { work, remove, warning, state } = await prepare()
+    const folder = clone(work, 'copy')
+    await commit(folder, 'new.txt')
+    const first = await warning()
+    expect(first.message).toContain(folder)
+    expect(first.message).toMatch(/unpushed|not been pushed/i)
+    await commit(folder, 'new.txt', 'edited')
+    const next = await warning(first.token)
+    await expect(
+      work.manager.remove(work.project, work.record, {
+        branch: 'delete',
+        onlySettled: true,
+        expected: { ...state, hiddenWork: next.token },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await remove(next.token)).toMatchObject({ removed: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+
+  it('checks every hidden file again even when its name and size stay the same', async () => {
+    const { work, remove, warning } = await prepare()
+    const file = path.join(work.at, 'a.txt')
+    git(work.at, 'update-index', '--assume-unchanged', 'a.txt')
+    await writeFile(file, 'first')
+    const first = await warning()
+    expect(first.message).toContain(file)
+    git(work.at, 'update-index', '--skip-worktree', 'docs/guide.txt')
+    const other = path.join(work.at, 'docs', 'guide.txt')
+    await writeFile(other, 'draft')
+    const both = await warning(first.token)
+    expect(both.message).toContain(file)
+    expect(both.message).toContain(other)
+    await writeFile(other, 'later')
+    const last = await warning(both.token)
+    expect(await remove(last.token)).toMatchObject({ removed: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+
+  it('removes a clean tree on the first confirmation', async () => {
+    const { work, remove } = await prepare()
+    expect(await remove()).toMatchObject({ removed: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+})
 
 describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_name, names) => {
   /** Nothing of it is gone, nor of what is beside it, nor its branch in any repository. */

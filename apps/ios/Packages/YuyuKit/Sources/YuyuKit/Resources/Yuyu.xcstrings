@@ -397,6 +397,28 @@
         }
       }
     },
+    "This phone doesn’t recognize this grant. Edit it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机不认识，要到电脑上改"
+          }
+        }
+      }
+    },
+    "Unrecognized grant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "认不出的授权"
+          }
+        }
+      }
+    },
     "Workflow": {
       "extractionState": "manual",
       "localizations": {

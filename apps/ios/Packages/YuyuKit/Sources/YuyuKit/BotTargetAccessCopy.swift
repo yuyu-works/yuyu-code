@@ -19,11 +19,21 @@ public enum BotTargetAccessCopy {
     !isEntireComputer(entry) && !entry.registerProjectOnly && entry.handoff == nil
   }
 
+  /// Single-line visible display name for a Bot in approval titles and buttons.
+  public static func botNameLabel(_ name: String) -> String {
+    VisibleText.singleLine(name)
+  }
+
+  /// Single-line visible display name for a Bot SSH server target in approval titles and buttons.
+  public static func sshServerLabel(alias: String, endpoint: String) -> String {
+    VisibleText.singleLine(alias.isEmpty ? endpoint : alias)
+  }
+
   /// Display name of the target Bot in a handoff request.
   public static func handoffBotLabel(_ handoff: BotTargetAccessEntry.Handoff) -> String {
     let trimmed = handoff.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmed.isEmpty { return VisibleText.marked(trimmed) }
-    return VisibleText.marked("@\(handoff.handle)")
+    if !trimmed.isEmpty { return VisibleText.singleLine(trimmed) }
+    return VisibleText.singleLine("@\(handoff.handle)")
   }
 
   /// Target label used in titles and action buttons, explicitly naming entire-computer scope.
@@ -67,7 +77,7 @@ public enum BotTargetAccessCopy {
     if entry.registerProjectOnly {
       return t("Add \(target) as a project?")
     }
-    let bot = VisibleText.marked(entry.botName)
+    let bot = botNameLabel(entry.botName)
     switch level {
     case .read:
       return t("Let \(bot) read \(target)?")
@@ -100,7 +110,7 @@ public enum BotTargetAccessCopy {
 
   /// Permanent-allow button title distinguishing all four grant levels.
   public static func permanentAllowTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
-    let bot = VisibleText.marked(entry.botName)
+    let bot = botNameLabel(entry.botName)
     let target = targetLabel(for: entry)
     switch level {
     case .read:

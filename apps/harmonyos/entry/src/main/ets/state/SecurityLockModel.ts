@@ -55,6 +55,7 @@ export interface SecurityLockPrefs {
 
 export interface SecurityLockSnapshot {
   loaded: boolean;
+  confirmFullAccess: boolean;
   enabled: boolean;
   locked: boolean;
   authenticating: boolean;
@@ -88,6 +89,7 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
   const prefs = defaultSecurityPrefs();
   return {
     loaded: false,
+    confirmFullAccess: false,
     enabled: prefs.enabled,
     locked: false,
     authenticating: false,
@@ -135,6 +137,24 @@ export function approvalAuthDecision(cap: BiometricCapability): ApprovalAuthDeci
     return 'fallback_unavailable';
   }
   return 'not_enrolled';
+}
+
+/**
+ * Whether a successful auth result may also unlock App Lock when the app locked during the prompt:
+ * - If the prompt did not relax to PIN, or App Lock itself allows PIN, any success unlocks.
+ * - If the prompt allowed PIN while App Lock forbids PIN (e.g. pairing confirmIdentity),
+ *   unlock only when the system explicitly reports biometric verification (face or fingerprint).
+ *   PIN completion or an omitted/unknown authType stays locked (fail closed).
+ */
+export function authResultMayUnlockAppLock(
+  promptAllowedPin: boolean,
+  appLockAllowsPin: boolean,
+  usedMethod: AuthMethodKind | undefined,
+): boolean {
+  if (!promptAllowedPin || appLockAllowsPin) {
+    return true;
+  }
+  return usedMethod === 'face' || usedMethod === 'fingerprint';
 }
 
 export function selectAuthMethods(cap: BiometricCapability, allowPinFallback: boolean): AuthMethodKind[] {

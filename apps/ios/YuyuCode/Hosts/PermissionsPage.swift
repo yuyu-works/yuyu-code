@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What agents may do on a computer: how strictly they ask, what was always allowed and can be
 /// taken back, and what macOS itself lets Kettu do.
@@ -50,8 +50,9 @@ struct PermissionsPage: View {
       if let strict = settings.general.strictPermissions {
         SetSwitch(
           Text("Strict permissions"), note: Text("Ask before anything that isn't only reading"),
-          on: bind(strict, permissiveValue: false) { .init().strictPermissions($0) })
-          .disabled(verifying)
+          on: bind(strict, permissiveValue: false) { .init().strictPermissions($0) }
+        )
+        .disabled(verifying)
       }
       SetSwitch(
         Text("Computer use"), note: computerUse,
@@ -61,8 +62,9 @@ struct PermissionsPage: View {
       if let passwords = settings.general.agentPasswords {
         SetSwitch(
           Text("Let agents type passwords"), note: Text("Each time still asks you"),
-          on: bind(passwords, permissiveValue: true) { .init().agentPasswords($0) })
-          .disabled(verifying)
+          on: bind(passwords, permissiveValue: true) { .init().agentPasswords($0) }
+        )
+        .disabled(verifying)
       }
     } header: {
       Text("Agents")
@@ -485,7 +487,7 @@ struct AllowedBotToolsPage: View {
         ) {}
       },
       takeBack: { item in
-        let left = item.bot.effectiveGrants.filter { $0.id != item.grant.id }
+        let left = BotGrant.removing(item.grant, from: item.bot.effectiveGrants)
         _ = try await host.client.updateBot(item.bot.id, changes: BotChanges(grants: left))
       }
     ) {}

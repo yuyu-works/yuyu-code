@@ -217,6 +217,9 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
@@ -531,9 +534,15 @@ fun BotChatScreen(
             )
         }
         // 同时收集已配对主机上存在未决权限的活跃 bot_work 会话
+        val hostStatesById = allHostPairs.associate { (h, st) -> h.id to st }
+        var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
         for ((h, st) in allHostPairs) {
             for (s in st.sessions) {
                 if (!s.isBotWork || s.bot?.botId != bot.id) continue
+                val homeId = resolveBotHomeHost(h.id, s.bot) {
+                    homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+                }
+                if (homeId != host.id) continue
                 if (s.prepared != null || st.isSessionArchived(s.id)) continue
                 if (s.permissionCount <= 0) continue
                 val key = "${h.id}/${s.id}"

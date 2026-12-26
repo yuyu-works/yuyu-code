@@ -40,13 +40,22 @@ extension HomeRow {
   /// Its sessions that are done, which can be archived together: none that runs, waits or left
   /// something running, and none whose Bot still holds the work open.
   @MainActor func finished(in app: AppModel) -> [SessionSummary] {
-    nodes.compactMap { node in
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    return nodes.compactMap { node in
       guard let summary = node.session, summary.parentId == nil, summary.pinnedAt == nil, !node.needsYou, !node.running
       else { return nil }
       let under = [summary] + node.subagents + node.children.compactMap(\.session) + node.children.flatMap(\.subagents)
       guard !under.contains(where: { $0.stillRunning?.isActive == true }) else { return nil }
-      let home = summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: node.host)?.host } ?? node.host
-      let request = home.botRequest(ofSession: summary.id) ?? node.host.botRequest(ofSession: summary.id)
+      let home = summary.bot.flatMap {
+        app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: node.host.id, snapshotsProvider: snapshots))
+      }
+      let request = home?.botRequest(ofSession: summary.id)
       return request.map(\.status.isTerminal) ?? true ? summary : nil
     }
   }

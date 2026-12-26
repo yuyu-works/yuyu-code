@@ -171,16 +171,28 @@ func TestHeartbeatCountsHostOnceAcrossListeners(t *testing.T) {
 	}
 	check := func(sockets int) {
 		t.Helper()
-		wait(t, fmt.Sprintf("%d sockets in the heartbeat", sockets), func() bool {
-			h := d.heartbeat()
+		// Wait for two more serial heartbeats so any in-flight sample taken before sign-in
+		// has already landed, then check computers strictly on the same heartbeat.
+		before := d.api.Update(nodeID, nil).Beats
+		var got map[string]any
+		wait(t, fmt.Sprintf("%d sockets in a settled heartbeat", sockets), func() bool {
+			row := d.api.Update(nodeID, nil)
+			if row.Beats < before+2 {
+				return false
+			}
+			var h map[string]any
+			if err := json.Unmarshal([]byte(row.LastHeartbeat), &h); err != nil {
+				t.Fatal(err)
+			}
 			if h["tcpConnections"] != float64(sockets) {
 				return false
 			}
-			if h["computers"] != 1.0 {
-				t.Fatalf("got %v hosts for %d sockets, want 1", h["computers"], sockets)
-			}
+			got = h
 			return true
 		})
+		if got["computers"] != 1.0 {
+			t.Fatalf("got %v hosts for %d sockets, want 1", got["computers"], sockets)
+		}
 	}
 	check(1)
 	d.hostRD(token)

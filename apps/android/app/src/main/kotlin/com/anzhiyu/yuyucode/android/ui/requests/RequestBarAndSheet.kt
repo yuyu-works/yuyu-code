@@ -923,11 +923,11 @@ private fun RequestSheetPage(
                             request = explicitRequest,
                             needBot = bot,
                         )
-                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.pairedBotHomeHostById(it) }
                         val botHomeState = botHomeHost?.state?.collectAsState()?.value
                         val matchingWorkReq = if (isBotWorkSession) {
                             findBotWorkRequest(
-                                requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                                requests = botHomeState?.botRequests.orEmpty(),
                                 workSessionId = item.sessionId!!,
                                 explicitRequestId = sessionSummary?.bot?.requestId,
                             )
@@ -972,7 +972,7 @@ private fun RequestSheetPage(
                                 item.host
                             }
                             val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
-                                if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                                if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                             }
                             val targetConnected = if (targetHost.id != item.host.id) {
                                 targetHost.isOnline
@@ -1320,12 +1320,19 @@ internal fun NeedItemMark(
     size: Dp = 30.dp,
 ) {
     val colors = Palette.colors
-    if (bot != null && bot.bot != null) {
+    val avatarHost = bot?.let {
+        if (it.hostId == item.host.id) {
+            item.host.takeIf { h -> h.isPairedBotHomeHost }
+        } else {
+            item.host.app?.pairedBotHomeHostById(it.hostId)
+        }
+    }
+    if (bot != null && bot.bot != null && avatarHost != null) {
         BotAvatarView(
             avatar = bot.bot.avatar,
             name = bot.name,
             size = size,
-            host = item.host,
+            host = avatarHost,
             botId = bot.botId,
         )
     } else {

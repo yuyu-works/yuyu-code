@@ -14,6 +14,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { YuyuIcon } from './YuyuIcon';
 
 export function memoryStateSuffix(state: MemoryLayerBackendState, s: HostAdminStrings): string {
@@ -22,6 +23,11 @@ export function memoryStateSuffix(state: MemoryLayerBackendState, s: HostAdminSt
   if (state === 'missing') return s.memoryProviderStateMissing;
   if (state === 'error') return s.memoryProviderStateError;
   return '';
+}
+
+export function memoryPickerStateLabel(state: MemoryLayerBackendState, lang: AppLanguage): string {
+  if (state === 'ready') return yuyuUiCopy(lang).memoryProviderReady;
+  return memoryStateSuffix(state, hostAdminStrings(lang));
 }
 
 export function memoryStatusInk(state: MemoryLayerBackendState, palette: ThemePalette): string {

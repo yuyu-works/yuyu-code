@@ -131,6 +131,9 @@ function plain(source) {
   for (const found of code.matchAll(/\.stateStyles\(/g)) {
     edits.push([found.index, closing(code, found.index + found[0].length - 1) + 1, '']);
   }
+  for (const found of code.matchAll(/@Styles\s+\w+\s*\(\s*\)\s*\{/g)) {
+    edits.push([found.index, closing(code, found.index + found[0].length - 1) + 1, '']);
+  }
   let out = '';
   let from = 0;
   for (const [start, end, text] of edits.sort((a, b) => a[0] - b[0])) {
@@ -212,6 +215,7 @@ export const textOn = (page) => words(draw(page));
 
 /** What was set on each component of a kind, for what comes from the system instead of from a press. */
 export const all = (page, name) => nodes(draw(page)).filter((node) => node.name === name).map(({ set }) => set);
+export const textNodes = (page) => nodes(draw(page)).filter((node) => node.name === 'Text').map(({ args, set }) => ({ text: String(args[0] ?? ''), set }));
 
 /** A menu drawn by a builder. It is built each time it opens, so it keeps nothing from the last time. */
 function menu(page, build) {

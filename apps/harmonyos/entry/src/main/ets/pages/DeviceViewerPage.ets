@@ -622,9 +622,15 @@ export struct DeviceViewerPage {
           // Floating bottom bars (Recording pill + Unified Operator Card)
           Column({ space: 8 }) {
             if (this.recording) {
-              Row({ space: 10 }) {
-                Column().width(9).height(9).borderRadius(4.5).backgroundColor(this.palette.dangerStrong);
-                Text(`${this.copy().recording} · ${formatDurationMinuteSecond(this.recordingSeconds)}`)
+              Row({ space: 8 }) {
+                Text(this.copy().recording)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.dangerStrong)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .backgroundColor(this.palette.dangerTint)
+                  .borderRadius(999);
+                Text(formatDurationMinuteSecond(this.recordingSeconds))
                   .fontSize(13).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
                 Button(this.copy().stopTurn)
                   .height(30).fontSize(12.5).fontWeight(600).fontColor('#FFFFFF')

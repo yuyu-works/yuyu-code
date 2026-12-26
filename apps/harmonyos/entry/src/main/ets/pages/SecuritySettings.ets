@@ -1,6 +1,7 @@
 // Security & Biometric Lock settings subpage backed by HarmonyOS @kit.UserAuthenticationKit
 // and Window privacy mode.
 
+import { emptyNotificationSnapshot, NOTIFICATION_STATE_KEY, notificationController, NotificationSnapshot } from '../state/NotificationController';
 import type { AppStore } from '../state/AppStore';
 import {
   AuthAttemptOutcome,
@@ -52,6 +53,7 @@ export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: Yuy
 @Component
 export struct SecuritySettings {
   @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @StorageLink(NOTIFICATION_STATE_KEY) notifState: NotificationSnapshot = emptyNotificationSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -157,6 +159,45 @@ export struct SecuritySettings {
         this.toast(msg);
       }
     });
+  }
+
+  private async changeVerification(full: boolean, next: boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const title = yuyuSecurityText(this.strings.language).promptChangeSecurity;
+      const outcome = full ? await securityLock.setConfirmFullAccess(next, title)
+        : await securityLock.verifySensitiveAction(title);
+      if (!full && outcome === 'success') notificationController.setRequireAuthBeforeAllow(next);
+      this.toast(securityOutcomeMessage(outcome, this.strings));
+    } finally {
+      this.busy = false;
+      securityLock.refreshCapability();
+    }
+  }
+
+  @Builder
+  private VerificationRow(full: boolean) {
+    Row({ space: 12 }) {
+      Stack() {
+        YuyuIcon({ icon: full ? 'shield' : 'shield-check', iconSize: 20, tint: this.palette.iconInk });
+      }
+      .width(24);
+      Text(full ? yuyuSecurityText(this.strings.language).confirmFullAccess
+        : yuyuSecurityText(this.strings.language).confirmApprovals)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      ForEach([this.security.rev], (_rev: number) => {
+        Toggle({ type: ToggleType.Switch,
+          isOn: full ? this.security.confirmFullAccess : this.notifState.prefs.requireAuthBeforeAllow })
+          .selectedColor(this.palette.switchOn)
+          .enabled(!this.busy && hasAnyEnrolledAuth(this.security.capability))
+          .onChange((on: boolean): void => { void this.changeVerification(full, on); });
+      }, (rev: number): string => `verify:${full}:${rev}`);
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 });
   }
 
   build() {
@@ -304,6 +345,18 @@ export struct SecuritySettings {
           }
         }
         .groupCard();
+      }
+      .width('100%');
+
+      Column() {
+        this.SectionHeader(yuyuSecurityText(this.strings.language).sensitiveActions);
+        Column() {
+          this.VerificationRow(false);
+          this.RowDivider(14);
+          this.VerificationRow(true);
+        }
+        .groupCard();
+        this.SectionFooter(yuyuSecurityText(this.strings.language).sensitiveFooter);
       }
       .width('100%');
 

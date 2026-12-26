@@ -101,6 +101,7 @@ export function parseSshVaultServer(raw: unknown): SshVaultServer | undefined {
   return {
     id,
     alias,
+    name: optStr(o.name),
     host,
     port: Math.max(1, Math.round(num(o.port, 22))),
     username: str(o.username) || str(o.user),

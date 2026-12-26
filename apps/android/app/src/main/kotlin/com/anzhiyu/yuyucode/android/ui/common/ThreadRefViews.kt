@@ -385,8 +385,36 @@ private fun ThreadRefFacts(app: AppModel, refs: ThreadRefs, record: ThreadRefRec
     val request = record.request
     // The computer that runs it knows its project, agents and models; the one that keeps the Bot, its name.
     val runsOn = remember(record.hostId) { app.hostById(record.hostId) }?.state?.collectAsState()?.value
-    val botHostId = record.requestHostId ?: session?.bot?.homeHostId ?: record.hostId
-    val keeper = remember(botHostId) { app.hostById(botHostId) }?.state?.collectAsState()?.value
+    val directBotHostId = record.requestHostId ?: record.hostId.takeIf { session?.bot?.homeHostId.isNullOrBlank() }
+    val directKeeperHost = remember(directBotHostId) { directBotHostId?.let { app.pairedBotHomeHostById(it) } }
+    val directKeeperState = directKeeperHost?.state?.collectAsState()?.value
+    val needsCrossHostBotLookup = record.requestHostId == null && !session?.bot?.homeHostId.isNullOrBlank()
+    val crossHostBotHosts = if (needsCrossHostBotLookup) {
+        app.state.collectSliceAsState { it.hosts }.value
+    } else {
+        emptyList()
+    }
+    val crossHostBotPairs = collectKeyedHostStates(crossHostBotHosts)
+    val keeperStatesById = remember(directKeeperHost, directKeeperState, needsCrossHostBotLookup, crossHostBotPairs) {
+        buildMap {
+            if (needsCrossHostBotLookup) {
+                for ((h, st) in crossHostBotPairs) {
+                    if (!h.isDeviceForgotten && st.isPairedBotHomeHost) put(h.id, st)
+                }
+            } else if (
+                directKeeperHost != null &&
+                directKeeperState != null &&
+                !directKeeperHost.isDeviceForgotten &&
+                directKeeperState.isPairedBotHomeHost
+            ) {
+                put(directKeeperHost.id, directKeeperState)
+            }
+        }
+    }
+    val botHostId = remember(record, keeperStatesById) {
+        resolveThreadRefBotHomeHostId(record, keeperStatesById)
+    }
+    val keeper = botHostId?.let { keeperStatesById[it] }
 
     val mark = record.mark
     // Delivered work that waits for a choice needs the user, whatever its own status says.

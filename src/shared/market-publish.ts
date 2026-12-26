@@ -675,6 +675,8 @@ export interface MarketFailure {
   problems?: MarketProblem[]
   bytes?: number
   limit?: number
+  /** How long the service asks to wait, when it refused for too many requests and said so. */
+  retryAfterMs?: number
   /** Where the publisher lets Kettu's GitHub App read the repository. */
   installUrl?: string
   /** What the publisher's GitHub account may do in the repository. */

@@ -603,15 +603,23 @@ export struct HostViewPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                 }
                 Row({ space: 6 }) {
-                  Column()
-                    .width(7).height(7).borderRadius(4)
-                    .backgroundColor(this.online() ? this.palette.online : this.palette.ink3);
-                  Text(`${this.statusText(this.host()!)} · ${platformDisplayName(this.host()!.platform)} · v${this.host()!.version}`)
+                  Text(this.statusText(this.host()!))
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.online() ? this.palette.success : this.palette.ink3)
+                    .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                    .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
+                    .borderRadius(999)
+                    .maxLines(1);
+                  Text(`${platformDisplayName(this.host()!.platform)} · v${this.host()!.version}`)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
                 }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);

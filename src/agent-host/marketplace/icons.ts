@@ -14,6 +14,7 @@ import {
 } from '@shared/avatar-packs'
 import type { MarketCall, MarketIcon, MarketResults } from '@shared/market-publish'
 import type { LogFn } from '../storage'
+import { askAgainWhenLimited, type Wait } from './limited-calls'
 import { checkIcon, checkPreviewImage, iconDataUrl } from '../plugins/icon'
 
 const SHA256 = /^[0-9a-f]{64}$/
@@ -32,6 +33,7 @@ export interface MarketIconsDeps {
   log: LogFn
   call(call: Extract<MarketCall, { kind: 'icon' }>): Promise<MarketResults['icon']>
   now?: () => number
+  wait?: Wait
 }
 
 const sha256 = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex')
@@ -133,11 +135,10 @@ export class MarketIcons {
     }
     let answer: MarketResults['icon']
     try {
-      answer = await this.deps.call({
-        kind: 'icon',
-        url: asset.url,
-        avatar: true,
-      })
+      answer = await askAgainWhenLimited(
+        () => this.deps.call({ kind: 'icon', url: asset.url, avatar: true }),
+        this.deps.wait,
+      )
     } catch (error) {
       this.retryAt.set(key, this.now() + RETRY_MS)
       this.deps.log('warn', `Could not fetch an avatar pack preview: ${(error as Error).message}`)

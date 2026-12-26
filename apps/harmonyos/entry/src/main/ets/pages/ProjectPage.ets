@@ -18,6 +18,7 @@ import {
   waitingPermissionCountElsewhere,
 } from '@yuyu/kit';
 import type {
+  BotHomeHostSnapshot,
   BotView,
   HomeNode,
   Project,
@@ -291,12 +292,20 @@ export struct ProjectPage {
     const work = this.activeBotWorkSessions();
     const out: BotView[] = [];
     const seen = new Set<string>();
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.store.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     for (let i = 0; i < work.length; i++) {
-      const botId = work[i].bot?.botId;
-      if (botId === undefined || seen.has(botId)) continue;
-      seen.add(botId);
-      const found = this.store.bots.find((b: BotView): boolean => b.id === botId);
-      if (found !== undefined) out.push(found);
+      const found = this.store.resolveBotForSession(work[i].hostId, work[i].bot, getSnapshots);
+      if (found === undefined) continue;
+      const key = `${found.hostId}/${found.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(found);
     }
     return out;
   }
@@ -1026,7 +1035,7 @@ export struct ProjectPage {
                     quiet: true,
                     reduceMotion: this.store.reduceMotion,
                   });
-                }, (bot: BotView): string => `${bot.id}:${bot.status}:${botFaceKey(bot)}`);
+                }, (bot: BotView): string => `${bot.hostId}/${bot.id}:${bot.status}:${botFaceKey(bot)}:${this.store.botAvatarUrl(bot.hostId, bot.id)}`);
               }
               .height(34)
               .padding({ left: 6, right: 6 })

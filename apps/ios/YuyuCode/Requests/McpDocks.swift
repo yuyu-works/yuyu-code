@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What the dock shows above the answers of the two MCP requests: the folder's card for its own
 // settings, and an agent's card that adds or switches a library server.
@@ -129,7 +129,8 @@ struct ProjectSettingsDock: View {
       return Text("Declared in the project’s .mcp.json. Once used, they run on this computer as you.")
     }
     let named = files.map {
-      Text(verbatim: VisibleText.marked($0)).font(Typography.mono(12, relativeTo: .footnote, protected: true)).foregroundStyle(Palette.ink)
+      Text(verbatim: VisibleText.marked($0)).font(Typography.mono(12, relativeTo: .footnote, protected: true))
+        .foregroundStyle(Palette.ink)
     }
     let list = named.isEmpty ? Text(verbatim: "") : Self.joined(named)
     var text = Text(
@@ -311,16 +312,143 @@ struct McpTargetWords: View {
 }
 
 /// What the dock shows above its answers, scrolling past 300 points so the answers stay at the
-/// thumb with the keyboard down.
+/// thumb with the keyboard down. When overflowing inside an approval dock (`requestFoldGate`),
+/// allowing stays blocked until the user has scrolled to the bottom so long paths never hide
+/// later grants off-screen.
 struct DockScroll<Content: View>: View {
+  private static var maxHeight: CGFloat { CGFloat(DockScrollReview.maxViewport) }
+
+  var scrollKey: String = ""
   @ViewBuilder var content: Content
-  @State private var height: CGFloat = 0
+  @Environment(\.requestFoldGate) private var foldGate
+
+  init(scrollKey: String = "", @ViewBuilder content: () -> Content) {
+    self.scrollKey = scrollKey
+    self.content = content()
+  }
 
   var body: some View {
-    ScrollView {
-      content.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-    }
-    .scrollBounceBehavior(.basedOnSize)
-    .frame(height: height > 0 ? min(height, 300) : nil)
+    DockScrollBody(scrollKey: scrollKey, maxHeight: Self.maxHeight, content: content)
+      .id(scrollKey)
+      .onChange(of: scrollKey) { oldKey, _ in
+        let oldId = oldKey.isEmpty ? "dock-scroll" : "dock-scroll:\(oldKey)"
+        foldGate?.remove(oldId)
+      }
   }
+}
+
+private struct DockScrollBody<Content: View>: View {
+  let scrollKey: String
+  let maxHeight: CGFloat
+  let content: Content
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var height: CGFloat = 0
+  @State private var review: DockScrollReview
+  @State private var scrollPosition = ScrollPosition(edge: .top)
+
+  init(scrollKey: String, maxHeight: CGFloat, content: Content) {
+    self.scrollKey = scrollKey
+    self.maxHeight = maxHeight
+    self.content = content
+    _review = State(initialValue: DockScrollReview(key: scrollKey))
+  }
+
+  private var scrollId: String {
+    scrollKey.isEmpty ? "dock-scroll" : "dock-scroll:\(scrollKey)"
+  }
+
+  private var showsScrollHint: Bool {
+    foldGate != nil && review.overflows && !review.isReviewedToBottom
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ScrollView {
+        content.onGeometryChange(for: CGFloat.self, of: \.size.height) { nextHeight in
+          height = nextHeight
+          let measured = Double(nextHeight)
+          let viewport = min(measured, Double(maxHeight))
+          let visibleBottom =
+            measured <= Double(maxHeight) + DockScrollReview.overflowThreshold
+            ? measured
+            : max(viewport, review.key == scrollKey ? review.visibleBottom : viewport)
+          review.update(
+            key: scrollKey,
+            contentHeight: measured,
+            viewportHeight: viewport,
+            visibleBottom: visibleBottom
+          )
+          reportScrollState()
+        }
+      }
+      .scrollPosition($scrollPosition)
+      .onScrollGeometryChange(
+        for: DockScrollGeometrySample.self,
+        of: { geo in
+          DockScrollGeometrySample(
+            contentHeight: Double(geo.contentSize.height),
+            viewportHeight: Double(geo.containerSize.height),
+            visibleBottom: Double(geo.visibleRect.maxY)
+          )
+        }
+      ) { _, sample in
+        review.update(
+          key: scrollKey,
+          contentHeight: sample.contentHeight,
+          viewportHeight: sample.viewportHeight,
+          visibleBottom: sample.visibleBottom
+        )
+        reportScrollState()
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .scrollIndicators(review.overflows ? .visible : .automatic)
+      .frame(height: height > 0 ? min(height, maxHeight) : maxHeight)
+
+      if showsScrollHint {
+        Button {
+          scrollDownOneStep()
+        } label: {
+          HStack(spacing: 5) {
+            Image(icon: .chevronDown).font(Typography.icon(11, .semibold))
+            Text("Scroll to the bottom to review all", tableName: "Yuyu")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption, protected: true))
+          }
+          .foregroundStyle(Palette.att)
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.vertical, 3)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .onAppear {
+      if review.key != scrollKey {
+        review.reset(key: scrollKey)
+      }
+      reportScrollState()
+    }
+    .onDisappear {
+      foldGate?.remove(scrollId)
+    }
+  }
+
+  private func reportScrollState() {
+    guard let foldGate else { return }
+    foldGate.reportScroll(scrollId, reviewed: review.isReviewedToBottom) {
+      scrollDownOneStep()
+    }
+  }
+
+  private func scrollDownOneStep() {
+    let target = review.nextScrollTargetY
+    withAnimation(.easeOut(duration: 0.25)) {
+      scrollPosition.scrollTo(y: target)
+    }
+  }
+}
+
+private struct DockScrollGeometrySample: Equatable {
+  var contentHeight: Double
+  var viewportHeight: Double
+  var visibleBottom: Double
 }

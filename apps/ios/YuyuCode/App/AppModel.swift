@@ -1412,6 +1412,11 @@ final class AppModel {
 
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
 
+  /// Returns the host only if it is still paired to this device as a recognizable Bot home host.
+  func pairedBotHomeHost(_ id: String) -> HostModel? {
+    host(id).flatMap { $0.isPairedBotHomeHost ? $0 : nil }
+  }
+
   /// The Bots of all paired computers whose work sessions show in projects unless a session says
   /// otherwise.
   var shownProjectBotIds: Set<String> {
@@ -1424,21 +1429,51 @@ final class AppModel {
     return ids
   }
 
-  /// Resolves the owning Bot and its home host for a session's Bot metadata, checking `homeHostId`
-  /// first and falling back to `fallbackHost` or any paired host.
-  func resolveBot(for ref: BotSessionRef, fallbackHost: HostModel) -> (bot: BotView, host: HostModel)? {
-    if let homeId = ref.homeHostId, let home = host(homeId), let bot = home.bot(ref.botId) {
-      return (bot, home)
+  /// Builds per-host ownership snapshots for `BotHomeHost.resolve`.
+  func botHomeHostSnapshots() -> [BotHomeHostSnapshot] {
+    hosts.compactMap { h in
+      guard h.isPairedBotHomeHost else { return nil }
+      return BotHomeHostSnapshot(
+        hostId: h.id,
+        pairedDeviceHostIds: h.pairedDeviceHostIds,
+        botIds: Set(h.bots.map(\.id)),
+        botRequestIds: Set(h.botRequests.map(\.id)),
+        workBotRefs: h.summaries.values.compactMap { $0.origin == .botWork ? $0.bot : nil }
+      )
     }
-    if let bot = fallbackHost.bot(ref.botId) {
-      return (bot, fallbackHost)
+  }
+
+  /// Resolves the owning computer host ID for a Bot session running on `sessionHostId`.
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref) {
+      snapshots ?? botHomeHostSnapshots()
     }
-    for candidate in hosts {
-      if let bot = candidate.bot(ref.botId) {
-        return (bot, candidate)
-      }
-    }
-    return nil
+  }
+
+  /// Resolves the owning computer host ID using a caller-supplied lazy snapshot cache so loops
+  /// build host snapshots at most once per pass (and zero times when every row is same-host).
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref, hosts: snapshotsProvider)
+  }
+
+  /// Resolves the owning Bot and its home host for a session's Bot metadata without ever falling
+  /// back to a synced Bot with the same ID on another computer when the sender is unrecognized.
+  func resolveBot(
+    for ref: BotSessionRef,
+    fallbackHost: HostModel,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> (bot: BotView, host: HostModel)? {
+    let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
+    guard let home = pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
+    return (bot, home)
   }
 
   /// 在首页编辑电脑顺序时重排当前可见主机，同时保留其他账号主机的原槽位。
@@ -2083,9 +2118,9 @@ final class AppModel {
     }
     let botRef = summary?.bot ?? sessionView?.bot
     let botId = botRef?.botId
-    let botHomeHostId = botRef?.homeHostId
-    let resolvedBotHomeId = botHomeHostId ?? host.id
-    let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
+    let resolvedBotHomeId = botRef.map { resolveBotHomeHost(for: $0, on: host.id) } ?? host.id
+    let botHomeHostId = botRef != nil ? resolvedBotHomeId : nil
+    let resolvedBot = botId.flatMap { self.pairedBotHomeHost(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
     // The Bot's own page is its main chat, so only another chat goes on top of it.
     let botChat = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId) : nil
