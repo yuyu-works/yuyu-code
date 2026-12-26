@@ -1391,6 +1391,18 @@ export struct SearchMarketplace {
     return this.installedQuery.trim().length > 0;
   }
 
+  private showBuiltInTools(category: MarketplaceCategory): boolean {
+    return (category === 'all' || category === 'mcp') &&
+      this.ms().installedBuiltInTitle.toLowerCase().includes(this.installedQuery.trim().toLowerCase());
+  }
+
+  private matchingAgentPlugins(): ParsedAgentOwnPlugin[] {
+    const q = this.installedQuery.trim().toLowerCase();
+    if (!q) return this.agentOwnPlugins;
+    return this.agentOwnPlugins.filter((p: ParsedAgentOwnPlugin): boolean =>
+      `${p.id} ${p.harness} ${p.scope}`.toLowerCase().includes(q));
+  }
+
   private installedCountForCategory(cat: MarketplaceCategory): number {
     if (cat === 'theme') {
       if (this.themeRev < 0) return 1;
@@ -1409,8 +1421,9 @@ export struct SearchMarketplace {
       return count;
     }
     const all = this.filteredUserInstalledItems();
-    if (cat === 'all') return all.length;
-    let n = 0;
+    let n = this.showBuiltInTools(cat) ? 1 : 0;
+    if (cat === 'all' || cat === 'plugin') n += this.matchingAgentPlugins().length;
+    if (cat === 'all') return all.length + n;
     for (let i = 0; i < all.length; i++) {
       if (all[i].kind === cat) n++;
     }
@@ -2640,7 +2653,7 @@ export struct SearchMarketplace {
             }
 
             // 4b. Active theme summary entry row in Installed > All
-            if (this.installedCategory === 'all') {
+            if (this.installedCategory === 'all' && !this.isInstalledSearchActive()) {
               Row({ space: 12 }) {
                 ThemeSwatchPreview({
                   light: themeStore.activeTheme() !== null
@@ -2680,7 +2693,7 @@ export struct SearchMarketplace {
             }
 
             // 5. Built into Kettu entry row
-            if (this.installedCategory === 'all' || this.installedCategory === 'mcp' || this.installedCategory === 'skill') {
+            if (this.showBuiltInTools(this.installedCategory)) {
               Row({ space: 12 }) {
                 MarketItemTile({
                   kind: 'mcp',
@@ -2713,7 +2726,7 @@ export struct SearchMarketplace {
             }
 
             // 6. Read-only harness-native plugins (Claude Code / Codex)
-            if (this.agentOwnPlugins.length > 0 && (this.installedCategory === 'all' || this.installedCategory === 'plugin')) {
+            if (this.matchingAgentPlugins().length > 0 && (this.installedCategory === 'all' || this.installedCategory === 'plugin')) {
               Column({ space: 6 }) {
                 Row() {
                   Text(this.ms().harnessPluginsSection)
@@ -2729,7 +2742,7 @@ export struct SearchMarketplace {
                 .padding({ left: 4, right: 4 });
 
                 Column({ space: 0 }) {
-                  ForEach(this.agentOwnPlugins, (own: ParsedAgentOwnPlugin, idx: number) => {
+                  ForEach(this.matchingAgentPlugins(), (own: ParsedAgentOwnPlugin, idx: number) => {
                     if (idx > 0) {
                       Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
                     }

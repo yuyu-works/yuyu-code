@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as market from '../main/ets/state/MarketplaceProtocol.ts';
+import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+
+const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+  ...kit, ...market, ...copy, ...load('theme/MarketplaceStrings.ets'), yuyuUiCopy,
+  themeStore: { installed: [], activeTheme: () => null, selectedId: 'other', selectedName: 'Cloud' },
+  emptyInstanceSnapshot: () => ({ policy: { allowPublicMarketplace: true } }),
+  providersThemesStrings: () => ({ themeBuiltinName: 'Default' }),
+  kettuThemePreview: () => ({}), scaledFont: n => n, DARK_PALETTE: { app: 'dark' },
+});
+
+function shelf(build = 'InstalledSpaceBody') {
+  const page = Object.assign(new SearchMarketplace.struct(), {
+    store: { hosts: [{ id: 'A', name: 'Work', connection: 'direct' }], hostPlugins: () => [] },
+    hostId: 'A', activeHostId: 'A', palette: {}, strings: { language: 'en' },
+    installedLoading: false, discoverLoading: false, installedSummary: kit.buildInstalledSummary({}),
+  });
+  page.build = page[build];
+  return page;
+}
+
+test('installed search counts only visible tools and matching native plugins', () => {
+  const page = shelf();
+  const ms = page.ms();
+  page.agentOwnPlugins = [{ id: 'Weather', harness: 'Agent', scope: 'local', version: null }];
+  page.installedQuery = '  WEATHER ';
+  assert.equal(page.installedCountForCategory('plugin'), 1);
+  assert.equal(page.installedCountForCategory('all'), 1);
+  assert.ok(textOn(page).includes('Weather'));
+  assert.ok(!textOn(page).includes(ms.installedBuiltInTitle));
+  assert.ok(!textOn(page).includes('Cloud'));
+  page.installedQuery = ms.installedBuiltInTitle;
+  assert.equal(page.installedCountForCategory('mcp'), 1);
+  assert.ok(textOn(page).includes(ms.installedBuiltInTitle));
+  assert.ok(!textOn(page).includes(ms.installedNoMatches));
+  assert.ok(!textOn(page).includes('Weather'));
+  page.installedQuery = 'no-match';
+  assert.ok(textOn(page).includes(ms.installedNoMatches));
+  assert.ok(!textOn(page).includes(ms.installedBuiltInTitle));
+});
