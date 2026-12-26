@@ -63,12 +63,22 @@ export function restoredOrigins(
 ): Map<string, MessageOrigin> {
   const wanted = kept.map((item) => cleaned(stripLegacyBotContext(item.text)))
   const out = new Map<string, MessageOrigin>()
+  // Reserve origins already present, including on a later identical message. An earlier
+  // insertion must not impersonate the sender of that message.
+  const taken = new Set<number>()
+  for (const entry of entries) {
+    if (entry.kind !== 'user' || !originOf(entry)) continue
+    const text = originText(entry.content)
+    const index = wanted.findIndex((want, i) => !taken.has(i) && want === text)
+    if (index >= 0) taken.add(index)
+  }
   let next = 0
   for (const entry of entries) {
     if (entry.kind !== 'user' || originOf(entry)) continue
     const text = originText(entry.content)
     if (!text) continue
     for (let i = next; i < kept.length; i++) {
+      if (taken.has(i)) continue
       const want = wanted[i]!
       if (want && (text === want || text.endsWith(`\n\n${want}`))) {
         out.set(entry.id, kept[i]!.origin)

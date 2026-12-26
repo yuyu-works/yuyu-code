@@ -1,0 +1,154 @@
+import { stripPromptHeaders } from '@shared/prompt-headers'
+import type { ThreadEntry } from '@shared/thread'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { withoutAhead } from '../session-updates'
+import { originText, restoredOrigins, type StoredOrigin } from '../threads/origins'
+import { withoutCommands } from './prompt-sender'
+import { sanitizeEntries } from './stored-entries'
+
+const mismatch = (): HostError => new HostError('unavailable', t('session.reloadMismatch'))
+
+/** The adapters already decode native commands. Strip host-only blocks before matching too. */
+function clean(entry: ThreadEntry): ThreadEntry[] {
+  if (entry.kind !== 'user') return [entry]
+  const content = withoutCommands(entry.content).flatMap((part): typeof entry.content => {
+    if (part.type !== 'text') return [part]
+    const text = stripPromptHeaders(withoutAhead(part.text))
+    // A handoff can itself quote an earlier handoff.
+    const end = '</earlier_conversation>'
+    const at = text.lastIndexOf(end)
+    const body = /^\s*<earlier_conversation>/.test(text)
+      ? at < 0 ? '' : withoutAhead(text.slice(at + end.length).trimStart())
+      : text
+    return body.trim() ? [{ ...part, text: body }] : []
+  })
+  return content.length ? [{ ...entry, content }] : []
+}
+
+function messageKey(entry: ThreadEntry): string | null {
+  if (entry.kind === 'user' && !entry.shown) {
+    const text = originText(entry.content.map((part) =>
+      part.type === 'text' && part.command ? { ...part, text: part.command.sent } : part,
+    ))
+    return text ? 'user:' + text : null
+  }
+  if (entry.kind === 'agent' || entry.kind === 'thought') return entry.kind + ':' + entry.markdown
+  return null
+}
+
+type Pair = { local: number; remote: number }
+
+function note(map: Map<string, number>, key: string, pos: number): void {
+  map.set(key, map.has(key) ? -1 : pos)
+}
+
+function ref(entry: ThreadEntry): string | undefined {
+  return entry.kind === 'user' ? entry.agentRef : undefined
+}
+
+/** A turn can contain several prompts. Only fall back from item id to turn id if unambiguous. */
+function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pair[] {
+  const ids = new Map<string, number>()
+  const refs = new Map<string, number>()
+  const oldRefs = new Map<string, number>()
+  for (const [i, entry] of saved.entries()) {
+    const key = ref(entry)
+    if (key) note(oldRefs, key, i)
+  }
+  for (const [i, entry] of replay.entries()) {
+    if (!/^e:\d+$/.test(entry.id)) note(ids, entry.id, i)
+    const key = ref(entry)
+    if (key) note(refs, key, i)
+  }
+  const pairs: Pair[] = []
+  let previous = -1
+  for (const [local, entry] of saved.entries()) {
+    const key = ref(entry)
+    let remote = ids.get(entry.id)
+    if (key && oldRefs.get(key) === local) {
+      const byRef = refs.get(key) ?? ids.get('m:' + key)
+      if (byRef !== undefined && byRef >= 0) {
+        if (remote !== undefined && remote !== byRef) throw mismatch()
+        remote = byRef
+      }
+    }
+    if (remote === undefined) continue
+    const other = replay[remote]
+    if (!other || other.kind !== entry.kind || (key && ref(other) && ref(other) !== key)) throw mismatch()
+    if (local < start) {
+      previous = Math.max(previous, remote)
+      continue
+    }
+    if (remote <= previous) throw mismatch()
+    if (!pairs.length) pairs.push({local: start - 1, remote: previous})
+    pairs.push({local, remote})
+    previous = remote
+  }
+  if (!pairs.length) throw mismatch()
+  pairs.push({local: saved.length, remote: replay.length})
+  return pairs
+}
+
+function texts(entries: ThreadEntry[], from: number, to: number): Map<string, number> {
+  const positions = new Map<string, number>()
+  for (let i = from; i < to; i++) {
+    const key = messageKey(entries[i]!)
+    if (key) note(positions, key, i)
+  }
+  return positions
+}
+
+/** Only insert before a known match, after any local cards belonging to the preceding entry. */
+export function fillHistory(
+  saved: ThreadEntry[], native: ThreadEntry[], start: number, origins: readonly StoredOrigin[],
+): ThreadEntry[] {
+  const replay = sanitizeEntries(native).flatMap(clean)
+  const pairs = anchors(saved, replay, start)
+  const entries = saved.slice(0, start)
+  const ids = new Set(saved.map((entry) => entry.id))
+  for (let i = 1; i < pairs.length; i++) {
+    const left = pairs[i - 1]!
+    const right = pairs[i]!
+    let cursor = left.local + 1
+    const from = left.remote + 1
+    const local = texts(saved, cursor, right.local)
+    const remote = texts(replay, from, right.remote)
+    let pending: ThreadEntry[] = []
+    const flush = (at: number): void => {
+      while (cursor < at) entries.push(saved[cursor++]!)
+      for (const entry of pending) entries.push(entry)
+      pending = []
+      if (at < saved.length) entries.push(saved[cursor++]!)
+    }
+    for (let j = from; j < right.remote; j++) {
+      const entry = replay[j]!
+      const key = messageKey(entry)
+      const pos = key ? local.get(key) : undefined
+      if (key && pos !== undefined) {
+        if (pos < 0 || remote.get(key) !== j) continue
+        if (!ref(entry) || !ref(saved[pos]!) || ref(entry) === ref(saved[pos]!)) {
+          if (pos < cursor) throw mismatch()
+          flush(pos)
+          continue
+        }
+      }
+      if (ids.has(entry.id)) throw mismatch()
+      pending.push(entry)
+    }
+    flush(right.local)
+  }
+  const restored = restoredOrigins(entries, origins)
+  return entries.map((entry) => {
+    const origin = !ids.has(entry.id) && restored.get(entry.id)
+    return origin ? { ...entry, ...origin } : entry
+  })
+}
+
+/** Removing all insertions must recover the exact original objects in their original order. */
+export function preservesHistory(saved: ThreadEntry[], entries: ThreadEntry[]): boolean {
+  const ids = new Set(saved.map((entry) => entry.id))
+  const original = entries.filter((entry) => ids.has(entry.id))
+  return new Set(entries.map((entry) => entry.id)).size === entries.length &&
+    original.length === saved.length && original.every((entry, i) => entry === saved[i])
+}

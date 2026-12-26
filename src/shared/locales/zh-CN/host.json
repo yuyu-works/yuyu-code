@@ -51,6 +51,8 @@
     "reloadHeld": "其他程序正在使用这个会话。请先在那边关闭会话，再重试。",
     "reloadUnsupported": "这个会话不支持重新读取历史。",
     "reloadFailed": "智能体的历史记录不存在、为空或无法读取。已保存的对话没有改动。",
+    "reloadMismatch": "两边的记录对不上。已保存的对话没有改动。",
+    "reloadUnchanged": "无法确认已有的内容完整，已保存的对话没有动。",
     "reloadSaveFailed": "已重新读取历史，但未能保存。请检查磁盘空间后重试。",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",

@@ -4189,7 +4189,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
-  'sessions.rereadHistory': { params: { sessionId: string }; result: void }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: boolean }
   // Reads the native conversation branch tree inside a single session (Pi).
   'sessions.branches': {
     params: { sessionId: string }

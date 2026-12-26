@@ -441,10 +441,11 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             disabled={keptPage}
+            title={t('row.rereadHistoryHint')}
             onClick={() => {
               if (pageIsKept(id)) return
               void hostAt(hostId, 'sessions.rereadHistory', { sessionId: id })
-                .then(() => toast(t('row.historyReloaded')))
+                .then((filled) => toast(t(filled === false ? 'row.historyComplete' : 'row.historyReloaded')))
                 .catch((error: unknown) => toast(errorMessage(error)))
             }}
           >

@@ -24504,7 +24504,7 @@ export class SessionManager {
     return live
   }
 
-  async rereadHistory(sessionId: string): Promise<void> {
+  async rereadHistory(sessionId: string): Promise<boolean> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
     const current = this.live.get(sessionId)
@@ -24531,7 +24531,7 @@ export class SessionManager {
       await this.notingTail.get(sessionId)
       await this.ensureWhole(live)
       const origins = await this.keptOrigins(sessionId)
-      await rereadHistory(
+      const filled = await rereadHistory(
         live,
         {
           deps: this.deps,
@@ -24568,7 +24568,8 @@ export class SessionManager {
         },
         origins,
       )
-      this.saveIndex(sessionId)
+      if (filled) this.saveIndex(sessionId)
+      return filled
     } finally {
       release()
       const live = this.live.get(sessionId)
