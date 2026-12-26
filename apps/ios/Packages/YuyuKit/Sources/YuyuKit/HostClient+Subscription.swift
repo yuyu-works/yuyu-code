@@ -12,7 +12,7 @@ public enum SubscriptionChange: Sendable, Equatable {
   ) async -> [SubscriptionTarget] {
     var failed: [SubscriptionTarget] = []
     for target in targets {
-      guard !Task.isCancelled, let destination = client(target) else {
+      guard !Task.isCancelled, target.canEdit, let destination = client(target) else {
         failed.append(target)
         continue
       }
@@ -32,6 +32,10 @@ public struct SubscriptionTarget: Hashable, Sendable {
   public let agentId: String
   private let owner: AccountIdentity
   private let account: String?
+
+  /// Without a recognizable owner the same slot can belong to a new sign-in on the next update.
+  /// It is safe to refresh limits there, but not to apply an edit made for the previous owner.
+  public var canEdit: Bool { account != nil }
 
   public init?(host: String, agent: AgentStatus, account: String?, readings: PlanReadings) {
     self.host = host
