@@ -5,7 +5,7 @@ import { text } from '@kit.ArkGraphics2D';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { threadRefMark } from '@yuyu/kit';
-import type { ThreadRefMark, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
+import type { ThreadRefMark, ThreadRefRange, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { botStrings } from '../theme/BotStrings';
@@ -111,13 +111,6 @@ export function threadRefMarkImage(mark: ThreadRefMark, sidePx: number, palette:
 }
 
 // MARK: - Long press
-
-/** The place of a reference in a text, in UTF-16 characters. */
-export interface ThreadRefRange {
-  start: number;
-  end: number;
-  target: ThreadRefTarget;
-}
 
 // Shorter than the system's own long press, which starts a selection.
 const PRESS_MS = 400;
