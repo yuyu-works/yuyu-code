@@ -1456,3 +1456,66 @@ test('the original lock, pairing and connection also own personal setup and card
     for (const [, guard] of followups) assert.equal(guard(), change === 'none', change);
   }
 });
+
+test('SSH and Full chat approvals belong to one Bot identity and home connection', async () => {
+  for (const change of ['name', 'handle', 'pairing', 'connection', 'role']) {
+    const { page, dialogs, creates, add } = accessForm();
+    add([sshExec]);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    page.chooseChatLevel('full');
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    if (change === 'name') page.name = 'Different';
+    if (change === 'handle') page.handle = 'another';
+    if (change === 'pairing') page.store.hostPairingKey = () => 'new-key';
+    if (change === 'connection') page.store.hostConnectionGeneration = () => 2;
+    if (change === 'role') page.roleMarkdown = 'A different job';
+    await page.submitCreate();
+    assert.equal(creates.length, 0, change);
+    assert.ok(dialogs[0].message.includes(page.name));
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.match(dialogs[0].message, /ops@build.test/);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    await page.submitCreate();
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].draft.chatLevel, 'full');
+    assert.deepEqual(creates[0].draft.grants, [sshExec]);
+  }
+});
+
+test('even an identical fresh draft must ask again before granting SSH execution', async () => {
+  for (const template of [undefined, kit.BOT_EXAMPLE_SPECS[0]]) {
+    const { page, dialogs, creates, add } = accessForm();
+    const start = () => {
+      if (template) page.applyExample(template);
+      else { page.startBlank(); page.name = 'Assistant'; }
+    };
+    start();
+    add([sshExec]);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    start();
+    await page.submitCreate();
+    assert.equal(creates.length, 0);
+    assert.match(dialogs[0].message, /ops@build.test/);
+  }
+});
+
+test('the approved Bot handle must still match when creation reaches the front of the queue', async () => {
+  const { page, dialogs, add } = accessForm();
+  add([sshExec]);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  let canSend;
+  page.store.createBot = async (_, __, current) => {
+    assert.equal(current(), true);
+    page.handle = 'someone-else';
+    canSend = current();
+    return { id: 'made' };
+  };
+  await page.submitCreate();
+  assert.equal(canSend, false);
+});
