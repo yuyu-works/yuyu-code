@@ -1,15 +1,13 @@
 import test from 'node:test';
+import { openApp } from './app-store.mjs';
+import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
+import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
 import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import {
-  fullAccessVerifyPrompt,
-  homeComputerSwitchedText,
-  reconfirmFullAccessGrantMessage,
-  reconfirmFullChatLevelMessage,
-} from '../main/ets/yuyu/YuyuNewBotText.ts';
-
+import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 const palette = {
   ink: '#111111',
   ink2: '#333333',
@@ -61,6 +59,26 @@ function makeStore(hosts, agentsByHost) {
     },
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
+    hostConnectionGeneration() { return 1; },
+    hostClockNow() { return Date.now(); },
+    hostPairingKey(id) { return id; },
+    botWriteGuard(id) {
+      const key = this.hostPairingKey(id);
+      const generation = this.hostConnectionGeneration(id);
+      return () => this.isHostConnected(id) && this.hostPairingKey(id) === key &&
+        this.hostConnectionGeneration(id) === generation;
+    },
+    async mayApproveBotChange() { return true; },
+    getThread() { return { entries: [] }; },
+    requireHostClient() {
+      return {
+        wire: { getSessionEntry: (_session, id) => id },
+        async call(id) {
+          const botChange = { id, action: 'create', expiresAt: 0, bot: {} };
+          return { hydratedEntry: { kind: 'bot_change', id, botChange } };
+        },
+      };
+    },
     selectableModelChoices() {
       return [];
     },
@@ -131,11 +149,10 @@ function loadNewBotPage(extraParts = {}) {
   };
   return load('pages/NewBotPage.ets', {
     ...kit,
+    ...accessText,
+    botCreationRefused,
+    ...load('yuyu/YuyuNewBotProposal.ets', { ...kit, HostCallError }),
     finishInBackground: (work) => work(),
-    homeComputerSwitchedText,
-    reconfirmFullAccessGrantMessage,
-    reconfirmFullChatLevelMessage,
-    fullAccessVerifyPrompt,
     securityLock: { async confirmRoutineFullAccess() { return true; } },
     botStrings: () => botS,
     ...examples,
@@ -395,7 +412,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
       roleMarkdown: '',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'sess-card-a',
-      sourceEntryId: 'entry-card-a',
+      sourceProposal: '{}', sourceEntryId: 'entry-card-a',
     },
     setAsPersonal: false,
     palette,
@@ -415,6 +432,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
 
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-b', 'Bot must be created on newly chosen computer B');
+  await setImmediate();
   assert.equal(answeredCalls.length, 1);
   assert.equal(
     answeredCalls[0].fullSessionId,
@@ -441,7 +459,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
       roleMarkdown: '',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'host-a/sess-card-a2',
-      sourceEntryId: 'entry-card-a2',
+      sourceProposal: '{}', sourceEntryId: 'entry-card-a2',
     },
     setAsPersonal: false,
     palette,
@@ -456,6 +474,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
   await sameHostPage.submitCreate();
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-a');
+  await setImmediate();
   assert.equal(answeredCalls.length, 1);
   assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-card-a2');
   assert.equal(answeredCalls[0].entryId, 'entry-card-a2');
@@ -507,7 +526,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
       roleMarkdown: 'Build things',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'sess-origin-a',
-      sourceEntryId: 'entry-origin-a',
+      sourceProposal: '{}', sourceEntryId: 'entry-origin-a',
     },
     setAsPersonal: true,
     palette,
@@ -535,6 +554,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   if (officeBtn) officeBtn.press();
   assert.equal(page.hostId, 'host-b', 'must not allow switching home computer while creating');
 
+  await setImmediate();
   // Even if host-b disappears from store.hosts mid-flight, completion still uses captured host-b.
   store.setHosts([{ id: 'host-a', name: 'Office Mac', online: true }]);
   textOn(page);
@@ -544,12 +564,9 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
 
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-b');
-  assert.equal(personalCalls.length, 1);
-  assert.equal(personalCalls[0].hostId, 'host-b', 'setPersonalBot must target captured host-b');
-  assert.equal(answeredCalls.length, 1);
-  assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-origin-a');
-  assert.equal(answeredCalls[0].decision, 'decline', 'origin card must still know Bot was created on captured host-b');
-  assert.equal(answeredCalls[0].createdBotId, undefined);
+  assert.equal(personalCalls.length, 0, 'removing the home cancels follow-up writes');
+  await setImmediate();
+  assert.equal(answeredCalls.length, 0);
   assert.deepEqual(onCreatedCalls, [{ hostId: 'host-b', botId: 'bot-b-1' }], 'onCreated must open Bot on captured host-b');
 });
 
@@ -623,14 +640,14 @@ test('HarmonyOS NewBot text and Home computer row sanitize embedded newlines and
   const dirtyTarget = 'Linux\nBox · /work\u202E';
 
   for (const lang of ['zh-CN', 'en']) {
-    const sw = homeComputerSwitchedText(lang, dirtyHostFrom, dirtyHostTo);
-    assert.ok(!sw.includes('\n') && !sw.includes('\r') && !sw.includes('\u202E'), `homeComputerSwitchedText(${lang}) leaked newline/BiDi: ${JSON.stringify(sw)}`);
+    const sw = accessText.homeComputerSwitchedText(lang, dirtyHostFrom, dirtyHostTo);
+    assert.ok(!sw.includes('\n') && !sw.includes('\r') && !sw.includes('\u202E'), `accessText.homeComputerSwitchedText(${lang}) leaked newline/BiDi: ${JSON.stringify(sw)}`);
 
-    const grantMsg = reconfirmFullAccessGrantMessage(lang, dirtyBot, dirtyTarget);
-    assert.ok(!grantMsg.includes('\n') && !grantMsg.includes('\r') && !grantMsg.includes('\u202E'), `reconfirmFullAccessGrantMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(grantMsg)}`);
+    const grantMsg = accessText.reconfirmFullAccessGrantMessage(lang, dirtyBot, dirtyTarget);
+    assert.ok(!grantMsg.includes('\n') && !grantMsg.includes('\r') && !grantMsg.includes('\u202E'), `accessText.reconfirmFullAccessGrantMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(grantMsg)}`);
 
-    const chatMsg = reconfirmFullChatLevelMessage(lang, dirtyBot, dirtyHostTo);
-    assert.ok(!chatMsg.includes('\n') && !chatMsg.includes('\r') && !chatMsg.includes('\u202E'), `reconfirmFullChatLevelMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(chatMsg)}`);
+    const chatMsg = accessText.reconfirmFullChatLevelMessage(lang, dirtyBot, dirtyHostTo);
+    assert.ok(!chatMsg.includes('\n') && !chatMsg.includes('\r') && !chatMsg.includes('\u202E'), `accessText.reconfirmFullChatLevelMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(chatMsg)}`);
   }
 
   // Rendered Home computer row on NewBotPage (pick step, form step, offline banner, and HostMenu)
@@ -919,10 +936,10 @@ test('an unanswered origin card cannot delay opening the Bot or cause a second c
   }, {
     onCreated: (host, bot) => opened.push([host, bot]),
   });
-  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card', sourceProposal: '{}' };
   page.store.createBot = async () => ({ id: 'bot-' + ++creates });
   page.store.answerBotChange = async (...args) => {
-    replies.push(args);
+    replies.push(args.slice(0, 5));
     await reply.promise;
   };
   const creating = page.submitCreate();
@@ -952,11 +969,11 @@ test('an undelivered decline after creating elsewhere does not fail creation', a
   const opened = [];
   const replies = [];
   const page = newBotForm({}, { onCreated: (host, bot) => opened.push([host, bot]) });
-  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card', sourceProposal: '{}' };
   page.selectHomeHost(page.store.hostById('b'));
   page.store.createBot = async () => ({ id: 'bot' });
   page.store.answerBotChange = async (...args) => {
-    replies.push(args);
+    replies.push(args.slice(0, 5));
     throw new Error('Offline');
   };
   await page.submitCreate();
@@ -992,7 +1009,7 @@ test('creating with unverified Full chat access requires verification even witho
   let creates = 0;
   const page = newBotForm({
     securityLock: { confirmRoutineFullAccess: async () => { prompts++; return false; } },
-  });
+  }, { getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }) });
   page.chatLevel = 'full';
   page.store.createBot = async () => { creates++; return { id: 'bot' }; };
   await page.submitCreate();
@@ -1037,4 +1054,498 @@ test('Renew the home computer confirmation and continue with the next grant', as
   dialogs[2].secondaryButton.action();
   assert.equal(page.fullConfirmDialogOpen, false);
   assert.equal(page.grants.length, 0);
+});
+
+function proposalForm(changes = {}, options = {}, parts = {}) {
+  const page = newBotForm(parts, options);
+  const original = { id: 'card', action: 'create', expiresAt: 0, bot: { name: 'Assistant', grants: [] } };
+  page.prefill = {
+    sourceSessionId: 'a/from-chat', sourceEntryId: 'card',
+    sourceProposal: JSON.stringify(original.bot),
+  };
+  const calls = [];
+  const current = { ...original, ...changes };
+  page.store.readProposal = async () => current;
+  page.store.requireHostClient = (host) => ({
+    wire: {
+      getSessionEntry: (session, id, peek) => ({ session, id, peek }),
+      request: (method, params) => ({ method, params }),
+    },
+    async call(req) {
+      if (req.method === 'bots.listTargets') {
+        calls.push(['projects', host, req.params.force]);
+        return { botTargets: page.store.targets };
+      }
+      calls.push(['read', host, req.session, req.id, req.peek]);
+      const botChange = await page.store.readProposal();
+      return { hydratedEntry: { kind: 'bot_change', id: botChange?.id, botChange } };
+    },
+  });
+  page.store.createBot = async (host) => {
+    calls.push(['create', host]);
+    return { id: 'created' };
+  };
+  page.store.answerBotChange = async (...args) => { calls.push(['answer', ...args]); };
+  return { page, calls, current };
+}
+
+test('handled, missing and replaced proposals cannot create or answer from a stale draft', async () => {
+  for (const changes of [
+    { outcome: { kind: 'done' }, expiresAt: 1 }, { outcome: { kind: 'declined' } },
+    { id: 'other' }, { action: 'update' }, { hasUnlistedChanges: true },
+    { bot: { name: 'Assistant', grants: [{ kind: 'computer', hostId: null, level: 'full' }] } },
+  ]) {
+    const { page, calls } = proposalForm(changes);
+    await page.submitCreate();
+    assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true]]);
+    assert.ok(page.createError);
+  }
+  for (const failure of [new HostCallError('not_found', 'removed'), new kit.HostResponseError('invalid_message')]) {
+    const { page, calls } = proposalForm();
+    page.store.readProposal = async () => { throw failure; };
+    await page.submitCreate();
+    assert.ok(page.createError);
+    assert.equal(page.canCreate(), true);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('an unreachable origin allows creation on the chosen home without ever answering the card', async () => {
+  for (const loss of ['asleep', 'timeout', 'host_offline', 'during-read', 'after-create', 'handled']) {
+    const messages = [], opened = [];
+    const language = loss === 'asleep' ? 'zh-CN' : 'en';
+    const { page, calls, current } = proposalForm({}, {
+      strings: { language }, onCreated: (host, id) => opened.push([host, id]),
+    });
+    page.selectHomeHost(page.store.hostById('b'));
+    page.name = 'Edited';
+    page.store.showToast = text => messages.push(text);
+    if (loss === 'asleep') page.store.setOnline('a', false);
+    page.store.readProposal = async () => {
+      if (loss === 'after-create') return current;
+      if (loss === 'host_offline') throw new HostCallError('host_offline', 'Computer asleep');
+      if (loss === 'during-read') page.store.setOnline('a', false);
+      if (loss === 'handled') page.store.getThread = () => ({ entries: [
+        { kind: 'bot_change', id: 'card', botChange: { ...current, outcome: { kind: 'done' } } },
+      ] });
+      throw new Error('timeout');
+    };
+    page.store.createBot = async (host, draft, canSend) => {
+      assert.equal(canSend(), true);
+      assert.deepEqual(messages, []);
+      calls.push(['create', host, draft.name]);
+      page.store.setOnline('a', loss !== 'after-create');
+      return { id: 'created' };
+    };
+    await page.submitCreate();
+    await setImmediate();
+    if (loss === 'handled') {
+      assert.equal(page.created, false);
+      assert.ok(page.createError);
+      assert.deepEqual(messages, []);
+      continue;
+    }
+    assert.deepEqual(opened, [['b', 'created']], loss);
+    assert.deepEqual(calls.filter(([kind]) => kind !== 'read'), [['create', 'b', 'Edited']], loss);
+    assert.equal(calls.filter(([kind]) => kind === 'read').length, loss === 'asleep' ? 0 : 1, loss);
+    assert.equal(page.createError, '');
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], language === 'en' ? /original.*not marked.*handled/i : /原.*未标.*处理/);
+  }
+});
+
+test('expired proposals keep the edited draft but never send a card decision', async () => {
+  for (const change of [{ outcome: { kind: 'expired' } }, { expiresAt: 1 }]) {
+    const { page, calls } = proposalForm(change);
+    page.name = 'Edited';
+    await page.submitCreate();
+    await setImmediate();
+    assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true], ['create', 'a']]);
+  }
+});
+
+test('a proposal expires on the originating computer clock, including cached and queued checks', async () => {
+  for (const [skew, home] of [[-120000, 'a'], [-120000, 'b'], [120000, 'b']]) {
+    let originNow = Date.now() + skew;
+    const expiresAt = originNow - skew / 2;
+    const { page, calls, current } = proposalForm({ expiresAt });
+    page.prefill.sourceExpiresAt = expiresAt;
+    page.selectHomeHost(page.store.hostById(home));
+    page.handle = 'custom';
+    page.store.hostClockNow = (host) => host === 'a' ? originNow : Date.now();
+    page.store.getThread = () => ({ entries: [{ id: 'card', kind: 'bot_change', botChange: current }] });
+    await page.submitCreate();
+    await setImmediate();
+    assert.equal(page.created, true);
+    if (skew < 0) {
+      assert.deepEqual(calls.map(c => c[0]), ['read', 'create', 'read', 'answer']);
+      const decision = calls.at(-1);
+      assert.equal(decision[1], 'a/from-chat');
+      assert.equal(decision[3], home === 'a' ? 'confirm' : 'decline');
+      assert.equal(decision[5], home === 'a' ? 'created' : undefined);
+      assert.equal(decision.at(-1)(), true);
+      originNow = expiresAt;
+      assert.equal(decision.at(-1)(), false);
+    } else assert.deepEqual(calls.map(c => c[0]), ['read', 'create']);
+  }
+});
+
+test('proposal checks stay on the origin and repeat before answering after a successful create', async () => {
+  const { page, calls, current } = proposalForm();
+  page.selectHomeHost(page.store.hosts[1]);
+  page.store.createBot = async (host) => {
+    calls.push(['create', host]);
+    current.outcome = { kind: 'done' };
+    return { id: 'made' };
+  };
+  await page.submitCreate();
+  await setImmediate();
+  const read = ['read', 'a', 'from-chat', 'card', true];
+  assert.deepEqual(calls, [read, ['create', 'b'], read]);
+  assert.equal(page.created, true);
+});
+
+test('changing hosts, grants, or closing the form while checking a proposal cancels creation', async () => {
+  for (const change of [
+    (p) => p.aboutToDisappear(),
+    (p) => p.store.setOnline('a', false),
+    (p) => { p.chatLevel = 'full'; },
+    (p) => { p.grants = [{ kind: 'computer', hostId: null, level: 'full' }]; },
+  ]) {
+    const { page, calls, current } = proposalForm();
+    page.store.readProposal = async () => { change(page); return current; };
+    await page.submitCreate();
+    assert.deepEqual(calls.map((c) => c[0]), ['read']);
+  }
+});
+
+test('a current project must match the selected computer as well as the exact path', async () => {
+  for (const path of ['/other', '/repo']) {
+    const { page, calls } = proposalForm();
+    page.grants = [{ kind: 'project', hostId: 'b', path: '/repo', level: 'read' }];
+    page.store.targets = [
+      { isSelf: true, hostId: null, online: true, projects: [{ path: '/repo' }] },
+      { isSelf: false, hostId: 'b', online: true, projects: [{ path }] },
+    ];
+    await page.submitCreate();
+    await setImmediate();
+    assert.deepEqual(calls[0], ['projects', 'a', true]);
+    assert.equal(page.created, path === '/repo');
+    if (path !== '/repo') assert.match(page.createError, /repo/);
+  }
+});
+
+test('only a readable list on the online project computer can rule out a grant', async () => {
+  for (const state of ['asleep', 'missing', 'unreadable', 'incomplete', 'unsupported', 'timeout', 'empty']) {
+    const { page, calls } = proposalForm();
+    const grant = { kind: 'project', hostId: 'b', path: '/repo', level: 'read' };
+    page.grants = [grant];
+    const target = { hostId: 'b', online: state !== 'asleep', projects: [] };
+    if (state === 'unreadable') delete target.projects;
+    if (state === 'incomplete') target.projects.push({ name: 'Repo' });
+    page.store.targets = parseBotHostTargets(state === 'missing' ? [] : [target]);
+    if (state === 'unsupported' || state === 'timeout') {
+      page.prefill = null;
+      page.store.requireHostClient = () => ({
+        wire: { request: method => method },
+        async call() {
+          if (state === 'unsupported') throw new HostCallError('unknown_method', 'old');
+          throw new Error('timeout');
+        },
+      });
+    }
+    await page.submitCreate();
+    await setImmediate();
+    assert.equal(page.created, state !== 'empty', state);
+    assert.equal(calls.filter(([kind]) => kind === 'create').length, state === 'empty' ? 0 : 1, state);
+    assert.deepEqual(page.grants, [grant]);
+    if (state === 'empty') assert.match(page.createError, /repo/);
+    else assert.equal(page.createError, '', state);
+  }
+});
+
+const sshExec = { kind: 'ssh', serverId: 'ops', name: 'untrusted', level: 'exec' };
+const server = { id: 'ops', name: 'Build Mac', alias: 'build', host: 'build.test', port: 2222, username: 'ops' };
+
+function accessForm(language = 'en', parts = {}) {
+  const dialogs = [];
+  const creates = [];
+  let sheet;
+  const page = newBotForm({ ...parts, BotAddResourceSheet: (props) => { sheet = props; } }, {
+    strings: { language }, getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+  });
+  page.store.sshServersByHost = { a: [{ ...server }], b: [{ ...server, name: '', host: 'other.test' }] };
+  page.store.getSshVault = async (host) => ({ enabled: true, servers: page.store.sshServersByHost[host] });
+  page.store.createBot = async (host, draft) => { creates.push({ host, draft }); return { id: 'made' }; };
+  function add(grants) {
+    page.addResourceOpen = true;
+    textOn(page);
+    sheet.onAddGrants(grants);
+    sheet.onDismiss();
+  }
+  return { page, dialogs, creates, add };
+}
+
+test('adding SSH execution names the Bot, home and real server, and cancel leaves read access alone', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const { page, dialogs, add } = accessForm(lang);
+    const read = { ...sshExec, level: 'read' };
+    add([read]);
+    assert.equal(dialogs.length, 0);
+    add([sshExec]);
+    assert.equal(dialogs.length, 1);
+    for (const label of ['Assistant', 'First', 'Build Mac', 'ops@build.test:2222']) {
+      assert.ok(dialogs[0].message.includes(label));
+    }
+    assert.doesNotMatch(dialogs[0].message, /untrusted/);
+    assert.match(dialogs[0].message, lang === 'en' ? /run commands/i : /执行命令/);
+    await page.submitCreate();
+    assert.equal(page.created, false);
+    dialogs[0].cancel();
+    assert.deepEqual(page.grants, [read]);
+  }
+});
+
+test('SSH execution approval follows neither a changed address nor a new home with the same server ID', async () => {
+  const { page, dialogs, add } = accessForm();
+  add([sshExec]);
+  assert.equal(dialogs.length, 1);
+  page.store.sshServersByHost.a[0].host = 'moved.test';
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(page.grants, []);
+  add([sshExec]);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.equal(page.grants[0].level, 'exec');
+  page.selectHomeHost(page.store.hosts[1]);
+  assert.deepEqual(page.grants, []);
+  assert.match(dialogs[0].message, /Second/);
+  assert.match(dialogs[0].message, /build.*ops@other.test:2222/);
+  dialogs[0].primaryButton.action();
+  assert.deepEqual(page.grants, []);
+});
+
+test('a prefilled execution grant needs confirmation, and the server is checked again at creation', async () => {
+  const { page, dialogs, creates } = accessForm();
+  page.grants = [sshExec];
+  await page.submitCreate();
+  assert.equal(creates.length, 0);
+  assert.equal(dialogs.length, 1);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  page.store.getSshVault = async () => ({ enabled: true, servers: [{ ...server, port: 22 }] });
+  await page.submitCreate();
+  assert.equal(creates.length, 0);
+  assert.match(page.createError, /SSH/);
+});
+
+test('full chat access is an explicit choice for this home, cancel keeps the selected level', async () => {
+  const { page, dialogs, creates } = accessForm();
+  page.chatLevel = 'read';
+  const choose = () => controls(page).find((item) => item.label === 'full').press();
+  choose();
+  assert.match(dialogs[0].message, /First.*Assistant/);
+  dialogs.shift().primaryButton.action();
+  assert.equal(page.chatLevel, 'read');
+  choose();
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.equal(page.chatLevel, 'full');
+  await page.submitCreate();
+  assert.equal(creates[0].draft.chatLevel, 'full');
+});
+
+test('a lost creation receipt blocks a second create and directs the user to the correct computer', async () => {
+  for (const error of [
+    new Error('network disconnected'), new HostCallError('internal', 'failed'),
+    new HostCallError('timeout', 'timed out'), new HostCallError('host_restarted', 'restarted'),
+    new HostCallError('host_offline', 'offline'), new Error('Missing bot in host response'),
+  ]) {
+    const { page, calls } = proposalForm();
+    page.store.createBot = async () => { calls.push(['sent']); throw error; };
+    await page.submitCreate();
+    assert.match(page.createError, /First/);
+    assert.match(page.createError, /Bot list/i);
+    assert.equal(page.canCreate(), false);
+    page.store.setOnline('a', false);
+    page.store.setOnline('a', true);
+    await page.submitCreate();
+    assert.deepEqual(calls.map((call) => call[0]), ['read', 'sent']);
+  }
+});
+
+test('a local pre-send failure or explicit refusal leaves the draft available to retry', async () => {
+  for (const error of [new Error('offline'), new HostRequestNotStarted('stopped'),
+    new HostCallError('invalid_params', 'name unavailable'), new HostCallError('forbidden', 'denied')]) {
+    const page = newBotForm();
+    page.store.createBot = async () => { throw error; };
+    await page.submitCreate();
+    assert.ok(page.createError);
+    assert.doesNotMatch(page.createError, /Bot list/i);
+    assert.equal(page.canCreate(), true);
+    page.store.createBot = async () => ({ id: 'ok' });
+    await page.submitCreate();
+    assert.equal(page.created, true);
+  }
+});
+
+test('a queued creation rechecks the displayed grant and origin decision before sending', async () => {
+  const { page, current } = proposalForm();
+  let eligible;
+  page.grants = [{ kind: 'computer', hostId: null, level: 'read' }];
+  page.store.createBot = async (_host, _draft, canSend) => {
+    eligible = canSend;
+    assert.equal(canSend(), true);
+    page.grants[0].level = 'full';
+    assert.equal(canSend(), false);
+    page.grants[0].level = 'read';
+    page.store.getThread = () => ({ entries: [
+      { id: 'card', kind: 'bot_change', botChange: { ...current, outcome: { kind: 'declined' } } },
+    ] });
+    assert.equal(canSend(), false);
+    throw new HostRequestNotStarted('stale');
+  };
+  await page.submitCreate();
+  assert.equal(typeof eligible, 'function');
+  assert.equal(page.canCreate(), true);
+  assert.equal(page.created, false);
+});
+
+test('prefilled Full chat access is unchanged on open and must be confirmed before creating', async () => {
+  const dialogs = [];
+  const page = newBotForm({}, {
+    prefill: {
+      name: 'Assistant', handle: 'assistant', description: '', avatar: kit.defaultBotAvatar(),
+      agentId: 'codex', grants: [], roleMarkdown: '', limits: kit.standardBotLimits(), chatLevel: 'full',
+    },
+    getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+  });
+  page.store.createBot = async () => ({ id: 'bot' });
+  assert.equal(page.chatLevel, 'full');
+  assert.equal(dialogs.length, 0);
+  await page.submitCreate();
+  assert.equal(page.created, false);
+  assert.equal(dialogs.length, 1);
+  dialogs[0].cancel();
+  assert.equal(page.chatLevel, kit.BOT_DEFAULT_CHAT_LEVEL);
+});
+
+test('edited proposals verify Allow before creation, once even when Full access also requires it', async () => {
+  for (const full of [false, true]) {
+    for (const accepted of [false, true]) {
+      let prompts = 0;
+      const { store } = openApp(new Map(), {
+        notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+        securityLock: {
+          verifySensitiveAction: async () => { prompts++; return accepted ? 'success' : 'canceled'; },
+          confirmRoutineFullAccess: async () => { prompts++; return true; },
+        },
+      });
+      const { page, calls } = proposalForm();
+      page.grants = [{ kind: 'computer', hostId: null, level: full ? 'full' : 'write' }];
+      page.store.mayApproveBotChange = (...args) => store.mayApproveBotChange(...args);
+      await page.submitCreate();
+      await setImmediate();
+      assert.equal(prompts, 1);
+      assert.deepEqual(calls.map(([kind]) => kind), accepted ? ['read', 'create', 'read', 'answer'] : []);
+    }
+  }
+});
+
+test('the original lock, pairing and connection also own personal setup and card replies', async () => {
+  for (const change of ['none', 'locked', 'unlocked', 'repaired', 'during-read', 'queued']) {
+    const lock = { lockCount: 0, isLocked: false };
+    const { page, current, calls } = proposalForm({}, { setAsPersonal: true }, { securityLock: lock });
+    const pending = Promise.withResolvers();
+    let reads = 0;
+    const followups = [];
+    page.store.hostSupportsPersonalAgent = () => true;
+    page.store.readProposal = async () => {
+      if (++reads === 2 && change === 'during-read') lock.lockCount++;
+      return current;
+    };
+    page.store.createBot = async () => { calls.push(['create']); return pending.promise; };
+    page.store.setPersonalBot = async (_host, _id, _mode, guard) => followups.push(['personal', guard]);
+    page.store.answerBotChange = async (...args) => followups.push(['answer', args.at(-1)]);
+    const creating = page.submitCreate();
+    await setImmediate();
+    if (change === 'locked' || change === 'unlocked') lock.lockCount++;
+    if (change === 'locked') lock.isLocked = true;
+    if (change === 'repaired') page.store.hostPairingKey = () => 'new';
+    pending.resolve({ id: 'made' });
+    await creating;
+    await setImmediate();
+    assert.equal(page.created, true);
+    assert.equal(calls.filter(([kind]) => kind === 'create').length, 1);
+    if (change === 'queued') lock.lockCount++;
+    assert.deepEqual(followups.map(([kind]) => kind), ['queued', 'none'].includes(change)
+      ? ['personal', 'answer'] : change === 'during-read' ? ['personal'] : [], change);
+    for (const [, guard] of followups) assert.equal(guard(), change === 'none', change);
+  }
+});
+
+test('SSH and Full chat approvals belong to one Bot identity and home connection', async () => {
+  for (const change of ['name', 'handle', 'pairing', 'connection', 'role', 'relocked']) {
+    const lock = { lockCount: 0, isLocked: false, async confirmRoutineFullAccess() { return true; } };
+    const { page, dialogs, creates, add } = accessForm('en', { securityLock: lock });
+    add([sshExec]);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    page.chooseChatLevel('full');
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    if (change === 'name') page.name = 'Different';
+    if (change === 'handle') page.handle = 'another';
+    if (change === 'pairing') page.store.hostPairingKey = () => 'new-key';
+    if (change === 'connection') page.store.hostConnectionGeneration = () => 2;
+    if (change === 'role') page.roleMarkdown = 'A different job';
+    if (change === 'relocked') lock.lockCount++;
+    await page.submitCreate();
+    assert.equal(creates.length, 0, change);
+    assert.ok(dialogs[0].message.includes(page.name));
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.match(dialogs[0].message, /ops@build.test/);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    await page.submitCreate();
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].draft.chatLevel, 'full');
+    assert.deepEqual(creates[0].draft.grants, [sshExec]);
+  }
+});
+
+test('even an identical fresh draft must ask again before granting SSH execution', async () => {
+  for (const template of [undefined, kit.BOT_EXAMPLE_SPECS[0]]) {
+    const { page, dialogs, creates, add } = accessForm();
+    const start = () => {
+      if (template) page.applyExample(template);
+      else { page.startBlank(); page.name = 'Assistant'; }
+    };
+    start();
+    add([sshExec]);
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    start();
+    await page.submitCreate();
+    assert.equal(creates.length, 0);
+    assert.match(dialogs[0].message, /ops@build.test/);
+  }
+});
+
+test('the approved Bot handle must still match when creation reaches the front of the queue', async () => {
+  const { page, dialogs, add } = accessForm();
+  add([sshExec]);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  let canSend;
+  page.store.createBot = async (_, __, current) => {
+    assert.equal(current(), true);
+    page.handle = 'someone-else';
+    canSend = current();
+    return { id: 'made' };
+  };
+  await page.submitCreate();
+  assert.equal(canSend, false);
 });

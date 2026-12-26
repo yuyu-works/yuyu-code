@@ -69,6 +69,7 @@ import {
   botStatusSubtitle,
 } from './BotBadges';
 import type { BotAVStatusInfo } from './BotBadges';
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { MemorySourcePill, memoryStateSuffix } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
@@ -538,8 +539,8 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.grantAsks().slice(0, 2), (ask: BotGrantAsk) => {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
-            Text(ask.ssh !== undefined
+            YuyuIcon({ icon: ask.unregisterProjectOnly === true ? 'trash' : ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
+            Text(ask.unregisterProjectOnly === true ? botRemovalTitle(this.lang) : ask.ssh !== undefined
               ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
               : (ask.projectName ?? ask.hostName))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -555,7 +556,7 @@ export struct BotAVSegmentPreview {
           .backgroundColor(this.palette.attTint)
           .borderRadius(10)
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}`);
+        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
 
         ForEach(this.channelReplies().slice(0, 2), (rep: BotChannelReplyWait) => {
           Row({ space: 8 }) {

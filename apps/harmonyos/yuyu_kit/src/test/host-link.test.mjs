@@ -12,7 +12,7 @@ import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/Ho
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 
 async function until(predicate) {
@@ -2573,6 +2573,130 @@ test('resume rechecks unread calls, leaves read calls alone and preserves valid 
   assert.deepEqual(next.requests.map(r => r.method), ['sessions.list']);
   assert.deepEqual(checks, [false, true]);
   assert.equal(await unread, 'offline');
+});
+
+const usageChanges = [
+  ['usage.clearRecord', null],
+  ['usage.reimport', { agentId: 'codex' }],
+  ['agents.spendReset', { agentId: 'codex', creditId: 'credit', requestId: 'once' }],
+];
+
+async function usageConnection(t) {
+  const { link, rounds } = await fixture(t, n => n > 1 ? { resumed: { request: 0 } } : {});
+  const securityLock = { isLocked: false, lockCount: 0 };
+  const { store } = openApp(new Map(), { securityLock });
+  const client = new HostSessions('h1', 'Mac', (...args) => link.send(...args), () => {}, id => link.cancelRequest(id));
+  t.after(() => client.close());
+  store.clients.set('h1', client);
+  store.hostOnline = () => true;
+  client.isAppLocked = () => store.isAppLocked();
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  await until(() => rounds[0].began);
+  function change(method, params) {
+    let cancel;
+    const result = store.requestHost('h1', method, params, stop => { cancel = stop; },
+      store.hostWriteGuard('h1'), 'noReplay').catch(error => error);
+    return { result, cancel };
+  }
+  return { link, rounds, securityLock, change };
+}
+
+for (const [method, params] of usageChanges) {
+  test(method + ' follows the confirmation while a ping occupies the channel', async t => {
+    const { link, rounds, securityLock, change } = await usageConnection(t);
+    const peer = rounds[0];
+    const connection = link.connection;
+    for (const event of ['locked', 'unlocked', 'cancel', 'current']) {
+      const held = Promise.withResolvers();
+      t.after(held.resolve);
+      peer.blockWrites = held.promise;
+      connection.sendPing();
+      const { result, cancel } = change(method, params);
+      await until(() => connection.channel.normalQueue.length === 1);
+      if (event === 'cancel') cancel();
+      if (event === 'locked' || event === 'unlocked') {
+        securityLock.lockCount++;
+        securityLock.isLocked = event === 'locked';
+        link.setDesktopLocked(securityLock.isLocked);
+      }
+      const before = peer.requests.length;
+      held.resolve();
+      const next = link.send(JSON.stringify({ type: 'request', id: 100, method: 'sessions.list' }));
+      await until(() => peer.requests.at(-1)?.method === 'sessions.list' && peer.requests.length > before);
+      const requests = peer.requests.slice(before);
+      assert.deepEqual(requests.map(r => r.method), event === 'current' ? [method, 'sessions.list'] : ['sessions.list'], event);
+      for (const r of requests) await peer.send({ type: 'response', id: r.id, result: r.method === 'sessions.list' ? [] : null });
+      await next;
+      const outcome = await result;
+      if (event === 'cancel') assert.ok(outcome instanceof HostRequestNotStarted);
+      else if (event !== 'current') assert.ok(isUnsentHostRequest(outcome));
+      else assert.ok(!(outcome instanceof Error));
+      assert.equal(peer.closed, false);
+      securityLock.isLocked = false;
+      link.setDesktopLocked(false);
+    }
+    assert.equal(peer.messages.filter(m => m.type === 'ping').length, 4);
+  });
+}
+
+test('a guarded usage change checks again just before the channel writes its frame', async t => {
+  const { link, rounds, securityLock, change } = await usageConnection(t);
+  const channel = link.connection.channel;
+  const writeFrame = channel.writeFrame.bind(channel);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  let ready = false;
+  channel.writeFrame = async (...args) => {
+    ready = true;
+    await held.promise;
+    return writeFrame(...args);
+  };
+  const { result } = change(...usageChanges[1]);
+  await until(() => ready);
+  securityLock.lockCount++;
+  held.resolve();
+  await until(() => rounds[0].requests.length || rounds[0].closed);
+  assert.deepEqual(rounds[0].requests, []);
+  assert.ok(isUnsentHostRequest(await result));
+  await until(() => rounds[1]?.hello);
+  assert.deepEqual(rounds[1].requests, []);
+});
+
+test('a disconnected channel releases a usage change still waiting behind a ping as unsent', async t => {
+  const { link, rounds, change } = await usageConnection(t);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  rounds[0].blockWrites = held.promise;
+  link.connection.sendPing();
+  const { result } = change(...usageChanges[0]);
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  rounds[0].drop();
+  held.resolve();
+  assert.ok(isUnsentHostRequest(await result));
+  await until(() => rounds[1]?.began);
+  assert.deepEqual(rounds.flatMap(r => r.requests), []);
+});
+
+test('a usage change handed to the transport stays unconfirmed and is never replayed', async t => {
+  const { link, rounds, securityLock, change } = await usageConnection(t);
+  const channel = link.connection.channel;
+  const write = channel.handlers.write;
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  rounds[0].blockWrites = held.promise;
+  let handedOff = false;
+  channel.handlers.write = frame => { handedOff = true; return write(frame); };
+  const { result, cancel } = change(...usageChanges[2]);
+  await until(() => handedOff);
+  securityLock.lockCount++;
+  cancel();
+  const error = await result;
+  assert.ok(error instanceof Error && !(error instanceof HostRequestNotStarted) && !isUnsentHostRequest(error));
+  held.resolve();
+  await until(() => rounds[0].requests.length === 1);
+  rounds[0].drop();
+  await until(() => rounds[1]?.began);
+  assert.deepEqual(rounds.flatMap(r => r.requests.map(req => req.method)), ['agents.spendReset']);
 });
 
 test('prefix cancellation removes waiting writes and leaves sent outcomes unconfirmed', async t => {

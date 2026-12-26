@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 import * as limits from '../main/ets/state/UsageLimitsFeed.ts';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
@@ -10,7 +10,8 @@ import * as limitModel from '../main/ets/state/UsageLimitsModel.ts';
 import * as limitFormat from '../main/ets/state/UsageLimitsFormat.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import { parseUsageStatus } from '../main/ets/state/UsageProtocol.ts';
-import { HostCallError, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
 function route(t, id = '', plans = new Map()) {
@@ -19,13 +20,13 @@ function route(t, id = '', plans = new Map()) {
   const generations = { a: 1, b: 1 };
   const gates = new Map(), failed = new Set(['b']);
   let child, reset;
-  const toast = [], exports = [], modes = [];
+  const toast = [], exports = [], modes = [], timers = new Map();
   const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
-    workflowOwner: () => 'first', planLimitDisplayMode: 'used',
+    workflowOwner: () => 'first', hostWriteGuard: () => () => true, planLimitDisplayMode: 'used',
     setPlanLimitDisplayMode(mode) { modes.push(mode); this.planLimitDisplayMode = mode; },
     spendUsageReset(host, agent, credit, request, feed) {
       return feed.spendReset(host, agent, credit, request);
@@ -35,7 +36,7 @@ function route(t, id = '', plans = new Map()) {
       calls.push([host, method, params]);
       if (host === 'old') throw Object.assign(new Error('old'), { code: 'unknown_method' });
       if (failed.has(host)) throw new Error('retry');
-      if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', found: true, rows: 2, locations: [] }],
+      if (method === 'usage.status') return { fromComputer: true, logs: [{ agentId: 'codex', found: true, rows: 2, locations: [] }],
         recordSince: host === 'a' ? 25 : null, unavailable: false };
       if (method === 'usage.total') return { total: host === 'a' ? 32 : 8, byAgent: {}, requests: 1, turns: 1, unpricedTokens: 0, cacheSaved: 0 };
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: 1 };
@@ -48,7 +49,8 @@ function route(t, id = '', plans = new Map()) {
     },
   };
   const parts = {
-    ...limitModel, ...limitFormat, ...words, HostCallError, isUnsentHostRequest, parseUsageStatus,
+    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
+    setTimeout(run, ms) { timers.set(run, ms); return run; }, clearTimeout(run) { timers.delete(run); },
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
     showAppToast: message => toast.push(message),
@@ -76,7 +78,7 @@ function route(t, id = '', plans = new Map()) {
     return model.usageBoard(input, child.initialHostId, '', Date.now());
   };
   const reconnect = host => { generations[host]++; for (const fn of connections) fn(host); };
-  return { page, props, board, reconnect, openReset, toast, exports, modes, share, store, events, connections, gates, accountSession, failed, calls };
+  return { page, props, board, timers, reconnect, openReset, toast, exports, modes, share, store, events, connections, gates, accountSession, failed, calls };
 }
 
 test('usage shows good, failed, unsupported and offline computers independently', async t => {
@@ -406,7 +408,7 @@ for (const [action, method] of [['logs', 'usage.reimport'], ['clear', 'usage.cle
       if (change === 'reconnect') f.reconnect('a');
       if (change === 'offline') f.store.hostOnline = () => false;
       if (change === 'leave') f.page.aboutToDisappear();
-      gate.resolve({ fromComputer: false, unavailable: false, recordSince: change === 'gone' ? 42 : 25,
+      gate.resolve({ fromComputer: true, unavailable: false, recordSince: change === 'gone' ? 42 : 25,
         logs: change === 'gone' ? [] : [{ agentId: 'codex', found: true, rows: 2, locations: [] }] });
       await settle();
       assert.equal(writes(f).length, 0, change);
@@ -417,7 +419,7 @@ for (const [action, method] of [['logs', 'usage.reimport'], ['clear', 'usage.cle
     for (const unknown of [false, true]) {
       const f = route(t, 'a');
       await settle();
-      intercept(f, method, () => { throw unknown ? new Error('timeout') : new HostCallError('bad', 'denied'); });
+      intercept(f, method, () => { throw unknown ? new Error('timeout') : new HostCallError('forbidden', 'denied'); });
       confirmRecords(f, action);
       await settle();
       assert.match(f.toast.at(-1), unknown ? /confirm whether/ : action === 'logs' ? /re-import logs/ : /clear usage/);
@@ -473,6 +475,43 @@ test('display mode is saved once per change, reports a failure and rejects stale
   assert.equal(f.toast.length, 0);
 });
 
+test('only a saved display preference reaches the usage page and cards', async t => {
+  for (const failure of ['write', 'flush', 'none']) {
+    const f = route(t, 'a');
+    const disk = new Map([['planLimitDisplayMode', 'left']]);
+    const gate = Promise.withResolvers();
+    let writes = 0, redraws = 0;
+    const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+      hasSync: key => disk.has(key), getSync: (key, fallback) => disk.get(key) ?? fallback,
+      putSync(key, value) {
+        if (failure === 'write') throw new Error('full');
+        writes++;
+        disk.set(key, value);
+      },
+      async flush() { await gate.promise; if (failure === 'flush') throw new Error('full'); },
+    }) } });
+    prefs.initializeAppearancePrefs({});
+    const { store } = openApp(new Map(), { ...prefs, ...words, showAppToast: message => f.toast.push(message) });
+    store.planLimitDisplayMode = prefs.loadAppearancePrefs().planLimitDisplayMode;
+    store.onSessionCardChange = () => { redraws++; };
+    Object.defineProperty(f.store, 'planLimitDisplayMode', { get: () => store.planLimitDisplayMode });
+    f.store.setPlanLimitDisplayMode = store.setPlanLimitDisplayMode.bind(store);
+    const change = f.props().onDisplayModeChange;
+    change('used');
+    change('used');
+    assert.equal(store.planLimitDisplayMode, 'left');
+    assert.equal(redraws, 0);
+    assert.equal(writes, failure === 'write' ? 0 : 1);
+    gate.resolve();
+    await settle();
+    const saved = failure === 'none';
+    assert.equal(f.store.planLimitDisplayMode, saved ? 'used' : 'left');
+    assert.equal(prefs.loadAppearancePrefs().planLimitDisplayMode, f.store.planLimitDisplayMode);
+    assert.equal(redraws, saved ? 1 : 0);
+    assert.deepEqual(f.toast, saved ? [] : [words.usageWords('en').saveFailed]);
+  }
+});
+
 test('the store dispatches confirmed usage changes only once and rechecks the target in the send queue', async t => {
   for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
     const f = route(t, 'a', new Map([['a', plan()]]));
@@ -522,4 +561,377 @@ test('a new storage owner or account scope invalidates cached readings and queue
     f.page.syncHosts();
     assert.equal(f.board().page, null);
   }
+});
+
+test('each usage sheet handles only its own dismissal and cancel callbacks', async t => {
+  const f = route(t, 'a', new Map([['a', plan()]]));
+  await settle();
+  const options = () => all(f.page, 'Stack').find(stack => stack.bindSheet).bindSheet[2];
+  const reset = f.openReset();
+  const oldReset = options();
+  reset.onCancel();
+  f.props().onOpenRecords('a', 'logs');
+  const oldLogs = options();
+  const close = press(f.page, 'Close');
+  f.props().onOpenRecords('a', 'clear');
+  const current = options();
+  const id = f.page.target.id;
+  let dismissed = 0;
+  const action = { dismiss() { dismissed++; } };
+  oldReset.onWillDismiss(action);
+  oldLogs.onDisappear();
+  oldReset.onDisappear();
+  reset.onCancel();
+  close.press();
+  assert.equal(dismissed, 0);
+  assert.equal(f.page.target?.id, id);
+  assert.match(textOn(f.page), /record on A/);
+  current.onWillDismiss(action);
+  assert.equal(dismissed, 1);
+  current.onDisappear();
+  assert.equal(f.page.target, null);
+  assert.deepEqual(writes(f), []);
+});
+
+test('usage confirmations stay with the same unlocked session through the last send check', async t => {
+  for (const action of ['reset', 'logs', 'clear']) {
+    for (const change of ['locked', 'unlocked', 'client', 'owner', 'queue']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      const securityLock = { lockCount: 0, isLocked: false };
+      const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'one' } } } };
+      const { store } = openApp(new Map(), { securityLock, accountSession });
+      store.hostOnline = () => true;
+      store.clients.set('a', {});
+      f.store.hostWriteGuard = id => store.hostWriteGuard(id);
+      const gate = Promise.withResolvers();
+      const checking = action === 'reset' ? 'agents.list' : 'usage.status';
+      const current = await f.store.requestHost('a', checking);
+      intercept(f, checking, () => gate.promise);
+      let sent = false;
+      const method = { reset: 'agents.spendReset', logs: 'usage.reimport', clear: 'usage.clearRecord' }[action];
+      intercept(f, method, valid => {
+        if (change === 'queue') securityLock.lockCount++;
+        sent = valid();
+        return null;
+      });
+      if (action === 'reset') void f.openReset().confirm();
+      else confirmRecords(f, action);
+      if (change === 'locked') securityLock.isLocked = true;
+      if (change === 'unlocked') securityLock.lockCount++;
+      if (change === 'client') store.clients.set('a', {});
+      if (change === 'owner') accountSession.state.reading.account.id = 'two';
+      gate.resolve(current);
+      await settle();
+      assert.equal(sent, false, action + ' ' + change);
+      assert.equal(writes(f).length, change === 'queue' ? 1 : 0, action + ' ' + change);
+    }
+  }
+});
+
+test('a reset rechecks the plan account id even when its email and credit look the same', async t => {
+  for (const email of ['user@example.invalid', null]) {
+    const initial = plan(email);
+    initial[0].account.id = 'personal';
+    const plans = new Map([['a', initial]]);
+    const f = route(t, 'a', plans);
+    await settle();
+    const sheet = f.openReset();
+    const next = plan(email);
+    next[0].account.id = 'work';
+    plans.set('a', next);
+    await sheet.confirm();
+    assert.deepEqual(writes(f), []);
+    assert.match(sheet.failure, /no longer available/);
+  }
+});
+
+function logReading(f, host, status, fromComputer) {
+  for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
+}
+
+test('log reading belongs to one computer and turning it off retires only its import confirmation', async t => {
+  const f = route(t);
+  f.failed.clear();
+  f.props().onRefresh('');
+  await settle();
+  const a = await f.store.requestHost('a', 'usage.status');
+  const b = await f.store.requestHost('b', 'usage.status');
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  const old = controls(f.page).find(item => item.label === 'Re-import');
+  assert.ok(old);
+  logReading(f, 'b', b, false);
+  assert.equal(f.page.sheetOpen, true);
+  logReading(f, 'b', b, true);
+  logReading(f, 'a', a, false);
+  assert.equal(f.page.sheetOpen, false);
+  assert.deepEqual(f.board().records, [
+    { hostId: 'a', name: 'A', logs: false, clear: true },
+    { hostId: 'b', name: 'B', logs: true, clear: false },
+  ]);
+  f.props().onOpenRecords('a', 'logs');
+  assert.equal(f.page.sheetOpen, false);
+  logReading(f, 'a', a, true);
+  old.press();
+  await settle();
+  assert.deepEqual(writes(f), []);
+  logReading(f, 'a', a, false);
+  intercept(f, 'usage.status', () => ({ ...a, fromComputer: false }));
+  confirmRecords(f, 'clear');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.clearRecord', null]]);
+});
+
+test('re-import requires log reading at the final status check and until dispatch', async t => {
+  for (const stage of ['read', 'queued']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    const gate = Promise.withResolvers();
+    intercept(f, 'usage.status', () => gate.promise);
+    const checks = [];
+    intercept(f, 'usage.reimport', valid => {
+      checks.push(valid());
+      logReading(f, 'a', status, false);
+      checks.push(f.page.sheetOpen, valid());
+      logReading(f, 'a', status, true);
+      checks.push(valid());
+      return null;
+    });
+    confirmRecords(f, 'logs');
+    gate.resolve({ ...status, fromComputer: stage !== 'read' });
+    await settle();
+    assert.equal(writes(f).length, stage === 'read' ? 0 : 1, stage);
+    assert.deepEqual(checks, stage === 'read' ? [] : [true, false, false, false], stage);
+    assert.equal(f.page.sheetOpen, false);
+    if (stage === 'read') assert.equal(f.board().records[0].logs, false);
+  }
+});
+
+test('re-import follows the chosen log locations and history through a status refresh', async t => {
+  for (const change of ['location', 'history', 'scanning', 'queued']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    intercept(f, 'usage.status', () => {
+      if (change === 'location') status.logs[0].locations = ['/new'];
+      if (change === 'history') status.logs[0].first = 1234;
+      if (change === 'scanning') status.scanning = { files: 1, bytes: 8, doneFiles: 0, doneBytes: 0 };
+      return status;
+    });
+    let sent = false;
+    intercept(f, 'usage.reimport', valid => {
+      if (change === 'queued') f.page.input.usage.hosts[0].status.logs[0].locations = ['/new'];
+      sent = valid();
+      return null;
+    });
+    confirmRecords(f, 'logs');
+    await settle();
+    assert.equal(sent, false, change);
+    assert.equal(writes(f).length, change === 'queued' ? 1 : 0, change);
+  }
+});
+
+test('clear, import and reset confirmations describe the computer, full scope and finality', async t => {
+  for (const language of ['en', 'zh-CN']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    f.page.language = language;
+    const zh = language === 'zh-CN';
+    const permanent = zh ? /无法撤销/ : /can.t be undone/i;
+    f.props().onOpenRecords('a', 'clear');
+    const clear = textOn(f.page);
+    assert.match(clear, zh ? /A.*所有日期.*所有智能体.*保留/ : /on A.*all dates.*all agents.*stay/i);
+    assert.match(clear, permanent);
+    press(f.page, zh ? '取消' : 'Cancel');
+    f.props().onOpenRecords('a', 'logs');
+    press(f.page, zh ? '重新导入…' : 'Re-import…');
+    const logs = textOn(f.page);
+    assert.match(logs, zh ? /Codex.*A.*所有日期.*共用.*原始日志/ : /codex.*on A.*all dates.*shar.*source logs/i);
+    assert.match(logs, permanent);
+    press(f.page, zh ? '关闭' : 'Close');
+    const reset = textOn(f.openReset());
+    assert.match(reset, /Codex · user@example.invalid · A/);
+    assert.match(reset, permanent);
+    assert.deepEqual(writes(f), []);
+  }
+});
+
+test('older computers are identified at the final read and at each usage action', async t => {
+  for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+    const read = action === 'reset' ? 'agents.list' : 'usage.status';
+    for (const failed of [read, method]) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      intercept(f, failed, () => { throw new HostCallError(failed === read ? 'unknown_method' : 'method_not_found', 'old'); });
+      if (action === 'reset') {
+        const sheet = f.openReset();
+        await sheet.confirm();
+        assert.equal(sheet.failure, words.usageWords('en').unsupported);
+      } else {
+        confirmRecords(f, action);
+        await settle();
+        assert.equal(f.toast.at(-1), words.usageWords('en').unsupported);
+      }
+      assert.equal(writes(f).length, failed === read ? 0 : 1);
+    }
+  }
+});
+
+test('a reply with an unknown outcome does not say that a reset was unused or a record was unchanged', async t => {
+  for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+    for (const reply of ['unrecognized', 'internal']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      intercept(f, method, () => {
+        if (reply === 'internal') throw new HostCallError('internal', 'read failed');
+        return { code: 'new_outcome' };
+      });
+      if (action === 'reset') {
+        const sheet = f.openReset();
+        await sheet.confirm();
+        assert.match(sheet.failure, /confirm the reset.*same request/i);
+        assert.equal(f.toast.length, 0);
+      } else {
+        confirmRecords(f, action);
+        await settle();
+        assert.match(f.toast.at(-1), /confirm whether/);
+      }
+      assert.equal(writes(f).length, 1);
+    }
+  }
+});
+
+test('a failed final read or a canceled queue entry is distinct from a lost receipt', async t => {
+  for (const action of ['reset', 'clear', 'logs']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    if (action === 'reset') {
+      intercept(f, 'agents.list', () => { throw new Error('timeout'); });
+      const sheet = f.openReset();
+      await sheet.confirm();
+      assert.match(sheet.failure, /not sent/i);
+      assert.deepEqual(writes(f), []);
+    } else {
+      intercept(f, action === 'clear' ? 'usage.clearRecord' : 'usage.reimport',
+        () => { throw new HostRequestNotStarted('Request timed out'); });
+      confirmRecords(f, action);
+      await settle();
+      assert.equal(f.toast.at(-1), action === 'clear' ? words.usageWords('en').clearFailed : words.usageWords('en').importFailed);
+    }
+  }
+});
+
+// The client still owns cancellation, including dropping a response that arrives after cancellation.
+function delayReceipt(t, f, method) {
+  const sent = [], canceled = [];
+  const { store } = openApp();
+  const client = new HostSessions('a', 'A', async (raw, _, __, valid, mode) => {
+    if (valid()) sent.push({ request: JSON.parse(raw), mode });
+  }, () => {}, id => canceled.push(id));
+  t.after(() => client.close());
+  store.clients.set('a', client);
+  store.hostOnline = () => true;
+  const read = f.store.requestHost.bind(f.store);
+  f.store.requestHost = (...args) => args[1] === method ? store.requestHost(...args) : read(...args);
+  const reply = () => client.receive({ type: 'response', id: sent[0].request.id,
+    result: method === 'agents.spendReset' ? { code: 'reset' } : null });
+  return { sent, canceled, reply };
+}
+
+for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+  test(action + ' releases a missing receipt and ignores late success without replaying', async t => {
+    for (const event of ['timeout', 'disconnect', 'owner']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      const { sent, canceled, reply } = delayReceipt(t, f, method);
+      const reset = action === 'reset' ? f.openReset() : undefined;
+      if (reset) void reset.confirm();
+      else confirmRecords(f, action);
+      await settle();
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].mode, 'noReplay');
+      if (event === 'timeout') {
+        assert.equal(f.timers.size, 1);
+        const [expire, ms] = [...f.timers][0];
+        assert.ok(ms > 0 && Number.isFinite(ms));
+        expire();
+      } else {
+        if (event === 'owner') f.accountSession.sessionGeneration++;
+        f.reconnect('a');
+      }
+      await settle();
+      assert.deepEqual(canceled, [sent[0].request.id]);
+      assert.equal(f.page.busy, false);
+      assert.equal(f.timers.size, 0);
+      if (event === 'owner') assert.deepEqual(f.toast, []);
+      else if (reset && event === 'timeout') assert.match(reset.failure, /confirm the reset/);
+      else assert.match(f.toast.at(-1), /confirm/);
+      const shown = f.toast.slice();
+      reply();
+      f.props().onRefresh('a');
+      await settle();
+      assert.deepEqual(f.toast, shown);
+      assert.equal(sent.length, 1);
+    }
+  });
+}
+
+test('a final read that never returns releases the confirmation without writing', async t => {
+  for (const action of ['clear', 'reset']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    const { canceled } = delayReceipt(t, f, action === 'clear' ? 'usage.status' : 'agents.list');
+    if (action === 'reset') void f.openReset().confirm();
+    else confirmRecords(f, action);
+    await settle();
+    assert.equal(f.timers.size, 1);
+    [...f.timers.keys()][0]();
+    await settle();
+    assert.equal(f.timers.size, 0);
+    assert.equal(canceled.length, 1);
+    assert.equal(f.page.busy, false);
+    assert.deepEqual(writes(f), []);
+  }
+});
+
+test('a failed credit reading cannot authorize a reset with the previous list', async t => {
+  for (const change of ['failed', 'sign-in-expired', 'queued']) {
+    const plans = new Map([['a', plan()]]);
+    const f = route(t, 'a', plans);
+    await settle();
+    const sheet = f.openReset();
+    const next = plan();
+    if (change !== 'queued') next[0].resetsError = change;
+    plans.set('a', next);
+    let sent = false;
+    intercept(f, 'agents.spendReset', valid => {
+      if (change === 'queued') f.page.input.limits.cards[0].resets.error = 'failed';
+      sent = valid();
+      if (!sent) throw new HostRequestNotStarted('offline');
+      return { code: 'reset' };
+    });
+    await sheet.confirm();
+    assert.equal(sent, false, change);
+    assert.equal(writes(f).length, change === 'queued' ? 1 : 0, change);
+    assert.match(sheet.failure, /not sent/i);
+  }
+});
+
+test('re-import reports a scan error even when the computer accepted the request', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  intercept(f, 'usage.reimport', () => {
+    status.logs[0].found = null;
+    status.logs[0].error = 'unreadable log';
+    intercept(f, 'usage.status', () => status);
+    return null;
+  });
+  confirmRecords(f, 'logs');
+  await settle();
+  assert.equal(writes(f).length, 1);
+  assert.match(f.toast.at(-1), /not all logs could be read.*records may have changed/i);
+  assert.doesNotMatch(f.toast.at(-1), /unreadable log/);
 });
