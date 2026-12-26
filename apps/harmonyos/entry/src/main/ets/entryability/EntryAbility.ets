@@ -31,7 +31,7 @@ import type {
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
-import { observeCardAccount } from '../form/SessionWidget';
+import { observeCardAccount, sessionCardFeed } from '../form/SessionWidget';
 import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
 import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
@@ -572,6 +572,9 @@ export default class EntryAbility extends UIAbility {
     let parsed: ExternalDeepLink | null = incoming.length > 0
       ? parseExternalDeepLink(incoming)
       : null;
+    if (parsed === null && (extraParams['sessionCardId'] || extraParams['params'])) {
+      parsed = sessionCardFeed.link(extraParams);
+    }
     if (parsed === null) {
       const legacySession = (extraParams['kettuSessionId'] ?? '').trim();
       if (legacySession.length > 0) {

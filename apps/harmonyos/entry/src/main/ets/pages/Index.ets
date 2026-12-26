@@ -99,7 +99,8 @@ import {
   DEMO_PROJECT_HARMONY,
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
-import { updateSessionCard } from '../form/SessionWidget';
+import type { SessionCardLink } from '../form/SessionCardFeed';
+import { sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -1789,6 +1790,7 @@ struct Index {
     });
     this.store.onSessionCardChange = (freshHost?: string): void => {
       updateSessionCard(this.store, freshHost);
+      if (this.linkHostsReady) this.consumeDeepLink();
     };
     notificationController.onDetailsChanged = (): void => this.store.onSessionCardChange?.();
     this.store.onNotificationStateChanged = (
@@ -2208,7 +2210,7 @@ struct Index {
     return sessionId;
   }
 
-  private parsePendingEnvelope(raw: string): ExternalDeepLink | null {
+  private parsePendingEnvelope(raw: string): SessionCardLink | null {
     if (raw.length === 0) return null;
     try {
       const parsed = JSON.parse(raw) as PendingDeepLinkEnvelope;
@@ -2221,8 +2223,20 @@ struct Index {
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
-    if (link?.kind === 'marketplace' && (!this.linkHostsReady || this.account.status === 'loading' ||
+    if ((link?.kind === 'marketplace' || link?.cardOwner !== undefined) && (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
+    if (link?.cardOwner !== undefined) {
+      const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
+        this.strings().language);
+      if (target === null) return;
+      this.pendingDeepLink = '';
+      this.store.dropArtifactLink();
+      this.clearRoutes();
+      this.switchToTab(0);
+      if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
+      else if (target.notice) this.store.showToast(target.notice);
+      return;
+    }
     this.pendingDeepLink = '';
     if (link === null) return;
     this.routeExternalDeepLink(link);

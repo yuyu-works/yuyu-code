@@ -49,14 +49,14 @@ class Launcher implements SessionCardSink {
 }
 
 const launcher = new Launcher();
-const feed = new SessionCardFeed(launcher);
+export const sessionCardFeed = new SessionCardFeed(launcher);
 
 export function observeCardAccount(filesDir: string, scope: string, state: AccountViewState): void {
   launcher.filesDir = filesDir;
-  feed.observe(scope, state);
+  sessionCardFeed.observe(scope, state);
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   const details = !securityLock.snapshot().enabled && notificationController.snapshot().prefs.showDetails;
-  feed.update(store.sessionCardHosts(), store.sessions, details, freshHost);
+  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost);
 }

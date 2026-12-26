@@ -1,7 +1,16 @@
 import { isSessionRunning, sessionNeedsAnswer } from '@yuyu/kit';
-import type { AccountViewState, HostSummary, SessionSummary } from '@yuyu/kit';
+import type { AccountViewState, ExternalDeepLink, HostSummary, SessionSummary } from '@yuyu/kit';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
+
+export interface SessionCardLink extends ExternalDeepLink {
+  cardOwner?: number;
+}
+
+export interface CardDestination {
+  sessionId?: string;
+  notice?: string;
+}
 
 export interface SessionCardSink {
   save(snapshot: SessionSnapshot | null): boolean;
@@ -27,6 +36,7 @@ function before(a: SessionRow, b: SessionRow): boolean {
 // A restored computer can still have the previous account's list. Only a list received
 // for the current owner may supply titles, even if the same computer is paired again.
 export class SessionCardFeed {
+  private owner: number = 0;
   private scope?: string;
   private account?: string;
   private live: Set<string> = new Set();
@@ -48,10 +58,42 @@ export class SessionCardFeed {
     this.clear();
   }
 
-  clear(): void {
+  private clear(): void {
+    this.owner++;
     this.live.clear();
     this.last = '';
     this.publish(null);
+  }
+
+  link(params: Record<string, string>): SessionCardLink | null {
+    let id = params['sessionCardId'];
+    if (!id && params['params']) {
+      try {
+        const fields = JSON.parse(params['params']) as Record<string, string>;
+        id = fields['sessionCardId'];
+      } catch {
+        return null;
+      }
+    }
+    return validCardId(id) ? { kind: 'session', cardOwner: this.owner, sessionId: id } : null;
+  }
+
+  // A cold start can finish restoring the computers before their first lists arrive.
+  destination(link: SessionCardLink, hosts: HostSummary[], sessions: SessionSummary[],
+    language: string): CardDestination | null {
+    const id = link.sessionId ?? '';
+    const host = hosts.find((item: HostSummary): boolean => id.startsWith(item.id + '/'));
+    const zh = language === 'zh-CN';
+    if (link.cardOwner === this.owner && host) {
+      if (host.signal === 'connecting') return null;
+      if (host.connection === 'offline') {
+        return { notice: zh ? '电脑已离线，请在重新连接后打开会话。' : 'The computer is offline. Try again when it reconnects.' };
+      }
+      if (!this.live.has(host.id)) return null;
+      if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
+        row.archivedAt === undefined)) return { sessionId: id };
+    }
+    return { notice: zh ? '找不到这个会话，可能已被删除。' : 'This session is no longer available.' };
   }
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string): void {
