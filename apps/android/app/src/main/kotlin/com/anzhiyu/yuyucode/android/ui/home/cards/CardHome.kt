@@ -60,6 +60,7 @@ internal class CardHomeState(
     val expanded: Map<String, Boolean>,
     val lists: Map<String, CardList>,
     val opened: MutableState<String?>,
+    val motion: CardHomeMotion,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -103,7 +104,7 @@ internal fun CardHome(
     LaunchedEffect(listState, opened) {
         snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
     }
-    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened)
+    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened, rememberCardMotion(listState))
     val groups = snapshot.groups.distinctBy { it.id }
     val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
