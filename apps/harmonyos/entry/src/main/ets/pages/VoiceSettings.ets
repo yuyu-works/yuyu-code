@@ -39,6 +39,7 @@ export struct VoiceSettings {
   @State private notice: Feedback = '';
   @State private testing: boolean = false;
   @State private unavailable: boolean = false;
+  @State private retryClear: boolean = false;
   private probe?: VolcengineVoiceInput;
   private alive: boolean = false;
   private owner: number = 0;
@@ -88,9 +89,11 @@ export struct VoiceSettings {
     try {
       saved = voiceVault.load();
     } catch {
-      this.unavailable = true;
-      this.notice = voiceVault.needsRemoval ? 'clearError' : 'readError';
+      this.unavailable = !voiceVault.needsRemoval;
+      this.notice = 'readError';
     }
+    this.retryClear = voiceVault.needsRemoval;
+    if (this.retryClear) this.notice = 'clearError';
     this.editing = saved?.selected === true;
     this.legacy = saved?.auth.legacy ?? false;
     this.maskedKey = maskVoiceSecret(saved?.auth.apiKey ?? '');
@@ -336,7 +339,7 @@ export struct VoiceSettings {
         Text(voiceText(this.language).clip).width('100%')
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
       }
-      if (this.maskedKey || this.maskedToken || this.unavailable) {
+      if (this.maskedKey || this.maskedToken || this.unavailable || this.retryClear) {
         YuyuButton({
           text: voiceText(this.language).clear, palette: this.palette, textSizeIndex: this.textSizeIndex,
           buttonStyle: 'danger', onTap: (): void => this.confirmClear(),

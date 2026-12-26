@@ -43,14 +43,15 @@ function vaultFixture() {
       data.row = null;
     },
   };
-  const { voiceVault } = load('state/VoiceVault.ets', {
+  const restart = () => load('state/VoiceVault.ets', {
     ...kit, asset, AppStorage: { setOrCreate: (name, value) => {
       out.push([name, value]);
       if (name === 'voice.ownerRevision') data.onRevision?.();
     } },
-  });
-  voiceVault.bind('official', account('alice'));
-  return { vault: voiceVault, data, out };
+  }).voiceVault;
+  const vault = restart();
+  vault.bind('official', account('alice'));
+  return { vault, data, out, restart };
 }
 
 test('the unlocked, device-only asset keeps the selected login and consent, never UI storage', () => {
@@ -110,13 +111,35 @@ test('a broken asset or failed write is not missing, and failed removal blocks r
   data.writeError = true;
   assert.throws(() => vault.save(grant(), true), /storage/);
   assert.equal(data.row, saved);
+  data.writeError = false;
   data.removeError = true;
   assert.throws(() => vault.clear(), /storage/);
   assert.throws(() => vault.bind('official', account('bob')), /storage/);
-  assert.throws(() => vault.load(), /storage/);
+  assert.equal(vault.load(), null);
   data.removeError = false;
   vault.clear();
   assert.equal(vault.load(), null);
+});
+
+test('a failed removal stays cleared across restarts until deletion succeeds', () => {
+  const { vault, data, out, restart } = vaultFixture();
+  vault.save(grant(), true);
+  data.removeError = true;
+  assert.throws(() => vault.clear(), /storage/);
+  const marker = data.row;
+  assert.equal(kit.utf8Decode(marker.get(2)), 'pending-removal');
+  const blocked = restart();
+  assert.throws(() => blocked.bind('official', account('alice')), /storage/);
+  assert.equal(blocked.load(), null);
+  assert.ok(blocked.needsRemoval);
+  assert.equal(out.findLast(([key]) => key === 'voice.volcengine')[1], false);
+  assert.equal(data.row, marker);
+  data.removeError = false;
+  const recovered = restart();
+  recovered.bind('official', account('alice'));
+  assert.equal(data.row, null);
+  assert.equal(recovered.load(), null);
+  assert.equal(recovered.needsRemoval, false);
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -412,4 +435,52 @@ test('activation masks credentials and failed removal stays visible until retry'
   alerts.at(-1).secondaryButton.action();
   assert.equal(vault.load(), null);
   assert.equal(page.maskedKey, '');
+});
+
+test('a failed marker write never claims removal or deletes the saved record', () => {
+  const { page, vault, alerts, data } = settingsFixture();
+  vault.save(grant(), true);
+  const saved = data.row;
+  data.writeError = true;
+  page.confirmClear();
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(data.row, saved);
+  assert.equal(page.feedback, voiceText('en').clearError);
+  assert.doesNotMatch(page.feedback, /disabled/i);
+  assert.doesNotMatch(voiceText('zh').clearError, /已停用/);
+  data.writeError = false;
+  page.confirmClear();
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(data.row, null);
+  assert.equal(page.feedback, voiceText('en').cleared);
+});
+
+test('only fresh credentials and consent can replace a pending removal', () => {
+  const { page, vault, alerts, data } = settingsFixture();
+  vault.save(grant(), true);
+  data.removeError = true;
+  page.confirmClear();
+  alerts.at(-1).secondaryButton.action();
+  const marker = data.row;
+  page.useCloud();
+  assert.equal(page.editing, true);
+  assert.equal(page.maskedKey, '');
+  page.submit(false);
+  assert.equal(page.feedback, voiceText('en').invalid);
+  page.apiKey = 'replacement-key';
+  page.submit(false);
+  assert.equal(alerts.at(-1).title, voiceText('en').consentTitle);
+  alerts.at(-1).primaryButton.action();
+  assert.equal(data.row, marker);
+  page.submit(false);
+  data.writeError = true;
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(data.row, marker);
+  assert.equal(vault.load(), null);
+  data.writeError = false;
+  page.submit(false);
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(vault.load().auth.apiKey, 'replacement-key');
+  assert.equal(vault.needsRemoval, false);
+  assert.equal(vault.load().selected, true);
 });

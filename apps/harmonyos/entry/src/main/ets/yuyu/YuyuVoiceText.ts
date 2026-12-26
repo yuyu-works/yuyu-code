@@ -92,7 +92,7 @@ const zh: VoiceText = {
   server: '火山引擎服务暂时出错，请重试或切换到系统识别。',
   audio: '无法录音或识别音频，请检查麦克风和流式语音识别的资源 ID。',
   readError: '无法读取本机安全存储中的语音凭据，请解锁设备后重试。',
-  clearError: '未能清除本机的火山引擎凭据，已停用。请在语音输入设置里重试清除。',
+  clearError: '未能清除本机的火山引擎凭据，请在语音输入设置里再试一次。',
   empty: '没听清，请再试一次。',
 };
 
@@ -140,7 +140,7 @@ const en: VoiceText = {
   server: 'Volcengine returned a temporary server error. Try again or switch to system recognition.',
   audio: 'Couldn’t record or recognize audio. Check your microphone and streaming ASR Resource ID.',
   readError: 'Couldn’t read voice credentials from secure storage. Unlock this device and try again.',
-  clearError: 'Couldn’t remove Volcengine credentials from this device. They’re disabled. Retry removal in Voice input settings.',
+  clearError: 'Couldn’t clear Volcengine credentials on this device. Try again in Voice input settings.',
   empty: 'No speech detected. Try again.',
 };
 

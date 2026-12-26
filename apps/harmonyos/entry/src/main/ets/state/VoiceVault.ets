@@ -4,6 +4,7 @@ import { AccountViewState, normalizeVoiceCredentials, utf8Decode, utf8Encode, Vo
 
 export const VOLCENGINE_SELECTED = 'voice.volcengine';
 export const VOICE_OWNER_REVISION = 'voice.ownerRevision';
+const REMOVAL_MARKER = 'pending-removal';
 
 export interface VoiceGrant {
   auth: VoiceCredentials;
@@ -65,12 +66,19 @@ class VoiceVault {
   }
 
   load(): VoiceRecord | null {
-    if (this.pendingRemoval || !this.owner) throw new Error('storage');
+    if (!this.owner) throw new Error('storage');
+    if (this.pendingRemoval) return null;
     const query = this.query();
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     try {
       const rows = asset.querySync(query);
-      const record = JSON.parse(utf8Decode(rows[0].get(asset.Tag.SECRET) as Uint8Array)) as VoiceRecord;
+      const value = utf8Decode(rows[0].get(asset.Tag.SECRET) as Uint8Array);
+      if (value === REMOVAL_MARKER) {
+        this.pendingRemoval = true;
+        this.removeMarked();
+        return null;
+      }
+      const record = JSON.parse(value) as VoiceRecord;
       if (typeof record.owner !== 'string') throw new Error('storage');
       if (record.owner !== this.owner) {
         this.clear();
@@ -91,12 +99,18 @@ class VoiceVault {
 
   save(grant: VoiceGrant, selected: boolean): void {
     if (!grant.consent) throw new Error('consent');
-    if (!this.owner || this.pendingRemoval) throw new Error('storage');
+    if (!this.owner || (this.pendingRemoval && !selected)) throw new Error('storage');
     const record: VoiceRecord = {
       owner: this.owner, auth: normalizeVoiceCredentials(grant.auth), polish: grant.polish, selected, consent: grant.consent,
     };
+    this.write(JSON.stringify(record));
+    this.pendingRemoval = false;
+    AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, selected);
+  }
+
+  private write(value: string): void {
     const row = this.query();
-    row.set(asset.Tag.SECRET, utf8Encode(JSON.stringify(record)));
+    row.set(asset.Tag.SECRET, utf8Encode(value));
     row.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
     row.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
     row.set(asset.Tag.WRAP_TYPE, asset.WrapType.NEVER);
@@ -106,22 +120,28 @@ class VoiceVault {
     } catch {
       throw new Error('storage');
     }
-    AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, selected);
   }
 
   clear(): void {
     this.pendingRemoval = true;
     this.invalidate();
     try {
-      asset.removeSync(this.query());
-      this.pendingRemoval = false;
-    } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('storage');
-      this.pendingRemoval = false;
+      // Replace the entire grant first. A restart can only find the marker or a fresh grant.
+      this.write(REMOVAL_MARKER);
+      this.removeMarked();
     } finally {
       // An open settings page can reload synchronously from this notification.
       AppStorage.setOrCreate<number>(VOICE_OWNER_REVISION, this.revision);
     }
+  }
+
+  private removeMarked(): void {
+    try {
+      asset.removeSync(this.query());
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('storage');
+    }
+    this.pendingRemoval = false;
   }
 }
 
