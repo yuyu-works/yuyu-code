@@ -109,6 +109,9 @@ final class PopState {
 
 extension EnvironmentValues {
   @Entry var popState: PopState?
+  #if DEBUG
+    @Entry fileprivate var replayPop = false
+  #endif
 }
 
 /// A button whose menu opens at it. With `primary`, a tap does that and a long press opens the menu.
@@ -120,6 +123,9 @@ struct PopButton<Label: View>: View {
   @State private var id = UUID()
   @State private var frame = CGRect.zero
   @State private var held = false
+  #if DEBUG
+    @Environment(\.replayPop) private var replay
+  #endif
 
   init(
     items: @escaping () -> [PopItem], primary: (() -> Void)? = nil, @ViewBuilder label: () -> Label
@@ -169,6 +175,11 @@ struct PopButton<Label: View>: View {
     }
     .sensoryFeedback(.selection, trigger: held) { _, now in now }
     .accessibilityAction(named: Text("Show menu")) { toggle() }
+    #if DEBUG
+      .onChange(of: replay) { _, show in
+        if show { toggle() } else if pop?.from == id { pop?.close() }
+      }
+    #endif
   }
 
   private func toggle() {
@@ -184,7 +195,17 @@ struct PopButton<Label: View>: View {
 extension View {
   /// Lets the `PopButton`s inside open their menus over this view: once at the window's root and
   /// once in each sheet or full-screen cover.
-  func popHost() -> some View { modifier(PopHost()) }
+  @ViewBuilder func popHost() -> some View {
+    #if DEBUG
+      if UserDefaults.standard.string(forKey: "KettuGallery") == "pop" {
+        PopGallery().modifier(PopHost())
+      } else {
+        modifier(PopHost())
+      }
+    #else
+      modifier(PopHost())
+    #endif
+  }
 }
 
 private struct PopHost: ViewModifier {
@@ -553,3 +574,103 @@ private struct PopRowStyle: ButtonStyle {
         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
   }
 }
+
+#if DEBUG
+  /// Launch with -KettuGallery pop after onboarding (-welcomeFinished YES on a fresh install).
+  /// -KettuPop 1...8 replays a button with the same placement and tap path as the app.
+  private struct PopGallery: View {
+    private let choice = UserDefaults.standard.integer(forKey: "KettuPop")
+    @State private var replay = 0
+    @State private var detail = false
+    @State private var draft = "Make the sign-in button larger."
+    @FocusState private var editing: Bool
+
+    var body: some View {
+      VStack(spacing: 14) {
+        HStack {
+          plus(3, "Left")
+          Spacer()
+          plus(2, "Down")
+          Spacer()
+          plus(4, "Right")
+        }
+        example(5) {
+          HStack {
+            Text(verbatim: "5  Full row")
+            Spacer()
+            Image(icon: .chevronRight)
+          }
+          .padding(.horizontal, 14).frame(height: 48)
+          .background(Palette.raised, in: RoundedRectangle(cornerRadius: 14))
+          .contentShape(Rectangle())
+        }
+        HStack {
+          plus(6, "Scroll")
+          Spacer()
+          plus(7, "Submenu")
+        }
+        Spacer(minLength: 0)
+        plus(1, "Up")
+        HStack(spacing: 10) {
+          example(8) { PlusLabel() }
+          TextField(text: $draft) { Text(verbatim: "8  Message") }.focused($editing)
+          Text(verbatim: "8").foregroundStyle(Palette.ink3)
+        }
+        .padding(10).yuyuGlass(in: RoundedRectangle(cornerRadius: 24))
+      }
+      .padding(12)
+      .background(Palette.desk.ignoresSafeArea())
+      .foregroundStyle(Palette.ink)
+      .task {
+        guard (1...8).contains(choice) else { return }
+        editing = choice == 8
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { return }
+        replay = choice
+        try? await Task.sleep(for: .milliseconds(1500))
+        replay = 0
+      }
+    }
+
+    private func plus(_ index: Int, _ name: String) -> some View {
+      VStack(spacing: 2) {
+        example(index) { PlusLabel() }
+        Text(verbatim: "\(index)  \(name)").font(.caption)
+      }
+    }
+
+    private func example<Face: View>(_ index: Int, @ViewBuilder face: () -> Face) -> some View {
+      PopButton(items: { items(index) }, label: face)
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "Menu \(index)"))
+        .environment(\.replayPop, replay == index)
+    }
+
+    private func items(_ index: Int) -> [PopItem] {
+      if index == 6 {
+        return (1...48).map { number in
+          .row("Project \(number)", icon: .folder, value: "12:30") {}
+        }
+      }
+      if index == 7 {
+        var rows: [PopItem] = [
+          .head("Projects"), .more("Recent", icon: .folder, items(1)),
+          .row("Show details", on: detail, stays: true) { detail.toggle() },
+        ]
+        if detail { rows += [.line, .row("History", icon: .history) {}] }
+        return rows
+      }
+      return [
+        .tiles([
+          .row(String(localized: "Photos"), icon: .image) {},
+          .row(String(localized: "Camera"), icon: .camera) {},
+          .row(String(localized: "Files"), icon: .folder) {},
+        ]),
+        .line,
+        .row(String(localized: "Mention"), icon: .at, disabled: true) {},
+        .row(String(localized: "Slash commands"), icon: .slash) {},
+        .row(String(localized: "Quick dispatch"), icon: .bolt) {},
+      ]
+    }
+  }
+#endif
