@@ -44,8 +44,8 @@ export function claudeTerminalEdit(
         if (key === 'apiKeyHelper') own[key] = value
       } else if (intact) {
         own[key] = previous.own[key]
-      } else if (!previous || value !== previous.wrote[key]) {
-        // After a partial edit, keep only the user's changes in this group.
+      } else if (!previous || value !== previous.wrote[key] || value === previous.own[key]) {
+        // Keep user edits and values that already matched before takeover.
         own[key] = value
       }
       const next = (wrote ?? own)[key]

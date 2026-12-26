@@ -10,6 +10,7 @@ import type { AgentProvidersConfig } from '@shared/agent-providers'
 import {
   configBackupsLedgerFile,
   MAX_CONFIG_BACKUPS,
+  readTextIfExists,
   SealedConfigBackups,
   type SealedConfigBackupLedger,
 } from '../config-backup'
@@ -318,6 +319,39 @@ describe('a provider in the terminal configuration of Claude Code', () => {
       apiKeyHelper: 'another-helper',
       env: { FOO: 'bar', ANTHROPIC_BASE_URL: LOCAL, ANTHROPIC_MODEL: 'edited' },
     })
+  })
+
+  it.each([false, true])('keeps the original matching address (rewrite: %s)', async (rewrite) => {
+    const env = { ANTHROPIC_BASE_URL: REMOTE }
+    const terminal = await terminalOf('claude-code', { env })
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    const current = await terminal.read()
+    current.apiKeyHelper = 'another-helper'
+    await writeFile(terminal.file, JSON.stringify(current))
+    if (rewrite) await terminal.choose(id, 'model-b')
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual({ env, apiKeyHelper: 'another-helper' })
+  })
+
+  it.each([true, false])('rolls back a failed takeover (existing file: %s)', async (exists) => {
+    const terminal = await terminalOf('claude-code', exists ? OWN : undefined)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    const manager = terminal.manager()
+    const config = manager.getConfig('claude-code')
+    const before = await readTextIfExists(terminal.file)
+    const backups = await manager.listTerminalBackups('claude-code')
+    // Block the ledger write after it has been loaded.
+    await mkdir(terminal.ledger)
+    await expect(terminal.write(id)).rejects.toThrow('Could not save the terminal config takeover')
+    expect(await readTextIfExists(terminal.file)).toBe(before)
+    expect(manager.getConfig('claude-code')).toEqual(config)
+    expect(await manager.listTerminalBackups('claude-code')).toEqual(backups)
+
+    await rm(terminal.ledger, { recursive: true })
+    await terminal.write(id)
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(exists ? OWN : {})
   })
 
   it('restores the whole group after 25 changes and a restart', async () => {

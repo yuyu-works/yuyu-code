@@ -328,10 +328,10 @@ export class SealedConfigBackups {
     return this.ledger
   }
 
-  private async save(ledger: SealedConfigBackupLedger): Promise<void> {
+  private async save(ledger: SealedConfigBackupLedger): Promise<boolean> {
     this.ledger = ledger
     this.deps.ledger.save(ledger)
-    await this.deps.ledger.flush()
+    return this.deps.ledger.flushWritten()
   }
 
   private async requireKey(): Promise<Buffer> {
@@ -395,8 +395,16 @@ export class SealedConfigBackups {
           : null
         next.takeovers = { ...bucket.takeovers, [params.file]: sealed }
       }
-      const save = () =>
-        this.save({ ...ledger, agents: { ...ledger.agents, [params.agentId]: next } })
+      const save = async (rollback?: () => Promise<void>) => {
+        const agents = { ...ledger.agents, [params.agentId]: next }
+        const written = await this.save({ ...ledger, agents })
+        if (managed && edit.takeover && (!written || this.deps.ledger.readOnly)) {
+          // Replace the failed snapshot in memory and in the pending retry.
+          await this.save(ledger)
+          await rollback?.()
+          throw new Error('Could not save the terminal config takeover')
+        }
+      }
       if (after === null || after === before) {
         if (managed && next.takeovers?.[params.file] !== previous) await save()
         return { written: false, backupId: null }
@@ -423,7 +431,11 @@ export class SealedConfigBackups {
       }
       const { kept, dropped } = pruneSealedBackups([...bucket.backups, record], this.maxBackups)
       next.backups = kept
-      await save()
+      await save(async () => {
+        if (before === null) await rm(target, { force: true })
+        else await writeTarget(target, before)
+        await this.blobs.drop(blob)
+      })
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }
