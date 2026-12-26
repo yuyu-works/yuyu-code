@@ -1107,11 +1107,14 @@ final class AppModel {
     guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
-    guard let token = await access.token(nil) else { return .signedOut }
-    var endpoints = await account.regions.discoveryEndpoints()
-    var result = await Discovery.accountHosts(endpoints: endpoints, token: token, paired: [])
-    if result == .signedOut, let fresh = await access.token(token), fresh != token {
+    let token = await access.token(nil)
+    var endpoints = token == nil ? [] : await account.regions.discoveryEndpoints()
+    guard access.allowed() else { return .unavailable }
+    var result = await Discovery.accountHosts(
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [])
+    if let token, result == .signedOut, let fresh = await access.token(token), fresh != token {
       endpoints = await account.regions.discoveryEndpoints()
+      guard access.allowed() else { return .unavailable }
       result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
     }
     if case .listed(let discovered) = result {

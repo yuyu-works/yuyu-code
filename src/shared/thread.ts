@@ -2621,6 +2621,8 @@ export interface BotTargetAccessEntry {
   requestedProjectName: string | null
   /** The requested path is a plain folder, not a registered project; the grant is that folder. */
   requestedFolder?: boolean
+  /** The host checked both path and computer grants, including when neither exists. */
+  grantsChecked?: true
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when the card specifically proposes unregistering one or more local sidebar projects. */
@@ -2631,6 +2633,8 @@ export interface BotTargetAccessEntry {
    * carrying that folder grant's level so the card can offer one-click migration to a project grant.
    */
   existingFolderGrantLevel?: BotGrantLevel
+  /** Existing local whole-computer grant level when registering a local folder as a project. */
+  existingComputerGrantLevel?: BotGrantLevel
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -2703,6 +2707,7 @@ export interface BotWorkRequestEntry {
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
+  commandInput?: string
   /** The lists of the access it asks for; absent when it asks for none or its host sent no list. */
   content?: ToolContent[]
   permission: PendingPermission | null
@@ -3146,6 +3151,8 @@ export interface ToolEntry {
     | 'withdrawn'
     | null
   rawInput?: string // the command or input as text, when the agent sent one
+  /** Structured arguments when the command text alone omits part of the call. */
+  commandInput?: string | null
   description?: string // what a command does, in the agent's words (Claude Code's Bash)
   /** The agent's own name for the work this call is part of; the work line shows it. */
   label?: string
@@ -3282,6 +3289,8 @@ export interface PendingPermission {
   reason?: string
   /** Upstream auto-review escalation metadata attached to this permission request. */
   autoReview?: ToolAutoReview
+  /** Tool identity for display only. Never used to grant lasting access. */
+  displayMcpTool?: { server: string; tool: string }
   /** Resolved concrete MCP tool identity `(server, tool)` when Bot-level MCP authorization applies. */
   mcpTool?: { server: string; tool: string }
 }
@@ -4697,6 +4706,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.content, isToolContent) &&
         isListOf(value.locations, isRecord) &&
         (value.description === undefined || typeof value.description === 'string') &&
+        (value.commandInput == null || typeof value.commandInput === 'string') &&
         (value.undone === undefined || typeof value.undone === 'boolean') &&
         (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
         (value.permission == null ||
@@ -4704,6 +4714,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
               isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.displayMcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.displayMcpTool)) &&
             (value.permission.mcpTool === undefined ||
               isPendingPermissionMcpTool(value.permission.mcpTool))))
       )
@@ -4995,11 +5007,14 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
+        (value.grantsChecked === undefined || value.grantsChecked === true) &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
         (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
         !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&
         (value.existingFolderGrantLevel === undefined ||
           isBotGrantLevel(value.existingFolderGrantLevel)) &&
+        (value.existingComputerGrantLevel === undefined ||
+          isBotGrantLevel(value.existingComputerGrantLevel)) &&
         Array.isArray(value.availableProjects) &&
         value.availableProjects.every(
           (item) =>
@@ -5046,12 +5061,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
+        (value.commandInput === undefined || typeof value.commandInput === 'string') &&
         (value.content === undefined || isListOf(value.content, isToolContent)) &&
         (value.permission == null ||
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
               isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.displayMcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.displayMcpTool)) &&
             (value.permission.mcpTool === undefined ||
               isPendingPermissionMcpTool(value.permission.mcpTool)))) &&
         (value.permissionResult === null ||

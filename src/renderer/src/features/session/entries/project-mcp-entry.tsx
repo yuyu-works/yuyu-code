@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { cn } from '@renderer/lib/utils'
+import { markHidden } from '@shared/hidden-text'
 import type { ProjectMcpAnswer, ProjectMcpDecision } from '@shared/thread'
 import { basename } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
@@ -123,6 +124,7 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
     agentName,
     className: animation,
     target: named.join(', '),
+    hiddenCheck: [...(entry.files ?? []), ...(entry.selfRun ?? []), folder],
     answer: entry.decision === null ? null : SHOWN[entry.decision],
     device: entry.device,
     confirmKey: waitingCardConfirmKey(entry.kind),
@@ -170,7 +172,7 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
         {...card}
         action={t('access.action.projectInstructions')}
         glyph={File02Icon}
-        reason={t('projectMcp.instructions.where', { files: named.join(', ') })}
+        reason={t('projectMcp.instructions.where', { files: named.map(markHidden).join(', ') })}
         trailing={null}
         words={{
           allow: { session: trust, always: trust },
@@ -188,17 +190,17 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
       reason={
         whole
           ? [
-              t('projectMcp.whereFiles', { files: (entry.files ?? []).join(', ') }),
+              t('projectMcp.whereFiles', { files: (entry.files ?? []).map(markHidden).join(', ') }),
               ...(entry.selfRun && entry.selfRun.length > 0
                 ? [
                     entry.selfRun.length === 1
                       ? t('projectMcp.selfRunSingle', {
                           agent: agentName,
-                          names: entry.selfRun.join(', '),
+                          names: entry.selfRun.map(markHidden).join(', '),
                         })
                       : t('projectMcp.selfRun', {
                           agent: agentName,
-                          names: entry.selfRun.join(', '),
+                          names: entry.selfRun.map(markHidden).join(', '),
                           count: entry.selfRun.length,
                         }),
                   ]
