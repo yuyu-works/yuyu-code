@@ -2348,11 +2348,15 @@ struct Index {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
     this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
-    if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null ||
-      instanceStore.activePolicy().isPrivateInstance)) return;
+    if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null)) return;
     if ((link?.kind === 'marketplace' || link?.fromShortcut || link?.cardOwner !== undefined) &&
       (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
+    if (link?.fromShortcut && instanceStore.activePolicy().isPrivateInstance) {
+      this.pendingDeepLink = '';
+      this.store.showToast(yuyuInstanceCopy(this.strings().language).shortcutOfficialOnly);
+      return;
+    }
     if (link?.cardOwner !== undefined) {
       const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
         this.strings().language);

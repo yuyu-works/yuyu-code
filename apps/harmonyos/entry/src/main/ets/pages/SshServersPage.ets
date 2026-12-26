@@ -435,7 +435,8 @@ export struct SshServersPage {
     const port = Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
       ? Math.round(parsedPort)
       : 22;
-    const groups = this.editingServer()?.groups.slice(1) ?? [];
+    const server = this.editingServer();
+    const groups = server?.groups.slice(1) ?? [];
     if (this.srvGroup.trim()) groups.unshift(this.srvGroup.trim());
     const input: SshServerUpsertInput = {
       id: this.editingServerId || undefined,
@@ -444,7 +445,8 @@ export struct SshServersPage {
       port,
       username: this.srvUsername.trim(),
       tier: this.srvTier,
-      credentialId: this.srvCredentialId || undefined,
+      // Omitting the field keeps the previously saved credential on the computer.
+      credentialId: this.srvCredentialId || (server?.credentialId ? '' : undefined),
       groups,
       note: this.srvNote.trim() || undefined,
     };

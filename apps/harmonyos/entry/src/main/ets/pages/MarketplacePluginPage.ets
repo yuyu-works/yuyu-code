@@ -179,11 +179,16 @@ export struct MarketplacePluginPage {
         write.confirmed = updated.channelKinds[channel];
         if (key !== this.noticeKey(channel)) break;
         if (before === null || before !== this.currentPlugin()) {
-          // A list update arrived during the write. Resolve the ordering on the computer.
-          await this.readNoticeChoice(host, pluginId, channel, key);
-          break;
+          const actual = await this.readNoticeChoice(host, pluginId, channel, key);
+          if (actual === null || key !== this.noticeKey(channel) || kinds === write.desired) break;
+          // Replay only edits made since the request, keeping other changes from the refreshed list.
+          const pending = write.desired;
+          write.confirmed = actual;
+          write.desired = PLUGIN_NOTICE_KINDS.filter((k: string): boolean =>
+            kinds.includes(k) === pending.includes(k) ? actual.includes(k) : pending.includes(k));
+        } else {
+          before.channelKinds[channel] = write.confirmed;
         }
-        before.channelKinds[channel] = write.confirmed;
       } catch (err) {
         if (err instanceof HostCallError && err.code === 'unknown_method') {
           this.unsupportedNotices.add(host);

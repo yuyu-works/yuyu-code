@@ -34,7 +34,7 @@ function report(hostId = '', online = true) {
     yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
     accountScopeKey: () => env.scope,
     instanceStore: { activePolicy: () => env.policy, activeScopeKey: () => env.scope },
-    pickReportShots: async () => env.photos,
+    pickReportShots: async (...args) => env.pick ? env.pick(...args) : env.photos,
     maskReportShot: async () => {
       if (env.refuseMask) throw new Error('private image error');
       return shot(66);
@@ -531,6 +531,24 @@ test('photo access failures, cancelled exports, stale pickers and short writes n
   fileIo.write = async () => { throw new Error('disk full'); };
   await assert.rejects(savePhoneReport({}, bytes, () => true), /write_failed/);
   assert.equal(writes.length, 0);
+});
+
+test('oversized screenshots and unreadable files give different advice', async () => {
+  const { page, env } = report();
+  let size = 21 * 1024 * 1024;
+  const { pickReportShots } = load('state/PhoneReportFiles.ets', {
+    fileIo: {
+      OpenMode: {}, open: async () => ({ fd: 42 }), close: async () => {}, stat: async () => ({ size }),
+    },
+    pickAttachments: async () => ['file:///private.png'],
+  });
+  env.pick = pickReportShots;
+  await page.addShots();
+  assert.match(page.errorText, /too large/i);
+  size = 0;
+  await page.addShots();
+  assert.match(page.errorText, /could not read/i);
+  assert.deepEqual(page.shots, []);
 });
 
 test('photo decoding re-encodes pixels without metadata and the mask overwrites the entire chosen row', async () => {

@@ -5741,7 +5741,7 @@ export class AppStore implements BotGrantLabelStore {
       item.title !== names[i] || item.kind !== kinds[i])) throw new Error('stale');
     this.importingShares.add(id);
     try {
-      const projects = await this.listProjects(hostId);
+      const projects = await this.listProjects(hostId, true);
       if (!current() || !projects.some((p: LiveProject): boolean =>
         !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
       const draft = this.loadDraft(key);
@@ -12099,15 +12099,17 @@ export class AppStore implements BotGrantLabelStore {
     return res.modelRequestRawText ?? '';
   }
 
-  // The projects registered on a host, as New session's project menu lists them. Hosts before
-  // projects.list answer unknown_method: an empty list rather than a failure.
-  async listProjects(hostId: string): Promise<LiveProject[]> {
+  // New session can run without a project, but a shared draft requires a project on this computer.
+  async listProjects(hostId: string, requireSupport: boolean = false): Promise<LiveProject[]> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     try {
       return (await client.call(client.wire.listProjects())).projects ?? [];
     } catch (error) {
-      if ((error as Error).message.includes('unknown_method')) { return []; }
+      if (error instanceof Error && this.isMethodUnavailable(error)) {
+        if (requireSupport) throw new Error('projects_unsupported');
+        return [];
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
