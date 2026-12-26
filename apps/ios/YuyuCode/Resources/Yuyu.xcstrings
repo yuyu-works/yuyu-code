@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "This phone is not paired with that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没连上那台电脑。"
+          }
+        }
+      }
+    },
     "Removed from the sidebar": {
       "extractionState": "manual",
       "localizations": {

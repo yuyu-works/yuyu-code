@@ -2332,6 +2332,13 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
 
   public var waits: Bool { permission != nil && permissionResult == nil }
 
+  /// Only a missing host ID denotes work on the conversation's computer.
+  public func workSessionHost<Host>(local: Host, paired: (String) -> Host?) -> Host? {
+    guard !workSessionId.isEmpty else { return nil }
+    guard let workHostId else { return local }
+    return paired(workHostId)
+  }
+
   /// True when this escalated Bot work request is an `.edit` carrying neither `.diff` content nor
   /// any `rawInput` beyond the target file path, so the phone cannot tell what will change.
   public var lacksEditChanges: Bool {

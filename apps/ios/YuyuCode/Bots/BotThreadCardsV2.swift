@@ -936,8 +936,15 @@ struct BotWorkRequestCard: View {
   @State private var confirming: RequestAnswer?
   @State private var foldGate = RequestFoldGate()
 
-  private var targetHost: HostModel {
-    entry.workHostId.flatMap { app.host($0) } ?? model.host
+  private var targetHost: HostModel? {
+    entry.workSessionHost(local: model.host, paired: app.pairedBotHomeHost)
+  }
+
+  private var missingPairing: some View {
+    Text("This phone is not paired with that computer.", tableName: "Yuyu")
+      .yuyuFont(.facts)
+      .foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   /// 来源副标题：工作会话标题 + 所在主机名。
@@ -952,6 +959,7 @@ struct BotWorkRequestCard: View {
   private var subject: AskedSubject { AskedSubject(entry.syntheticToolEntry) }
 
   private func openWorkSession() {
+    guard let targetHost else { return }
     app.open(
       SessionRef(hostId: targetHost.id, sessionId: entry.workSessionId),
       regular: splitCanDockColumns
@@ -1010,10 +1018,14 @@ struct BotWorkRequestCard: View {
         .foregroundStyle(Palette.ink3)
         .lineLimit(1)
       Spacer(minLength: 4)
-      Button("Open", action: openWorkSession)
-        .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .buttonStyle(.plain)
+      if targetHost != nil {
+        Button("Open", action: openWorkSession)
+          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+          .foregroundStyle(Palette.primaryInk)
+          .buttonStyle(.plain)
+      } else {
+        missingPairing
+      }
     }
     .padding(.horizontal, 4)
   }
@@ -1061,11 +1073,14 @@ struct BotWorkRequestCard: View {
           }
         }
         Spacer()
-        Button("Open", action: openWorkSession)
-          .yuyuFont(.scaled(12.5, .semibold, relativeTo: .caption))
-          .foregroundStyle(Palette.primaryInk)
-          .buttonStyle(.plain)
+        if targetHost != nil {
+          Button("Open", action: openWorkSession)
+            .yuyuFont(.scaled(12.5, .semibold, relativeTo: .caption))
+            .foregroundStyle(Palette.primaryInk)
+            .buttonStyle(.plain)
+        }
       }
+      if targetHost == nil { missingPairing }
 
       if let text = subject.text {
         AskCode(
@@ -1084,7 +1099,7 @@ struct BotWorkRequestCard: View {
         AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
       }
 
-      if entry.waits, entry.lacksEditChanges {
+      if entry.waits, entry.lacksEditChanges, targetHost != nil {
         AskFact(
           icon: .alertCircle,
           text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
@@ -1114,15 +1129,17 @@ struct BotWorkRequestCard: View {
                 .buttonStyle(.secondary(.regular, fill: true))
                 .disabled(!model.host.state.isConnected)
               }
-              Button(action: openWorkSession) {
-                Label {
-                  Text("Open work session", tableName: "Yuyu")
-                } icon: {
-                  Image(icon: .external)
+              if targetHost != nil {
+                Button(action: openWorkSession) {
+                  Label {
+                    Text("Open work session", tableName: "Yuyu")
+                  } icon: {
+                    Image(icon: .external)
+                  }
+                  .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.secondary(.regular, fill: true))
               }
-              .buttonStyle(.secondary(.regular, fill: true))
             }
           } else {
             let destroys = entry.syntheticToolEntry.effectivePermissionRisk == .destructive

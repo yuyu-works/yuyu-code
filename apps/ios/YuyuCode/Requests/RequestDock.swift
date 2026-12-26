@@ -321,12 +321,12 @@ struct RequestDock: View {
   }
 
   private var openWorkSessionAction: (() -> Void)? {
-    guard case .botWorkUnshownEdit(let entry) = request, !entry.workSessionId.isEmpty, let app else {
-      return nil
-    }
+    guard case .botWorkUnshownEdit(let entry) = request, let app,
+      entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) != nil
+    else { return nil }
     return {
-      let targetHostId = entry.workHostId.flatMap { app.host($0)?.id } ?? answerer.host.id
-      app.open(SessionRef(hostId: targetHostId, sessionId: entry.workSessionId), regular: splitCanDockColumns)
+      guard let host = entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) else { return }
+      app.open(SessionRef(hostId: host.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
     }
   }
 
