@@ -14,7 +14,7 @@ export async function readProviderEndpoint(
   if (!location) return response
 
   const current = new URL(url)
-  const next = URL.parse(location, current)
+  const next = URL.parse(location, url)
   if (
     !next ||
     next.username ||
