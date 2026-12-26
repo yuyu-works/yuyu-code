@@ -94,7 +94,6 @@ import {
   type BotGrantLevel,
   type BotWorkOrigin,
   type BotHandoffView,
-  type BotMemoryProposal,
   type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
@@ -104,6 +103,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { storedProposalFields, type StoredProposal } from './memory-proposals'
 import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
@@ -362,7 +362,7 @@ export interface BotRuntimeState {
   mainTurnQueues: Record<string, BotMainTurnSlot[]>
   mainTurnArmed: string[]
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
-  memoryProposals: Record<string, BotMemoryProposal[]>
+  memoryProposals: Record<string, StoredProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
   /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
@@ -555,7 +555,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   return state
 }
 
-function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
+function parseMemoryProposal(raw: unknown): StoredProposal | null {
   if (!isRecord(raw)) return null
   if (typeof raw.sessionId !== 'string' || typeof raw.entryId !== 'string') return null
   if (typeof raw.title !== 'string') return null
@@ -564,6 +564,7 @@ function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
     entryId: raw.entryId,
     title: raw.title,
     description: typeof raw.description === 'string' ? raw.description : '',
+    ...storedProposalFields(raw),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
   }
 }

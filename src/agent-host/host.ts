@@ -3212,8 +3212,9 @@ export class AgentHost {
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
             if (proposal.layer !== 'bot') return
             this.bots.noteMemoryProposal(sessionId, entryId, {
-              title: proposal.draft?.title ?? proposal.title,
-              description: proposal.draft?.description ?? '',
+              action: proposal.action,
+              memoryId: proposal.memoryId,
+              ...(proposal.draft ?? { title: proposal.title, description: '' }),
             })
           }),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -5182,6 +5183,7 @@ export class AgentHost {
         this.dispatcher.inspectRemoteSession(hostId, sessionId),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
+      readBotMemory: (botId, id) => this.memory.get({ layer: 'bot', botId }, id),
       memoryCount: async (botId) =>
         (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
       memoryIndex: (botId, sessionId) =>
@@ -5999,6 +6001,11 @@ export class AgentHost {
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
+    if (!host.sessions.listIncomplete) {
+      host.bots.pruneMemoryProposals(
+        (id) => !host.sessions.has(id) && !host.sessions.isUnreadable(id) && !host.mayBeDamaged(id),
+      )
+    }
     // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
     await host.dispatcher.load()
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
@@ -13387,11 +13394,17 @@ export class AgentHost {
       'bots.spaceAdd': ({ botId, name, bytes }) =>
         this.bots.addToSpace(botId, name, new Uint8Array(bytes)),
       'bots.memoryProposals': ({ botId }) => this.bots.listMemoryProposals(botId),
-      'bots.answerMemoryProposal': ({ botId, sessionId, entryId, decision }, { device }) =>
-        this.bots.answerMemoryProposal(botId, sessionId, entryId, () =>
-          memoryCall(() =>
-            this.sessions.answerMemory(sessionId, entryId, decision, fromDevice(device)),
-          ),
+      'bots.answerMemoryProposal': ({ botId, sessionId, entryId, decision, digest }, { device }) =>
+        this.bots.answerMemoryProposal(
+          botId,
+          sessionId,
+          entryId,
+          (review) =>
+            memoryCall(() =>
+              this.sessions.answerMemory(sessionId, entryId, decision, fromDevice(device), review),
+            ),
+          decision === 'remember' ? { digest } : undefined,
+          fromDevice(device),
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source, platform, shown }) =>

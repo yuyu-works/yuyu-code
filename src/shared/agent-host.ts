@@ -3646,7 +3646,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
   /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
   'bots.answerMemoryProposal': {
-    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    params: {
+      botId: string
+      sessionId: string
+      entryId: string
+      decision: MemoryDecision
+      digest?: string
+    }
     result: void
   }
   // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
