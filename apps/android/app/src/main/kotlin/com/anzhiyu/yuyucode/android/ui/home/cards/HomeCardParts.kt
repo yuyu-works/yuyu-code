@@ -129,7 +129,10 @@ internal fun HomeMarkTile(
             agents.isNotEmpty() -> agents.take(4).forEachIndexed { i, id ->
                 AgentMark(
                     id, size = 15.dp,
-                    modifier = Modifier.offset(if (i % 2 == 0) (-9.5).dp else 9.5.dp, if (i < 2) (-9.5).dp else 9.5.dp),
+                    modifier = Modifier.offset(
+                        x = if (agents.size == 1) 0.dp else if (i % 2 == 0) (-9.5).dp else 9.5.dp,
+                        y = if (agents.size <= 2) 0.dp else if (i < 2) (-9.5).dp else 9.5.dp,
+                    ),
                 )
             }
             else -> AgentMark(agentId, size = 24.dp)
