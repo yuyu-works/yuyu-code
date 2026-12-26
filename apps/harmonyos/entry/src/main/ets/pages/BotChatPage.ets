@@ -8,8 +8,6 @@
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
 import { showAppAlert } from '../state/AppAlert';
-import { VoiceButton, VoiceRecordingBar } from '../components/VoiceRecordingBar';
-import type { VoiceDraft } from '../state/VoiceInputController';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -42,6 +40,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { firstMessageDraftId } from '../state/ComposerDrafts';
 import type { DraftOptions } from '../state/ComposerDrafts';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import type { AttachmentDraft, DraftTile, UploadData } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { WaitingBotWorkItem } from '../state/BotHelpers';
@@ -59,6 +58,7 @@ import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2S
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { AttachmentTray } from '../components/AttachmentTray';
+import { VoiceButton, VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { BotAvatarView } from '../components/BotAvatarView';
 import {
   BotArchivedChatsView,
