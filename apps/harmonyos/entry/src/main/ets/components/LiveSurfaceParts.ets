@@ -38,6 +38,13 @@ export function formatLiveCopy(template: string, key: string, value: string): st
   return template.split(`{${key}}`).join(value);
 }
 
+export function deviceDisconnectLabel(device: MobileDeviceInfo, copy: TerminalDevicesCopy): string {
+  if (device.state === 'shutdown' || device.state === 'unavailable') return copy.disconnect;
+  const effect = device.kind === 'physical' ? copy.deviceStaysConnected :
+    device.bootedByHost ? copy.kettuStartedShutsDown : copy.deviceStaysOn;
+  return copy.disconnect + ' (' + effect + ')';
+}
+
 // MARK: - Shared Terminal Close Confirmation Sheet
 
 @Component

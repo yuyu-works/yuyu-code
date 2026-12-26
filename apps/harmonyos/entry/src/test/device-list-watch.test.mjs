@@ -226,8 +226,9 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     deviceOpen: async (...args) => { calls.push(['open',...args]); return used; },
     showToast: message => toasts.push(message),
   };
+  const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
-    formatLiveCopy: (template, key, value) => template.replace('{' + key + '}', value),
+    deviceDisconnectLabel, formatLiveCopy,
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
@@ -454,4 +455,13 @@ test('device rows identify the system, connection and owning session, keeping av
     /Emulator · Android · This device is shut down/);
   page.language = 'zh-CN';
   assert.match(page.detail({ ...phone, connection: 'usb' }), /通过 USB 连接/);
+});
+
+test('the session menu explains what happens on disconnect without implying a shut down device is running', async t => {
+  const { page } = await deviceList(t, [used], [mine], 'SurfacesPage');
+  const label = device => page.deviceTabMenu(device).find(item => item.value.startsWith('Disconnect')).value;
+  assert.equal(label(used), 'Disconnect (It stays on)');
+  assert.match(label({ ...used, bootedByHost: true }), /shuts down/);
+  assert.equal(label({ ...used, kind: 'physical' }), 'Disconnect (It stays connected)');
+  assert.equal(label({ ...used, state: 'shutdown' }), 'Disconnect');
 });

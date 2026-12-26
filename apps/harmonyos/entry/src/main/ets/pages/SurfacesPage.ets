@@ -44,6 +44,7 @@ import type { TerminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
+  deviceDisconnectLabel,
   formatLiveCopy,
   SurfaceTabPill,
   TerminalKillConfirmSheet,
@@ -863,9 +864,7 @@ export struct SurfacesPage {
         action: (): void => this.referenceSurface(`device:${dev.name}`),
       },
       {
-        value: dev.bootedByHost
-          ? `${this.copy().disconnect} (${this.copy().kettuStartedShutsDown})`
-          : this.copy().disconnect,
+        value: deviceDisconnectLabel(dev, this.copy()),
         action: (): void => {
           const generation = this.pageGeneration;
           void this.store.deviceClose(this.hostId, dev.id, this.rawSessionId(), false).then((): void => {
