@@ -114,7 +114,7 @@ struct BotChatRowActions: ViewModifier {
     ForEach(items.indices, id: \.self) { index in
       let item = items[index]
       if let icon = item.icon {
-        Button(role: item.danger ? .destructive : nil) {
+        let button = Button(role: item.danger ? .destructive : nil) {
           item.action()
         } label: {
           Label {
@@ -124,6 +124,11 @@ struct BotChatRowActions: ViewModifier {
           }
         }
         .disabled(item.disabled)
+        if item.danger {
+          button.destructiveMenuIcon()
+        } else {
+          button
+        }
       } else {
         Divider()
       }

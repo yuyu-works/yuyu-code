@@ -260,6 +260,7 @@ struct BotChatsDrawer: View {
       } label: {
         Label("Delete…", image: .trash)
       }
+      .destructiveMenuIcon()
       .disabled(!online || actions.busy)
     }
     .accessibilityAction(named: Text("Delete…")) {

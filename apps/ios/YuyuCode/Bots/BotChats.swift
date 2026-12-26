@@ -47,9 +47,8 @@ extension BotChatList {
     let unread = summary?.attention == .unread && !on
     let working = summary.map(OverviewRunningNowLogic.sessionWorks) == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
-    let time: String? =
-      isMain || warm || working || unread || on
-      ? nil : BotV2Labels.shortRowTime(summary?.updatedAt ?? chat.updatedAt)
+    let at = summary?.updatedAt ?? chat.updatedAt
+    let time = isMain || warm || working || unread || on || at <= 0 ? nil : RelativeTime.brief(at)
     let item = PopItem.row(
       name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on
