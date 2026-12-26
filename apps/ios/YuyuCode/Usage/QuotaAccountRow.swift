@@ -36,7 +36,7 @@ struct QuotaAccountRow: View {
       }
     }
     .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
-    .padding(.vertical, 13)
+    .padding(.vertical, 10)
   }
 
   private var heading: some View {
@@ -47,22 +47,25 @@ struct QuotaAccountRow: View {
     return layout {
       HStack(alignment: .top, spacing: 10) {
         AgentMark(card.card.agentId, size: 22)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 6) {
             Text(verbatim: card.name).contentTransition(.opacity).font(
               Typography.scaled(16, .semibold, relativeTo: .callout)
             ).tracking(-0.3).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }
-          }
+          }.frame(minHeight: 22)
           Text(verbatim: card.card.hostNames.joined(separator: " · ")).foregroundStyle(Palette.ink3)
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
       HStack(alignment: .top, spacing: 6) {
-        VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
+        VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
           if let badge = SubscriptionWords.badge(card.risk, left: words?.left) {
             SubscriptionBadge(text: badge, stopped: card.risk == .stopped)
             if let stopped = words?.plan.stopped {
-              Text("Detected \(UsageFormat.day(stopped.at))", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+              let day =
+                Calendar.current.isDateInYesterday(UsageFormat.date(stopped.at))
+                ? String(localized: "yesterday") : UsageFormat.day(stopped.at)
+              Text("Detected \(day)", tableName: "Yuyu").foregroundStyle(Palette.ink3)
             } else if let words, card.risk == .soon {
               Text(verbatim: words.date).foregroundStyle(Palette.ink3)
             }
@@ -166,7 +169,7 @@ private struct QuotaAttention: View {
     layout {
       Group {
         switch card.risk {
-        case .login: Text("Sign-in expired; sign in again")
+        case .login: Text("Sign-in expired. Plan and quota unavailable.", tableName: "Yuyu")
         case .soon: Text("New sessions can’t start after that.", tableName: "Yuyu")
         case .stopped: Text("Not renewed or payment failed. New sessions can’t start.", tableName: "Yuyu")
         case .other: EmptyView()
@@ -260,9 +263,9 @@ struct QuotaAccountDrawer: View {
           } else if let plan = card.card.subscription, let place, let host = app.host(place.hostId),
             let agent = host.agents.first(where: { $0.id == place.agentId && $0.subscription != nil })
           {
-            SubscriptionSection(host: host, agent: agent, plan: plan, changeAccount: manage)
+            SubscriptionSection(host: host, agent: agent, plan: plan, inDrawer: true, changeAccount: manage)
               .id(agent.accountIdentity).padding(.horizontal, 14)
-              .background(Palette.card, in: RoundedRectangle(cornerRadius: 18))
+              .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 18))
           }
           if !card.blocked || card.card.readAt != nil || card.card.resets != nil || !card.card.balances.isEmpty {
             QuotaCardView(
@@ -278,7 +281,7 @@ struct QuotaAccountDrawer: View {
         }.padding(.horizontal, 16).padding(.bottom, 16)
       }
     }
-    .drawerHeight(.half(card.risk == .stopped ? 530 : 690, tall: 900))
+    .drawerHeight(.half(card.risk == .stopped ? 474 : 690, tall: 900))
     .drawer(item: $spending) { item in UsageResetDrawer(card: item) { result = $0 } }
   }
 }

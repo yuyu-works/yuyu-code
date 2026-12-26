@@ -52,7 +52,7 @@ struct QuotaView: View {
         order
       }
     }
-    .padding(.bottom, 12)
+    .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 7 : 12)
   }
 
   private var shares: some View {
@@ -541,15 +541,14 @@ struct QuotaCardView: View {
       }
       if detailed && card.blocked {
         if let read = card.card.readAt {
-          Text("Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
-            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-          ForEach(Array(card.windows.enumerated()), id: \.offset) { _, window in
-            Text(
-              verbatim:
-                "\(QuotaWindowRow.name(window.limit)) · \(displayMode.spokenPercent(displayMode.shownPercent(usedPercent: window.percent)))"
-            )
-            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          let last = String(localized: "Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
+          let readings = card.windows.map { window in
+            let percent = displayMode.shownPercent(usedPercent: window.percent)
+            return "\(QuotaWindowRow.name(window.limit)) \(displayMode.spokenPercent(percent))"
           }
+          Text(verbatim: ([last] + readings).joined(separator: " · "))
+            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+            .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
         }
       } else {
         readings

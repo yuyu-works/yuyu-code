@@ -313,8 +313,15 @@ private struct UsageBar: ViewModifier {
   func body(content: Content) -> some View {
     content
       .navigationBarTitleDisplayMode(.inline)
-      .yuyuNavigationTitle(Text("Usage")) { subtitle }
+      .navigationTitle(Text("Usage"))
       .toolbar {
+        ToolbarItem(placement: .principal) {
+          VStack(spacing: 1) {
+            Text("Usage").font(Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15))
+              .lineLimit(1).accessibilityAddTraits(.isHeader)
+            subtitle
+          }
+        }
         ToolbarItem(placement: .topBarTrailing) {
           GlassGroup {
             Button {
@@ -362,7 +369,7 @@ private struct UsageBar: ViewModifier {
         verbatim: hosts.count == 1 && hostId != nil || app.hosts.count == 1
           ? hosts.first?.displayName ?? "" : String(localized: "All computers")
       )
-      .lineLimit(1).truncationMode(.middle)
+      .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
       if chevron {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
@@ -372,7 +379,7 @@ private struct UsageBar: ViewModifier {
         Text(verbatim: "· \(UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at)))").fixedSize()
       }
     }
-    .font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).monospacedDigit()
+    .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3).monospacedDigit()
   }
 }
 

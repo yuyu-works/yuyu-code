@@ -20,7 +20,13 @@ struct SubscriptionWords {
 
   var date: String {
     guard let date = plan.date else { return String(localized: "Set end date", table: "Yuyu") }
-    let label = Self.display(date.day)
+    // Keep an upcoming monthly renewal compact even when it falls in January.
+    let label: String
+    if let left, (0...31).contains(left), let day = SubscriptionDay.date(date.day) {
+      label = day.formatted(.dateTime.month(.abbreviated).day())
+    } else {
+      label = Self.display(date.day)
+    }
     return date.source == "estimated" ? String(localized: "Estimated date \(label)", table: "Yuyu") : label
   }
 
@@ -87,7 +93,11 @@ struct SubscriptionWebsite: View {
   let agentId: String
 
   static func url(for id: String) -> URL? {
-    AgentMark.harness(id) == "claude-code" ? URL(string: "https://claude.ai/settings/billing") : nil
+    switch AgentMark.harness(id) {
+    case "claude-code": URL(string: "https://claude.ai/settings/billing")
+    case "codex": URL(string: "https://chatgpt.com/#settings/Billing")
+    default: nil
+    }
   }
 
   var body: some View {
@@ -108,6 +118,7 @@ struct SubscriptionSection: View {
   let host: HostModel
   let agent: AgentStatus
   let plan: AgentStatus.Subscription
+  var inDrawer = false
   let changeAccount: () -> Void
   @Environment(AppModel.self) private var app
   @State private var editing = false
@@ -164,11 +175,21 @@ struct SubscriptionSection: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       header.padding(.vertical, 14)
+        .background {
+          if inDrawer && stopped { Palette.dangerTint.padding(.horizontal, -14) }
+        }
       if stopped || soon {
         Divider()
         ViewThatFits(in: .horizontal) {
-          HStack(spacing: 10) { change }
-          VStack(alignment: .leading, spacing: 6) { change }
+          HStack(spacing: 10) {
+            impact
+            Spacer(minLength: 0)
+            change
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            impact
+            change
+          }
         }.padding(.vertical, 9)
       }
       if !stopped {
@@ -222,16 +243,25 @@ struct SubscriptionSection: View {
     }.padding(.vertical, 9).frame(minHeight: 50).contentShape(Rectangle())
   }
 
-  @ViewBuilder private var change: some View {
-    impact
-    Button(action: changeAccount) { Text("Choose another account", tableName: "Yuyu") }
-      .buttonStyle(.quiet(.small, pill: true))
+  private var change: some View {
+    Button(action: changeAccount) {
+      HStack(spacing: 6) {
+        Text("Choose another account", tableName: "Yuyu")
+        if inDrawer {
+          Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.faint).accessibilityHidden(true)
+        }
+      }
+    }
+    .buttonStyle(.quiet(.small, pill: true))
   }
 
   private var explanation: String {
     if let ended = plan.stopped {
+      let detected =
+        Calendar.current.isDateInYesterday(UsageFormat.date(ended.at))
+        ? UsageFormat.readAt(ended.at) : UsageFormat.monthDayTime(ended.at)
       return String(localized: "Not renewed or payment failed. New sessions can’t start.", table: "Yuyu")
-        + " " + String(localized: "Detected \(UsageFormat.monthDayTime(ended.at))", table: "Yuyu")
+        + " " + String(localized: "Detected \(detected)", table: "Yuyu")
     }
     var parts: [String] = []
     if words.left == 0 && !plan.renews {
@@ -267,7 +297,7 @@ struct SubscriptionSection: View {
     Button {
       check()
     } label: {
-      Text("Check again", tableName: "Yuyu")
+      Text("Recheck", tableName: "Yuyu")
     }
     .disabled(working || targets.isEmpty)
     SubscriptionWebsite(agentId: agent.id)

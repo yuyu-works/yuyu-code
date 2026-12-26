@@ -28,8 +28,8 @@ struct UsageTiles: View {
       VStack(spacing: 8) { cards(icons: true, wraps: true) }
     }
     .fixedSize(horizontal: false, vertical: true)
-    .padding(.top, 8)
-    .padding(.bottom, 14)
+    .padding(.top, YuyuBrand.SUBSCRIPTION_DATES ? 4 : 8)
+    .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 11 : 14)
     .sensoryFeedback(.selection, trigger: part)
   }
 
@@ -68,8 +68,13 @@ struct UsageTiles: View {
         .frame(minHeight: 18)
         content()
       }
-      .padding(EdgeInsets(top: 13, leading: 14, bottom: 12, trailing: 14))
-      .frame(maxWidth: .infinity, minHeight: 170, maxHeight: .infinity, alignment: .topLeading)
+      .padding(.horizontal, 14)
+      .padding(.top, YuyuBrand.SUBSCRIPTION_DATES ? 10 : 13)
+      .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 10 : 12)
+      .frame(
+        maxWidth: .infinity, minHeight: YuyuBrand.SUBSCRIPTION_DATES ? 156 : 170, maxHeight: .infinity,
+        alignment: .topLeading
+      )
       .background(on ? Palette.subtle : .clear, in: shape)
       .overlay { if !on { shape.strokeBorder(Palette.line, lineWidth: 1) } }
       .contentShape(shape)
@@ -238,7 +243,7 @@ struct UsageTiles: View {
   }
 
   private func ringRow(_ rings: [QuotaBoard.Ring], more: Int) -> some View {
-    HStack(alignment: .top, spacing: 5.6) {
+    HStack(alignment: .top, spacing: typeSize.isAccessibilitySize ? 12 : 5.6) {
       if rings.isEmpty {
         UsageRings(rings: [], mark: nil)
       }
@@ -269,7 +274,7 @@ struct UsageTiles: View {
 
   private func percent(_ ring: QuotaBoard.Ring) -> String {
     if ring.risk == .stopped { return String(localized: "Ended", table: "Yuyu") }
-    if ring.risk == .login { return String(localized: "Sign in", table: "Yuyu") }
+    if ring.risk == .login { return String(localized: "Sign-in needed", table: "Yuyu") }
     if ring.rings.isEmpty { return ring.state == .reading ? "…" : "–" }
     let most = ring.rings.map(\.percent).max() ?? 0
     return "\(displayMode.shownPercent(usedPercent: most))%"
