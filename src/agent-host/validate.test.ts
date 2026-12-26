@@ -4620,6 +4620,15 @@ describe('worktree requests', () => {
     rejects(() => posix['projects.updateWorktreeSettings']({ path: 'repo', changes: { copy: [] } }))
   })
 
+  it('accepts no local cause or time from a client', () => {
+    const message = { sessionId: 's', content: [{ type: 'text', text: 'Go on' }] }
+    for (const source of ['answer', 'own_task']) {
+      const params = { ...message, source, madeAt: 500 }
+      expect(posix['sessions.queue'](params)).toEqual(message)
+      expect(posix['sessions.prompt'](params)).toEqual(message)
+    }
+  })
+
   it("keeps a queued message's comment summary only when it reads", () => {
     const content = [{ type: 'text', text: '> a\n\nb' }]
     const comments = { count: 2, text: 'Looks good' }

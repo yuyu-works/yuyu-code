@@ -814,12 +814,12 @@ export interface SessionRecord {
    */
   workOrigin?: TurnOrigin
   /**
-   * Set while Full access holds for all that reached the session since the user last started a turn
+   * Epoch ms from which Full access held for all that reached the session since a user turn
    * there, or since it began. Without it, no report or message of another session goes on with
    * their work: what came before may have told the agent what to do then. It is read back only with
    * `workOrigin`: a first turn may have begun since a new session was saved.
    */
-  stillOwn?: true
+  ownSince?: number
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -1643,13 +1643,14 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-    source?: unknown
-  }
+  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+      source?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
@@ -1662,6 +1663,8 @@ function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] 
       : withChannel
   const queued = isTurnSource(source) ? queuedSource(source) : undefined
   const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
+  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt))
+    rest.madeAt = madeAt
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2494,8 +2497,10 @@ export function parseSessionsFile(
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
         : {}),
-      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
-        ? { stillOwn: true as const }
+      ...(typeof item.ownSince === 'number' &&
+      Number.isFinite(item.ownSince) &&
+      isTurnOrigin(item.workOrigin)
+        ? { ownSince: item.ownSince }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }

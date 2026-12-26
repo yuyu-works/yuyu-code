@@ -194,6 +194,7 @@ export interface Turn {
   ready?: Promise<void>
   /** Whose message it opened with; not told of several that went as one. */
   source?: TurnSource
+  madeAt?: number
   /** What it opened with, as it goes back to the queue when it has to wait for the user after all. */
   openedWith?: QueuedPrompt
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
@@ -226,6 +227,8 @@ export interface Turn {
   requested: boolean
   /** The agent started it between the host's turns, with no message, and says when it ends. */
   byAgent: boolean
+  /** A prompt joined an agent wake whose first request can still correct its cause. */
+  joinedWake?: boolean
   /** 本回合启动前上一轮留下的限额窗口信息（`openTurn` 清除 `lastTurn` 前捕获，用于判定同窗口重复失败）。 */
   priorLimit: LastTurnLimit | null
   /**
@@ -661,8 +664,8 @@ export interface Live {
   originSaved: Promise<void> | null
   /** The origin of work sent out from the turn before the last one. */
   workOriginBefore: TurnOrigin | undefined
-  /** Whether that work was still the user's own before the last turn began. */
-  stillOwnBefore: boolean
+  /** When the uninterrupted stretch of the user's own work began before the last turn. */
+  ownSinceBefore: number | undefined
   /** The prompt that can start the user's work again if its very next turn retries it. */
   unsentOwnEntryId: string | null
   /** That of the running turn without what its agent went on with by itself; null before that. */
@@ -721,6 +724,8 @@ export interface Live {
   held: string | null
   /** The agent runs a turn of its own, which shows as the session's once no other turn runs. */
   agentTurn: boolean
+  /** Earliest task of a turn that cannot open until the current one ends. */
+  pendingAgentSince?: number
   /** Prevents concurrent auto-steering while the session is waiting on background work. */
   autoSteering: boolean
   /** Set while it is a prepared session, not yet in the index. */
@@ -1034,4 +1039,10 @@ export function botPreparedKey(params: {
     params.explicitOfficial,
     params.fullAccess,
   ])
+}
+
+/** A timestamp from an earlier run cannot establish which side of a clock change a card is on. */
+export function localCardTime(live: Live, id: string, at?: number): number | undefined {
+  const position = live.positions.get(id)
+  return !live.replaying && position !== undefined && position >= live.historyTo ? at : undefined
 }
