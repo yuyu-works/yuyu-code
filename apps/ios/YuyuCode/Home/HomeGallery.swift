@@ -241,7 +241,7 @@
       }
       let reach: HostReach =
         mac
-        ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example")
+        ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
       return HostModel(
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
     }
