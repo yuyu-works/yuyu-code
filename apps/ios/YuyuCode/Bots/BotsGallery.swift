@@ -11,7 +11,7 @@
   /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
   /// Add -KettuBotsMany YES for 18 open and six archived chats. -KettuBotsShow
-  /// all|pick|archived|menu also opens the named part of the gallery.
+  /// all|pick|archived|sent|menu also opens the named part of the gallery.
   enum BotsGallery {
     nonisolated static var many: Bool {
       UserDefaults.standard.bool(forKey: "KettuBotsMany")
@@ -59,7 +59,7 @@
             started = true
             app.folds.set(key: bot.chatsFoldKey(on: host.id), open: true)
             switch BotsGallery.show {
-            case "all", "archived", "pick": showing = HostBot(host: host, bot: bot)
+            case "all", "archived", "pick", "sent": showing = HostBot(host: host, bot: bot)
             case "menu":
               app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: "c-many-1")))
             default: break
@@ -354,12 +354,26 @@
         mainSessionId: "s-many-0", defaultChatId: "main", chats: chats, createdAt: now - 20 * Self.day,
         updatedAt: now, status: .running, activeCount: 2, lastActivityAt: now)
       bots = [bot]
+      let agents = ["codex", "claude-code", "gemini"]
       for (i, chat) in chats.enumerated() {
+        var writer = bot
+        writer.agentId = agents[i % agents.count]
         let entries =
           i == 1
           ? [said("帮我查一下导出乱码的问题"), wrote("找到了：导出没有写入编码标记，中文就乱了。已经改成带标记的格式，正在复查。")]
           : [said(chat.title)]
-        add("s-many-\(i)", chat.title, bot: bot, working: i < 2, unread: i == 2, at: chat.updatedAt, entries: entries)
+        add(
+          "s-many-\(i)", chat.title, bot: writer, working: i < 2, unread: i == 2, at: chat.updatedAt, entries: entries)
+      }
+      let projects = ["habit-tracker", "notes-api", "habits-ios"]
+      for (i, title) in names.enumerated() {
+        var job = summary("sent-\(i)", title, bot: bot, role: "work", working: i < 3)
+        job["projectPath"] = .string("/Users/me/Dev/\(projects[i % projects.count])")
+        job["agentId"] = .string(agents[(i + 1) % agents.count])
+        job["createdAt"] = .double(now - 20 * Self.day)
+        job["updatedAt"] = .double(now - (i < 6 ? Double(i) * Self.minute : hours[i] * Self.hour))
+        if i == 3 { job["attention"] = "unread" }
+        sessions.append(.object(job))
       }
     }
 

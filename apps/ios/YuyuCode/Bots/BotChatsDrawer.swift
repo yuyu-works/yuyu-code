@@ -30,6 +30,7 @@ struct BotChatsDrawer: View {
     _page = State(initialValue: page)
     #if DEBUG
       if botId == "b-many" {
+        if BotsGallery.show == "sent" { _page = State(initialValue: .dispatched) }
         if BotsGallery.show == "archived" { _page = State(initialValue: .archived) }
         if BotsGallery.show == "pick" {
           _selecting = State(initialValue: true)
