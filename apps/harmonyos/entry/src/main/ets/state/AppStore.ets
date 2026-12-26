@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { marketControls, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   PhoneReportLog,
@@ -534,7 +534,6 @@ import {
   buildWorkflowEnabledParams,
   ListingChangePayload,
 } from './MarketplaceProtocol';
-import { marketControls } from '../yuyu/YuyuMarketText';
 import { getAppVersionName } from './AppVersion';
 import type { BotAvatarFetchResult, BotAvatarImageBridge } from './BotAvatarImageCache';
 import { deviceKey } from './DeviceKey';
@@ -697,6 +696,7 @@ import {
   parseMcpKeysMap,
   parseMcpLibraryServersFromSettings,
   mcpInstallServers,
+  matchesMcpInstall,
   McpInstallChange,
   parseMcpLogs,
   parseMcpOpenConnectResult,
@@ -16573,8 +16573,10 @@ export class AppStore implements BotGrantLabelStore {
     const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
     const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
     const updated = await this.editDiscoverServer(hostId, id, previous, entry, current);
-    const written = mcpInstallServers(updated)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
-    if (!written) throw new Error(error);
+    // A settings.changed event can leave only the acknowledgement in the update reply.
+    const settings = updated ?? await this.requestHost(hostId, 'settings.get');
+    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
+    if (!written || !matchesMcpInstall(written, entry)) throw new Error(error);
     return { hostId, id, previous, written };
   }
 

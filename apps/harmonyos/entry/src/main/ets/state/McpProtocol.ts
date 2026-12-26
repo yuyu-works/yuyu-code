@@ -1,6 +1,7 @@
 // Pure TS wire protocol builders & parsers for Pillar 5 — Full MCP Library, Server Inspector,
 // Tool-Diff Review, Terminal & Apps Sync, Keys/OAuth, Session MCP, and real-time `market.*` events.
 
+import { orderedContents } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import type {
   McpAgentCost,
   McpCallRecord,
@@ -218,6 +219,16 @@ export interface McpInstallChange {
   id: string;
   previous: Object | null;
   written: Object;
+}
+
+/** The host carries key targets forward independently of the submitted server. */
+export function matchesMcpInstall(written: Object, submitted: Object): boolean {
+  const saved = written as Record<string, Object>;
+  const fields: Record<string, Object> = {};
+  for (const key of Object.keys(saved)) {
+    if (key !== 'keyTargets') fields[key] = saved[key];
+  }
+  return orderedContents(fields) === orderedContents(submitted);
 }
 
 /** An incomplete list cannot prove absence or be sent back as a legacy full patch. */

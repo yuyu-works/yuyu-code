@@ -24,7 +24,7 @@ function install(previous = [old]) {
   store.cancelConnectMcp = async (...args) => state.cancelled.push(args);
   store.requestHost = async (host, method, params) => {
     if (method === 'settings.update') {
-      const patch = params.patch.marketplace;
+      const patch = structuredClone(params.patch.marketplace);
       if (state.legacy && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
       state.writes.push(host);
       if (patch.mcp) state[host] = patch.mcp;
@@ -142,4 +142,29 @@ test('an unreadable server list never authorizes a new installation', async () =
   await s.page.submitInstall();
   assert.deepEqual(s.writes, []);
   assert.ok(s.page.errorText);
+});
+
+test('a settings event before the update reply requires a matching readback before connecting', async () => {
+  for (const changed of [true, false]) {
+    const s = install();
+    const request = s.page.store.requestHost;
+    s.page.store.requestHost = async (host, method, params) => {
+      const result = await request(host, method, params);
+      if (method !== 'settings.update') return result;
+      if (changed) s.B[0].title = 'Edited elsewhere';
+      return null;
+    };
+    const pending = s.page.submitInstall();
+    await settle();
+    s.dialog.secondaryButton.action();
+    await pending;
+    if (changed) {
+      assert.equal(s.page.stage, 'form');
+      assert.equal(s.B[0].title, 'Edited elsewhere');
+    } else {
+      assert.equal(s.page.stage, 'device', s.page.errorText);
+      await s.page.cancelAndRollback();
+      assert.deepEqual(s.B, [old]);
+    }
+  }
 });
