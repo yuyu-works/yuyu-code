@@ -27,7 +27,7 @@ enum HomeOnly: Hashable, CaseIterable {
     switch self {
     case .all: true
     case .waiting: line.state == .waits
-    case .running: line.running.total > 0
+    case .running: line.running.isWorking
     case .unread: line.item.bot.unread
     }
   }

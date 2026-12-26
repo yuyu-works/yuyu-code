@@ -12,11 +12,11 @@ extension RunningNowItem {
           guard let chat = bot.chatId else { return .unlisted }
           return .chat(bot: id, id: chat)
         }
-        return .work(bot: id, target: host.id, session: summary.id)
+        return .work(bot: id, target: host.id, session: summary.id, title: title, updatedAt: updatedAt)
       }
       return .node("\(host.id)/\(summary.id)")
     case .botRequest(let home, let target, let bot, let session):
-      return .work(bot: "\(home)/\(bot)", target: target, session: session)
+      return .work(bot: "\(home)/\(bot)", target: target, session: session, title: title, updatedAt: updatedAt)
     case .routineRun: return .unlisted
     }
   }

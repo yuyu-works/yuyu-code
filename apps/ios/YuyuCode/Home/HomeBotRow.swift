@@ -12,7 +12,7 @@ struct HomeBotLine: Identifiable, Equatable {
 
   let state: State
   let text: String
-  /// When it was last at it, for the row's end while nothing is going on.
+  /// The last activity time, shown when the row has no count or unread mark.
   let at: Double?
 
   @MainActor init(_ item: HostBot, running: HomeRunning.Bot) {
@@ -22,16 +22,18 @@ struct HomeBotLine: Identifiable, Equatable {
     let host = item.host
     let requests = host.requests(forBot: bot.id)
     let latest = requests.filter { $0.endedAt != nil }.max { ($0.endedAt ?? 0) < ($1.endedAt ?? 0) }
-    at = bot.lastActivityAt ?? latest?.endedAt
+    at = bot.lastActivityAt ?? running.projectWork?.updatedAt ?? latest?.endedAt
     if bot.needsYouCount > 0 || bot.status == .needsYou || host.waitingBotWorkCount(for: bot.id) > 0 {
       state = .waits
       text = requests.first { $0.status == .waitingUser }?.title ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.paused {
       state = .paused
       text = bot.description
-    } else if running.total > 0 {
+    } else if running.isWorking {
       state = .runs
-      text = requests.first { $0.status == .running }?.title ?? Self.chatTitle(bot, host) ?? bot.description
+      text =
+        running.projectWork?.title ?? requests.first { $0.status == .running }?.title
+        ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.unread {
       state = .done
       text = Self.said(latest) ?? Self.chatTitle(bot, host) ?? bot.description

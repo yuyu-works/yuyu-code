@@ -233,8 +233,9 @@ struct HomeRunningTests {
     let running = HomeRunning(
       items: [
         .node("mac/pin"), .node("mac/task"), .chat(bot: "mac/b", id: "main"),
-        .chat(bot: "mac/b", id: "chat-2"), .work(bot: "mac/b", target: "mac", session: nil),
-        .work(bot: "mac/b", target: "away", session: "remote"), .unlisted,
+        .chat(bot: "mac/b", id: "chat-2"),
+        .work(bot: "mac/b", target: "mac", session: nil, title: "Build", updatedAt: 123),
+        .work(bot: "mac/b", target: "away", session: "remote", title: "Test", updatedAt: 456), .unlisted,
       ],
       hosts: ["mac"], bots: ["mac/b"], nodes: ["mac/pin", "mac/task"])
     let bot = running.bots["mac/b"]
@@ -257,16 +258,31 @@ struct HomeRunningTests {
       })
     #expect(items.count == 1)
     let jobs = items.filter { $0.group == .running }.map {
-      HomeRunning.Item.work(bot: "mac/b", target: $0.hostId, session: $0.sessionId)
+      HomeRunning.Item.work(
+        bot: "mac/b", target: $0.hostId, session: $0.sessionId, title: job.title, updatedAt: $0.updatedAt)
     }
     let row = "\(target)/work"
     let listed = HomeRunning(items: jobs, hosts: ["mac", "other"], bots: ["mac/b"], nodes: [row])
     #expect(listed.total == 1)
     #expect(listed.nodes == [row])
-    #expect(listed.bots.isEmpty)
+    #expect(listed.bots["mac/b"]?.total == 0)
     let hidden = HomeRunning(items: jobs, hosts: ["mac", "other"], bots: ["mac/b"], nodes: [])
     #expect(hidden.nodes.isEmpty)
     #expect(hidden.bots["mac/b"]?.work == 1)
+  }
+
+  @Test func botKeepsWorkingWhenOnlyTheProjectCountsItsDispatch() throws {
+    let running = HomeRunning(
+      items: [.work(bot: "mac/b", target: "other", session: "work", title: "Build", updatedAt: 123)],
+      hosts: ["mac", "other"], bots: ["mac/b"], nodes: ["other/work"])
+    let bot = try #require(running.bots["mac/b"])
+    #expect(bot.isWorking)
+    #expect(bot.projectWork?.title == "Build")
+    #expect(bot.projectWork?.updatedAt == 123)
+    #expect(bot.work == 0)
+    #expect(bot.total == 0)
+    #expect(running.nodes.count == running.total)
+    #expect(!HomeRunning.Bot().isWorking)
   }
 
   @Test func delegatedPermissionRunsUntilItReachesTheUser() throws {
