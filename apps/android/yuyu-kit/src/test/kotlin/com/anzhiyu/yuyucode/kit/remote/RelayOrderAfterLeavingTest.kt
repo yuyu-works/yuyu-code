@@ -28,6 +28,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -58,6 +60,7 @@ class RelayOrderAfterLeavingTest {
     private val sessions = Channel<Pair<Dial, Transport>>(Channel.UNLIMITED)
     private val unanswered = Channel<String>(Channel.UNLIMITED)
     private val nowMs = AtomicLong()
+    private val nextHandshakeMs = AtomicLong()
     private lateinit var channel: RemoteChannel
 
     /** The computer's end of the connection that the session is on. */
@@ -185,8 +188,9 @@ class RelayOrderAfterLeavingTest {
         assertEquals(REGION, reconnect())
     }
 
-    @Test
-    fun `a relay comes first again when the computer gave its connection up while the app was away`(): Unit =
+    @ParameterizedTest
+    @ValueSource(longs = [0L, 1L])
+    fun `a relay comes first again when the computer gave its connection up while the app was away`(resumeMs: Long): Unit =
         runBlocking {
             connect()
             answering = false
@@ -195,8 +199,15 @@ class RelayOrderAfterLeavingTest {
             line(Relay.MAIN).value = Line.SILENT
             channel.setForeground(true)
             assertEquals(Relay.MAIN, dial())
+            nextHandshakeMs.set(resumeMs)
             drop()
             assertEquals(REGION, reconnect())
+
+            // After a zero-ms handshake, even one millisecond and an unanswered ping
+            // trigger a comparison. Its dial belongs to the still-live session.
+            if (resumeMs > 0L) {
+                assertEquals(Relay.MAIN, dial())
+            }
 
             // The next one ends by itself.
             answering = true
@@ -393,7 +404,10 @@ class RelayOrderAfterLeavingTest {
         val (device, end) = MemoryTransport.pair()
         computer.launch {
             runCatching {
-                val wire = peer.acceptHostHandshake(end, hostKey)
+                val handshake = object : Transport by end {
+                    override suspend fun receive() = end.receive().also { passes(nextHandshakeMs.getAndSet(0L)) }
+                }
+                val wire = peer.acceptHostHandshake(handshake, hostKey)
                 suspend fun next(): JsonElement? = (wire.open(end.receive()) as? NoiseChannel.Message.Json)?.value
 
                 val hello = next()
