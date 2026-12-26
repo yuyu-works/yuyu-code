@@ -388,6 +388,7 @@ export class ClientDataLane {
           rd.check();
           const selected = await authenticate(async () => transport, options, key, rd.signal,
             options.dialTimeoutMs ?? (path ? 8000 : 6000));
+          rd.frameHandled(); // The Noise handshake consumed the first frame.
           const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure, computerLiveViewerId);
           rd.check();
           options.onStage?.('rdRelay', rd.name);
@@ -509,7 +510,10 @@ export class ClientDataLane {
 
   private async read(): Promise<void> {
     try {
-      while (!this.ended) await this.channel.receive(await this.reader.receive());
+      while (!this.ended) {
+        await this.channel.receive(await this.reader.receive());
+        this.rd?.frameHandled();
+      }
     } catch {
       this.close(new AuthenticationFailed());
     }
@@ -525,7 +529,7 @@ export class ClientDataLane {
       this.close(forbidden ? new DataLaneForbidden(reason) : new AuthenticationFailed());
       return;
     }
-    if (value?.type === 'ping') {
+    if (value?.type === 'ping' && !this.rd?.nodeEnd) {
       void this.sendHeartbeat('pong').catch((): void => this.close());
     }
     if (this.online) {
