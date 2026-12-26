@@ -31,6 +31,38 @@
     {
       "name": "overview_card_description",
       "value": "查看等你处理的会话、Bot 和套餐限额"
+    },
+    {
+      "name": "bot_card_name",
+      "value": "单个 Bot"
+    },
+    {
+      "name": "bot_card_description",
+      "value": "查看一个 Bot 在做什么，轻点打开对话"
+    },
+    {
+      "name": "bots_card_name",
+      "value": "几个 Bot"
+    },
+    {
+      "name": "bots_card_description",
+      "value": "优先查看等你处理的 Bot"
+    },
+    {
+      "name": "project_card_name",
+      "value": "单个项目"
+    },
+    {
+      "name": "project_card_description",
+      "value": "查看项目里等你处理、在跑和待查看的会话"
+    },
+    {
+      "name": "projects_card_name",
+      "value": "几个项目"
+    },
+    {
+      "name": "projects_card_description",
+      "value": "查看最忙的几个项目"
     }
   ]
 }

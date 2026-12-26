@@ -102,7 +102,9 @@ import {
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
 import type { SessionCardLink } from '../form/SessionCardFeed';
-import { readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
+import { cardEditor, cardOptions, chooseCard, readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
+import type { CardEditor, CardOption } from '../form/SessionWidget';
+import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -440,6 +442,9 @@ struct Index {
   private linkHostsReady: boolean = false;
   private switchingHosts: Promise<void> | null = null;
   private waitingCardLink: string = '';
+  private editingLink: string = '';
+  @State private editCard: CardEditor | null = null;
+  @State private editOptions: CardOption[] = [];
   @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
@@ -889,6 +894,10 @@ struct Index {
     }
     if (this.showingShortcuts) {
       this.showingShortcuts = false;
+      return true;
+    }
+    if (this.editCard !== null) {
+      this.closeCardEditor();
       return true;
     }
     if (this.computerPickerOpen) {
@@ -1821,7 +1830,16 @@ struct Index {
     });
     this.store.onSessionCardChange = (freshHost?: string): void => {
       updateSessionCard(this.store, freshHost);
+      if (this.editCard !== null) {
+        if (sessionCardFeed.belongsTo(this.editCard.owner)) this.editOptions = cardOptions(this.store, this.editCard);
+        else this.closeCardEditor();
+      }
       if (this.linkHostsReady) this.consumeDeepLink();
+    };
+    this.store.cardOwner = (): number => sessionCardFeed.generation;
+    this.store.onCardProjects = (id: string): void => {
+      sessionCardFeed.receivedProjects(id);
+      this.store.onSessionCardChange?.();
     };
     this.store.onCardBots = (id: string): void => {
       sessionCardFeed.receivedBots(id);
@@ -1957,6 +1975,8 @@ struct Index {
     }
     this.store.onHostConnected = null;
     this.store.onSessionCardChange = null;
+    this.store.cardOwner = null;
+    this.store.onCardProjects = null;
     this.store.onCardBots = null;
     this.store.onCardUsage = null;
     this.store.onCardRead = null;
@@ -2008,6 +2028,7 @@ struct Index {
   }
 
   syncHostAccount(): void {
+    if (this.editCard && !sessionCardFeed.belongsTo(this.editCard.owner)) this.closeCardEditor();
     for (const route of this.navStack) {
       const owner = route.reportDraft?.owner;
       if (owner && (owner.generation !== accountSession.sessionGeneration || owner.scope !== accountScopeKey())) {
@@ -2295,6 +2316,34 @@ struct Index {
     if (this.parsePendingEnvelope(this.pendingDeepLink)?.fromShortcut) this.consumeDeepLink();
   }
 
+  private closeCardEditor(): void {
+    this.editCard = null;
+    this.editOptions = [];
+  }
+
+  private async openCardEditor(formId: string, owner: number, raw: string): Promise<void> {
+    if (this.editingLink === raw) return;
+    this.editingLink = raw;
+    const editor = await cardEditor(formId, owner);
+    if (this.editingLink !== raw) return;
+    this.editingLink = '';
+    if (this.pendingDeepLink !== raw || this.security.locked || this.isGated()) return;
+    this.waitingCardLink = '';
+    this.pendingDeepLink = '';
+    if (!editor || !sessionCardFeed.belongsTo(owner)) return;
+    this.editOptions = cardOptions(this.store, editor);
+    this.editCard = editor;
+  }
+
+  private async pickCardOption(id: string): Promise<void> {
+    const editor = this.editCard;
+    if (!editor || this.security.locked) return;
+    const saved = await chooseCard(editor, id);
+    if (this.editCard?.formId !== editor.formId) return;
+    if (saved) this.closeCardEditor();
+    else this.store.showToast(sessionCardText(this.strings().language === 'zh-CN').saveFailed);
+  }
+
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
@@ -2308,6 +2357,10 @@ struct Index {
       const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
         this.strings().language);
       if (target === null) return;
+      if (target.editFormId) {
+        void this.openCardEditor(target.editFormId, link.cardOwner, this.pendingDeepLink);
+        return;
+      }
       this.waitingCardLink = '';
       this.pendingDeepLink = '';
       this.store.dropArtifactLink();
@@ -2316,6 +2369,7 @@ struct Index {
       if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
       else if (target.usage) this.switchToTab(3);
       else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      else if (target.projectPath && target.hostId) this.openProject(target.hostId, target.projectPath);
       else if (target.botId && target.hostId) this.openBotChat(target.hostId, target.botId);
       else if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
       else if (target.notice) this.store.showToast(target.notice);
@@ -3689,7 +3743,7 @@ struct Index {
 
   private coversVoiceInput(): boolean {
     const layout = this.layoutMetrics();
-    return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
+    return this.editCard !== null || this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
       this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
       this.store.requestSheetOpen || this.store.pairing.active || this.store.pairingReviews.length > 0 ||
       this.store.newlyPairedHostId.length > 0 ||
@@ -4120,6 +4174,10 @@ struct Index {
         .constraintSize({ maxWidth: 440 })
         .backgroundColor(this.protectedPalette().subtle)
         .borderRadius(18);
+      }
+
+      if (this.editCard && !this.security.locked) {
+        this.CardChoicePage()
       }
 
       if (this.security.locked) {
@@ -5078,6 +5136,65 @@ struct Index {
       .height('100%')
       .backgroundColor(this.palette().app);
     }
+  }
+
+  private cardEditorTitle(): string {
+    const words = sessionCardText(this.strings().language === 'zh-CN');
+    return this.editCard?.name === 'Bot' ? words.chooseBot :
+      this.editCard?.name === 'Project' ? words.chooseProject : words.chooseComputer;
+  }
+
+  @Builder
+  private CardChoicePage() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Text(this.cardEditorTitle())
+          .layoutWeight(1)
+          .fontSize(scaledFont(20, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().ink)
+        Button(sessionCardText(this.strings().language === 'zh-CN').cancel)
+          .backgroundColor(this.palette().subtle)
+          .fontColor(this.palette().ink)
+          .onClick(() => this.closeCardEditor())
+      }
+      .width('100%')
+      Scroll() {
+        Column({ space: 8 }) {
+          Button(this.editCard?.name === 'Overview' ? sessionCardText(this.strings().language === 'zh-CN').all :
+            sessionCardText(this.strings().language === 'zh-CN').automatic)
+            .width('100%')
+            .backgroundColor(!this.editCard?.selected ? this.palette().primaryBg : this.palette().subtle)
+            .fontColor(!this.editCard?.selected ? this.palette().primaryInk : this.palette().ink)
+            .onClick(() => { void this.pickCardOption(''); })
+          ForEach(this.editOptions, (option: CardOption) => {
+            Column({ space: 4 }) {
+              Text(option.title)
+                .fontSize(scaledFont(16, this.store.textSizeIndex))
+                .fontColor(this.editCard?.selected === option.id ? this.palette().primaryInk : this.palette().ink)
+              if (option.computer) {
+                Text(option.computer)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.editCard?.selected === option.id ? this.palette().primaryInk : this.palette().ink3)
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.editCard?.selected === option.id ? this.palette().primaryBg : this.palette().subtle)
+            .borderRadius(14)
+            .onClick(() => { void this.pickCardOption(option.id); })
+          }, (option: CardOption): string => JSON.stringify(option))
+        }
+        .width('100%')
+      }
+      .layoutWeight(1)
+      .align(Alignment.Top)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 18, top: this.topInset + 16, bottom: this.bottomInset + 16 })
+    .backgroundColor(this.palette().app)
   }
 
   @Builder
