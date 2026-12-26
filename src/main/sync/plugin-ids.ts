@@ -13,12 +13,15 @@ interface PluginEntry extends PendingApply {
   pendingUpload?: boolean
   conflictHold?: boolean
   gated?: boolean
+  /** Local receipt for a successful refresh whose duplicate may still need retiring. */
+  pluginDuplicate?: { id: string; etag: string }
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
 
 function priority(entry: PluginEntry, here: string): number {
   if (entry.record.deleted) return 0
+  if (entry.pluginDuplicate) return 4
   if (entry.pendingApplyReason === 'not_visible') return 1
   return entry.record.itemId === here ? 3 : 2
 }
@@ -122,11 +125,20 @@ export function duplicates<T extends PluginEntry>(
   if (!local.size) return duplicates
   for (const other of Object.values(items)) {
     const { domain, itemId, deleted } = other.record
-    if (domain !== 'plugins' || deleted || other.pendingApplyReason !== 'not_visible') continue
-    const here = local.get(canonicalPluginId(itemId))
+    if (domain !== 'plugins' || deleted) continue
+    const retry = other.pluginDuplicate
+    if (retry ? other.pendingApply : other.pendingApplyReason !== 'not_visible') continue
+    const canonical = canonicalPluginId(itemId)
+    const here = retry?.id ?? local.get(canonical)
     if (!here || here === itemId) continue
     const own = items[`plugins\0${here}`]
-    if (!own || own.record.deviceId !== deviceId || own.pendingApply) continue
+    if (!own?.etag || own.record.deviceId !== deviceId || own.pendingApply || own.record.deleted)
+      continue
+    if (
+      retry &&
+      (retry.etag !== own.etag || canonicalPluginId(here) !== canonical || !local.has(canonical))
+    )
+      continue
     if (
       ![own, other].every(
         (entry) =>
@@ -141,9 +153,12 @@ export function duplicates<T extends PluginEntry>(
       )
     )
       continue
-    const keep = { ...other, pendingUpload: true }
+    const keep: T = { ...other, record: { ...other.record, deviceId }, pendingUpload: true }
     clearPendingApply(keep)
-    if (canWrite(keep) && canWrite({ ...own, pendingUpload: true })) duplicates.set(keep, own)
+    if (!canWrite(keep) || !canWrite({ ...own, pendingUpload: true })) continue
+    if (retry) delete keep.pendingUpload
+    keep.pluginDuplicate = { id: here, etag: own.etag }
+    duplicates.set(keep, own)
   }
   return duplicates
 }
@@ -160,7 +175,10 @@ export async function retire<T extends PluginEntry>(
     const copy = { ...old }
     const stopped = await remove(copy)
     if (stopped) return stopped
-    if (copy.etag === null) delete items[`plugins\0${old.record.itemId}`]
+    if (copy.etag === null) {
+      delete items[`plugins\0${old.record.itemId}`]
+      delete keep.pluginDuplicate
+    }
   }
   return null
 }

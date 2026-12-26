@@ -6203,7 +6203,7 @@ export class ConfigSyncManager {
 
     const canWrite = (entry: PersistedItemState) => this.isDue(state, local, entry)
     const copies = pluginIds.duplicates(state.items, local.exported, this.options, canWrite)
-    uploads.push(...copies.keys())
+    uploads.push(...[...copies.keys()].filter((entry) => entry.pendingUpload))
 
     // A key goes after the addresses it was given for, and only if they were taken.
     const keysLast = (a: PersistedItemState, b: PersistedItemState): number =>

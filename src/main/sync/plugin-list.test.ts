@@ -413,8 +413,16 @@ it.each(['put', 'delete'])('keeps both old ids until a failed %s can be retried'
   await a.sync.sync()
   expect(live()).toHaveLength(2)
   gateway.fault = null
-  await settle()
+  const at = gateway.writes('acc', 'plugins').length
+  a.sync = a.open()
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
   expect(live()).toHaveLength(1)
+  if (step === 'delete') {
+    expect(gateway.writes('acc', 'plugins').slice(at)).toEqual([
+      `DELETE ${encodeSyncItemId(`github:${MIXED}`)}`,
+    ])
+  }
+  await settle()
   for (const each of [a, b]) {
     expect(each.removed).toEqual([])
     expect(await each.names()).toEqual(['review-kit'])
