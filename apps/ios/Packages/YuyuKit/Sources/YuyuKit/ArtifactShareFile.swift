@@ -50,6 +50,10 @@ public final class ArtifactShareFile: Sendable {
     _ data: Data, title: String, ext: String, thumbnail: Data? = nil
   ) async throws -> ArtifactShareFile {
     try Task.checkCancellation()
+    var preview = thumbnail
+    if ext.lowercased() == "pdf", preview == nil {
+      preview = try await ArtifactPDFDocument.check(data).thumbnail
+    }
     let files = FileManager.default
     let folder = files.temporaryDirectory.appending(path: "artifact-" + UUID().uuidString, directoryHint: .isDirectory)
     let name = safeTitle(title)
@@ -59,7 +63,7 @@ public final class ArtifactShareFile: Sendable {
     let suffix = ext.isEmpty || name.lowercased().hasSuffix("." + ext.lowercased()) ? "" : "." + ext
     try files.createDirectory(at: folder, withIntermediateDirectories: false)
     let url = folder.appending(path: name + suffix)
-    let file = ArtifactShareFile(url: url, title: name, thumbnail: thumbnail, directory: folder)
+    let file = ArtifactShareFile(url: url, title: name, thumbnail: preview, directory: folder)
     try data.write(to: url, options: .atomic)
     try Task.checkCancellation()
     guard try Data(contentsOf: url, options: .mappedIfSafe) == data else { throw ArtifactPDFDocument.invalid }
@@ -68,8 +72,32 @@ public final class ArtifactShareFile: Sendable {
 }
 
 extension HostClient {
+  /// A workspace preview is text only. Prefer the complete download whenever the host offers it.
+  @concurrent public func artifactShareFile(
+    _ file: BotWorkspaceFileContent, path: String, name: String, mimeType: String?
+  ) async throws -> ArtifactShareFile {
+    try Task.checkCancellation()
+    let mime = mimeType?.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let pdf =
+      mime?.lowercased() == "application/pdf"
+      || [name, path, file.path].contains { $0.lowercased().hasSuffix(".pdf") }
+    if let folder = file.workspacePath, !folder.isEmpty {
+      return try await artifactShareDownload(path: path, projectPath: folder, expectsPDF: pdf)
+    }
+    guard !file.binary, !file.truncated else { throw ArtifactPDFDocument.invalid }
+    let data = Data(file.content.utf8)
+    let safe = ArtifactShareFile.safeTitle(name) as NSString
+    if pdf || data.starts(with: "%PDF-".utf8) {
+      guard file.size == 0 || file.size == Int64(data.count) else { throw ArtifactPDFDocument.invalid }
+      return try await ArtifactShareFile.write(data, title: name, ext: "pdf")
+    }
+    return try await ArtifactShareFile.write(data, title: safe.deletingPathExtension, ext: safe.pathExtension)
+  }
+
   /// The download helper owns a fresh temporary directory, separate from the remote original.
-  public func artifactShareDownload(path: String, projectPath: String) async throws -> ArtifactShareFile {
+  @concurrent public func artifactShareDownload(
+    path: String, projectPath: String, expectsPDF: Bool = false
+  ) async throws -> ArtifactShareFile {
     let download = try await downloadFileToTemp(path: path, projectPath: projectPath)
     let url = download.url.standardizedFileURL
     let folder = url.deletingLastPathComponent()
@@ -79,6 +107,26 @@ extension HostClient {
       folder.deletingLastPathComponent().standardizedFileURL.path
         == FileManager.default.temporaryDirectory.standardizedFileURL.path
     else { throw ArtifactPDFDocument.invalid }
-    return ArtifactShareFile(url: url, title: url.lastPathComponent, thumbnail: nil, directory: folder)
+    do {
+      try Task.checkCancellation()
+      let handle = try FileHandle(forReadingFrom: url)
+      defer { try? handle.close() }
+      let header = try handle.read(upToCount: 5)
+      guard
+        expectsPDF || path.lowercased().hasSuffix(".pdf") || url.pathExtension.lowercased() == "pdf"
+          || header == Data("%PDF-".utf8)
+      else { return ArtifactShareFile(url: url, title: url.lastPathComponent, thumbnail: nil, directory: folder) }
+      guard download.size <= ArtifactPDFDocument.maxBytes else { throw ArtifactPDFDocument.invalid }
+      let data = try Data(contentsOf: url, options: .mappedIfSafe)
+      let checked = try await ArtifactPDFDocument.check(data)
+      try Task.checkCancellation()
+      let target = url.pathExtension.lowercased() == "pdf" ? url : url.appendingPathExtension("pdf")
+      if target != url { try FileManager.default.moveItem(at: url, to: target) }
+      return ArtifactShareFile(
+        url: target, title: target.lastPathComponent, thumbnail: checked.thumbnail, directory: folder)
+    } catch {
+      try? FileManager.default.removeItem(at: folder)
+      throw error
+    }
   }
 }

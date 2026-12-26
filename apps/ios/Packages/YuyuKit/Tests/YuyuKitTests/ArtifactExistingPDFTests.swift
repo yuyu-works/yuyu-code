@@ -83,4 +83,92 @@ import UniformTypeIdentifiers
     #expect(try Data(contentsOf: note.url) == text)
     withExtendedLifetime((downloaded, fallback, note)) {}
   }
+
+  @Test func workspacePDFUsesMetadataEvenWithoutAnExtension() async throws {
+    let damaged = BotWorkspaceFileContent(path: "report", content: "broken")
+    let host = client(Data("broken".utf8), name: "report")
+    for folder in [nil, "/qa"] {
+      var file = damaged
+      file.workspacePath = folder
+      let input = file
+      await #expect(throws: HostRequestError.self) {
+        _ = try await host.artifactShareFile(input, path: "report", name: "report", mimeType: "Application/PDF; v=1")
+      }
+      await #expect(throws: HostRequestError.self) {
+        _ = try await host.artifactShareFile(input, path: "report.pdf", name: "report", mimeType: nil)
+      }
+    }
+  }
+
+  @Test func completeTextFallbackKeepsPDFBytesAndRejectsPartialPreviews() async throws {
+    // Make the binary marker comment ASCII without moving the cross-reference table.
+    var bytes = try sample("body")
+    let marker = try #require(bytes.range(of: Data([0xe2, 0xe3, 0xcf, 0xd3])))
+    bytes.replaceSubrange(marker, with: "TEST".utf8)
+    let host = client(bytes, name: "report")
+    let contents = try #require(String(data: bytes, encoding: .utf8))
+    let file = BotWorkspaceFileContent(path: "report", content: contents, size: Int64(bytes.count))
+    for folder in [nil, "/qa"] {
+      var input = file
+      input.workspacePath = folder
+      let shared = try await host.artifactShareFile(input, path: "report", name: "report", mimeType: nil)
+      #expect(shared.type == .pdf)
+      #expect(shared.url.lastPathComponent == "report.pdf")
+      #expect(shared.thumbnail != nil)
+      #expect(try Data(contentsOf: shared.url) == bytes)
+      withExtendedLifetime(shared) {}
+    }
+    for bad in [
+      BotWorkspaceFileContent(path: "report", content: contents, truncated: true),
+      BotWorkspaceFileContent(path: "report", content: contents, binary: true),
+      BotWorkspaceFileContent(path: "report", content: contents, size: Int64(bytes.count + 1)),
+    ] {
+      await #expect(throws: HostRequestError.self) {
+        _ = try await host.artifactShareFile(bad, path: "report", name: "report.pdf", mimeType: nil)
+      }
+    }
+  }
+
+  @Test func deniedDownloadCannotFallBackToPreviewText() async throws {
+    let channel = CallRecorder(["file.read": ["kind": "forbidden"]])
+    let file = BotWorkspaceFileContent(path: "QA.txt", content: "preview", workspacePath: "/qa")
+    do {
+      _ = try await HostClient(channel: channel).artifactShareFile(
+        file, path: file.path, name: file.path, mimeType: nil)
+      Issue.record("Shared a denied file")
+    } catch let error as HostRequestError {
+      #expect(error.code == "forbidden")
+    }
+    #expect(channel.requests.map(\.method) == ["file.read"])
+  }
+
+  @Test func delayedBatchReleasesOnlyItsOwnTemporaryFiles() async throws {
+    let bytes = try sample("graphic")
+    let (release, signal) = AsyncStream<Void>.makeStream()
+    defer { signal.finish() }
+    func handoff() async throws -> ([URL], Task<Void, Never>) {
+      let host = client(bytes)
+      let pdf = try await host.artifactShareDownload(path: "QA.PDF", projectPath: "/qa")
+      let note = BotWorkspaceFileContent(path: "note.txt", content: "QA")
+      let text = try await host.artifactShareFile(note, path: note.path, name: note.path, mimeType: "text/plain")
+      let retained = ArtifactShareFile.retainAfterHandoff([pdf, text]) {
+        for await _ in release { break }
+      }
+      return ([pdf.url, text.url], retained)
+    }
+    let (files, retained) = try await handoff()
+    #expect(try Data(contentsOf: files[0]) == bytes)
+    #expect(try Data(contentsOf: files[1]) == Data("QA".utf8))
+    signal.finish()
+    await retained.value
+    let deadline = ContinuousClock.now + .seconds(5)
+    for url in files {
+      let directory = url.deletingLastPathComponent().path
+      while FileManager.default.fileExists(atPath: directory), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(!FileManager.default.fileExists(atPath: directory))
+    }
+    #expect(try sample("graphic") == bytes)
+  }
 }

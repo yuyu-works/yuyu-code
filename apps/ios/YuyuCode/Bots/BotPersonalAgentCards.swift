@@ -2437,20 +2437,10 @@ struct BotSendBackSheet: View {
       context.progress(.preparing)
       if let request = artifact(item) {
         files.append(try await request.file(context, format: format(of: request.kind)))
-      } else if case .file(let name, let path, _, _, let hostId) = item {
+      } else if case .file(let name, let path, _, let mimeType, let hostId) = item {
         guard let fileHost = source.fileHost(hostId) else { throw ArtifactFiles.failure }
         let file = try await fileHost.botWorkspaceRead(botId, path: path)
-        try Task.checkCancellation()
-        if let folder = file.workspacePath?.nilIfEmpty {
-          // The workspace preview is truncated and text only. Download the complete file.
-          files.append(try await fileHost.client.artifactShareDownload(path: path, projectPath: folder))
-        } else {
-          guard !file.binary, !file.truncated else { throw ArtifactFiles.failure }
-          let safe = ArtifactShareFile.safeTitle(name) as NSString
-          files.append(
-            try await ArtifactShareFile.write(
-              Data(file.content.utf8), title: safe.deletingPathExtension, ext: safe.pathExtension))
-        }
+        files.append(try await fileHost.client.artifactShareFile(file, path: path, name: name, mimeType: mimeType))
       }
     }
     return files
