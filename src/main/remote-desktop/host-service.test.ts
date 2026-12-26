@@ -7207,6 +7207,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     const { timer, advance } = clock()
     const connection = { peers: path(timer).peers, stun: [] }
     const router = new DataLaneRouter()
+    let copies = 0
     const off = bridgeRemoteDesktopDataLane(
       router,
       async ({ channel, meta }) => {
@@ -7216,6 +7217,10 @@ describe('input and cursor copies across the desktop bridge', () => {
           onMessage(listener) {
             client.onMessage(listener)
             service.connectDataLanePort(caller, channel, meta, host)
+          },
+          send(message) {
+            if (channel === 'rd/video' && message.type === 'lane.side') copies++
+            client.send(message)
           },
         }
       },
@@ -7340,6 +7345,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         stalled = true
       },
       deliver: () => advance(115),
+      copies: () => copies,
       inputs: () => capture.sentControls.filter((m) => m.type === 'input'),
     }
   }
@@ -7364,5 +7370,78 @@ describe('input and cursor copies across the desktop bridge', () => {
     await s.connect()
     s.viewer.write(key)
     expect(s.outbound.at(-1)).toEqual(encode({ ...key, n: 1 }))
+  })
+
+  it('delivers a stalled click once, including after the reliable writes catch up', async () => {
+    const s = await setup()
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(down)
+    s.viewer.write(up)
+    s.deliver()
+    expect(s.inputs()).toEqual([down, up])
+    s.resume()
+    expect(s.inputs()).toEqual([down, up])
+  })
+
+  it('rejects copies in view mode and in flight when another viewer takes over', async () => {
+    const s = await setup('view')
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(key)
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(0)
+    expect(s.inputs()).toEqual([])
+    s.resume()
+    s.viewer.write({ type: 'session.takeOver' })
+    expect(s.shown.at(-1)).toMatchObject({ type: 'mode.changed', mode: 'control' })
+    s.stall()
+    s.viewer.write(down)
+    const before = s.copies()
+    const other = createMemoryPortPair()
+    s.service.connectLocalPort(other.host)
+    await other.rpc('remoteDesktop.open', { mode: 'control', takeOver: true })
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(before)
+    s.resume()
+    expect(s.inputs()).toEqual([])
+  })
+
+  it('keeps a copied Enter behind an unfinished clipboard paste', async () => {
+    const s = await setup()
+    await s.connect()
+    s.viewer.write({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'paste', paste: true })
+    await s.writing.promise
+    s.stall()
+    s.viewer.write(key)
+    s.deliver()
+    expect(s.inputs()).toEqual([])
+    s.paste.resolve()
+    await vi.waitFor(() =>
+      expect(s.inputs()).toEqual([
+        {
+          type: 'input',
+          event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
+        },
+        key,
+      ]),
+    )
+    s.resume()
+    expect(s.inputs()).toHaveLength(2)
+  })
+
+  it('ignores late copies after control ends while the RPC viewer and video survive', async () => {
+    const s = await setup('control', true)
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(key)
+    s.control.host.finish()
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(0)
+    expect(s.capture.closeCalls).toBe(0)
+    expect(s.inputs()).toEqual([])
   })
 })

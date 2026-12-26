@@ -81,6 +81,7 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
@@ -208,7 +209,7 @@ interface ViewerRecord {
   /** Optional raw binary Data Lane stream attached for zero-base64 `rd/video` delivery. */
   dataLaneVideo: DataLaneOutputSink | null
   /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
-  dataLaneControl: DataLaneOutputSink | null
+  dataLaneControl: (DataLaneOutputSink & { input: InputGate }) | null
   /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
   inFlightSeqs: number[]
   /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
@@ -1321,6 +1322,10 @@ export class RemoteDesktopHostService {
         return {
           afterAccept,
           quality: () => viewer.quality,
+          side: (data) => {
+            const control = viewer.dataLaneControl
+            if (control?.media) control.input.copies(data)
+          },
           current: () => viewer.dataLaneVideo === sink && !viewer.closing,
           requestKey: () =>
             void this.handleDataLaneControlMessage(viewer, { type: 'video.requestKeyframe' }),
@@ -2124,9 +2129,12 @@ export class RemoteDesktopHostService {
       }
     }
 
-    viewer.dataLaneControl = sink
     const controlDecoder = new RemoteDesktopControlDecoder()
     const targetViewer = viewer
+    const input = new InputGate(
+      (message) => void this.handleDataLaneControlMessage(targetViewer, message),
+    )
+    viewer.dataLaneControl = Object.assign(sink, { input })
 
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
@@ -2166,7 +2174,7 @@ export class RemoteDesktopHostService {
     }
 
     onData((chunk) => {
-      if (laneClosed || targetViewer.closing) return
+      if (laneClosed || targetViewer.closing || targetViewer.dataLaneControl !== sink) return
       const decoded = controlDecoder.push(chunk)
       if (!decoded.ok) {
         this.log.warn(
@@ -2176,7 +2184,7 @@ export class RemoteDesktopHostService {
       }
       for (const raw of decoded.messages) {
         if (!raw || typeof raw !== 'object') continue
-        void this.handleDataLaneControlMessage(targetViewer, raw as Record<string, unknown>)
+        input.reliable(raw as Record<string, unknown>)
       }
     })
 

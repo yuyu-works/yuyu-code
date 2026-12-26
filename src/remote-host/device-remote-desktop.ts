@@ -447,6 +447,9 @@ export function bridgeRemoteDesktopDataLane(
         const to = stream
         media = new MediaHost({
           limits: rate,
+          side: (data) => {
+            if (!ended && !to.closed) port.send({ type: 'lane.side', data })
+          },
           writeVideo: (bytes) => write(to, bytes),
           target: (next) => {
             port.send(
@@ -522,7 +525,9 @@ export function bridgeRemoteDesktopDataLane(
           return
         }
 
-        if (msg.type === 'lane.limits') {
+        if (msg.type === 'lane.side') {
+          if (!ended && msg.data instanceof Uint8Array) media?.sendSide(msg.data)
+        } else if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)
         } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
           if (media) {

@@ -5,6 +5,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
   | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
@@ -28,6 +29,7 @@ interface MediaControls extends Attached {
   quality(): RemoteDesktopQuality
   rate(message: Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>): void
   requestKey(): void
+  side(data: Uint8Array): void
 }
 
 export function viewerCapabilities(
@@ -109,7 +111,9 @@ export function connectLanePort(
   port.onMessage((raw) => {
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopLanePortMessage
-    if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
+    if (msg.type === 'lane.side') {
+      if (active?.current() && msg.data instanceof Uint8Array) active.side(msg.data)
+    } else if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
       if (!active?.current()) return
       if (msg.type === 'lane.keyframe') return active.requestKey()
       const { bitrateBps, fps } = msg
