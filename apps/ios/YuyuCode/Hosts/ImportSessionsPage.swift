@@ -35,9 +35,9 @@ struct ImportSessionsPage: View {
       status
       if !host.state.isConnected {
         Section { LoadingRow(host: host) }
-      } else if state.loading || (!state.ready && !state.sending && !state.loadFailed) {
+      } else if state.loading || (!state.ready && !state.sending && !state.loadFailed && !state.copyStorageFailed) {
         Section { FormLoadingRow() }
-      } else if state.rows.isEmpty && !state.incomplete && !state.loadFailed && !state.interrupted {
+      } else if state.rows.isEmpty && !state.incomplete && state.ready && !state.interrupted {
         Section {
           Text("Nothing left to import from this computer.").foregroundStyle(Palette.ink3)
         }
@@ -65,7 +65,9 @@ struct ImportSessionsPage: View {
   }
 
   @ViewBuilder private var status: some View {
-    if state.interrupted || state.incomplete || state.loadFailed || (!state.sending && state.total > 0) {
+    if state.interrupted || state.incomplete || state.loadFailed || state.copyStorageFailed
+      || (!state.sending && state.total > 0)
+    {
       Section {
         if state.interrupted {
           Text("It’s unclear which sessions were imported. Check before continuing.", tableName: "Yuyu")
@@ -80,7 +82,11 @@ struct ImportSessionsPage: View {
         if state.loadFailed {
           Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.att)
         }
-        if state.loadFailed || state.incomplete {
+        if state.copyStorageFailed {
+          Text("Copy history is unavailable on this device. Refresh before importing.", tableName: "Yuyu")
+            .foregroundStyle(Palette.att)
+        }
+        if state.loadFailed || state.incomplete || state.copyStorageFailed {
           Button("Refresh") { Task { await state.refresh() } }
             .disabled(!host.state.isConnected || state.loading || state.sending)
         }
@@ -243,6 +249,8 @@ struct ImportSessionsPage: View {
     }
     if state.possibleCopy(session.id) {
       Text("A copy may already exist. Check your session list first.", tableName: "Yuyu")
+    } else if state.confirmedCopy(session.id) {
+      Text("A copy was imported. Select this session individually to import it again.", tableName: "Yuyu")
     }
     if let code = state.errors[session.id] {
       switch code {

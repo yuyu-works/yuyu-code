@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import YuyuKit
@@ -44,8 +45,10 @@ private final class ImportHost: HostChannel {
 
   init(_ pages: [JSONValue]) { self.pages = pages }
 
-  func open() async -> SessionImportState {
-    let state = SessionImportState(client: HostClient(channel: self)) { [weak self] in self?.generation }
+  func open(hostId: String = "computer", cache: DeviceCache? = nil) async -> SessionImportState {
+    let state = SessionImportState(client: HostClient(channel: self), hostId: hostId, cache: cache) {
+      [weak self] in self?.generation
+    }
     await state.sync()
     state.toggleAll(in: state.rows)
     return state
@@ -171,7 +174,7 @@ struct SessionImportTests {
   @Test func aFailedRegistrationMayAlreadyHaveMadeACopy() async {
     let host = ImportHost([page([row(1, held: true, tool: "claude-code"), row(2)])])
     let state = await host.open()
-    host.reply = { items, _ in receipts(items, failing: "s1") }
+    host.reply = { items, request in receipts(items, failing: request == 1 ? "s1" : nil) }
     await state.run()
     #expect(state.possibleCopy("k1"))
     #expect(!state.canRetry)
@@ -182,6 +185,21 @@ struct SessionImportTests {
     state.toggle("k1")
     await state.run()
     #expect(host.batches.map(\.count) == [2, 1])
+    #expect(state.rows.isEmpty)
+  }
+
+  @Test func missingDirectoryIsRefusedBeforeCopying() async {
+    let host = ImportHost([page([row(1, held: true)])])
+    let state = await host.open()
+    host.reply = { items, request in
+      if request == 1 { return ["results": [["clientKey": "0", "ok": false, "error": ["code": "cwd_missing"]]]] }
+      return receipts(items)
+    }
+    await state.run()
+    #expect(!state.possibleCopy("k1") && state.canRetry)
+    await state.run(onlyFailures: true)
+    #expect(host.batches.map(\.count) == [1, 1])
+    #expect(state.rows.isEmpty)
   }
 
   @Test func anInterruptedRunKeepsAnEarlierCopyOffSelectAllAfterLeaving() async {
@@ -200,6 +218,76 @@ struct SessionImportTests {
     #expect(host.batches.map(\.count) == [20, 1])
   }
 
+  @Test func restartRestoresOnlyCopiesActuallySubmittedOnThatComputer() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let copy: JSONValue = [
+      "dedupeKey": "private-source", "acpSessionId": "private-id", "harnessId": "claude-code",
+      "firstPrompt": "private-prompt", "configDir": "/private-config", "imported": false, "held": true,
+    ]
+    let listing = page([copy, row(21, held: true)])
+    let host = ImportHost([page([copy] + (2...21).map { row($0, held: true) }), listing])
+    let state = await host.open(cache: DeviceCache(folder: folder))
+    host.reply = { _, _ in
+      // Read a new cache while the original request still has no reply or disconnect.
+      let restarted = ImportHost([listing])
+      let restored = await restarted.open(cache: DeviceCache(folder: folder))
+      #expect(restored.possibleCopy("private-source"))
+      #expect(restored.selected == ["k21"])
+      await restored.run(onlyFailures: true)
+      #expect(restarted.batches.isEmpty)
+      let other = await ImportHost([listing]).open(hostId: "another", cache: DeviceCache(folder: folder))
+      #expect(other.selected == ["private-source", "k21"])
+      throw HostRequestError(code: "timeout", message: "")
+    }
+    await state.run()
+    #expect(host.batches.map(\.count) == [20])
+    let again = ImportHost([page([copy, row(2)])])
+    let reopened = await again.open(cache: DeviceCache(folder: folder))
+    await reopened.run()
+    #expect(again.batches.isEmpty)
+    #expect(reopened.possibleCopy("k2"))
+    let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".json") }
+    #expect(!files.isEmpty)
+    for file in files {
+      let saved = try Data(contentsOf: folder.appending(path: file))
+      #expect(!file.contains("private-"))
+      #expect(!String(decoding: saved, as: UTF8.self).contains("private-"))
+    }
+  }
+
+  @Test func restoredCopiesDistinguishSuccessFromPreflightRefusal() async {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let listing = page([row(1, held: true), row(7, held: true)])
+    let host = ImportHost([listing])
+    let state = await host.open(cache: DeviceCache(folder: folder))
+    host.reply = { items, _ in
+      if items.contains(where: { $0["projectPath"] == "relative" }) {
+        throw HostRequestError(code: "invalid_params", message: "")
+      }
+      return receipts(items)
+    }
+    await state.run()
+    let next = ImportHost([listing])
+    let restored = await next.open(cache: DeviceCache(folder: folder))
+    #expect(restored.selected == ["k7"])
+    #expect(restored.confirmedCopy("k1") && !restored.possibleCopy("k1"))
+    #expect(!restored.possibleCopy("k7"))
+  }
+
+  @Test func cannotSubmitACopyWithoutSavingTheMarker() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .notDirectory)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let host = ImportHost([page([row(1, held: true)])])
+    let state = await host.open(cache: DeviceCache(folder: file.appending(path: "cache")))
+    try Data().write(to: file)
+    await state.run()
+    #expect(host.batches.isEmpty)
+    #expect(state.copyStorageFailed && !state.ready)
+    #expect(state.selected == ["k1"])
+  }
+
   @Test func aMissingRowKeepsItsSelectionButCannotBeSentOrRetried() async {
     let host = ImportHost([
       page([row(1), row(2)]), page([row(3)], warning: true), page([row(1), row(2)]),
@@ -211,6 +299,7 @@ struct SessionImportTests {
     state.toggle("k2")
     await state.refresh()
     #expect(state.selected == ["k2"])
+    #expect(state.sendableCount == 0)
     #expect(!state.canRetry)
     #expect(state.selectableKeys(in: state.rows) == ["k3"])
     await state.run(onlyFailures: true)
@@ -269,6 +358,7 @@ struct SessionImportTests {
     await state.run()
     #expect(host.batches.last?.first?["acpSessionId"] == "s1")
     #expect(host.batches.last?.first?["fork"] == nil)
+    #expect(state.rows.isEmpty)
   }
 
   @Test(arguments: ["timeout", "internal", "missing", "duplicate", "foreign", "malformed"])

@@ -16645,6 +16645,40 @@
         }
       }
     },
+    "Copy history is unavailable on this device. Refresh before importing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy history is unavailable on this device. Refresh before importing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备暂时无法读写副本记录，请刷新后再导入。"
+          }
+        }
+      }
+    },
+    "A copy was imported. Select this session individually to import it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A copy was imported. Select this session individually to import it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入过副本。如需再次导入，请单独勾选此会话。"
+          }
+        }
+      }
+    },
     "A copy may already exist. Check your session list first.": {
       "extractionState": "manual",
       "localizations": {

@@ -193,7 +193,9 @@ final class HostModel: Identifiable {
   /// The pull requests and issues its replies name.
   @ObservationIgnored private(set) lazy var references = GitHubReferences(host: self)
   /// Pending copies belong to this computer, even when the import page is closed.
-  @ObservationIgnored private(set) lazy var sessionImports = SessionImportState(client: client) { [weak self] in
+  @ObservationIgnored private(set) lazy var sessionImports = SessionImportState(
+    client: client, hostId: id, cache: deviceCache
+  ) { [weak self] in
     guard let self, self.state.isConnected else { return nil }
     return self.welcomeGeneration
   }
