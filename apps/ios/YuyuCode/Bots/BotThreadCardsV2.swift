@@ -657,6 +657,7 @@ private struct BotChannelReplyAskView: View {
   let entryId: String
   let ask: BotChannelReplyEntry.Ask
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var expanded = false
   @State private var shownSample = FoldHeightSample()
   @State private var wholeSample = FoldHeightSample()
@@ -722,23 +723,23 @@ private struct BotChannelReplyAskView: View {
     }
     .onChange(of: measureKey) { _, _ in
       expanded = false
-      foldGate?.report(foldId, whole: false) {
+      foldGate?.report(foldId, owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       expanded = false
-      foldGate?.report(new, whole: false) {
+      foldGate?.report(new, owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.2)) { expanded = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 
@@ -748,6 +749,7 @@ private struct BotChannelReplyFilesView: View {
   let entryId: String
   let files: [BotChannelReplyEntry.ReplyFile]
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAll = false
 
   private var folds: Bool { files.count > 5 }
@@ -808,18 +810,18 @@ private struct BotChannelReplyFilesView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAll = false
-      foldGate?.report(new, whole: !folds) {
+      foldGate?.report(new, owner: foldOwner, whole: !folds) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 
   private func kindText(_ kind: BotChannelReplyEntry.ReplyFile.Kind) -> Text {

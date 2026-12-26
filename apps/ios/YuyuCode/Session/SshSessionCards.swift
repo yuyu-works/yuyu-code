@@ -72,6 +72,7 @@ struct SshTargetListView: View {
   var foldId: String = "ssh-targets"
   var collapseLimit: Int = 6
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var expanded = false
   @State private var shownWidths: [String: FoldHeightSample] = [:]
   @State private var idealWidths: [String: FoldHeightSample] = [:]
@@ -162,20 +163,20 @@ struct SshTargetListView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       expanded = false
       shownWidths = [:]
       idealWidths = [:]
-      foldGate?.report(new, whole: targets.isEmpty) {
+      foldGate?.report(new, owner: foldOwner, whole: targets.isEmpty) {
         withAnimation(.easeOut(duration: 0.18)) { expanded = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.18)) { expanded = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 

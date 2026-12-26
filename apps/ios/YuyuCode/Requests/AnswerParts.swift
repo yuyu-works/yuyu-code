@@ -320,6 +320,7 @@ struct AskCode: View {
   /// Reports whether all of the text is currently visible (not clipped, or expanded via Show all).
   var onWholeChange: ((Bool) -> Void)? = nil
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var open = false
   @State private var shownSample = FoldHeightSample()
   @State private var wholeSample = FoldHeightSample()
@@ -389,16 +390,16 @@ struct AskCode: View {
       open = false
       onWholeChange?(false)
       if let foldId {
-        foldGate?.report(foldId, whole: false) {
+        foldGate?.report(foldId, owner: foldOwner, whole: false) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
     }
     .onChange(of: foldId) { old, new in
-      if let old { foldGate?.remove(old) }
+      if let old { foldGate?.remove(old, owner: foldOwner) }
       open = false
       if let new {
-        foldGate?.report(new, whole: false) {
+        foldGate?.report(new, owner: foldOwner, whole: false) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
@@ -406,13 +407,13 @@ struct AskCode: View {
     .onChange(of: isWhole, initial: true) { _, next in
       onWholeChange?(next)
       if let foldId {
-        foldGate?.report(foldId, whole: next) {
+        foldGate?.report(foldId, owner: foldOwner, whole: next) {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
     }
     .onDisappear {
-      if let foldId { foldGate?.remove(foldId) }
+      if let foldId { foldGate?.remove(foldId, owner: foldOwner) }
     }
   }
 

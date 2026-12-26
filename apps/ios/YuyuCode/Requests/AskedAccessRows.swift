@@ -7,6 +7,7 @@ import YuyuKit
 struct AskedAccessRows: View {
   let tool: ToolEntry
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAll = false
 
   var body: some View {
@@ -46,18 +47,18 @@ struct AskedAccessRows: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .onChange(of: foldId) { old, new in
-        foldGate?.remove(old)
+        foldGate?.remove(old, owner: foldOwner)
         showsAll = false
-        foldGate?.report(new, whole: !folds) {
+        foldGate?.report(new, owner: foldOwner, whole: !folds) {
           withAnimation(.snappy(duration: 0.22)) { showsAll = true }
         }
       }
       .onChange(of: isWhole, initial: true) { _, next in
-        foldGate?.report(foldId, whole: next) {
+        foldGate?.report(foldId, owner: foldOwner, whole: next) {
           withAnimation(.snappy(duration: 0.22)) { showsAll = true }
         }
       }
-      .onDisappear { foldGate?.remove(foldId) }
+      .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
     } else if tool.asksForAccess {
       Banner(tone: .warn, icon: .alert) {
         Text(

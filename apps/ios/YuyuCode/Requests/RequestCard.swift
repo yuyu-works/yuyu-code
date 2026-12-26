@@ -629,6 +629,7 @@ private struct SurfaceUploadFilesView: View {
   let entryId: String
   let files: [SurfaceAccessEntry.UploadFile]
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var showsAll = false
 
   private var folds: Bool { files.count > 5 }
@@ -666,18 +667,18 @@ private struct SurfaceUploadFilesView: View {
       }
     }
     .onChange(of: foldId) { old, new in
-      foldGate?.remove(old)
+      foldGate?.remove(old, owner: foldOwner)
       showsAll = false
-      foldGate?.report(new, whole: !folds) {
+      foldGate?.report(new, owner: foldOwner, whole: !folds) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
     .onChange(of: isWhole, initial: true) { _, next in
-      foldGate?.report(foldId, whole: next) {
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
         withAnimation(.snappy(duration: 0.22)) { showsAll = true }
       }
     }
-    .onDisappear { foldGate?.remove(foldId) }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 
