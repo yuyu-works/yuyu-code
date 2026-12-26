@@ -1846,6 +1846,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   t.after(() => client.close());
   const connected = f.link.callbacks.onConnected;
   f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onComputerLiveReady = link.callbacks.onComputerLiveReady;
   f.link.callbacks.onReceive = link.callbacks.onReceive;
   f.link.callbacks.onConnected = (next, resumed, device) => {
     connected(next, resumed, device);
@@ -2113,9 +2114,14 @@ test('cleanup during a failed move keeps the scan and requires a new confirmatio
   f.press('HTTP');
   f.press('Clean selected');
   await duringFailedMove(f, f.confirm);
+  const peer = f.rounds[0];
+  const refresh = peer.requests.filter(r => r.method === 'storage.scan')[1];
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: scan });
+  await until(() => f.page.model.ready());
   assert.match(textOn(f.page), /Cleanup request was not sent/);
   assert.doesNotMatch(textOn(f.page), /couldn’t be confirmed/);
-  assert.equal(f.page.model.scan, scan);
+  assert.deepEqual(f.page.model.scan, scan);
   assert.deepEqual([...f.page.model.selected], ['caches']);
   assert.deepEqual(f.page.model.confirmation, []);
   f.page.strings = { language: 'zh-CN' };
@@ -2134,14 +2140,14 @@ test('session import during a failed move keeps ordinary sessions and copies sel
   await duringFailedMove(f, () => f.press('Import 2'));
   const peer = f.rounds[0];
   const refresh = peer.requests.filter(r => r.method === 'sessions.discoverImportable')[1];
-  if (refresh) await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
   await until(() => !f.page.model.loading);
   assert.match(textOn(f.page), /This batch was not sent/);
   assert.doesNotMatch(textOn(f.page), /A copy may already exist|Some results are unknown/);
   assert.deepEqual([...f.page.model.selected], ['ordinary', 'copy']);
   assert.equal(f.page.model.uncertain.size, 0);
   assert.equal(f.page.model.ready(), true);
-  assert.equal(refresh, undefined);
   f.page.strings = { language: 'zh-CN' };
   assert.match(textOn(f.page), /这一批没有发出去/);
   assert.match(textOn(f.page), /导入 2 条/);

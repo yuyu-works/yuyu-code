@@ -73,9 +73,10 @@ export class HostImportState {
     byHost?: Map<string, ImportCopies>): Promise<void> {
     if (hostId === this.hostId && online === this.online && connection === this.connection) return;
     this.epoch++;
-    this.notSent = false;
     if (this.inFlight.length > 0) this.lostReply();
     if (hostId !== this.hostId) {
+      this.notSent = false;
+      this.attempt = 0;
       if (this.copies.onLate === this.onLate) this.copies.onLate = undefined;
       this.copies = byHost?.get(hostId) ?? new ImportCopies();
       this.completed = new Set<string>(this.copies.nextVisit);
@@ -99,7 +100,7 @@ export class HostImportState {
     this.sending = false;
     this.stopping = false;
     this.inFlight = [];
-    if (online) await this.refresh();
+    if (online) await this.refresh(true);
     else this.changed();
   }
 
@@ -119,8 +120,12 @@ export class HostImportState {
     this.inFlight = [];
   }
 
-  async refresh(): Promise<void> {
+  async refresh(reconnecting: boolean = false): Promise<void> {
     if (!this.online || this.loading || this.sending) return;
+    if (!reconnecting) {
+      this.notSent = false;
+      this.attempt = 0;
+    }
     const epoch = this.epoch;
     this.loading = true;
     this.loadFailed = false;
@@ -270,8 +275,16 @@ export class HostImportState {
       } catch (error) {
         if (isUnsentHostRequest(error as Error)) {
           if (epoch !== this.epoch) {
-            // Leaving the page may already have marked this attempt as unresolved.
+            // A reconnect can mark the batch uncertain before the sender refuses it.
             copies.confirm(batch, attempt);
+            if (this.copies !== copies || this.attempt !== attempt) return;
+            this.notSent = true;
+            this.interrupted = false;
+            for (const row of batch) {
+              if (row.held && this.rows.some((current: FoundSession): boolean =>
+                current.dedupeKey === row.dedupeKey && !current.tooLarge)) this.selected.add(row.dedupeKey);
+            }
+            this.changed();
             return;
           }
           this.inFlight = [];
