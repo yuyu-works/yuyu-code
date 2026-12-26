@@ -706,7 +706,7 @@ internal fun NewSessionAgentSheet(
 
                         if (isUsable && status.id == configuredDefaultAgentId && !needsSignIn) {
                             YuyuTag(
-                                text = YuyuStrings.t("Default"),
+                                text = YuyuStrings.t("New session default"),
                                 color = colors.ink3,
                                 background = colors.subtle,
                             )

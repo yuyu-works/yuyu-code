@@ -94,6 +94,8 @@ data class HostSettings(
     /** Detailed records window on the host; absent from older hosts (treated as off). */
     val diagnostics: Diagnostics? = null,
     val agentOrder: List<String> = emptyList(),
+    @kotlinx.serialization.Transient val reportsDefaultAgent: Boolean = false,
+    @kotlinx.serialization.Transient val reportsDisabledAgents: Boolean = false,
 ) {
     /** Effective host cloud availability, defaulting to true when older hosts omit `cloud`. */
     val cloudEnabled: Boolean get() = cloud?.enabled ?: true
@@ -2149,7 +2151,7 @@ sealed class HostAdminEvent {
     companion object {
         fun fromJson(json: JsonObject): HostAdminEvent? = when (json.str("type")) {
             "settings.changed" -> json["settings"]
-                ?.let { runCatching { ModelJson.decodeFromJsonElement<HostSettings>(it) }.getOrNull() }
+                ?.let { runCatching { decodeHostSettings(it) }.getOrNull() }
                 ?.let { SettingsChanged(it) }
             "remote.changed" -> json["status"]
                 ?.let { runCatching { ModelJson.decodeFromJsonElement<RemoteAccessStatus>(it) }.getOrNull() }
@@ -2860,4 +2862,13 @@ enum class MemoryRefusal(val rawValue: String) {
             return fromRaw(rpc.reason)
         }
     }
+}
+
+// Missing fields on older hosts are different from a reported null default or an empty disabled list.
+internal fun decodeHostSettings(raw: JsonElement): HostSettings {
+    val json = raw as JsonObject
+    return ModelJson.decodeFromJsonElement<HostSettings>(raw).copy(
+        reportsDefaultAgent = (json["general"] as? JsonObject)?.containsKey("defaultAgent") == true,
+        reportsDisabledAgents = json["disabledAgents"] is JsonArray,
+    )
 }

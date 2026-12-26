@@ -499,7 +499,7 @@ fun NewSessionScreen(
         }
         val initNoProj = (draftPlace?.noProject ?: target.noProject) || (initProjPath == null && initHostState?.loaded == true && initProjects.isEmpty())
         val initAgents = initHostState?.agents?.menuAgents().orEmpty()
-        val explicitTargetAgent = target.agentId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitTargetAgent = (target.agentId ?: draftPlace?.agentId)?.trim()?.takeIf { it.isNotEmpty() }
         val initAgent = resolveNewSessionAgentId(
             usableAgents = initAgents,
             configuredDefaultAgentId = initHostState?.defaultAgentId,
@@ -544,7 +544,10 @@ fun NewSessionScreen(
     val pickerAgents = remember(selectedHostState?.agents, selectedHostState?.agentOrder) {
         NewSessionAgentGroups(selectedHostState?.agents.orEmpty(), selectedHostState?.agentOrder.orEmpty())
     }
-    val effectiveAgentId = form.effectiveAgentId
+    val effectiveAgentId = form.effectiveAgentId?.takeIf { id ->
+        val state = selectedHostState ?: return@takeIf false
+        sessionStartAgent(state, id.takeIf { form.agentUserSelected }) == id
+    }
     val selectedAgent = remember(usableAgents, effectiveAgentId) {
         usableAgents.firstOrNull { it.id == effectiveAgentId }
     }
@@ -572,6 +575,7 @@ fun NewSessionScreen(
     LaunchedEffect(
         selectedHost?.id,
         selectedHostState?.loaded,
+        form.submitting,
         usableAgents,
         selectedHostState?.defaultAgentId,
         selectedHostState?.disabledAgentIds,
@@ -731,7 +735,8 @@ fun NewSessionScreen(
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
     val draftPlace = selectedHost?.takeIf { form.selectedHostId == null || it.id == form.selectedHostId }?.let {
-        NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject)
+        NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject,
+            agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected } ?: form.pendingExplicitAgentId)
     }
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
     LaunchedEffect(opened, draftText, form.pendingPluginMentions, draftPlace, adding) {
@@ -1219,6 +1224,12 @@ private fun submitNewSession(
         return
     }
 
+    val submittingHost = form.selectedHostId
+    val epoch = h.state.value.connectionEpoch
+    fun stillSelected(): Boolean = h.isOnline && h.state.value.connectionEpoch == epoch &&
+        form.selectedHostId == submittingHost && form.effectiveAgentId == agentId &&
+        sessionStartAgent(h.state.value, agentId.takeIf { form.agentUserSelected }) == agentId
+    if (!stillSelected()) return
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
     val worktreeSnapshot = form.worktree
@@ -1231,6 +1242,11 @@ private fun submitNewSession(
     form.errorText = null
     scope.launch {
         preparedController.awaitSettled()
+        if (!stillSelected()) {
+            form.submitting = false
+            form.errorText = YuyuStrings.t("Choose an agent first.")
+            return@launch
+        }
         val latestPrep = preparedController.state.value
         val latestHostState = h.state.value
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath)
@@ -1246,7 +1262,9 @@ private fun submitNewSession(
             providers = latestHostState.providers,
         )
         val startOpts = latestOptions.startValues(latestPrep.optionPicks)
-        val preparedId = latestPrep.matchedPreparedId(latestKey)
+        val preparedId = latestPrep.matchedPreparedId(latestKey)?.takeIf {
+            latestHostState.prepared?.agentId == agentId && latestHostState.prepared?.id == it
+        }
 
         if (composeKind == ComposeKind.Workflow) {
             if (selectedWorkflow == null || effectiveProjectPath == null) {
@@ -1303,6 +1321,7 @@ private fun submitNewSession(
                 val providerArg = effectiveDraftProvider
                     ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
                 withContext(NonCancellable) {
+                    check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
                     h.client.createSession(
                         agentId = agentId,
                         projectPath = effectiveProjectPath,

@@ -44,6 +44,7 @@ import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostDrive
 import com.anzhiyu.yuyucode.kit.model.HostLoadWatch
 import com.anzhiyu.yuyucode.kit.model.HostSettings
+import com.anzhiyu.yuyucode.kit.model.decodeHostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.LightAgent
@@ -89,7 +90,7 @@ import java.util.UUID
 // 主机设置
 // ----------------------------------------------------------------------------
 
-suspend fun HostClient.hostSettings(): HostSettings = call("settings.get")
+suspend fun HostClient.hostSettings(): HostSettings = decodeHostSettings(call<JsonObject>("settings.get"))
 
 // Keep in sync with HOST_SETTING_KEYS.remote. An owner phone is not a local or web admin.
 fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
@@ -106,7 +107,7 @@ suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSetting
             reason = HostRpcException.REASON_HOST_ONLY_SETTING,
         )
     }
-    return call("settings.update", buildJsonObject { put("patch", patch.json) })
+    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject { put("patch", patch.json) }))
 }
 
 suspend fun HostClient.setAgentBinary(harnessId: String, path: String): HostSettings =

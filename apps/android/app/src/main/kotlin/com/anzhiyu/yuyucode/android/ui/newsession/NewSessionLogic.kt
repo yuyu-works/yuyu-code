@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
 import androidx.compose.ui.text.input.TextFieldValue
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
@@ -149,7 +150,12 @@ internal fun resolveConfiguredDefaultAgentId(
 ): String? {
     val configured = configuredDefaultAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (configured in disabledAgentIds) return null
-    return usableAgents.firstOrNull { it.id == configured }?.id
+    return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
+}
+
+internal fun sessionStartAgent(state: HostUiState, explicit: String?): String? {
+    if (state.changingAccount || (!state.settingsReadFinished && explicit == null)) return null
+    return resolveNewSessionAgentId(state.agents.menuAgents(), state.defaultAgentId, explicit, state.disabledAgentIds)
 }
 
 /**

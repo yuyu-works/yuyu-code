@@ -167,6 +167,19 @@ function brandTable(source) {
   )
   const overrides = [
     ['Account limits', '账号额度'],
+    ['New session default', '新会话默认'],
+    ['Set as default for new sessions', '设为新会话默认'],
+    ['Remove from this computer…', '从这台电脑移除…'],
+    ['Remove %@ from %@?', '从 %2$@ 移除 %1$@？'],
+    ['Disable %@ on %@?', '在 %2$@ 上停用 %1$@？'],
+    [
+      'Running sessions will stop. Sign-in and settings stay.',
+      '运行中的会话将停止。保留登录状态和设置。',
+    ],
+    [
+      'Running sessions will stop. History, files and the program stay. This does not sign you out.',
+      '运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。',
+    ],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
     ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],

@@ -1296,6 +1296,8 @@ data class AgentAccount(
     val label: String,
     val email: String? = null,
     val tier: String? = null,
+    /** Opaque workspace identity for comparisons only. Never display it. */
+    val id: String? = null,
 )
 
 /** 主机上单个 Agent 的完整运行与安装状态。 */
@@ -1567,6 +1569,12 @@ data class AgentStatus(
 
     /** 是否应当在主界面与菜单中列出。 */
     val isListed: Boolean get() = registered != false && disabled != true
+
+    fun eligibleForDefault(disabledIds: Set<String>): Boolean =
+        isListed && canStart && hidden != true && uninstalled != true && id !in disabledIds &&
+            (state == "available" || state == "ready") && cli?.installed?.problem?.kind != "too-old" &&
+            credentialExpired != true && signIn != "expired" && signIn != "required" &&
+            subscription?.stopped == null && (officialDisabled != true || hasUsableProvider == true)
 
     /** 跨主机识别同一订阅账号的唯一键（harness + email + label + tier）。 */
     val accountKey: String?

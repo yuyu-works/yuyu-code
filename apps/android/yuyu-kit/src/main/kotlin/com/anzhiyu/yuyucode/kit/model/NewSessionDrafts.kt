@@ -23,6 +23,7 @@ data class NewSessionPlace(
     /** Null when it starts without a project, or when none is chosen yet. */
     val projectPath: String? = null,
     val noProject: Boolean = false,
+    val agentId: String? = null,
 )
 
 /** What New session holds and has not sent. */
