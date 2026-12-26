@@ -57,7 +57,7 @@ export struct YuyuHomeCountRows {
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(this.label(shortened) + ' ' + this.value(shortened))
-      .bindMenu((): void => { this.Choices(shortened); }, popMenuOptions(this.palette));
+      .bindMenu(this.Choices(shortened), popMenuOptions(this.palette));
   }
 
   build() {
