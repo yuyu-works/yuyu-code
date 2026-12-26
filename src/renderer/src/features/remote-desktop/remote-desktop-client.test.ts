@@ -1808,9 +1808,6 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.control(cursorImage)
     const url = `url("data:image/png;base64,${cursorImage.png}")`
     expect(t.style.cursor).toBe(`image-set(${url} 2x) 1 2, pointer`)
-    vi.stubGlobal('CSS', { supports: (_: string, value: string) => value.startsWith('url') })
-    t.control({ ...state, shape: 'ibeam' })
-    expect(t.style.cursor).toBe(`${url} 1 2, text`)
     vi.stubGlobal('CSS', { supports: () => false })
     t.control({ ...state, shape: 'arrow' })
     expect(t.style.cursor).toBe('default')
@@ -1822,6 +1819,20 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.ready()
     t.control(cursorImage)
     t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+  })
+
+  it('uses a plain cursor URL only for 1x images without image-set support', async () => {
+    const t = cursorSession()
+    vi.stubGlobal('CSS', { supports: (_: string, value: string) => value.startsWith('url') })
+    t.frame(1)
+    await Promise.resolve()
+    const single = { ...cursorImage, id: 'fedcba9876543210', width: 8, height: 8 }
+    t.control(single)
+    t.control({ ...t.state, image: single.id })
+    expect(t.style.cursor).toBe(`url("data:image/png;base64,${single.png}") 1 2, pointer`)
+    t.control(cursorImage)
+    t.control({ ...t.state, image: cursorImage.id })
     expect(t.style.cursor).toBe('pointer')
   })
 
@@ -1911,6 +1922,52 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       { x: 0.3 },
       { kind: 'mouseButton', x: 0.33333 },
     ])
+  })
+
+  it('keeps sending moves after RPC fallback while input replies are pending', async () => {
+    const fake = createFakeBinaryHandle()
+    const reply = createDeferred<{ ok: true }>()
+    const input = vi.fn().mockReturnValue(reply.promise)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockImplementation((_host: unknown, method: string, params: unknown) => {
+        if (method === 'remoteDesktop.input') return input(params)
+        if (method === 'remoteDesktop.open')
+          return Promise.resolve({
+            viewerId: 'v',
+            mode: 'control',
+            codec: 'jpeg',
+            displays: [],
+            activeDisplayIndex: 0,
+            activeController: null,
+            hardwareEncoder: false,
+            width: 800,
+            height: 600,
+          })
+        return Promise.resolve(makeStatus())
+      }),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      monotonicMs: () => fakeNow,
+    })
+    attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink)
+    fake.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
+    await flushMicrotasks()
+    const move = (x: number) => sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 0 })
+    move(0)
+    move(0.25)
+    move(0.5)
+    expect(input).toHaveBeenCalledTimes(1)
+    fakeNow += 16
+    vi.advanceTimersByTime(16)
+    expect(input).toHaveBeenCalledTimes(2)
+    expect(input).toHaveBeenLastCalledWith({
+      viewerId: 'v',
+      event: { kind: 'mouseMove', x: 0.5, y: 0 },
+    })
+    reply.resolve({ ok: true })
+    await flushMicrotasks()
+    expect(input).toHaveBeenCalledTimes(2)
   })
 
   it('captures the pointer before waiting for the mouse click count', () => {

@@ -547,7 +547,7 @@ function sendInputNow(
   }
   const id = entry.snapshot.viewerId
   if (!id) return
-  return transport
+  void transport
     .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
     .catch(() => {})
 }

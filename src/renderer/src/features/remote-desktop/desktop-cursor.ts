@@ -29,6 +29,7 @@ function nativeCursor(shape: RemoteDesktopCursorShape, picture?: Picture): strin
   const fallback = `${hotX} ${hotY}, ${keyword}`
   const scaled = `image-set(${url} ${scale}x) ${fallback}`
   if (CSS.supports('cursor', scaled)) return scaled
+  if (scale !== 1) return keyword
   const plain = `${url} ${fallback}`
   return CSS.supports('cursor', plain) ? plain : keyword
 }
