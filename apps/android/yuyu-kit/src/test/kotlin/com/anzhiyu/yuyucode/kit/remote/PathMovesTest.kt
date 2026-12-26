@@ -780,25 +780,34 @@ class PathMovesTest {
                     },
                 ),
             )
-            channel.setForeground(false)
             service.setForeground(false)
             assertEquals(0, ordinary.dials)
-            // Keep the main relay's joined reply behind the sponsor's start on the test clock.
-            main.joinMs = Relay.SPONSOR_START_DELAY_MS + 1L
+            // Keep main in the race without letting it win before the sponsor can start.
+            main.joinMs = NEVER
             val before = tokenCalls
             val exchanges = catalog.exchanges.get()
             catalog.grantFirst = grantPick
             now += 3_600_001
             assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
-            // The channel returns before the catalog's foreground tick can renew the token.
-            channel.setForeground(true)
-            delay(Relay.SPONSOR_START_DELAY_MS)
+            val pending = service.rankedEndpoints(
+                hostId, relay, includeOfficial = true, excluding = premium.name,
+                lastRelay = premium.name, awaitingToken = true,
+            ).single { it.origin == ordinary.name }
+            assertEquals(0, pending.tier)
+            assertFalse(pending.isPicked)
+            assertTrue(pending.startsLate)
+            assertNull(pending.token)
+
+            // The comparison waits for the handshake check before the sponsor delay even starts.
+            channel.comparePaths()
             runCurrent()
             assertEquals(before + 1, tokenCalls)
             assertEquals(exchanges + 1, catalog.exchanges.get())
+            assertEquals(catalog.secondToken, service.authorizedForDial(pending)?.token)
             if (!grantPick) {
                 assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
                 assertTrue(ordinary.dials > 0)
+                assertEquals(ordinary.name, path())
                 return@onTestClock
             }
             assertEquals(premium.name, service.preferredOrigin(hostId, relay, true, comparing = premium.name))
