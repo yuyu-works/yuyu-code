@@ -303,6 +303,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | ---------------------------- | ---------------------------------------------------------------------------------- |
 | `add_mcp_server`             | what it adds would stay after the plugin is gone; use `extensions.addMcpServer`    |
 | `answer_work_request`        | it only does something for the agent of a session, in its own turn or conversation |
+| `assign_workflow_steps`      | it only does something for the agent of a session, in its own turn or conversation |
 | `attach_reply_files`         | it only does something for the agent of a session, in its own turn or conversation |
 | `browser_ask_user`           | it only does something for the agent of a session, in its own turn or conversation |
 | `check_plugin`               | a plugin does not change what plugins may do                                       |

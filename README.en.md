@@ -66,6 +66,8 @@ Pair a phone or browser with your computer to follow progress, reply, and handle
 
 Assign each automated step to an agent and a computer. Run a review on one machine and tests on another paired machine. Each computer uses its own project directory, so make sure the version you want to test is on the second machine. Turn on review for a step to pause the workflow until you approve the result or send it back.
 
+Send your assistant a list of assignments to pin agents, models and reasoning effort across workflows or return steps to Auto. When confirmation is needed, one card shows the old and new choices for each step. You can undo the batch in the conversation. The choices stay in your library and also apply to steps that have yet to start in running tasks.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workflow-dark.webp">
   <img src="./assets/readme/workflow-light.webp" alt="Workflow across two computers. The flowchart highlights the step awaiting review, with Send back and Approve in the side panel." width="100%">
