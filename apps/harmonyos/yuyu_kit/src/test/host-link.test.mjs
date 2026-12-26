@@ -562,6 +562,7 @@ test('app lock blocks extension undo at enqueue and behind an upload until a new
 
 const connectionActions = [
   'plugins.linkCard', 'market.undoExtensionChange',
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',

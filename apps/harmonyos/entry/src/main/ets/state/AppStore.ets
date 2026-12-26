@@ -292,6 +292,7 @@ import {
   PendingPairingCard,
   ProblemReportOutcome,
   Project,
+  ProjectFolderList,
   ProjectHooksChoice,
   ProjectIcon,
   ProjectMcpChoice,
@@ -1894,12 +1895,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request);
+    const update = await client.call(request, undefined, canSend);
     return update.result as Object | null;
   }
 
@@ -11333,6 +11334,14 @@ export class AppStore implements BotGrantLabelStore {
     return files ?? { paths: [], truncated: false };
   }
 
+  async listProjectFolder(hostId: string, folder: string, path: string): Promise<ProjectFolderList> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const list = (await client.call(client.wire.listProjectFolder(folder, path))).projectFolder;
+    if (!list) throw new Error('Missing folder listing');
+    return list;
+  }
+
   async readProjectFile(hostId: string, folder: string, path: string): Promise<HostFileContent> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
@@ -14888,9 +14897,37 @@ export class AppStore implements BotGrantLabelStore {
   // HM-7 Pillar 4: Interactive VT100 Terminal (`terminals.*`) & Mobile Devices (`devices.*`)
   // ============================================================================
 
+  async terminalHomeFolder(hostId: string): Promise<string | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      return (await client.call(client.wire.fsRoots())).homeFolder;
+    } catch {
+      return undefined;
+    }
+  }
+
   async listTerminalsFull(hostId: string, projectPath?: string): Promise<TerminalInfoFull[]> {
     const raw = await this.requestHost(hostId, 'terminals.list', buildTerminalsListParams(projectPath));
     return parseTerminalInfoList(raw);
+  }
+
+  private async requestTerminalWrite(hostId: string, method: string, params: Object,
+    canSend: () => boolean): Promise<Object | null> {
+    // Older links also cancel requests that never got past the first-send check.
+    let started = false;
+    try {
+      return await this.requestHost(hostId, method, params, undefined, (): boolean => {
+        started = this.foreground && !this.isAppLocked() && this.hostOnline(hostId) &&
+          this.hostById(hostId)?.terminalAllowed === true && canSend();
+        return started;
+      });
+    } catch (err) {
+      if (!started && err instanceof Error && !(err instanceof HostCallError) && err.message === 'Request cancelled') {
+        throw new Error('offline');
+      }
+      throw err instanceof Error ? err : new Error(String(err));
+    }
   }
 
   async terminalCreate(
@@ -14898,16 +14935,14 @@ export class AppStore implements BotGrantLabelStore {
     projectPath: string,
     cols: number,
     rows: number,
-    sessionId?: string,
+    sessionId: string | undefined,
+    canSend: () => boolean,
     folder?: string,
     commandText?: string,
     commandRun: boolean = false,
   ): Promise<TerminalInfoFull | null> {
-    const raw = await this.requestHost(
-      hostId,
-      'terminals.create',
-      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun),
-    );
+    const raw = await this.requestTerminalWrite(hostId, 'terminals.create',
+      buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun), canSend);
     return parseTerminalInfoFull(raw);
   }
 
@@ -14916,8 +14951,8 @@ export class AppStore implements BotGrantLabelStore {
     return parseTerminalAttachReplay(raw);
   }
 
-  async terminalInput(hostId: string, terminalId: string, data: string): Promise<void> {
-    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data));
+  async terminalInput(hostId: string, terminalId: string, data: string, canSend: () => boolean): Promise<void> {
+    await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
   async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {
