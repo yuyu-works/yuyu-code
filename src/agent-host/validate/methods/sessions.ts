@@ -1165,6 +1165,10 @@ export function sessionsValidators(
     },
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
+    'sessions.botWorkFullAccess': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), id: string(o, 'id', ID_CHARS), holds: flag(o, 'holds') }
+    },
     'sessions.botWorkDelivery': (params) => {
       const o = fields(params)
       const id = sessionId(o)

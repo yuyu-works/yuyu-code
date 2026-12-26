@@ -1955,6 +1955,8 @@ export interface SessionSummary {
   // The least trusted of all that a Bot's work session for another computer ever received, by which
   // that computer tells whether the work is the user's own; absent when unknown and otherwise
   botReceived?: TurnOrigin
+  // Pending check of the Bot's grant on its home computer. Never persisted.
+  botGrantCheck?: string
   // Set once the user looked at a Bot's work session after its last change
   botSeen?: true
   // Set when a restart, update or crash cut off a running turn; absent from older hosts
@@ -4356,6 +4358,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string }
     result: void
   }
+  'sessions.botWorkFullAccess': {
+    params: { sessionId: string; id: string; holds: boolean }
+    result: void
+  }
   /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
   'sessions.botWorkDelivery': {
     params: { sessionId: string } & BotWorkDeliveryOp
@@ -5955,6 +5961,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkFullAccess',
   'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',

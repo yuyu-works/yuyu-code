@@ -4457,6 +4457,8 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botHomeConnected: (deviceId) =>
+        this.hub.interactivePorts().some((port) => this.hub.deviceOf(port)?.id === deviceId),
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
@@ -12953,6 +12955,8 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.botWorkFullAccess': ({ sessionId, id, holds }, { device }) =>
+        sessions.botWorkFullAccess(sessionId, id, holds, device?.id ?? null),
       'sessions.botWorkDelivery': ({ sessionId, ...op }, { device }) =>
         sessions.botWorkDelivery(sessionId, op, device?.id ?? null),
       'sessions.deleteBotWork': async ({ sessionId }) => {
