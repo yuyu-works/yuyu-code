@@ -1,0 +1,64 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "new_session",
+      "label": "$string:shortcut_new_session",
+      "icon": "$media:shortcut_new_session",
+      "wants": [
+        {
+          "bundleName": "com.anzhiyu.yuyucode.harmonyos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "yuyuShortcut": "new_session"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "overview",
+      "label": "$string:shortcut_overview",
+      "icon": "$media:shortcut_overview",
+      "wants": [
+        {
+          "bundleName": "com.anzhiyu.yuyucode.harmonyos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "yuyuShortcut": "overview"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "usage",
+      "label": "$string:shortcut_usage",
+      "icon": "$media:shortcut_usage",
+      "wants": [
+        {
+          "bundleName": "com.anzhiyu.yuyucode.harmonyos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "yuyuShortcut": "usage"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "scan_pair",
+      "label": "$string:shortcut_scan_pair",
+      "icon": "$media:shortcut_scan_pair",
+      "wants": [
+        {
+          "bundleName": "com.anzhiyu.yuyucode.harmonyos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "yuyuShortcut": "scan_pair"
+          }
+        }
+      ]
+    }
+  ]
+}

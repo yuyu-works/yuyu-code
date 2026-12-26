@@ -6,8 +6,9 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import type { AppStore, PairingMemberView } from '../state/AppStore';
-import { openAccountDevices } from '../state/AccountState';
+import { accountSession, openAccountDevices } from '../state/AccountState';
 import { canScanQr, scanPairingQrDetailed } from '../state/PairingScanner';
+import { securityLock } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import { damagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -32,6 +33,18 @@ export struct PairingSheet {
   @Prop bottomInset: number = 0;
   @State linkInput: string = '';
   @State scanError: string = '';
+  @Prop @Watch('consumeScanRequest') scanRequested: boolean = false;
+  private scanning: boolean = false;
+
+  aboutToAppear(): void {
+    this.consumeScanRequest();
+  }
+
+  private consumeScanRequest(): void {
+    if (!this.scanRequested || !this.store.pairingScanRequested) return;
+    this.store.pairingScanRequested = false;
+    if (canScanQr()) void this.launchQrScanner();
+  }
 
   private st(): SystemTabletStrings {
     return systemTabletStrings(this.strings.language);
@@ -50,15 +63,24 @@ export struct PairingSheet {
   }
 
   private async launchQrScanner(): Promise<void> {
+    const sheet = this.store.pairing;
+    if (this.scanning || securityLock.isLocked || !sheet.active || sheet.step !== 'input') return;
+    const session = accountSession.sessionGeneration;
+    this.scanning = true;
     this.scanError = '';
-    const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
-    if (outcome.status === 'ok') {
-      this.linkInput = outcome.rawValue;
-      await this.store.submitPairingLink(outcome.rawValue);
-    } else if (outcome.status === 'permission_denied') {
-      this.scanError = this.st().pairScanCameraDenied;
-    } else if (outcome.status === 'invalid_payload') {
-      this.scanError = this.st().pairScanInvalidQr;
+    try {
+      const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
+      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session || securityLock.isLocked) return;
+      if (outcome.status === 'ok') {
+        this.linkInput = outcome.rawValue;
+        await this.store.submitPairingLink(outcome.rawValue);
+      } else if (outcome.status === 'permission_denied') {
+        this.scanError = this.st().pairScanCameraDenied;
+      } else if (outcome.status === 'invalid_payload') {
+        this.scanError = this.st().pairScanInvalidQr;
+      }
+    } finally {
+      this.scanning = false;
     }
   }
 

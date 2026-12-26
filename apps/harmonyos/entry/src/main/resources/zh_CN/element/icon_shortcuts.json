@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "shortcut_new_session",
+      "value": "新建会话"
+    },
+    {
+      "name": "shortcut_overview",
+      "value": "等你处理的"
+    },
+    {
+      "name": "shortcut_usage",
+      "value": "用量"
+    },
+    {
+      "name": "shortcut_scan_pair",
+      "value": "扫码配对"
+    }
+  ]
+}

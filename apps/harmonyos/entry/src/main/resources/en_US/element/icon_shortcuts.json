@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "shortcut_new_session",
+      "value": "New session"
+    },
+    {
+      "name": "shortcut_overview",
+      "value": "Needs you"
+    },
+    {
+      "name": "shortcut_usage",
+      "value": "Usage"
+    },
+    {
+      "name": "shortcut_scan_pair",
+      "value": "Scan to pair"
+    }
+  ]
+}

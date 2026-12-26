@@ -1597,6 +1597,7 @@ export class AppStore implements BotGrantLabelStore {
   // User-chosen device name shown to paired computers; null falls back to the device model.
   chosenDeviceName: string | null = null;
 
+  pairingScanRequested: boolean = false;
   pairing: PairingFlowState = {
     active: false,
     kind: 'link',
@@ -10083,7 +10084,7 @@ export class AppStore implements BotGrantLabelStore {
    * Resets all in-memory host, session, project, bot, artifact, and inbox state on server switch,
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
-  handleInstanceSwitched(nextCache: DeviceCache | null): void {
+  handleInstanceSwitched(nextCache: DeviceCache | null): Promise<void> {
     this.refreshFileDraftOwner();
     const switchingToPrivate = currentHostStorageScope() !== 'official';
     if (switchingToPrivate && this.hosts.length > 0) {
@@ -10151,11 +10152,12 @@ export class AppStore implements BotGrantLabelStore {
       : undefined;
     this.deviceCache = nextCache;
     this.syncPictureOwner();
-    void this.restoreHosts();
+    const restored = this.restoreHosts();
     if (switchingToPrivate && this.personalHosts.length === 0) {
       void this.loadPersonalHostSummaries();
     }
     void this.refreshDevices();
+    return restored;
   }
 
   private async loadPersonalHostSummaries(): Promise<void> {
@@ -12205,6 +12207,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   closePairingSheet(): void {
+    this.pairingScanRequested = false;
     this.pairingGeneration++;
     this.answerDaemonAdd(this.daemonDecisionId, false);
     const link = this.pendingPair;
