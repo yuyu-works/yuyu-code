@@ -13,6 +13,7 @@ import {
   SHIP_KIT,
 } from '../../agent-host/plugins/sync-fixture'
 import { CONFIG_SYNC_SCHEMA_VERSION, encodeSyncItemId } from '@shared/config-sync'
+import { pluginQuotaSourceKey } from '@shared/external-quotas'
 import { decryptSyncJson, encryptSyncJson, syncKeyId } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { createActiveRecord, sentItem } from './merge'
@@ -262,6 +263,42 @@ it('syncs settings and removal under one id across GitHub spellings', async () =
 const KITS = 'https://github.com/example/kits'
 const FOLDER = `${KITS}/tree/main/plugins/foo`
 const MIXED = 'https://github.com/Example/Review-Kit'
+
+it('keeps the 0.2.13 folder credential and quota source on a new computer', async () => {
+  const gateway = new FakeSyncGateway()
+  const repos = pluginRepos()
+  const files = pluginPackage(
+    'foo',
+    { 'sh.kettu/main.js': 'export {}' },
+    {
+      'sh.kettu': {
+        format: 1,
+        script: './sh.kettu/main.js',
+        api: 1,
+        settings: [{ key: 'token', title: 'Token', type: 'secret' }],
+        quotaSource: { id: 'usage', title: 'Usage' },
+      },
+    },
+  )
+  repos.files[KITS] = Object.fromEntries(
+    Object.entries(files).map(([name, data]) => [`plugins/Foo/${name}`, data]),
+  )
+  // 0.2.13 hashed github:example/kits/plugins/foo, without the branch.
+  const legacy = 'pb6b3d2f283b7'
+  const credential = { token: 'fixture-token' }
+  const a = await pluginComputer(gateway, repos, 'dev-a', undefined, { [legacy]: credential })
+  await a.host().install(`${KITS}/tree/beta/plugins/Foo`)
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok' })
+  expect(gateway.live('acc', 'secrets')).toEqual([encodeSyncItemId(`plugin-secret:${legacy}`)])
+
+  const received: Record<string, Record<string, string>> = {}
+  const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
+  expect(await b.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+  const [plugin] = await b.host().plugins.list()
+  expect(received[plugin!.id]).toEqual(credential)
+  const [quota] = b.host().plugins.quotaSources('en')
+  expect(pluginQuotaSourceKey(quota!.pluginId, quota!.decl.id)).toBe(`plugin:${legacy}:usage`)
+})
 
 /** An older app used the URL as entered, both in its sync state and in the vault. */
 async function legacyPair(url: string, other?: string) {

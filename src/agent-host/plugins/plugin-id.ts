@@ -32,9 +32,10 @@ export function pluginId(
     if (other.kind === 'github' && syncedGithubSource(other.url) === url) return id
   }
   const github = githubSource(url)
-  if (github && !github.ref) {
-    const root = idFor(`github:${github.owner}/${github.repo}/`)
-    if (!installed[root]) return root
+  if (github) {
+    // Synced credentials and plugin contributions still use the original local id.
+    const legacy = idFor(`github:${github.owner}/${github.repo}/${github.path}`.toLowerCase())
+    if (!installed[legacy]) return legacy
   }
   return idFor(`github:${url}`)
 }
