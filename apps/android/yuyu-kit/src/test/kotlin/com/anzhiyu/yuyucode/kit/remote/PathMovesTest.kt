@@ -182,6 +182,29 @@ class PathMovesTest {
     }
 
     @Test
+    fun `keeps a manual pick when a network change cuts its handshake short`() = onTestClock {
+        trials = true
+        val own = Line("https://own.example.com", 30)
+        relays = listOf(here, own)
+        connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
+        // A comparison while the desktop is in use would wait unless the pick is remembered.
+        openDesktop()
+        own.dials = 0
+        own.ms = 3_000
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { own.dials > 0 }
+        runCurrent()
+        val first = own.end
+        own.ms = 30
+        channel.networkChanged()
+        runCurrent()
+        assertTrue(first.isClosed)
+        delay(500)
+        assertEquals(own.name, path())
+        assertTrue(own.pads.isEmpty())
+    }
+
+    @Test
     fun `cuts a trial short on drop drain silence network change or a manual pick`() {
         for (cause in Cause.entries) onTestClock {
             trials = true
