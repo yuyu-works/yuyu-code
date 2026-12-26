@@ -81,6 +81,8 @@ export interface StoredPendingEnrollment {
   codeConfirmed?: boolean
   /** The approval is on the chain, and only the user's word on the code is missing. */
   approvalWaits?: boolean
+  /** Whether this approval was for the owner, for the notice if the user declines. */
+  ownerDevice?: boolean
   expiresAt: string
   /** Set for method-4 invites so post-approval chain verification can compare against preview. */
   method4Preview?: {

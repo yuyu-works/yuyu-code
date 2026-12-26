@@ -1866,6 +1866,10 @@ export class TeamManager {
       localState.lockState = lock
     }
     if (stopping) {
+      const pending = stopping.secrets?.pendingEnrollment
+      if (reasonCode === 'code_mismatch_approved' && pending?.ownerDevice) {
+        lock.ownerDevice = true
+      }
       localState.safetyCodeOnly = true
       await this.wipe(account, teamId, false, localState)
       stopping.secrets = null
@@ -2375,6 +2379,7 @@ export class TeamManager {
       // The approver had the code, so it was revealed even if the answer to that got lost.
       pending.revealed = true
       pending.approvalWaits = true
+      pending.ownerDevice = replay.state.owner === bytesToHex(uuidToBytes(ctx.accountId))
       return 'settled'
     }
     if (!fault && approval?.method === 1) {

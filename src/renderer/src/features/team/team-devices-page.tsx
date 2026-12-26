@@ -43,6 +43,7 @@ import { leavesSomething } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
 import { RolledBackNotice, TeamRestoreNotice } from './team-restore'
 import {
+  declinedOwnerDevice,
   deviceKindText,
   emptyText,
   keyringHelpText,
@@ -243,11 +244,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isLocked = detail.summary.lockState.level !== 'none'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
-  // Nothing of the team is left here to check again, and asking once more ends these pauses.
-  const listed = detail.summary.lockState.reasonCode === 'code_mismatch_approved'
-  const isOtherCode =
-    isLocked && (listed || detail.summary.lockState.reasonCode === 'code_mismatch')
-  const isUnconfirmed = isLocked && detail.summary.lockState.reasonCode === 'approver_mismatch'
+  // An owner without another usable device needs to resync before using the recovery code.
+  const { reasonCode } = detail.summary.lockState
+  const canResync =
+    declinedOwnerDevice(detail.summary) ||
+    (reasonCode !== 'code_mismatch' &&
+      reasonCode !== 'code_mismatch_approved' &&
+      reasonCode !== 'approver_mismatch')
   const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
   // These have a notice of their own, which says what to do about them.
@@ -528,7 +531,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                 <span>{notice.body}</span>
               </div>
               <div className="yy-team-buttons">
-                {!isOtherCode && !isUnconfirmed && (
+                {canResync && (
                   <Button size="sm" variant="secondary" disabled={blocked} onClick={resync}>
                     {t('teamWorkspace.devices.resyncBtn')}
                   </Button>

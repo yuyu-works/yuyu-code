@@ -102,6 +102,8 @@ export interface TeamRolledBackItem {
 export interface TeamScopeLockState {
   /** Identifies the standing team alarm across refreshes and restarts. */
   alarmId?: string
+  /** The declined device belongs to the owner. Used only for the recovery notice. */
+  ownerDevice?: boolean
   level: 'none' | 'locked' | 'alarm'
   reasonCode?: string
   message?: string

@@ -4312,11 +4312,56 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(pending.codeConfirmed).toBeFalsy()
   })
 
+  it('keeps the owner device notice through an offline restart', async () => {
+    const { owner, computer, teamId, requestId, approve, start } = await newComputer('my other one')
+    const { deviceId } = pendingOf(computer, teamId)!
+    await approve()
+    await computer.syncTeam(server.instanceId, teamId)
+    access = 'away'
+    expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    const restarted = start()
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)?.lockState).toMatchObject({
+      reasonCode: 'code_mismatch_approved',
+      ownerDevice: true,
+    })
+    access = 'open'
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+  })
+
+  it('lets the owner recover here when no other computer is available', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    const computer = await askingComputer(teamId)
+    const { requestId, approve } = await showCode(owner, teamId, computer)
+    await approve()
+    const { deviceId } = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await computer.syncTeam(server.instanceId, teamId)
+    expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    expect.soft(summaryOf(computer, teamId)?.lockState.ownerDevice).toBe(true)
+    expect((await computer.resyncScope(teamId)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)).toMatchObject({
+      myRole: 'owner',
+      lockState: { level: 'none' },
+    })
+    const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(computer)
+    const recovered = await computer.recoverTeamWithCode({
+      teamId,
+      recoveryCode,
+      newRecoveryDraftToken,
+      confirmedGroups,
+    })
+    expect(recovered.ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
   it('says what keeps out a member who said no after the approval', async () => {
     const { owner, computer, teamId, requestId, approve } = await newComputer('from an open invite')
     await approve()
     await computer.syncTeam(server.instanceId, teamId)
     expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.lockState.ownerDevice).toBeFalsy()
     expect.soft(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('code_mismatch_approved')
     const again = await askAgain(computer, teamId)
     if (!again.ok) throw new Error(`request failed: ${again.code}`)

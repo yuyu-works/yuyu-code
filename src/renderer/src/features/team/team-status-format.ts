@@ -10,19 +10,29 @@ import { platform } from '@renderer/lib/platform'
 import type { TeamTranslate, TeamWorkspaceKey, TeamWorkspaceTranslate } from './team-i18n'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
+export function declinedOwnerDevice({ lockState, myRole }: TeamSummary): boolean {
+  return (
+    lockState.reasonCode === 'code_mismatch_approved' &&
+    (myRole === 'owner' || lockState.ownerDevice === true)
+  )
+}
+
 /** The same warning appears on the page and when confirming a new request. */
 export function teamLockNotice(t: TeamWorkspaceTranslate, summary: TeamSummary, canRekey = false) {
   const { reasonCode, level } = summary.lockState
   const title = t('teamWorkspace.devices.lockedTitle')
   switch (reasonCode) {
     case 'code_mismatch':
+      return {
+        title: t('teamWorkspace.devices.otherCodeTitle'),
+        body: t('teamWorkspace.devices.otherCodeBody'),
+      }
     case 'code_mismatch_approved':
       return {
         title: t('teamWorkspace.devices.otherCodeTitle'),
-        body:
-          reasonCode === 'code_mismatch_approved'
-            ? t('teamWorkspace.devices.listedBody')
-            : t('teamWorkspace.devices.otherCodeBody'),
+        body: declinedOwnerDevice(summary)
+          ? t('teamWorkspace.devices.listedOwnerBody')
+          : t('teamWorkspace.devices.listedBody'),
       }
     case 'approver_mismatch':
       return {
