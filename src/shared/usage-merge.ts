@@ -1,5 +1,6 @@
 // Usage read from several hosts with the same days and clock, added up as one host's.
 
+import { harnessOf, type AgentId, type HarnessId } from './agents'
 import { addTokenParts, type TokenParts, type UsageSummary } from './usage'
 
 function mergeRows<T extends TokenParts>(lists: readonly T[][], key: (row: T) => string): T[] {
@@ -55,4 +56,9 @@ export function mergeSummaries(summaries: readonly UsageSummary[]): UsageSummary
     agents: [...new Set(summaries.flatMap((s) => s.agents))],
     pricesAsOf: summaries[0]!.pricesAsOf,
   }
+}
+
+/** Accounts share a log reader name. Keep the order in which their harnesses first appear. */
+export function usageLogHarnesses(ids: readonly AgentId[]): HarnessId[] {
+  return [...new Set(ids.map(harnessOf))]
 }
