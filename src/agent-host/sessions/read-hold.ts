@@ -1,4 +1,4 @@
-// Work someone outside asked for that may only read starts only with an agent Kettu can hold to it.
+// Limits on read-only work, including work requested from outside.
 
 import { isHeldToRead, READ_HELD_AGENT_NAMES, readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
@@ -6,7 +6,37 @@ import type { AgentId, FromSession } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { RoutineSessionStart } from '../routines/hooks'
+import type { SessionManager } from '../sessions'
+import type { SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+
+/** A library check can start a process or use saved credentials. Check each session at call time. */
+export function mcpReadHold(
+  sessions: Pick<SessionManager, 'turnLevel' | 'toolPermission'>,
+  deps: Pick<SessionManagerDeps, 'botChatCeiling' | 'botChatLevel'>,
+  live: ReadonlyMap<string, Live>,
+  isReadOnlyOrPlanMode: (id: string) => boolean,
+): (record: SessionRecord) => boolean {
+  return (record) => {
+    const { id, bot } = record
+    const current = live.get(id)
+    if (
+      isReadOnlyOrPlanMode(id) ||
+      sessions.turnLevel(id) === 'read' ||
+      current?.routineScope?.level === 'read' ||
+      (current?.taskPermission ?? record.permissionPolicy)?.readOnly ||
+      sessions.toolPermission(id)?.level === 'read'
+    ) {
+      return true
+    }
+    if (record.origin !== 'bot_main' || !bot) return false
+    return (
+      deps.botChatCeiling?.(bot.botId, id) === 'read' ||
+      (!record.botModeChosen && deps.botChatLevel?.(bot.botId, id) === 'read')
+    )
+  }
+}
 
 /** Turns the work down; the text is for the owner, and `reason` tells what others may hear. */
 export function readNotHeld(agentName: string): HostError {

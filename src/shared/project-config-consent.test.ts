@@ -130,6 +130,15 @@ describe('sameProjectConfigSkipped & projectConfigSkippedMessageKind', () => {
     )
   })
 
+  it('tracks a change of skipped Kiro server even when the count and files stay the same', () => {
+    const skipped = { folder: '/p', settings: false, mcpCount: 1 }
+    const first = { ...skipped, kiroSkippedServers: ['one'] }
+    const next = { ...skipped, kiroSkippedServers: ['two'] }
+    expect(sameProjectConfigSkipped(first, next)).toBe(false)
+    expect(sameProjectConfigSkipped(skipped, first)).toBe(false)
+    expect(sameProjectConfigSkipped(first, { ...first, kiroSkippedServers: ['one'] })).toBe(true)
+  })
+
   it('tells a declined trust in the folder apart from skipped settings', () => {
     const settings = { folder: '/repo', settings: true, mcpCount: 0 }
     const trust = { ...settings, folderTrust: true }

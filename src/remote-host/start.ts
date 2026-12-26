@@ -398,7 +398,7 @@ export function startRemoteHost(
 ): StartedRemoteHost {
   installNodeRemoteRuntime()
   const send = (message: RemoteHostToMain): void => control.send(message)
-  const log: LogFn = (level, message) => writeLog(level, 'host', message)
+  const log: LogFn = (level, message, data) => writeLog(level, 'host', message, data)
   let running: Promise<void> | null = null
   let init: Init | null = null
   // Serving starts and stops in the order main asks, each after the one before.
@@ -1304,6 +1304,16 @@ export function startRemoteHost(
             }
           : {}),
         seen: (deviceId: string) => regions?.seen(deviceId),
+        forget: (deviceId: string) => regions?.forget(deviceId),
+        relayNode: (origin: string) => {
+          const own = ownRelays.find(({ url }) => relayOrigin(url) === origin)
+          if (own) {
+            const legs = ownSwitches.get(own.id ?? 'default')?.switch.current?.legs()
+            return { name: own.name ?? 'own relay', rtt: legs?.[0]?.hostRtt ?? null }
+          }
+          const name = regions?.regionName(origin) ?? regions?.regionId(origin)
+          return { name: name ?? 'unlisted relay', rtt: regions?.regionRtt(origin) ?? null }
+        },
       },
       notifications: () => notifications,
     })

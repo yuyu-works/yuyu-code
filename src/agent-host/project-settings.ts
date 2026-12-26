@@ -1177,6 +1177,7 @@ export function folderHandOff(
   askSettings: FolderSettings | null
   skippedServers: FolderServer[]
   skippedSettings: FolderSettings | null
+  kiroSkippedServers?: string[]
   servers: FolderServer[]
   trusted: boolean
   selfRun: string[]
@@ -1197,6 +1198,9 @@ export function folderHandOff(
     askSettings,
     skippedServers,
     skippedSettings,
+    ...(declared.settings?.harness === 'kiro' && settingsAllowed === true && !trusted
+      ? { kiroSkippedServers: own.filter((s) => skippedServers.includes(s)).map((s) => s.name) }
+      : {}),
     // A harness that loads the folder and cannot turn its servers off runs them itself.
     servers:
       trusted && !declared.turnsOff ? started.filter((server) => !own.includes(server)) : started,

@@ -347,7 +347,7 @@ import { configureMacKeychain, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
-  checkWindowsUpdateRelaunchGuard,
+  checkUpdateRelaunchGuard,
   clearVerboseRecords,
   logsFolder,
   markCleanExit,
@@ -540,9 +540,9 @@ async function start(): Promise<void> {
       )
     }
   }
-  const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
+  const relaunchGuard = await checkUpdateRelaunchGuard()
   if (relaunchGuard.action === 'defer-exit') {
-    log.info('Deferring relaunch while Windows update installer is active', {
+    log.info('Deferring relaunch while update installer is active', {
       currentVersion: app.getVersion(),
       targetVersion: relaunchGuard.toVersion,
       reason: relaunchGuard.reason,
@@ -3224,6 +3224,7 @@ async function start(): Promise<void> {
   let quit: QuitFlow | null = null
   const updater = new Updater({
     appState,
+    missedUpdate: relaunchGuard.missedUpdate,
     settings: () => settings.get(),
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,

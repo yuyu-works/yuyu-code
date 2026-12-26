@@ -1,7 +1,7 @@
 // The tools' answers as text and as data.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { RunningWork, TurnWaitState } from '@shared/agent-host'
+import type { PlanProgress, RunningWork, TurnWaitState } from '@shared/agent-host'
 import type {
   AgentLimitWindow,
   HostBridgeTarget,
@@ -10,6 +10,7 @@ import type {
 } from '@shared/host-dispatch'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import { hostStateText } from '@shared/host-reach'
+import { firstLine } from '@shared/outline'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { SessionUsage } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -385,6 +386,41 @@ export function pinnedInfo(session: ToolSession): { pinned?: boolean } {
   return session.pinned === undefined ? {} : { pinned: session.pinned }
 }
 
+/** Narrowed current-turn plan progress returned by `get_session`. */
+export interface ToolPlanInfo {
+  done: number
+  total: number
+  current?: string
+}
+
+/** Formats current-turn plan progress for `get_session`, keeping only the truncated active step line. */
+export function planInfoOf(plan: PlanProgress | null | undefined): ToolPlanInfo | undefined {
+  if (!plan || !Number.isFinite(plan.total) || plan.total <= 0) return undefined
+  const total = Math.max(1, Math.floor(plan.total))
+  const done = Number.isFinite(plan.done) ? Math.min(total, Math.max(0, Math.floor(plan.done))) : 0
+  const current = typeof plan.current?.text === 'string' ? firstLine(plan.current.text) : ''
+  return {
+    done,
+    total,
+    ...(current ? { current } : {}),
+  }
+}
+
+/** Validates an optional in-memory turn activity timestamp for `get_session`. */
+export function lastActivityAtOf(value: number | null | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+export function planProgressText(plan: ToolPlanInfo): string {
+  return plan.current
+    ? ` Plan: ${plan.done}/${plan.total} done (current: ${plan.current}).`
+    : ` Plan: ${plan.done}/${plan.total} done.`
+}
+
+export function lastActivityText(ms: number): string {
+  return ` Last activity: ${iso(ms)}.`
+}
+
 export function infoOf(
   session: ToolSession,
   callerId: string,
@@ -467,6 +503,7 @@ export function summaryToToolSession(
     agentId: summary.agentId,
     status: summary.status,
     ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
+    ...(summary.plan ? { plan: summary.plan } : {}),
     ...(summary.permissionCount > 0 ? { waitingRequests: summary.permissionCount } : {}),
     ...(summary.stillRunning ? { stillRunning: summary.stillRunning } : {}),
     ...(error ? { error } : {}),

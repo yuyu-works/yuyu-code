@@ -188,6 +188,9 @@ enum BotV2Labels {
     if status == .waitingUser, request?.isInterruptedWaiting == true {
       return (String(localized: "Interrupted"), Palette.att, Palette.attTint)
     }
+    if status == .failed, request?.interruptedRoutineId != nil {
+      return (String(localized: "Interrupted"), Palette.ink2, Palette.subtle)
+    }
     return requestStatusLabel(status)
   }
 
@@ -257,6 +260,7 @@ enum BotV2Labels {
   /// Short localized label for one not-done failure reason bucket.
   static func notDoneCategoryTitle(_ category: BotNotDoneCategory) -> String {
     switch category {
+    case .interrupted: String(localized: "Interrupted")
     case .usageLimit: String(localized: "Usage limit")
     case .worktree: String(localized: "Worktree")
     case .auth: String(localized: "Auth")
@@ -282,6 +286,7 @@ enum BotV2Labels {
 
   /// Concise single-line reason shown on not-done rows in the sheet and Last 7 days list.
   static func notDoneMetaLine(_ request: BotRequest) -> String {
+    if request.interruptedRoutineId != nil { return String(localized: "Interrupted") }
     if request.status == .approvalTimeout {
       return String(localized: "Approval timed out · No answer in 30 min, slot released")
     }
@@ -302,6 +307,7 @@ enum BotV2Labels {
 
   /// Single-line subtitle for the 1-item direct dock strip.
   static func notDoneSingleSubtitle(_ request: BotRequest) -> String {
+    if request.interruptedRoutineId != nil { return shortRowTime(request.endTimestampMs) }
     let reason: String =
       if request.status == .approvalTimeout {
         String(localized: "Approval timed out")

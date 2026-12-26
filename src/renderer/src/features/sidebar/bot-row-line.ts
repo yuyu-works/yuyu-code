@@ -19,6 +19,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import { plainLine } from '@shared/plain-line'
 import { isMultiVendorAgent, type AgentId, type ConfigOption } from '@shared/thread'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
@@ -36,7 +37,7 @@ export type BotLineHost = BotSidebarWorkingHost
 
 export type BotLine =
   | { kind: 'needs'; title: string | null }
-  | { kind: 'failed'; title: string }
+  | { kind: 'failed' | 'interrupted'; title: string }
   | {
       kind: 'working'
       /** 仅有一项正在执行且无排队时，展示具体任务标题。 */
@@ -114,7 +115,7 @@ function sameLocalDay(a: number, b: number): boolean {
 
 /**
  * 按优先级返回 Bot 当前最需要被感知的动态状态：
- * 等你 > 暂停 > 在做 > 等电脑上线 > 今日失败 > 审批超时 > 刚完成未读 > 空闲。
+ * 等你 > 暂停 > 在做 > 等电脑上线 > 今日失败 > 审批超时 > 今日中断 > 刚完成未读 > 空闲。
  */
 export function botRowLine(
   bot: BotView,
@@ -167,11 +168,15 @@ export function botRowLine(
   const waitingHost = newest(activeRows.filter((r) => r.status === 'waiting_host'))
   if (waitingHost) return { kind: 'waiting-host', host: hostOf(waitingHost) }
 
-  const failed = newest(activeRows.filter(isTodayFailed))
+  const failures = activeRows.filter(isTodayFailed)
+  const failed = newest(failures.filter((r) => !interruptedRoutineId(r)))
   if (failed) return { kind: 'failed', title: failed.title }
 
   const timedOut = newest(activeRows.filter((r) => r.status === 'approval_timeout'))
   if (timedOut) return { kind: 'failed', title: waitingWords(timedOut) ?? timedOut.title }
+
+  const interrupted = newest(failures)
+  if (interrupted) return { kind: 'interrupted', title: interrupted.title }
 
   if (bot.unread) {
     const done = activeRows

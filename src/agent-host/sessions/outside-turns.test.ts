@@ -584,6 +584,27 @@ describe('what the owner sets while someone outside is answered', () => {
   })
 })
 
+describe('MCP server checks in a Bot chat', () => {
+  it('respects the sender even in a Full access chat', async () => {
+    const h = await setup()
+    await h.hear('Look', 'ask')
+    await h.reached('Look')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(false)
+    h.finish()
+    await h.idle()
+    await h.type('Check')
+    await h.reached('Check')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(true)
+  })
+
+  it('respects a read-only Bot even when the native mode only asks', async () => {
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, undefined, 'read')
+    await h.type('Check')
+    await h.reached('Check')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(false)
+  })
+})
+
 describe('messages of different people', () => {
   const channel = (role: string, chatId = 'room') =>
     ({ channel: { channelKey: 'c', title: 'Chat', access: 'act', role, chatId } }) as const
