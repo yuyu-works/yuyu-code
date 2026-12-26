@@ -23,3 +23,34 @@ test('a task with no view distinguishes offline from a failed read and retries t
   await settle();
   assert.match(textOn(page), /Couldn't open this task/);
 });
+
+const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
+
+function library(rows = []) {
+  const store = {
+    hosts: [{ id: 'A', name: 'Work' }], tasks: [], isHostConnected: () => true, workflowsForHost: () => rows,
+    workflowsErrorByHost: {}, workflowsLoadedByHost: { A: true },
+  };
+  return Object.assign(new WorkflowLibraryPage.struct(), { hostId: 'A', palette: {}, store });
+}
+
+test('the workflow library only reports empty after a successful read', () => {
+  const page = library();
+  const { store } = page;
+  const empty = parts.workflowCopy('en').workflowsEmptyTitle;
+  assert.ok(textOn(page).includes(empty));
+  store.workflowsLoadedByHost = {};
+  assert.ok(!textOn(page).includes(empty));
+  store.workflowsLoadedByHost.A = false;
+  assert.match(textOn(page), /Couldn't load workflows/);
+  store.workflowsErrorByHost.A = 'Cannot read the folder';
+  assert.match(textOn(page), /Cannot read the folder/);
+  const retried = [];
+  store.refreshWorkflows = async host => retried.push(host);
+  controls(page).find(c => c.label === 'Retry').press();
+  assert.deepEqual(retried, ['A']);
+  store.isHostConnected = () => false;
+  assert.match(textOn(page), /Offline/);
+  assert.ok(!textOn(page).includes(empty));
+  assert.ok(!controls(page).some(c => c.label === 'Retry'));
+});

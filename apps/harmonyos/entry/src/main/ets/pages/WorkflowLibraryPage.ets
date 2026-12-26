@@ -21,6 +21,7 @@ import {
   workflowCopy,
   workflowGroupLabel,
 } from '../theme/WorkflowStrings';
+import { workflowsReadFailed } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
@@ -96,6 +97,13 @@ export struct WorkflowLibraryPage {
   /** Read again for the inner list, which would otherwise keep the workflows its heading was drawn with. */
   private workflowsInGroup(group: string): WorkflowEntry[] {
     return this.grouped().find((grp: WorkflowGroup): boolean => grp.group === group)?.items ?? [];
+  }
+
+  private readProblem(): string {
+    if (!this.store.isHostConnected(this.hostId)) return workflowCopy(this.lang).offline;
+    const reason = this.store.workflowsErrorByHost[this.hostId];
+    if (reason) return reason;
+    return this.store.workflowsLoadedByHost[this.hostId] === false ? workflowsReadFailed(this.lang) : '';
   }
 
   private async doRefresh(): Promise<void> {
@@ -233,32 +241,26 @@ export struct WorkflowLibraryPage {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
             Column({ space: 16 }) {
-              if (this.grouped().length === 0) {
+              if (this.readProblem().length > 0) {
                 Column({ space: 8 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'flowchart', iconSize: 24, tint: this.palette.ink3 });
+                  Text(this.readProblem())
+                    .fontSize(14)
+                    .fontColor(this.palette.ink2)
+                    .textAlign(TextAlign.Center);
+                  if (this.store.isHostConnected(this.hostId)) {
+                    Button(workflowCopy(this.lang).retry)
+                      .enabled(!this.refreshing)
+                      .fontColor(this.palette.control)
+                      .backgroundColor(this.palette.controlTint)
+                      .onClick((): void => { void this.doRefresh(); });
                   }
-                  .width(50)
-                  .height(50)
-                  .borderRadius(25)
-                  .backgroundColor(this.palette.subtle);
-
-                  Text(workflowCopy(this.lang).workflowsEmptyTitle)
-                    .fontSize(16)
-                    .fontWeight(600)
-                    .fontColor(this.palette.ink);
-
-                  Text(workflowCopy(this.lang).workflowsEmptyDetail)
-                    .fontSize(13)
-                    .lineHeight(18.5)
-                    .fontColor(this.palette.ink3)
-                    .textAlign(TextAlign.Center)
-                    .padding({ left: 16, right: 16 });
                 }
+                .padding(14)
                 .width('100%')
-                .padding({ top: 44 })
-                .alignItems(HorizontalAlign.Center);
-              } else {
+                .borderRadius(12)
+                .backgroundColor(this.palette.card);
+              }
+              if (this.grouped().length > 0) {
                 ForEach(
                   this.grouped(),
                   (grp: WorkflowGroup) => {
@@ -285,6 +287,33 @@ export struct WorkflowLibraryPage {
                   },
                   (grp: WorkflowGroup): string => grp.group,
                 );
+              } else if (this.readProblem().length === 0 && !this.store.workflowsLoadedByHost[this.hostId]) {
+                TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+              } else if (this.readProblem().length === 0) {
+                Column({ space: 8 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'flowchart', iconSize: 24, tint: this.palette.ink3 });
+                  }
+                  .width(50)
+                  .height(50)
+                  .borderRadius(25)
+                  .backgroundColor(this.palette.subtle);
+
+                  Text(workflowCopy(this.lang).workflowsEmptyTitle)
+                    .fontSize(16)
+                    .fontWeight(600)
+                    .fontColor(this.palette.ink);
+
+                  Text(workflowCopy(this.lang).workflowsEmptyDetail)
+                    .fontSize(13)
+                    .lineHeight(18.5)
+                    .fontColor(this.palette.ink3)
+                    .textAlign(TextAlign.Center)
+                    .padding({ left: 16, right: 16 });
+                }
+                .width('100%')
+                .padding({ top: 44 })
+                .alignItems(HorizontalAlign.Center);
               }
             }
             .width('100%')
