@@ -173,6 +173,7 @@ import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
 import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
 import { LaunchSplash } from '../components/LaunchSplash';
@@ -2015,8 +2016,16 @@ struct Index {
     this.store.onSystemLanguageChanged();
   }
 
+  private lockReadWarningShown: boolean = false;
+
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    if (this.security.locked || !this.security.readFailed) {
+      this.lockReadWarningShown = false;
+    } else if (!this.lockReadWarningShown) {
+      this.lockReadWarningShown = true;
+      this.store.showToast(yuyuSecurityText(this.strings().language).lockReadFailed, '', undefined, 'alert');
+    }
     this.store.onSessionCardChange?.();
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();

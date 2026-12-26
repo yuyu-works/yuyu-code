@@ -35,9 +35,10 @@ function widget() {
   };
   let showDetails = true;
   let locked = false;
+  let loaded = true;
   const card = load('form/SessionWidget.ets', {
     ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
-    securityLock: { snapshot: () => ({ enabled: locked }) },
+    securityLock: { snapshot: () => ({ enabled: locked, loaded }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails } }) },
   });
   return {
@@ -46,6 +47,7 @@ function widget() {
       locked = appLock;
       card.updateSessionCard({ sessionCardHosts: () => hosts, sessions }, freshHost);
     },
+    setLoaded(value) { loaded = value; },
     setLanguage(value) { language = value; },
     files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
     add: () => data.storedSessionCard('app'),
@@ -80,6 +82,10 @@ test('hidden details replace titles on disk and on the launcher without losing t
   const rows = [{ ...session('one'), title: 'private title' }];
   card.updateSessionCard([computer], rows, true, 'h');
   assert.equal(card.read().rows[0].title, 'private title');
+  card.setLoaded(false);
+  card.updateSessionCard([computer], rows, true);
+  assert.equal(card.read().rows[0].title, '');
+  card.setLoaded(true);
   card.updateSessionCard([computer], rows, false);
   await settle();
   assert.equal(card.read().rows[0].title, '');

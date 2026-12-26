@@ -64,7 +64,7 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   const lock = securityLock.snapshot();
-  const details = !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
+  const details = lock.loaded && !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
   sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese(), store.bots);
 }
 
