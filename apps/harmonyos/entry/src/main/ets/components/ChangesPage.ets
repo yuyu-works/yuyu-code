@@ -56,11 +56,6 @@ interface BranchRow {
   last?: boolean;
 }
 
-interface DetailRead {
-  hostId: string;
-  projectPath: string;
-}
-
 const INITIAL_LOCAL = 3;
 const INITIAL_PUSHED = 1;
 const COMMIT_BATCH = 5;
@@ -68,8 +63,11 @@ const COMMIT_BATCH = 5;
 @Component
 export struct ChangesPage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop projectPath: string = '';
+  @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop @Watch('targetChanged') projectPath: string = '';
+  @State private version: number = 0;
+  private target: string = '';
+  private discardVersion: number = -1;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @State private loading: boolean = true;
@@ -81,7 +79,7 @@ export struct ChangesPage {
   @State private files: GitChangedFileItem[] = [];
   @State private unticked: string[] = [];
   @State private selectedDiff: GitFileDiffResult | null = null;
-  private detailRead?: DetailRead;
+  private detailRead?: () => boolean;
   @State private selectedDiffView: GitFileDiffView | null = null;
   private diffRows?: GitDiffRows;
   private revealedLines: Map<string, number> = new Map();
@@ -105,7 +103,51 @@ export struct ChangesPage {
   onHandoffToComposer?: (prompt: string) => void;
 
   aboutToAppear(): void {
+    this.targetChanged();
+  }
+
+  aboutToDisappear(): void {
+    this.target = '';
+  }
+
+  private targetChanged(): void {
+    const target = JSON.stringify([this.hostId, this.projectPath]);
+    if (this.target === target) return;
+    this.target = target;
+    this.detailRead = undefined;
+    this.busy = false;
+    this.status = null;
+    this.tools = null;
+    this.pr = null;
+    this.files = [];
+    this.unticked = [];
+    this.setSelectedDiff(null);
+    this.selectedDiffIndex = -1;
+    this.selectedDiffList = [];
+    this.selectedDiffRef = null;
+    this.revealedLines.clear();
+    this.selectedCommit = null;
+    this.localLimit = INITIAL_LOCAL;
+    this.pushedLimit = INITIAL_PUSHED;
+    this.expandedCommitOids = [];
+    this.commitDetailsByOid = {};
+    this.loadingCommitOid = '';
+    this.commitPreferPush = false;
     void this.reloadAll();
+  }
+
+  private owns(version: number): boolean {
+    return version === this.version && this.target === JSON.stringify([this.hostId, this.projectPath]);
+  }
+
+  private ready(version: number): boolean {
+    return this.owns(version) && !this.loading && this.status !== null && this.status.repo !== null &&
+      (!this.status.projectPath || this.status.projectPath === this.projectPath);
+  }
+
+  private listGuard(): () => boolean {
+    const version = this.version;
+    return (): boolean => this.ready(version);
   }
 
   private copy() {
@@ -148,12 +190,24 @@ export struct ChangesPage {
 
   async reloadAll(): Promise<void> {
     if (this.busy) return;
+    const version = ++this.version;
+    this.loadingCommitOid = '';
+    this.commitSheetOpen = false;
+    this.prSheetOpen = false;
+    this.prInspectOpen = false;
+    this.branchSheetOpen = false;
+    this.publishRepoOpen = false;
+    this.discardConfirmOpen = false;
+    this.discardTargets = [];
+    this.errorText = '';
     if (this.hostId.length === 0 || this.projectPath.length === 0) {
       this.loading = false;
       return;
     }
     this.loading = true;
-    this.errorText = '';
+    // The split pane can update the two props separately in the same render.
+    await Promise.resolve();
+    if (!this.owns(version)) return;
     try {
       const results = await Promise.all([
         this.store.gitFullStatus(this.hostId, this.projectPath).catch((): GitRepoStatus | null => null),
@@ -161,9 +215,11 @@ export struct ChangesPage {
         this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] | null => null),
         this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => null),
       ]);
+      if (!this.owns(version)) return;
       this.tools = results[1];
       const status = results[0];
-      if (!status || (status.repo !== null && results[2] === null)) {
+      if (!status || (status.projectPath && status.projectPath !== this.projectPath) ||
+        (status.repo !== null && results[2] === null)) {
         this.loadFailed();
         return;
       }
@@ -174,53 +230,60 @@ export struct ChangesPage {
       const present = new Set<string>(this.files.map((f: GitChangedFileItem): string => f.path));
       this.unticked = this.unticked.filter((p: string): boolean => present.has(p));
     } catch {
-      this.loadFailed();
+      if (this.owns(version)) this.loadFailed();
     } finally {
-      this.loading = false;
+      if (this.owns(version)) this.loading = false;
     }
   }
 
-  private async runGitAction(task: () => Promise<GitRepoStatus>, successMsg: string): Promise<void> {
-    if (this.busy) return;
+  private async runGitAction(task: (current: () => boolean) => Promise<GitRepoStatus>,
+    successMsg: string, version: number = this.version): Promise<void> {
+    if (this.busy || !this.ready(version)) return;
+    const current = this.listGuard();
     this.busy = true;
     this.errorText = '';
     try {
-      this.status = await task();
+      const status = await task(current);
+      if (!current()) return;
       const files = await this.store.gitChangesDetailed(this.hostId, this.projectPath)
         .catch((): GitChangedFileItem[] | null => null);
-      if (files === null) {
+      if (!current()) return;
+      if (files === null || (status.projectPath && status.projectPath !== this.projectPath)) {
         // The write finished. A retry must only re-read the status and file list.
         this.store.showToast(successMsg);
         this.loadFailed();
         return;
       }
+      const pr = await this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => this.pr);
+      if (!current()) return;
+      this.status = status;
       this.files = files;
-      this.pr = await this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => this.pr);
+      this.pr = pr;
+      this.busy = false;
+      this.loadingCommitOid = '';
+      this.version++;
       this.store.showToast(successMsg);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      this.busy = false;
+      if (this.owns(version)) this.busy = false;
     }
   }
 
   // Files and commits share one detail pane. A later selection or Back supersedes the read.
-  private beginDetail(): DetailRead | undefined {
-    if (this.busy && !this.detailRead) return undefined;
+  private beginDetail(): (() => boolean) | undefined {
+    const current = this.listGuard();
+    if (!current() || (this.busy && !this.detailRead)) return undefined;
     this.errorText = '';
     this.busy = true;
-    this.detailRead = { hostId: this.hostId, projectPath: this.projectPath };
-    return this.detailRead;
+    this.detailRead = current;
+    return current;
   }
 
-  private currentDetail(read: DetailRead): boolean {
-    return this.detailRead === read && this.hostId === read.hostId && this.projectPath === read.projectPath;
-  }
-
-  private finishDetail(read: DetailRead): void {
-    if (this.detailRead !== read) return;
+  private finishDetail(current: () => boolean): void {
+    if (this.detailRead !== current) return;
     this.detailRead = undefined;
-    this.busy = false;
+    if (current()) this.busy = false;
   }
 
   private leaveDetail(diff: boolean): void {
@@ -236,29 +299,29 @@ export struct ChangesPage {
       : (this.selectedCommit !== null ? this.selectedCommit.files : this.files);
     if (index < 0 || index >= list.length) return;
     const f = list[index];
-    const read = this.beginDetail();
-    if (!read) return;
+    const current = this.beginDetail();
+    if (!current) return;
     try {
-      const diff = await this.store.gitFileDiff(read.hostId, read.projectPath, f.path, f.oldPath ?? null, ref);
-      if (!this.currentDetail(read)) return;
+      const diff = await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref);
+      if (!current() || this.detailRead !== current) return;
       this.setSelectedDiff(diff, ref);
       this.selectedDiffIndex = index;
       this.selectedDiffList = list;
       this.selectedDiffRef = ref;
     } catch {
-      if (this.currentDetail(read)) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
+      if (current() && this.detailRead === current) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
     } finally {
-      this.finishDetail(read);
+      this.finishDetail(current);
     }
   }
 
   private async openCommit(commit: GitCommitSummary): Promise<void> {
-    const read = this.beginDetail();
-    if (!read) return;
+    const current = this.beginDetail();
+    if (!current) return;
     try {
       const cached = this.commitDetailsByOid[commit.oid];
-      const details = cached ?? await this.store.gitCommitDetails(read.hostId, read.projectPath, commit.oid);
-      if (!this.currentDetail(read)) return;
+      const details = cached ?? await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
+      if (!current() || this.detailRead !== current) return;
       if (details === null) {
         this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
         return;
@@ -266,9 +329,9 @@ export struct ChangesPage {
       if (!cached) this.putCommitDetails(commit.oid, details);
       this.selectedCommit = details;
     } catch {
-      if (this.currentDetail(read)) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
+      if (current() && this.detailRead === current) this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
     } finally {
-      this.finishDetail(read);
+      this.finishDetail(current);
     }
   }
 
@@ -284,6 +347,8 @@ export struct ChangesPage {
   }
 
   private async toggleCommitExpanded(commit: GitCommitSummary): Promise<void> {
+    const current = this.listGuard();
+    if (!current()) return;
     if (this.expandedCommitOids.includes(commit.oid)) {
       this.expandedCommitOids = this.expandedCommitOids.filter((id: string): boolean => id !== commit.oid);
       return;
@@ -293,31 +358,36 @@ export struct ChangesPage {
     this.loadingCommitOid = commit.oid;
     try {
       const details = await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
-      if (details !== null) {
+      if (current() && details !== null) {
         this.putCommitDetails(commit.oid, details);
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      if (this.loadingCommitOid === commit.oid) {
+      if (current() && this.loadingCommitOid === commit.oid) {
         this.loadingCommitOid = '';
       }
     }
   }
 
-  private confirmDiscard(paths: string[]): void {
-    if (paths.length === 0) return;
-    this.discardTargets = paths;
+  private confirmDiscard(paths: string[], version: number = this.version): void {
+    if (!this.ready(version) || this.busy || !paths.length || this.status?.operation) return;
+    const listed = new Set<string>(this.files.map(file => file.path));
+    if (!paths.every(path => listed.has(path))) return;
+    this.discardVersion = version;
+    this.discardTargets = paths.slice();
     this.discardConfirmOpen = true;
   }
 
-  private async executeDiscard(): Promise<void> {
+  private async executeDiscard(version: number = this.discardVersion): Promise<void> {
+    if (!this.discardConfirmOpen || version !== this.discardVersion || !this.ready(version)) return;
     const paths = this.discardTargets.slice();
     this.discardConfirmOpen = false;
     this.discardTargets = [];
     await this.runGitAction(
-      async (): Promise<GitRepoStatus> => (await this.store.gitDiscardChanges(this.hostId, this.projectPath, paths)).status,
-      this.zh() ? '已放弃更改' : 'Changes discarded',
+      async (current: () => boolean): Promise<GitRepoStatus> =>
+        (await this.store.gitDiscardChanges(this.hostId, this.projectPath, paths, current)).status,
+      this.zh() ? '已放弃更改' : 'Changes discarded', version,
     );
   }
 
@@ -349,6 +419,7 @@ export struct ChangesPage {
   private CommitSheetBuilder() {
     if (this.status !== null) {
       CommitSheet({
+        current: this.listGuard(),
         store: this.store,
         hostId: this.hostId,
         projectPath: this.projectPath,
@@ -372,6 +443,7 @@ export struct ChangesPage {
   private CreatePrSheetBuilder() {
     if (this.status !== null) {
       CreatePullRequestSheet({
+        current: this.listGuard(),
         store: this.store,
         hostId: this.hostId,
         projectPath: this.projectPath,
@@ -403,6 +475,7 @@ export struct ChangesPage {
   @Builder
   private BranchSheetBuilder() {
     BranchSheet({
+      current: this.listGuard(),
       store: this.store,
       hostId: this.hostId,
       projectPath: this.projectPath,
@@ -424,6 +497,7 @@ export struct ChangesPage {
   @Builder
   private PublishRepoSheetBuilder() {
     PublishRepoSheet({
+      current: this.listGuard(),
       store: this.store,
       hostId: this.hostId,
       projectPath: this.projectPath,
@@ -441,6 +515,11 @@ export struct ChangesPage {
 
   @Builder
   private DiscardConfirmSheet() {
+    this.DiscardPrompt(this.discardVersion);
+  }
+
+  @Builder
+  private DiscardPrompt(version: number) {
     Column({ space: 14 }) {
       Text(this.discardTargets.length === 1
         ? (this.zh() ? `丢弃 ${this.discardTargets[0]} 的更改？` : `Discard the changes to ${this.discardTargets[0]}?`)
@@ -453,16 +532,16 @@ export struct ChangesPage {
           .onClick((): void => { this.discardConfirmOpen = false; });
         Button(this.copy().discard)
           .height(42).layoutWeight(1).fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong).borderRadius(12)
-          .onClick((): void => { void this.executeDiscard(); });
+          .onClick((): void => { void this.executeDiscard(version); });
       }.width('100%');
     }
     .padding(20).width('100%').backgroundColor(this.palette.card);
   }
 
   @Builder
-  private NextStepDock(st: GitRepoStatus) {
+  private NextStepDock(version: number, st: GitRepoStatus) {
     Column({ space: 6 }) {
-      this.NextStepButtons(st, computeGitNextStep(st, this.pr, this.tools?.ghState ?? 'not-installed'));
+      this.NextStepButtons(version, st, computeGitNextStep(st, this.pr, this.tools?.ghState ?? 'not-installed'));
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 10, bottom: 16 })
@@ -471,7 +550,7 @@ export struct ChangesPage {
   }
 
   @Builder
-  private NextStepButtons(st: GitRepoStatus, step: GitNextStep) {
+  private NextStepButtons(version: number, st: GitRepoStatus, step: GitNextStep) {
     if (step.kind === 'commit') {
       Row({ space: 10 }) {
         Button(this.copy().commitEllipsis)
@@ -479,6 +558,7 @@ export struct ChangesPage {
           .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
           .enabled(!this.busy && this.tickedPaths().length > 0)
           .onClick((): void => {
+            if (!this.ready(version)) return;
             this.commitPreferPush = false;
             this.commitSheetOpen = true;
           });
@@ -488,6 +568,7 @@ export struct ChangesPage {
             .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
             .enabled(!this.busy && this.tickedPaths().length > 0)
             .onClick((): void => {
+              if (!this.ready(version)) return;
               this.commitPreferPush = true;
               this.commitSheetOpen = true;
             });
@@ -500,8 +581,9 @@ export struct ChangesPage {
         .enabled(!this.busy)
         .onClick((): void => {
           void this.runGitAction(
-            async (): Promise<GitRepoStatus> => (await this.store.gitPull(this.hostId, this.projectPath)).status,
-            this.zh() ? '已拉取最新提交' : 'Pulled latest commits',
+            async (current: () => boolean): Promise<GitRepoStatus> =>
+              (await this.store.gitPull(this.hostId, this.projectPath, current)).status,
+            this.zh() ? '已拉取最新提交' : 'Pulled latest commits', version,
           );
         });
     } else if (step.kind === 'publishBranch') {
@@ -512,8 +594,9 @@ export struct ChangesPage {
         .onClick((): void => {
           const remote = st.push?.remote ?? st.remote?.name ?? 'origin';
           void this.runGitAction(
-            async (): Promise<GitRepoStatus> => (await this.store.gitPublishBranch(this.hostId, this.projectPath, remote)).status,
-            this.zh() ? '已推送并跟踪分支' : 'Branch published',
+            async (current: () => boolean): Promise<GitRepoStatus> =>
+              (await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, current)).status,
+            this.zh() ? '已推送并跟踪分支' : 'Branch published', version,
           );
         });
     } else if (step.kind === 'push') {
@@ -527,8 +610,9 @@ export struct ChangesPage {
             const branch = st.push?.branch ?? st.head.branch ?? '';
             if (branch.length > 0) {
               void this.runGitAction(
-                async (): Promise<GitRepoStatus> => (await this.store.gitPush(this.hostId, this.projectPath, remote, branch)).status,
-                this.zh() ? '推送完成' : 'Pushed',
+                async (current: () => boolean): Promise<GitRepoStatus> =>
+                  (await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, current)).status,
+                this.zh() ? '推送完成' : 'Pushed', version,
               );
             }
           });
@@ -538,13 +622,13 @@ export struct ChangesPage {
         .height(42).width('100%').fontSize(14).fontWeight(600)
         .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
         .enabled(!this.busy && step.canPush)
-        .onClick((): void => { this.publishRepoOpen = true; });
+        .onClick((): void => { if (this.ready(version)) this.publishRepoOpen = true; });
     } else if (step.kind === 'createPr') {
       Row({ space: 10 }) {
         Button(this.copy().createPrEllipsis)
           .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
           .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-          .onClick((): void => { this.prSheetOpen = true; });
+          .onClick((): void => { if (this.ready(version)) this.prSheetOpen = true; });
         if (step.compareUrl !== undefined) {
           Button(this.copy().openOnGitHub)
             .height(42).fontSize(13.5).fontColor(this.palette.ink)
@@ -589,8 +673,9 @@ export struct ChangesPage {
               const target = st.defaultBranch ?? '';
               if (target.length > 0) {
                 void this.runGitAction(
-                  async (): Promise<GitRepoStatus> => (await this.store.gitSwitchBranch(this.hostId, this.projectPath, target, false)).status,
-                  this.zh() ? `已切换到 ${target}` : `Switched to ${target}`,
+                  async (current: () => boolean): Promise<GitRepoStatus> =>
+                    (await this.store.gitSwitchBranch(this.hostId, this.projectPath, target, false, current)).status,
+                  this.zh() ? `已切换到 ${target}` : `Switched to ${target}`, version,
                 );
               }
             });
@@ -827,6 +912,16 @@ export struct ChangesPage {
   }
 
   build() {
+    Column() {
+      // Rebuild even identically named rows and sheets with the new list's callbacks.
+      ForEach([this.version], (version: number) => {
+        this.Contents(version);
+      }, (version: number): string => String(version));
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  private Contents(version: number) {
     Column({ space: 0 }) {
       if (this.loading) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
@@ -965,7 +1060,7 @@ export struct ChangesPage {
                   }.alignItems(HorizontalAlign.Start);
                 }
                 .layoutWeight(1)
-                .onClick((): void => { this.branchSheetOpen = true; });
+                .onClick((): void => { if (this.ready(version)) this.branchSheetOpen = true; });
 
                 Row() {
                   YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.control });
@@ -980,8 +1075,9 @@ export struct ChangesPage {
                   .enabled(!this.busy && this.status.remote !== null)
                   .onClick((): void => {
                     void this.runGitAction(
-                      async (): Promise<GitRepoStatus> => (await this.store.gitFetch(this.hostId, this.projectPath)).status,
-                      this.zh() ? '获取完成' : 'Fetched',
+                      async (current: () => boolean): Promise<GitRepoStatus> =>
+                        (await this.store.gitFetch(this.hostId, this.projectPath, current)).status,
+                      this.zh() ? '获取完成' : 'Fetched', version,
                     );
                   });
               }.width('100%').alignItems(VerticalAlign.Center);
@@ -1024,7 +1120,7 @@ export struct ChangesPage {
                   .width(18).height(18).borderRadius(5)
                   .backgroundColor(this.unticked.length < this.files.length ? this.palette.control : this.palette.card)
                   .border(this.unticked.length < this.files.length ? { width: 0 } : { width: 1.5, color: this.palette.lineStrong })
-                  .onClick((): void => this.toggleAllTicks());
+                  .onClick((): void => { if (this.ready(version)) this.toggleAllTicks(); });
 
                   Text(formatFileCount(this.files.length, this.language))
                     .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
@@ -1036,7 +1132,7 @@ export struct ChangesPage {
                     .height(28).fontSize(12).fontColor(this.palette.danger)
                     .backgroundColor(this.palette.dangerTint).borderRadius(8)
                     .enabled(!this.busy && this.tickedPaths().length > 0 && this.status.operation === null)
-                    .onClick((): void => this.confirmDiscard(this.tickedPaths()));
+                    .onClick((): void => this.confirmDiscard(this.tickedPaths(), version));
                 }.width('100%').alignItems(VerticalAlign.Center);
 
                 ForEach(this.files, (file: GitChangedFileItem, idx: number) => {
@@ -1049,7 +1145,7 @@ export struct ChangesPage {
                     .width(18).height(18).borderRadius(5)
                     .backgroundColor(!this.unticked.includes(file.path) ? this.palette.control : this.palette.card)
                     .border(!this.unticked.includes(file.path) ? { width: 0 } : { width: 1.5, color: this.palette.lineStrong })
-                    .onClick((): void => this.toggleFileTick(file.path));
+                    .onClick((): void => { if (this.ready(version)) this.toggleFileTick(file.path); });
 
                     Text(this.statusLetter(file.status))
                       .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
@@ -1068,7 +1164,7 @@ export struct ChangesPage {
                         .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
                     }
                     YuyuIcon({ icon: 'trash', iconSize: 13, tint: this.palette.faint })
-                      .onClick((): void => this.confirmDiscard([file.path]));
+                      .onClick((): void => this.confirmDiscard([file.path], version));
                   }
                   .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
                   .borderRadius(10).backgroundColor(this.palette.subtle)
@@ -1109,7 +1205,7 @@ export struct ChangesPage {
         .layoutWeight(1).width('100%');
 
         // Sticky NextStepDock
-        this.NextStepDock(this.status);
+        this.NextStepDock(version, this.status);
       }
       Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, {
         onWillAppear: (): void => backSteps.notifyCover(),
