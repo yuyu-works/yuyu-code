@@ -93,6 +93,7 @@ data class HostSettings(
     val computerUse: ComputerUse? = null,
     /** Detailed records window on the host; absent from older hosts (treated as off). */
     val diagnostics: Diagnostics? = null,
+    val agentOrder: List<String> = emptyList(),
 ) {
     /** Effective host cloud availability, defaulting to true when older hosts omit `cloud`. */
     val cloudEnabled: Boolean get() = cloud?.enabled ?: true
