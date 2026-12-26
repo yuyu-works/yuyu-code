@@ -473,6 +473,43 @@ test('display mode is saved once per change, reports a failure and rejects stale
   assert.equal(f.toast.length, 0);
 });
 
+test('only a saved display preference reaches the usage page and cards', async t => {
+  for (const failure of ['write', 'flush', 'none']) {
+    const f = route(t, 'a');
+    const disk = new Map([['planLimitDisplayMode', 'left']]);
+    const gate = Promise.withResolvers();
+    let writes = 0, redraws = 0;
+    const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+      hasSync: key => disk.has(key), getSync: (key, fallback) => disk.get(key) ?? fallback,
+      putSync(key, value) {
+        if (failure === 'write') throw new Error('full');
+        writes++;
+        disk.set(key, value);
+      },
+      async flush() { await gate.promise; if (failure === 'flush') throw new Error('full'); },
+    }) } });
+    prefs.initializeAppearancePrefs({});
+    const { store } = openApp(new Map(), { ...prefs, ...words, showAppToast: message => f.toast.push(message) });
+    store.planLimitDisplayMode = prefs.loadAppearancePrefs().planLimitDisplayMode;
+    store.onSessionCardChange = () => { redraws++; };
+    Object.defineProperty(f.store, 'planLimitDisplayMode', { get: () => store.planLimitDisplayMode });
+    f.store.setPlanLimitDisplayMode = store.setPlanLimitDisplayMode.bind(store);
+    const change = f.props().onDisplayModeChange;
+    change('used');
+    change('used');
+    assert.equal(store.planLimitDisplayMode, 'left');
+    assert.equal(redraws, 0);
+    assert.equal(writes, failure === 'write' ? 0 : 1);
+    gate.resolve();
+    await settle();
+    const saved = failure === 'none';
+    assert.equal(f.store.planLimitDisplayMode, saved ? 'used' : 'left');
+    assert.equal(prefs.loadAppearancePrefs().planLimitDisplayMode, f.store.planLimitDisplayMode);
+    assert.equal(redraws, saved ? 1 : 0);
+    assert.deepEqual(f.toast, saved ? [] : [words.usageWords('en').saveFailed]);
+  }
+});
+
 test('the store dispatches confirmed usage changes only once and rechecks the target in the send queue', async t => {
   for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
     const f = route(t, 'a', new Map([['a', plan()]]));
