@@ -16596,17 +16596,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMcpConnectionsMap(raw);
   }
 
-  async connectMcp(hostId: string, serverId: string, openOnHost?: boolean): Promise<McpConnectStart | null> {
-    const raw = await this.requestHost(hostId, 'market.connect', buildMcpConnectParams(serverId, openOnHost));
+  async connectMcp(hostId: string, serverId: string, openOnHost?: boolean,
+    current?: () => boolean): Promise<McpConnectStart | null> {
+    const raw = await this.requestHost(hostId, 'market.connect', buildMcpConnectParams(serverId, openOnHost),
+      undefined, current);
     return parseMcpConnectStart(raw);
   }
 
-  async marketConnect(hostId: string, serverId: string, openOnHost: boolean = true): Promise<McpConnectStart | null> {
-    return this.connectMcp(hostId, serverId, openOnHost);
+  async marketConnect(hostId: string, serverId: string, openOnHost: boolean = true,
+    current?: () => boolean): Promise<McpConnectStart | null> {
+    return this.connectMcp(hostId, serverId, openOnHost, current);
   }
 
-  async marketOpenConnect(hostId: string, loginId: string): Promise<McpOpenConnectResult> {
-    const raw = await this.requestHost(hostId, 'market.openConnect', buildMcpOpenConnectParams(loginId));
+  async marketOpenConnect(hostId: string, loginId: string, current?: () => boolean): Promise<McpOpenConnectResult> {
+    const raw = await this.requestHost(hostId, 'market.openConnect', buildMcpOpenConnectParams(loginId),
+      undefined, current);
     return parseMcpOpenConnectResult(raw);
   }
 
@@ -16823,6 +16827,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   hasMcpInstall(change: McpInstallChange): boolean {
     return this.mcpInstalls.get(change.hostId)?.get(change.id) === change;
+  }
+
+  // A late login may need cancellation after the sheet has finished restoring the server.
+  // The per-computer map survives that restore, but not account changes or forgetting the computer.
+  mcpLoginOwner(hostId: string): () => boolean {
+    const installs = this.mcpInstalls.get(hostId);
+    return (): boolean => installs !== undefined && this.mcpInstalls.get(hostId) === installs;
   }
 
   finishMcpInstall(change: McpInstallChange): void {

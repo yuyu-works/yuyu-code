@@ -46,7 +46,7 @@ function install(previous = [old]) {
     return { marketplace: { mcp: structuredClone(state[host]) } };
   };
   const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
-    ...deps, marketplaceStrings: () => ({ actionCancel: 'Cancel' }),
+    ...deps, marketplaceStrings: () => ({ actionCancel: 'Cancel', installSheetReopenedToast: 'Reopened' }),
     setInterval: () => 1, clearInterval() {},
   });
   const page = Object.assign(new MarketplaceInstallSheet.struct(), {
@@ -674,22 +674,108 @@ test('a delayed login cannot populate the sheet or act after its account goes aw
   assert.deepEqual(s.writes, ['B']);
 });
 
-test('a browser sign-in restarted by a previous account cannot act on the new account', async () => {
+async function waitingForBrowser() {
   const s = install([]);
   const { store } = s.page;
   s.page.item.oauthFlow = 'browser';
-  store.marketConnect = async () => ({ loginId: 'login', kind: 'browser' });
+  const request = store.requestHost;
+  store.requestHost = async (...args) => args[1] === 'market.connect'
+    ? { loginId: 'login', kind: 'browser' } : request(...args);
   await s.page.submitInstall();
-  const restart = Promise.withResolvers();
-  store.marketOpenConnect = async () => { throw new Error('not_found'); };
-  store.marketConnect = () => restart.promise;
-  const reopening = s.page.reopenBrowserAuth();
-  await settle();
-  await forgetOwner(store, 'account');
-  restart.resolve({ loginId: 'later', kind: 'browser' });
-  await reopening;
-  assert.deepEqual(s.cancelled, []);
-  assert.equal(s.page.connectInfo, null);
+  store.requestHost = request;
+  assert.equal(s.page.stage, 'waiting');
+  return s;
+}
+
+for (const phase of ['initial', 'reopen', 'restart']) {
+  test('a queued browser login stops before send when cancelled: ' + phase, async () => {
+    for (const exit of ['close', 'account', 'forget', 'disappear']) {
+      const s = phase === 'initial' ? install([]) : await waitingForBrowser();
+      s.page.item.oauthFlow = 'browser';
+      const { store } = s.page;
+      const request = store.requestHost;
+      const gate = Promise.withResolvers();
+      const queued = [];
+      const sent = [];
+      store.requestHost = async (...args) => {
+        const [host, method, , , canSend] = args;
+        if (phase === 'restart' && method === 'market.openConnect') {
+          throw new HostCallError('not_found', 'not_found');
+        }
+        if (method !== 'market.connect' && method !== 'market.openConnect') return request(...args);
+        queued.push([host, method, canSend?.() ?? true]);
+        await gate.promise;
+        if (canSend && !canSend()) throw new Error('offline');
+        sent.push(method);
+        return { loginId: 'later', kind: 'browser', opened: true };
+      };
+      const pending = phase === 'initial' ? s.page.submitInstall() : s.page.reopenBrowserAuth();
+      await settle();
+      assert.deepEqual(queued, [['B', phase === 'reopen' ? 'market.openConnect' : 'market.connect', true]]);
+      if (exit === 'close') s.dismiss();
+      else if (exit === 'disappear') s.page.aboutToDisappear();
+      else await forgetOwner(store, exit);
+      gate.resolve();
+      await pending;
+      await settle();
+      assert.deepEqual(sent, [], exit);
+      assert.deepEqual(s.done, []);
+      assert.equal(s.page.connectInfo, null);
+      if (exit === 'close' || exit === 'disappear') assert.deepEqual(s.B, []);
+      else assert.deepEqual(s.writes, ['B']);
+    }
+  });
+}
+
+test('expired browser logins restart by code in both languages', async () => {
+  for (const message of ['That browser sign-in is no longer active', '该浏览器登录已失效或不存在']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', message); };
+    store.marketConnect = async () => ({ loginId: 'later', kind: 'browser', openedOnHost: true });
+    await s.page.reopenBrowserAuth();
+    assert.equal(s.page.connectInfo.loginId, 'later');
+    assert.deepEqual(s.messages, ['Reopened']);
+  }
+});
+
+test('an unrelated host error mentioning not_found cannot restart sign-in', async () => {
+  const s = await waitingForBrowser();
+  const { store } = s.page;
+  store.marketOpenConnect = async () => { throw new HostCallError('internal', 'not_found'); };
+  let attempts = 0;
+  store.marketConnect = async () => { attempts++; return null; };
+  await s.page.reopenBrowserAuth();
+  assert.equal(attempts, 0);
+  assert.equal(s.page.connectInfo.loginId, 'login');
+});
+
+test('a late restarted login is cancelled only while it belongs to the same account and computer', async () => {
+  for (const exit of ['close', 'account', 'forget', 'account after close', 'forget after close']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    const restart = Promise.withResolvers();
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'not_found'); };
+    let started = false;
+    store.marketConnect = () => { started = true; return restart.promise; };
+    const reopening = s.page.reopenBrowserAuth();
+    await settle();
+    assert.ok(started);
+    const closed = exit.endsWith('close');
+    if (closed) {
+      s.dismiss();
+      await settle();
+      assert.equal(s.closed, true);
+      assert.deepEqual(s.B, []);
+    }
+    if (exit !== 'close') await forgetOwner(store, exit.startsWith('account') ? 'account' : 'forget');
+    restart.resolve({ loginId: 'later', kind: 'browser' });
+    await reopening;
+    const expected = closed ? [['B', 'login']] : [];
+    if (exit === 'close') expected.push(['B', 'later']);
+    assert.deepEqual(s.cancelled, expected, exit);
+    assert.equal(s.page.connectInfo, null);
+  }
 });
 
 test('closing before writing invalidates the sheet immediately, including a late confirmation', async () => {
