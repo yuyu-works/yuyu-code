@@ -228,7 +228,7 @@ test('removing a project stops its running workflow step without removing its hi
   list('a', []);
   const wire = store.clients.get('a').wire;
   wire.receive({ type: 'session.summary', summary: session('go', { origin: 'task', status: 'running' }) });
-  store.fetchRunningWork = async () => [];
+  store.readRunningWork = async () => [];
   await tab.beginRemoveProject(rows[0]);
   assert.match(textOn(tab), /0 sessions.*1 running/i);
   const impact = store.projectRemovalImpact('a', '/code');
@@ -245,7 +245,7 @@ test('the same running step, routine and Bot count once each, on their own compu
     steps: [{ sessionId: 'step', state: 'running' }, { sessionId: 'done', state: 'done' }] };
   store.tasks = [task, { ...task, hostId: 'b', steps: [{ sessionId: 'foreign', state: 'running' }] }];
   store.routines = [{ hostId: 'a', projectPath: '/code', activeRun: { sessionId: 'tick' } }];
-  store.fetchRunningWork = async () => ['bot', 'ordinary', 'ordinary', 'elsewhere']
+  store.readRunningWork = async () => ['bot', 'ordinary', 'ordinary', 'elsewhere']
     .map(sessionId => ({ sessionId, turn: true }));
   await tab.beginRemoveProject(rows[0]);
   assert.equal(tab.removeTarget.sessionCount, 2);
@@ -257,7 +257,7 @@ test('the same running step, routine and Bot count once each, on their own compu
 for (const stage of ['confirmation', 'queue']) {
   test('a session starting during ' + stage + ' invalidates the old project removal', async () => {
     const { tab, rows, list, store, sent, queued } = removal(stage === 'queue');
-    store.fetchRunningWork = async () => [];
+    store.readRunningWork = async () => [];
     await tab.beginRemoveProject(rows[0]);
     const target = tab.removeTarget;
     const sending = stage === 'queue' ? tab.confirmRemoveProject(target) : undefined;
@@ -282,7 +282,7 @@ for (const stage of ['confirmation', 'queue']) {
 
 test('substituting another running session invalidates confirmation even at equal counts', async () => {
   const { tab, rows, list, store, sent } = removal();
-  store.fetchRunningWork = async () => [];
+  store.readRunningWork = async () => [];
   list('a', [session('one', { status: 'running' }), session('two')]);
   await tab.beginRemoveProject(rows[0]);
   const target = tab.removeTarget;
@@ -308,7 +308,7 @@ for (const origin of ['task', 'routine']) {
       const summary = session('hidden', { origin, status: 'running' });
       return client.wire.receive({ type: 'response', id: request.id, result: { summary } });
     };
-    store.fetchRunningWork = async () => [];
+    store.readRunningWork = async () => [];
     const read = tab.beginRemoveProject(rows[0]);
     assert.equal(tab.removeTarget, null);
     await read;
@@ -333,7 +333,7 @@ test('running work is read again when an equally sized set changes while confirm
   const { tab, rows, store, list, sent } = removal();
   list('a', [session('one'), session('two')]);
   let busy = 'one';
-  store.fetchRunningWork = async () => [{ sessionId: busy, turn: true }];
+  store.readRunningWork = async () => [{ sessionId: busy, turn: true }];
   await tab.beginRemoveProject(rows[0]);
   const first = tab.removeTarget;
   assert.equal(first.runningCount, 1);
@@ -351,7 +351,7 @@ test('a late reply cannot count both the previous turn and the one that replaced
   list('a', [session('one', { status: 'running' }), session('two')]);
   const first = Promise.withResolvers();
   let checks = 0;
-  store.fetchRunningWork = async () => ++checks === 1 ? first.promise : [];
+  store.readRunningWork = async () => ++checks === 1 ? first.promise : [];
   const showing = tab.beginRemoveProject(rows[0]);
   list('a', [session('one'), session('two', { status: 'running' })]);
   first.resolve([{ sessionId: 'one', turn: true }]);
@@ -406,6 +406,44 @@ test('cold removal also finds a running step before either the task list or its 
   await tab.confirmRemoveProject(tab.removeTarget);
   assert.equal(sent.length, 0);
   assert.equal(tab.removeTarget.runningCount, 0);
+});
+
+test('removal requires a successful work check before showing and accepting the confirmation', async () => {
+  const { store, tab, rows, sent, notices } = removal();
+  const client = store.clients.get('a');
+  const call = client.call;
+  let failed = false;
+  client.call = async (request, ...args) => {
+    if (request.method !== 'sessions.runningWork') return call(request, ...args);
+    if (failed) throw new Error('timeout');
+    return { runningWork: [] };
+  };
+  await tab.beginRemoveProject(rows[0]);
+  assert.equal(tab.removeTarget.runningCount, 0);
+  failed = true;
+  await tab.confirmRemoveProject(tab.removeTarget);
+  assert.deepEqual(sent, []);
+  assert.equal(tab.removingProject, false);
+  assert.equal(tab.removeTarget, null);
+  assert.match(notices.at(-1), /incomplete/);
+  await tab.beginRemoveProject(rows[0]);
+  assert.equal(tab.removeTarget, null);
+  failed = false;
+  await tab.beginRemoveProject(rows[0]);
+  await tab.confirmRemoveProject(tab.removeTarget);
+  assert.deepEqual(sent.map(item => item.method), ['projects.remove']);
+});
+
+test('an incomplete work reply is not a confirmed empty list', async () => {
+  const { store, tab, rows } = removal();
+  const client = store.clients.get('a');
+  const call = client.call;
+  for (const result of [{}, { sessions: [{ turn: true }] }]) {
+    client.call = async (request, ...args) => request.method === 'sessions.runningWork'
+      ? client.wire.receive({ type: 'response', id: request.id, result }) : call(request, ...args);
+    await tab.beginRemoveProject(rows[0]);
+    assert.equal(tab.removeTarget, null);
+  }
 });
 
 test('an unreadable running session cannot leave the confirmation busy or authorize removal', async () => {

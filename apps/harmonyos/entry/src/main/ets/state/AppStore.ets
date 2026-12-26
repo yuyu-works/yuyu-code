@@ -3391,7 +3391,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!initial) return undefined;
       }
       // Read known sessions and the host's list of running steps and routines concurrently.
-      const work = initial.activeIds.length > 0 ? this.fetchRunningWork(hostId, initial.activeIds) :
+      const work = initial.activeIds.length > 0 ? this.readRunningWork(hostId, initial.activeIds, same) :
         Promise.resolve<RunningWork[]>([]);
       let busy: string[] = [];
       try {
@@ -3400,8 +3400,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       } catch (error) {
         if (!this.isMethodUnavailable(error as Error)) return undefined;
       }
-      const checked: ProjectRemovalWork = { work: await work, busy, hidden: new Map<string, LiveSessionUpdate>() };
-      if (!same()) return undefined;
+      const sessions = await work;
+      if (!sessions || !same()) return undefined;
+      const checked: ProjectRemovalWork = { work: sessions, busy, hidden: new Map<string, LiveSessionUpdate>() };
       const known = client.wire.allSummaries();
       for (const id of checked.busy) {
         if (known.has(id) || checked.hidden.has(id) || initial.activeIds.includes(hostId + '/' + id)) continue;
@@ -3510,14 +3511,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async fetchRunningWork(hostId: string, fullSessionIds: string[]): Promise<RunningWork[]> {
+    return (await this.readRunningWork(hostId, fullSessionIds)) ?? [];
+  }
+
+  // Removal needs a confirmed list. A failed read cannot establish that nothing is running.
+  private async readRunningWork(hostId: string, fullSessionIds: string[], current?: () => boolean): Promise<RunningWork[] | undefined> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId) || fullSessionIds.length === 0) return [];
+    if (client === undefined || !this.hostOnline(hostId)) return undefined;
+    if (fullSessionIds.length === 0) return [];
     const rawIds = fullSessionIds.map((id: string): string => rawSessionIdOf(id));
     try {
-      const res = await client.call(client.wire.runningWork(rawIds));
-      return res.runningWork ?? [];
+      const res = await client.call(client.wire.runningWork(rawIds), undefined, current);
+      return res.runningWork;
     } catch {
-      return [];
+      return undefined;
     }
   }
 
