@@ -123,7 +123,8 @@ private fun SectionHeading(
         var creating by remember { mutableStateOf(false) }
         HomeBotHeader(
             info.name, info.agentId, avatar = { BotAvatarView(info.avatar, info.name, 42.dp, host = host, botId = info.id) },
-            detail = detail, expanded = expanded, onClick = toggle, gesture = gesture,
+            detail = homeCountLine(detail, section.running > 0, section.waiting > 0),
+            expanded = expanded, onClick = toggle, gesture = gesture,
             onAdd = if (!online || creating) null else ({
                 creating = true
                 scope.launch {
