@@ -1935,6 +1935,83 @@ describe('updating a plugin', () => {
     },
   )
 
+  async function skillUpdate(legacy: boolean) {
+    const h = await host()
+    const files = packageFiles({
+      'mcp.json': JSON.stringify({
+        $schema: MCP_SCHEMA,
+        mcpServers: {
+          tracker: {
+            type: 'streamable-http',
+            url: 'https://tracker.example.com/mcp',
+            headers: { Team: '${TEAM}' },
+          },
+        },
+      }),
+    })
+    h.market.files = files
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    const file = h.saved()
+    const record = file.plugins[id]!
+    expect(record.accessDigests?.servers.tracker).toBeDefined()
+    if (legacy) {
+      delete record.allowanceVersion
+      delete record.contents.allows
+      delete record.fingerprint
+      delete record.contents.servers[0]!.variables
+    }
+    const reopened = await host(parsePluginsFile({ ...file }) as PluginsFile, {
+      restoredSettings: h.settings,
+    })
+    next(reopened, '1.1.0', {
+      ...files,
+      'skills/review/SKILL.md': files['skills/review/SKILL.md']!.replace(
+        '\n---\n',
+        '\nallowed-tools: Write\n---\n',
+      ),
+    })
+    const [plugin] = await reopened.plugins.checkUpdates(id)
+    expect(plugin!.held?.allows).toMatchObject([{ what: 'Write' }])
+    expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+    return { reopened, id, plugin: plugin! }
+  }
+
+  it.each([true, false])(
+    'shows server variables on a skill-only update (legacy record: %s)',
+    async (legacy) => {
+      const { reopened, id, plugin } = await skillUpdate(legacy)
+      const held = plugin.held!
+      const server = held.servers?.[0] ?? (held.contents ?? plugin.contents).servers[0]!
+      expect(server.variables).toEqual(['TEAM'])
+      await reopened.plugins.applyUpdate(id, held.updateToken, ['access', 'serverInputs'])
+      expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual([])
+    },
+  )
+
+  it('keeps legacy server variables pending when the client omitted server inputs', async () => {
+    const { reopened, id, plugin } = await skillUpdate(true)
+    await reopened.plugins.applyUpdate(id, plugin.held!.updateToken, ['access'])
+    expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+  })
+
+  it.each(['server', 'variables'])(
+    'keeps server variables pending when the saved review omitted the %s',
+    async (missing) => {
+      const { reopened, id, plugin } = await skillUpdate(true)
+      const file = reopened.saved()
+      const held = file.plugins[id]!.held!
+      expect(held.contents).toBeUndefined()
+      if (missing === 'server') delete held.servers
+      else held.servers = [{ ...file.plugins[id]!.contents.servers[0]!, change: 'changed' }]
+      const restored = await host(parsePluginsFile({ ...file }) as PluginsFile, {
+        restoredSettings: reopened.settings,
+      })
+      Object.assign(restored.market, reopened.market)
+      await restored.plugins.applyUpdate(id, plugin.held!.updateToken, ['access', 'serverInputs'])
+      expect(heldKeys(restored.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+    },
+  )
+
   it('binds each server review to the displayed package across reloads', async () => {
     const { h, id } = await installed()
     const update = (team: string) =>

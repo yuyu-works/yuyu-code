@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PluginAllowance } from '@shared/plugin-allowances'
-import type { PluginContents, PluginHeldServer } from '@shared/plugins'
+import type { PluginContents, PluginHeldServer, PluginServer } from '@shared/plugins'
 import { SKILL_IGNORED_FILES } from '../marketplace/ignored-entries'
 import { addedAllowances, upgradedAllowances } from './allowances'
 import { packagePath, type PluginAppVersion } from './manifest'
@@ -172,6 +172,45 @@ export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDig
     : null
 
   return { servers, native }
+}
+
+function sameServerReview(shown: PluginServer, server: PluginServer): boolean {
+  return (
+    shown.type === server.type &&
+    shown.runs === server.runs &&
+    !!shown.usesSecrets === !!server.usesSecrets &&
+    JSON.stringify(shown.variables ?? []) === JSON.stringify(server.variables ?? [])
+  )
+}
+
+export function serverApproved(server: PluginHeldServer, shown: PluginHeldServer[] = []): boolean {
+  const row = shown.find((item) => item.name === server.name)
+  return (
+    row !== undefined &&
+    sameServerReview(row, server) &&
+    row.change === server.change &&
+    row.digest !== undefined &&
+    row.digest === server.digest
+  )
+}
+
+/** Changed rows replace the preview or installed rows of the same name in the update dialog. */
+export function serverInputReview(
+  candidate: PluginContents,
+  contents: PluginContents,
+  changes: readonly PluginHeldServer[] = [],
+) {
+  const rows = new Map([...contents.servers, ...changes].map((row) => [row.name, row]))
+  const reviewed = new Set<string>()
+  const missing: PluginHeldServer[] = []
+  for (const server of candidate.servers) {
+    const row = rows.get(server.name)
+    if (row && sameServerReview(row, server)) reviewed.add(server.name)
+    else if (server.variables?.length || server.usesSecrets) {
+      missing.push({ ...server, change: 'changed' })
+    }
+  }
+  return { reviewed, missing }
 }
 
 export interface AddedAccess {
