@@ -46,7 +46,7 @@ export class HomeGrant {
   private readonly timedOut = new Set<string>()
 
   constructor(
-    private readonly scope: (sessionId: string) => string | undefined,
+    private readonly scope: (sessionId: string, includeOffline?: boolean) => string | undefined,
     private readonly changed: (sessionId: string) => void,
     private readonly now = () => performance.now(),
   ) {}
@@ -128,7 +128,13 @@ export class HomeGrant {
   /** A change away and back while the reply travels must still cancel the original check. */
   invalidateIfChanged(sessionId: string): void {
     const check = this.checks.get(sessionId)
-    if (check && this.scope(sessionId) !== check.scope) this.reset(sessionId)
+    // A disconnect invalidates a cached yes. An unanswered question keeps its original
+    // deadline, even if the session publishes another summary while the home is offline.
+    if (check && this.scope(sessionId, !!check.pending) !== check.scope) this.reset(sessionId)
+  }
+
+  portClosed(): void {
+    for (const id of this.checks.keys()) this.invalidateIfChanged(id)
   }
 
   reset(sessionId: string): void {

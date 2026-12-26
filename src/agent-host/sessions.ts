@@ -1330,7 +1330,7 @@ export class SessionManager {
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
   private readonly homeGrant = new HomeGrant(
-    (id) => this.homeGrantScope(id),
+    (id, includeOffline) => this.homeGrantScope(id, includeOffline),
     (id) => this.touch(id),
   )
   private readonly ownerTurns = new RoutineOwnerTurns((id) => this.deps.mcp?.toolsChanged?.(id))
@@ -15536,6 +15536,7 @@ export class SessionManager {
   }
 
   portClosed(portId: string): void {
+    this.homeGrant.portClosed()
     this.cancelLocalImport(portId)
     const slot = this.preparedSlots.get(portId)
     for (const live of [slot?.current, slot?.next]) if (live) void this.dropPrepared(live)
@@ -43529,7 +43530,7 @@ export class SessionManager {
     return this.homeGrant.forTool(id, eligible, () => this.runningTurn(id) === turn, run)
   }
 
-  private homeGrantScope(sessionId: string): string | undefined {
+  private homeGrantScope(sessionId: string, includeOffline = false): string | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record
     const bot = record?.bot
@@ -43542,7 +43543,7 @@ export class SessionManager {
       this.isChannelTurn(sessionId) ||
       !fullAccessHolds(this.workOrigin(sessionId)) ||
       !this.surfaceAccessOf(sessionId).fullAccess ||
-      !this.deps.botHomeConnected?.(bot.homeHostId)
+      (!includeOffline && !this.deps.botHomeConnected?.(bot.homeHostId))
     ) {
       return undefined
     }
