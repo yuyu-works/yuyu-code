@@ -198,6 +198,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { BotMemoryProposals, type ProposalDraft } from './memory-proposals'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -513,7 +514,7 @@ import {
 } from './remote-resume'
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
-import { remoteToolEntryToSnapshot, parseRemoteToolDelivery } from './remote-work'
+import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
 import { ChatCards } from './chat-cards'
 import { MainTurns } from './main-turns'
 import {
@@ -521,7 +522,6 @@ import {
   webhookFields,
   withWebhookFields,
   type RoutedWebhookCall,
-  hostOutdated,
   isHostOutdated,
   inTurn,
   webhookRefusal,
@@ -819,8 +819,11 @@ export class BotManager {
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
   >()
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
-  private readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
-    this.saveRuntimeSoon(),
+  private readonly memoryProposals = new BotMemoryProposals(
+    () => this.saveRuntimeSoon(),
+    (event) => this.deps.emit(event),
+    () => this.now(),
+    async (botId, id) => this.deps.readBotMemory?.(botId, id) ?? null,
   )
   /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
@@ -1675,12 +1678,13 @@ export class BotManager {
     return this.writeRuntime(snapshot)
   }
 
-  private writeRuntime(snapshot: BotRuntimeState): Promise<void> {
+  private writeRuntime(snapshot: BotRuntimeState, strict = false): Promise<void> {
     const run = () => this.storage.saveRuntime(snapshot)
-    this.runtimeWrite = this.runtimeWrite.then(run, run).catch((error: unknown) => {
+    const write = this.runtimeWrite.then(run, run)
+    this.runtimeWrite = write.catch((error: unknown) => {
       this.deps.log('warn', `Could not save bot runtime state: ${String(error)}`)
     })
-    return this.runtimeWrite
+    return strict ? write : this.runtimeWrite
   }
 
   /** Re-syncs all channel adapters (e.g. after Kettu account sign-in/out). */
@@ -4246,83 +4250,32 @@ export class BotManager {
   }
 
   /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
-  noteMemoryProposal(
-    sessionId: string,
-    entryId: string,
-    proposal: { title: string; description: string },
-  ): void {
+  noteMemoryProposal(sessionId: string, entryId: string, proposal: ProposalDraft): void {
     if (!this.loaded || this.disposed) return
     const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
-    const list = this.memoryProposals.get(botId) ?? []
-    if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
-    this.memoryProposals.set(botId, [
-      ...list,
-      {
-        sessionId,
-        entryId,
-        title: proposal.title,
-        description: proposal.description,
-        createdAt: this.now(),
-      },
-    ])
-    this.emitMemoryProposals(botId)
+    this.memoryProposals.note(botId, sessionId, entryId, proposal)
   }
 
-  /** Forgets a proposal once it was answered, wherever that happened. */
   dropMemoryProposal(sessionId: string, entryId: string): void {
-    for (const [botId, list] of [...this.memoryProposals.entries()]) {
-      const kept = list.filter((item) => item.sessionId !== sessionId || item.entryId !== entryId)
-      if (kept.length === list.length) continue
-      if (kept.length > 0) this.memoryProposals.set(botId, kept)
-      else this.memoryProposals.delete(botId)
-      this.emitMemoryProposals(botId)
-    }
+    this.memoryProposals.drop(sessionId, entryId)
   }
 
-  /**
-   * Answers a proposal listed for `botId` with `answer`, which writes or declines it in its
-   * session, then forgets it; one its session no longer holds is forgotten too.
-   */
-  async answerMemoryProposal(
-    botId: string,
-    sessionId: string,
-    entryId: string,
-    answer: () => Promise<void>,
-  ): Promise<void> {
+  /** Only the local session index can confirm that a proposal's source has gone. */
+  pruneMemoryProposals(gone: (sessionId: string) => boolean): void {
+    this.memoryProposals.removeWhere(({ sessionId }) => gone(sessionId))
+  }
+
+  async answerMemoryProposal(...args: Parameters<BotMemoryProposals['answer']>): Promise<void> {
     await this.load()
-    const listed = this.memoryProposals.get(botId) ?? []
-    if (!listed.some((item) => item.sessionId === sessionId && item.entryId === entryId)) {
-      throw notFound(t('session.waiting.memoryProposal.gone'))
-    }
-    try {
-      await answer()
-    } catch (error) {
-      if (
-        error instanceof HostError &&
-        error.code === 'not_found' &&
-        !isRecordDamaged(error.data)
-      ) {
-        this.dropMemoryProposal(sessionId, entryId)
-      }
-      throw error
-    }
-    this.dropMemoryProposal(sessionId, entryId)
+    await this.memoryProposals.answer(...args)
   }
 
   /** The Bot memories waiting for the user's answer, oldest first. */
   async listMemoryProposals(botId: string): Promise<BotMemoryProposal[]> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    return [...(this.memoryProposals.get(botId) ?? [])]
-  }
-
-  private emitMemoryProposals(botId: string): void {
-    this.deps.emit({
-      type: 'bot.memoryProposals',
-      botId,
-      proposals: [...(this.memoryProposals.get(botId) ?? [])],
-    })
+    return this.memoryProposals.list(botId)
   }
 
   /** Stamps when work started waiting on a card, and forgets it once it no longer waits. */
@@ -8708,25 +8661,8 @@ export class BotManager {
     return this.emitBotChanged(next)
   }
 
-  /**
-   * Holds the open chats of a channel to what the owner lets people do in them now. The chat's own
-   * mode, which only the owner's own messages run in, follows a change of the owner's level alone.
-   */
-  private async recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
-    const { sessions } = this.deps
-    for (const chat of botChats(bot)) {
-      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
-      if (chat.channel?.channelKey !== channelKey) continue
-      try {
-        if (ownLevel) await sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
-        else await sessions.capBotChat?.(chat.sessionId)
-      } catch (error) {
-        // 渠道配置已落盘；若对话正处于运行或等待审批中导致无法立刻切换模式（例如 Antigravity 进出完全访问），跳过阻塞。
-        if (!(error instanceof HostError && error.code === 'busy')) throw error
-      }
-      sessions.markBotContextDirty?.(chat.sessionId)
-    }
-    await this.workLevels.lowerRunning()
+  private recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
+    return this.workLevels.recapChannelChats(bot, channelKey, ownLevel)
   }
 
   /** The same for every channel whose roles or level a change of the Bot's settings touched. */
@@ -9323,16 +9259,7 @@ export class BotManager {
    * existing session history, and optionally removes matching standalone local `project` grants
    * on the requesting Bot (never altering `computer`, `folder`, remote, or peer Bots' grants).
    */
-  applyUnregisterProjects(params: {
-    botId: string
-    projectPaths: readonly string[]
-    cleanupGrants?: boolean
-  }): Promise<{
-    hostName: string
-    removedProjects: { path: string; name: string }[]
-    alreadyGone: string[]
-    removedGrantCount: number
-  }> {
+  applyUnregisterProjects(params: Parameters<BotTargets['applyUnregisterProjects']>[0]) {
     return this.targets.applyUnregisterProjects(params)
   }
 
@@ -10146,6 +10073,7 @@ export class BotManager {
       this.chatUnreadArmed.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
+      this.memoryProposals.drop(sessionId)
       this.retiringMainSessions.add(sessionId)
       try {
         await this.deps.sessions.deleteSession(sessionId).catch(() => {})
@@ -15664,7 +15592,7 @@ export class BotManager {
   async sendToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean } = {},
+    options: { from?: FromSession; now?: boolean; webhookSend?: WebhookWaitingCall['send'] } = {},
   ): Promise<BotRequest> {
     const { request } = await this.deliverToWorkSession(requestId, text, options)
     return request
@@ -15673,7 +15601,12 @@ export class BotManager {
   private async deliverToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession; now?: boolean; useToolChannel?: boolean } = {},
+    options: {
+      from?: FromSession
+      now?: boolean
+      useToolChannel?: boolean
+      webhookSend?: WebhookWaitingCall['send']
+    } = {},
   ): Promise<{ request: BotRequest; delivery: ToolDelivery }> {
     await this.load()
     await this.requests.recall([requestId])
@@ -15694,6 +15627,10 @@ export class BotManager {
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     let delivery: ToolDelivery
     try {
+      const sent = options.webhookSend
+      if (sent && (sent.hostId !== request.targetHostId || sent.sessionId !== request.sessionId)) {
+        throw new HostError('conflict', 'The webhook session changed.', { reason: 'host_offline' })
+      }
       if (request.targetHostId === null) {
         if ((options.useToolChannel || options.now) && this.deps.sessions.sendFromTool) {
           delivery = await this.deps.sessions.sendFromTool(
@@ -15712,22 +15649,13 @@ export class BotManager {
             : { delivered: 'queued' }
         }
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
+        delivery = await sendRemoteWork(
+          (call) => this.callRemote(call),
+          request.targetHostId,
+          request.sessionId,
           text,
-          ...(options.from ? { from: options.from } : {}),
-          ...(options.now ? { now: true } : {}),
-        })
-        if (!res.ok) {
-          // Not a conflict: trying again changes nothing until that computer is updated.
-          if (res.code === 'outdated') throw hostOutdated(res.message)
-          if (res.code === 'forbidden') throw new HostError('forbidden', res.message)
-          const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
-          throw new HostError('conflict', res.message, data)
-        }
-        delivery = parseRemoteToolDelivery(res.data, options.now === true)
+          options,
+        )
       }
     } catch (error) {
       if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
@@ -17124,6 +17052,12 @@ export class BotManager {
         ),
       open: (bot, hook, call, repeatId, options) =>
         this.openWebhookWork(bot, hook, call, repeatId, options),
+      checkSend: async ({ hostId, sessionId, requestId }) => {
+        const answer = await this.callRemote({ kind: 'check_send', hostId, sessionId, requestId })
+        if (!answer.ok) return null
+        const arrived = (answer.data as { arrived?: unknown } | null)?.arrived
+        return typeof arrived === 'boolean' ? arrived : null
+      },
       follow: async (bot, hook, request, call, repeatId, level) => {
         const { status } = request
         const rearmed = this.reworkRearmTokens.get(request)
@@ -17143,6 +17077,7 @@ export class BotManager {
           const data = webhookFollowUp({ ...hook, maxLevel: level }, call.data)
           await this.sendToWorkSession(request.id, data, {
             from: { ...from, webhookCall: call.deliveryId },
+            webhookSend: call.send,
           })
           settleOnce?.(false)
         } catch (error) {
@@ -17168,6 +17103,8 @@ export class BotManager {
           )
           throw error
         }
+      },
+      joined: async (request, repeatId) => {
         // Remember recent redeliveries on the request itself, not only a single key.
         // The session already has the call, so failing to save it must not undo delivery.
         if (repeatId !== null) {
@@ -17250,7 +17187,8 @@ export class BotManager {
         this.saveRuntimeSoon()
         if (this.loaded) this.armWaitExpiry()
       },
-      save: () => this.saveRuntimeNow(),
+      save: (beforeSend) =>
+        beforeSend ? this.writeRuntime(this.runtimeSnapshot(), true) : this.saveRuntimeNow(),
     }
   }
 
@@ -17825,6 +17763,7 @@ export class BotManager {
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
+    this.memoryProposals.drop(sessionId)
     const affected = [...this.requests.values()].filter(
       (r) =>
         r.targetHostId === null &&

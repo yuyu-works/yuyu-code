@@ -863,6 +863,10 @@ export interface SessionOptions {
    * Codex thread onto a newly selected model so `thread/start` opens directly on that model).
    */
   initialModel?: string
+  /** A managed Codex thread must respect an explicit speed choice from thread/start onward. */
+  initialServiceTier?: string | boolean
+  /** Recheck the current relay before restoring an automatically selected speed. */
+  followRelayTier?: boolean
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
@@ -1051,6 +1055,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
+  holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model

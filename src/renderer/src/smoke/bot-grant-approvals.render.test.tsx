@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BotGrantAsk, BotGrantLevel, BotWebhook } from '@shared/bots'
+import type { BotGrantAsk, BotGrantLevel, BotTargetAccessOutcome, BotWebhook } from '@shared/bots'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
@@ -37,7 +37,12 @@ function queryInProtected<T extends Element>(selector: string): T[] {
   return out
 }
 
-function seedTargetAsk(level: BotGrantLevel, path = PROJECT, extra: Partial<BotGrantAsk> = {}) {
+function seedTargetAsk(
+  level: BotGrantLevel,
+  path = PROJECT,
+  extra: Partial<BotGrantAsk> = {},
+  outcome: BotTargetAccessOutcome | null = null,
+) {
   const ask: BotGrantAsk = {
     sessionId: SESSION,
     entryId: `ask-${level}`,
@@ -83,7 +88,7 @@ function seedTargetAsk(level: BotGrantLevel, path = PROJECT, extra: Partial<BotG
               level,
               ...extra,
               expiresAt: ask.expiresAt,
-              outcome: null,
+              outcome,
               after: null,
             },
           },
@@ -298,7 +303,8 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
     expect(view.container.querySelector('.kbh-warn')).toBeNull()
   })
 
-  it('does not autoFocus #pair-name in remote pairing confirmation', async () => {
+  it('marks the pairing name without focusing or renaming the device', async () => {
+    const name = 'My\nPhone\u202E1'
     const onAnswer = vi.fn()
     const view = render(
       <TooltipProvider>
@@ -321,7 +327,7 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
                 code: '123456',
                 device: {
                   id: 'dev-1',
-                  name: 'iPhone',
+                  name,
                   kind: 'phone',
                   platform: 'ios',
                   known: false,
@@ -343,6 +349,11 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
       fireEvent.keyDown(document.activeElement, { key: 'Enter' })
     }
     expect(onAnswer).not.toHaveBeenCalled()
+    const form = input.form!
+    expect(form.textContent).toContain('My↵Phone[U+202E]1')
+    expect(form.textContent).not.toContain('\u202E')
+    fireEvent.submit(form)
+    expect(onAnswer).toHaveBeenCalledWith(true, name)
   })
 })
 
@@ -362,7 +373,7 @@ describe('Hidden characters are marked in Bot grant ask display while RPC sends 
       }),
     })
     try {
-      seedTargetAsk('write', rawPath)
+      seedTargetAsk('write', rawPath, { grantRevision: 2 })
       render(
         <TooltipProvider>
           <BotSettings botId={BOT_ID} page="projects" />
@@ -377,7 +388,7 @@ describe('Hidden characters are marked in Bot grant ask display while RPC sends 
       await settle()
 
       const answerCall = calls.find((c) => c.method === 'sessions.answerBotTargetAccess')
-      expect(answerCall?.params).toMatchObject({ projectPaths: [rawPath] })
+      expect(answerCall?.params).toMatchObject({ projectPaths: [rawPath], grantRevision: 2 })
     } finally {
       Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
     }
@@ -734,6 +745,7 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         )
         await settle()
         const text = protectedText()
+        if (kind === 'register') expect(text).not.toContain('· 只读')
         expect(text.includes('添加后会保存为一直有效的「只读」授权')).toBe(checked)
         const warning = queryInProtected('[data-danger="true"]').find((el) =>
           el.textContent?.includes(
@@ -758,6 +770,67 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         expect(buttons.find((el) => el.textContent?.includes('拒绝'))?.disabled).toBe(false)
         cleanup()
       }
+    },
+  )
+
+  it.each([
+    ['register', { existingComputerGrantLevel: 'full' }, '完全访问'],
+    ['register', { existingFolderGrantLevel: 'full' }, '完全访问'],
+    ['register', {}, '档位未知，请到那台电脑上看'],
+    ['migrate', { existingFolderGrantLevel: 'full' }, '完全访问'],
+    ['migrate', { existingComputerGrantLevel: 'full' }, '完全访问'],
+    ['register', { grantsChecked: true }, '只读'],
+  ] as const)('shows the recorded project access for %s with %o', async (kind, extra, expected) => {
+    await applyLanguage('zh-CN')
+    const register = kind === 'register'
+    seedTargetAsk(
+      'read',
+      PROJECT,
+      {
+        ...extra,
+        ...(register ? { requestedFolder: true, registerProjectOnly: true } : {}),
+      },
+      {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [PROJECT],
+        level: 'read',
+        ...(register ? { promotedProject: true } : {}),
+      },
+    )
+    const { container } = render(<BotTargetAccessEntry sessionId={SESSION} entryId="ask-read" />)
+    await settle()
+    expect(container.textContent).toContain(expected)
+    if (expected !== '只读') expect(container.textContent).not.toContain('只读')
+  })
+
+  it.each(['session', 'task', 'settings'])(
+    'describes migration and inherited access together in %s',
+    async (place) => {
+      await applyLanguage('zh-CN')
+      seedTargetAsk('read', PROJECT, {
+        grantsChecked: true,
+        existingComputerGrantLevel: 'full',
+        grantRevision: 1,
+      })
+      const bot = useBotsStore.getState().byId[BOT_ID]!
+      const ask = bot.grantAsks![0]!
+      render(
+        <TooltipProvider>
+          {place === 'session' ? (
+            <BotTargetAccessEntry sessionId={SESSION} entryId={ask.entryId} />
+          ) : place === 'task' ? (
+            <GrantAskRow bot={bot} ask={ask} request={undefined} />
+          ) : (
+            <BotSettings botId={BOT_ID} page="projects" />
+          )}
+        </TooltipProvider>,
+      )
+      await settle()
+      const text = protectedText()
+      expect(text).toContain('迁移')
+      expect(text).toContain('这台电脑已经给了「完全访问」授权，不另存项目授权')
+      expect(text).not.toContain('添加为侧边栏项目')
     },
   )
 

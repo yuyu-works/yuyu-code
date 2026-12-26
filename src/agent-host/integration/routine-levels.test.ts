@@ -728,7 +728,7 @@ describe('a Bot Routine run itself under a hold', () => {
     expect(await h.facts(laterId, 'my own routine')).toEqual({
       came: false,
       origin: 'unattended',
-      tier: 'ask',
+      tier: 'full',
       sandbox: 'dangerFullAccess',
     })
   })
@@ -738,7 +738,7 @@ describe('a Routine of the owner', () => {
   const OWN = {
     came: false,
     origin: 'unattended',
-    tier: 'ask',
+    tier: 'full',
     sandbox: 'dangerFullAccess',
   }
 
@@ -830,7 +830,7 @@ describe('a Routine changed from a group, once the owner acts on its page', () =
     expect(await h.facts(sessionId, 'run this later')).toEqual({
       came: false,
       origin: 'unattended',
-      tier: 'ask',
+      tier: 'full',
       sandbox: 'dangerFullAccess',
     })
   })

@@ -926,6 +926,16 @@ describe('createValidators', () => {
     )
   })
 
+  it('requires the plugin server and the displayed destination for key confirmation', () => {
+    const confirm = posix['market.confirmPluginKeys']
+    const serverId = 'plugin:p0123456789ab:tracker'
+    const now = ['https://tracker.example.com', '${TEAM}']
+    expect(confirm({ serverId, now })).toEqual({ serverId, now })
+    rejects(() => confirm({ serverId, now: [] }))
+    rejects(() => confirm({ serverId, now: [1] }))
+    rejects(() => confirm({ serverId: 'manual:0f8fad5b-d9cb-469f-a165-70867728950e', now }))
+  })
+
   it('checks where a plugin comes from, and what names an installed or inspected one', () => {
     const inspect = (source: unknown) => posix['plugins.inspect']({ source })
     expect(inspect({ kind: 'local', path: '/home/me/plugin' })).toEqual({
@@ -944,6 +954,10 @@ describe('createValidators', () => {
     rejects(() => inspect('https://github.com/a/b'))
     const token = '00000000-0000-4000-8000-000000000000'
     expect(posix['plugins.install']({ token })).toEqual({ token })
+    expect(posix['plugins.install']({ token, shown: ['serverInputs', 'unknown'] })).toEqual({
+      token,
+      shown: ['serverInputs'],
+    })
     rejects(() => posix['plugins.install']({ token: '../x' }))
     rejects(() => posix['plugins.discard']({}))
     const pluginId = 'p0123456789ab'
@@ -4606,6 +4620,15 @@ describe('worktree requests', () => {
     rejects(() => posix['projects.updateWorktreeSettings']({ path: 'repo', changes: { copy: [] } }))
   })
 
+  it('accepts no local cause or time from a client', () => {
+    const message = { sessionId: 's', content: [{ type: 'text', text: 'Go on' }] }
+    for (const source of ['answer', 'own_task']) {
+      const params = { ...message, source, madeAt: 500 }
+      expect(posix['sessions.queue'](params)).toEqual(message)
+      expect(posix['sessions.prompt'](params)).toEqual(message)
+    }
+  })
+
   it("keeps a queued message's comment summary only when it reads", () => {
     const content = [{ type: 'text', text: '> a\n\nb' }]
     const comments = { count: 2, text: 'Looks good' }
@@ -5923,6 +5946,20 @@ describe('worktree requests', () => {
     )
 
     // sessions.answerBotTargetAccess validation
+    const refreshed = {
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/api'],
+      grantRevision: 2,
+    }
+    expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
+    for (const grantRevision of [0, -1, 1.5, '1', null]) {
+      expect(() =>
+        posix['sessions.answerBotTargetAccess']({ ...refreshed, grantRevision }),
+      ).toThrow()
+    }
     expect(
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',

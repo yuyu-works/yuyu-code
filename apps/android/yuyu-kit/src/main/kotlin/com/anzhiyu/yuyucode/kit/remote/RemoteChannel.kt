@@ -535,6 +535,8 @@ class RemoteChannel private constructor(
     private var clearRegionCooldownsBeforeAttempt: Boolean = false
     private var regionUpdatedWhileAttempting: Boolean = false
     private var reconnectingTimerJob: Job? = null
+    private var reconnectingClock: RelayTokenWait? = null
+    private var roundClock: RelayTokenWait? = null
     private var missedProblem: RelayProblem? = null
     private var missedFailure: ConnectionFailure? = null
     private var lastClosingReason: ClosingReason? = null
@@ -1661,7 +1663,11 @@ class RemoteChannel private constructor(
                 try {
                     attemptRound(resumeReq)
                 } finally {
-                    synchronized(lock) { attempting = false }
+                    synchronized(lock) {
+                        attempting = false
+                        roundClock = null
+                        reconnectingClock?.update(false)
+                    }
                 }
             }
 
@@ -1683,9 +1689,8 @@ class RemoteChannel private constructor(
                     val stoppedNow = synchronized(lock) {
                         if (stopped) return@synchronized true
                         val currentAccount = clientProvider().account
-                        val signedInNow = relay?.isSignedIn() != false
-                        val staleOfficial = pairing == null && onKettuRelay(active.reach) &&
-                            (!signedInNow || active.sentAccount != currentAccount)
+                        val staleOfficial = onKettuRelay(active.reach) &&
+                            (officialUnavailable(active.reach) || (pairing == null && active.sentAccount != currentAccount))
                         if (staleOfficial) {
                             dropStaleWelcome = true
                             return@synchronized false
@@ -1954,7 +1959,9 @@ class RemoteChannel private constructor(
                     endQuietLocked(showing = true)
                     val wakeNow = regionUpdatedWhileAttempting
                     regionUpdatedWhileAttempting = false
-                    val showImmediately = manualRetryPending || retryFromMissed || !isTransientFailureLocked()
+                    // Pause the timer during a lookup, but count the whole wait once a round has failed.
+                    val overdue = reconnectingClock?.let { it.elapsedIncludingWaitMs() >= timing.reconnectingMs } == true
+                    val showImmediately = overdue || manualRetryPending || retryFromMissed || !isTransientFailureLocked()
                     manualRetryPending = false
                     retryFromMissed = false
                     if (result !is AttemptResult.Closing) {
@@ -2078,8 +2085,10 @@ class RemoteChannel private constructor(
 
     private suspend fun attemptRound(resume: ResumeRequest?): AttemptResult {
         clearRegionCooldownsIfAsked()
+        val clock = RelayTokenWait(nowMonotonicMs)
         val ctx = synchronized(lock) {
             val p = pairing
+            if (p == null) roundClock = clock
             val pairingLeft = if (p == null) null else maxOf(1L, pairingTimeLeftLocked())
             val dialLimit = if (pairingLeft == null) timing.attemptMs else minOf(timing.attemptMs, pairingLeft)
             val tokenLimit = if (pairingLeft == null) timing.tokenMs else minOf(timing.tokenMs, pairingLeft)
@@ -2102,6 +2111,7 @@ class RemoteChannel private constructor(
                     excluding = null,
                     dialTimeoutMs = dialLimit,
                     tokenTimeoutMs = tokenLimit,
+                    clock = clock,
                 ),
                 regions = relayAccess?.regions != null,
                 relayDisabled = relayDisabled,
@@ -2146,6 +2156,7 @@ class RemoteChannel private constructor(
                         key = key,
                         psk = pairingSecret,
                         dialLimitMs = dialLimitMs,
+                        clock = clock,
                         relayDisabled = relayDisabled,
                         onMissed = { problem, failure ->
                             settledRelay.set(problem to failure)
@@ -2332,6 +2343,7 @@ class RemoteChannel private constructor(
         key: NoiseKeyPair,
         psk: ByteArray?,
         dialLimitMs: Long,
+        clock: RelayTokenWait,
         relayDisabled: Boolean = false,
         onMissed: (RelayProblem?, ConnectionFailure?) -> Unit = { _, _ -> },
         onRefused: () -> Unit = {},
@@ -2389,7 +2401,7 @@ class RemoteChannel private constructor(
                         tr.close()
                         throw CancellationException("Handshake race already finished")
                     }
-                    val route = withTimeoutOrNull(maxOf(1L, dialLimitMs)) {
+                    val route = withTimeoutOrNull(clock.remainingMs(dialLimitMs)) {
                         shake(tr, reach, hostKey, key, psk)
                     } ?: run {
                         tr.close()
@@ -2442,7 +2454,15 @@ class RemoteChannel private constructor(
                         }
                         val res = outcome.result
                         if (res.isSuccess) {
-                            winner = res.getOrThrow()
+                            val opened = res.getOrThrow()
+                            val unavailable = !outcome.isDirect && synchronized(lock) {
+                                onKettuRelay(opened.reach) && officialUnavailable(opened.reach)
+                            }
+                            if (unavailable) {
+                                opened.transport.close()
+                                continue
+                            }
+                            winner = opened
                         } else {
                             val err = res.exceptionOrNull()
                             if (err is RefusedException) {
@@ -2540,6 +2560,7 @@ class RemoteChannel private constructor(
         excluding: String?,
         dialTimeoutMs: Long = timing.attemptMs,
         tokenTimeoutMs: Long = timing.tokenMs,
+        clock: RelayTokenWait? = null,
         maxTier: Int? = null,
         exactTier: Int? = null,
         forFailback: Boolean = false,
@@ -2612,32 +2633,6 @@ class RemoteChannel private constructor(
         val ownOrigins = ownList.mapTo(HashSet()) { it.url }
 
         return {
-            var tokenTimedOut = false
-            val token: String? = if (effectiveHasOfficial) {
-                if (tokenTimeoutMs > 0L) {
-                    var completed = false
-                    val fetched = withTimeoutOrNull(tokenTimeoutMs) {
-                        val tok = access.token(null)
-                        completed = true
-                        tok
-                    }
-                    tokenTimedOut = !completed
-                    fetched
-                } else {
-                    access.token(null)
-                }
-            } else {
-                null
-            }
-            val allowOfficialWithToken = effectiveHasOfficial && token != null
-
-            if (effectiveHasOfficial && token == null && !allowOwn) {
-                if (tokenTimedOut || access.isSignedIn()) {
-                    throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.TOKEN_REFRESH_FAILED)
-                }
-                throw MissedException(RelayProblem.SIGNED_OUT, null)
-            }
-
             fun sortFallback(list: List<RelayEndpoint>): List<RelayEndpoint> {
                 if (list.isEmpty()) return list
                 return synchronized(lock) {
@@ -2679,16 +2674,18 @@ class RemoteChannel private constructor(
             }
 
             suspend fun resolveEndpoints(): List<RelayEndpoint> {
+                val includeOfficial = effectiveHasOfficial && access.canUseOfficial
                 var resolved: List<RelayEndpoint>? = null
                 if (regions != null) {
                     val combined = regions.rankedEndpoints(
                         hostId = hostId,
                         hostRelay = hostRelay,
-                        includeOfficial = allowOfficialWithToken,
+                        includeOfficial = includeOfficial,
                         excluding = excluding,
                         routePreference = routePref,
                         includeFastestRegions = isPairing,
                         lastRelay = lastRelay,
+                        awaitingToken = true,
                     )
                     if (combined.isNotEmpty()) {
                         resolved = synchronized(lock) {
@@ -2702,7 +2699,7 @@ class RemoteChannel private constructor(
                 }
                 if (resolved == null) {
                     val fallback = ArrayList<RelayEndpoint>()
-                    if (allowOfficialWithToken) {
+                    if (includeOfficial) {
                         val groups = hostRelay.groups
                         fun isPermittedFallback(origin: String): Boolean {
                             if (groups == null) return true
@@ -2782,66 +2779,31 @@ class RemoteChannel private constructor(
                 return filtered
             }
 
-            var endpoints = resolveEndpoints()
-            if (endpoints.isEmpty()) {
-                throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
-            }
-
-            suspend fun dial(relays: List<RelayEndpoint>, tok: String?): RelayDialResult {
-                if (trial != null) synchronized(lock) { trial.willDial(relays) }
-                val dialedMs = nowMonotonicMs()
-                return RelayDial.dial(
-                    relays = relays,
-                    id = hostRelay.id,
-                    token = tok,
-                    timeoutMs = timeoutMs,
-                    staggerMs = access.staggerMs,
-                    mode = effective.mode,
-                    tierStaggerMs = timing.priorityTierStaggerMs,
-                    isCoolingDown = { origin -> synchronized(lock) { times.isCoolingDown("relay $origin") } },
-                    open = access.open,
-                    attempted = { origin, attempt ->
-                        val ep = relays.firstOrNull { it.origin == origin }
-                        val isOfficial = ep?.sendsToken ?: regions?.isOfficialOrigin(origin) ?: false
-                        relayDialed(origin, attempt, isOfficial, dialedMs)
-                    },
-                )
-            }
-
-            var given = token
-            var result = dial(endpoints, token)
-            var authRefreshSignedOut = false
-            if (endpoints.any { it.sendsToken } &&
-                token != null &&
-                (result is RelayDialResult.Forbidden ||
-                    (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED))
-            ) {
-                val fresh = if (tokenTimeoutMs > 0L) {
-                    withTimeoutOrNull(tokenTimeoutMs) { access.token(token) }
-                } else {
-                    access.token(token)
-                }
-                if (fresh != null && fresh != token) {
-                    endpoints = resolveEndpoints()
-                    given = fresh
-                    result = dial(endpoints, fresh)
-                } else if (fresh == null &&
-                    result is RelayDialResult.Refused &&
-                    result.refusal == RelayRefusal.UNAUTHORIZED &&
-                    !access.isSignedIn()
-                ) {
-                    authRefreshSignedOut = true
-                }
-            }
-            // The official-only switch was turned on meanwhile: the others are tried instead.
-            while (true) {
-                val joined = result as? RelayDialResult.Joined ?: break
-                if (regions?.isBarred(joined.relay) != true) break
-                if (endpoints.none { it.origin == joined.relay && it.sendsToken }) break
-                joined.socket.close()
-                endpoints = resolveEndpoints()
-                result = dial(endpoints, given)
-            }
+            var dialedMs = nowMonotonicMs()
+            val outcome = access.dial(
+                id = hostRelay.id,
+                timeoutMs = timeoutMs,
+                tokenTimeoutMs = tokenTimeoutMs,
+                plan = {
+                    val relays = resolveEndpoints()
+                    if (trial != null) synchronized(lock) { trial.willDial(relays) }
+                    dialedMs = nowMonotonicMs()
+                    relays to if (isPairing) RelayRoutingMode.AUTO else effective.mode
+                },
+                clock = clock ?: RelayTokenWait(nowMonotonicMs),
+                waiting = { waiting ->
+                    if (clock != null) synchronized(lock) {
+                        // The direct route can win before a cancelled lookup unwinds.
+                        if (roundClock === clock) reconnectingClock?.update(waiting)
+                    }
+                },
+                autoStaggerMs = if (isPairing) 0L else access.staggerMs,
+                tierStaggerMs = timing.priorityTierStaggerMs,
+                isCoolingDown = { origin -> synchronized(lock) { times.isCoolingDown("relay $origin") } },
+                attempted = { origin, attempt, official -> relayDialed(origin, attempt, official, dialedMs) },
+            )
+            val endpoints = outcome.endpoints
+            val result = outcome.result
             when (result) {
                 is RelayDialResult.Joined -> {
                     val joinedEndpoint = endpoints.firstOrNull { it.origin == result.relay }
@@ -2895,7 +2857,7 @@ class RemoteChannel private constructor(
                     throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.TLS_PIN_MISMATCH)
                 is RelayDialResult.Refused -> when (result.refusal) {
                     RelayRefusal.UNAUTHORIZED ->
-                        if (authRefreshSignedOut) {
+                        if (!access.isSignedIn()) {
                             throw MissedException(RelayProblem.SIGNED_OUT, null)
                         } else if (endpoints.any { it.sendsToken }) {
                             throw MissedException(RelayProblem.WRONG_ACCOUNT, null)
@@ -2908,8 +2870,17 @@ class RemoteChannel private constructor(
                         throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_TIMEOUT)
                     else -> throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
                 }
-                RelayDialResult.Unreachable ->
+                RelayDialResult.Unreachable -> {
+                    if (effectiveHasOfficial && !outcome.hadToken) {
+                        if (!outcome.tokenTimedOut && !access.isSignedIn()) {
+                            throw MissedException(RelayProblem.SIGNED_OUT, null)
+                        }
+                        if (outcome.tokenTimedOut || endpoints.any { it.sendsToken }) {
+                            throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.TOKEN_REFRESH_FAILED)
+                        }
+                    }
                     throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
+                }
             }
         }
     }
@@ -3193,6 +3164,9 @@ class RemoteChannel private constructor(
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun officialUnavailable(reach: HostReach): Boolean =
+        relay == null || !relay.canUseOfficial || relay.regions?.bars(reach) == true
 
     /**
      * Classifies whether the actual [reach] uses an official Kettu relay (including bare-IP pinned
@@ -6177,11 +6151,15 @@ class RemoteChannel private constructor(
         _connectionState.value = next
         reconnectingTimerJob?.cancel()
         reconnectingTimerJob = null
+        reconnectingClock = null
         if (next is ConnectionState.Reconnecting) {
+            val clock = RelayTokenWait(nowMonotonicMs)
+            reconnectingClock = clock
+            if (roundClock?.waiting == true) clock.update(true)
             reconnectingTimerJob = scope.launch {
-                delay(timing.reconnectingMs)
+                clock.awaitTimeout(timing.reconnectingMs)
                 synchronized(lock) {
-                    if (_connectionState.value is ConnectionState.Reconnecting) {
+                    if (reconnectingClock === clock && _connectionState.value is ConnectionState.Reconnecting) {
                         setStateLocked(missedStateLocked())
                     }
                 }

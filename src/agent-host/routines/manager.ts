@@ -447,7 +447,7 @@ export class RoutinesManager {
         this.routines.set(routine.id, routine)
       }
     }
-    if (this.deps.file.status === 'corrupt') {
+    if (this.deps.file.status === 'corrupt' && file.routines.length === 0) {
       this.problem = { reason: 'corrupt', backup: this.deps.file.backupPath }
     } else if (this.deps.file.status === 'newer') {
       this.problem = { reason: 'newer', backup: null }
@@ -781,7 +781,11 @@ export class RoutinesManager {
   }
 
   /** `by` is the turn that makes it, when it is not the owner's own; its runs go no further. */
-  async create(draft: RoutineDraft, by: RoutineHold | null = null): Promise<RoutineView> {
+  async create(
+    draft: RoutineDraft,
+    by: RoutineHold | null = null,
+    assertAllowed?: () => void,
+  ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.assertValidSchedule(draft.trigger.schedule, this.now())
     const {
@@ -832,6 +836,8 @@ export class RoutinesManager {
     delete made.deliverTo
     delete made.waiting
     const routine = withHold(made, by)
+    // No await between the last authorization check and the first mutation.
+    assertAllowed?.()
     this.routines.set(routine.id, routine)
     this.save()
     const view = await this.viewOf(routine)

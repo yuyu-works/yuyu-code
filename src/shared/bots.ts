@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
@@ -2452,6 +2453,8 @@ export interface BotGrantAsk {
   requestedFolder?: boolean
   /** The host checked both path and computer grants, including when neither exists. */
   grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when this card asks to unregister one or more registered local sidebar projects. */
@@ -3321,6 +3324,13 @@ export interface BotMemoryProposal {
   entryId: string
   title: string
   description: string
+  /** The session draft, absent on older hosts and when it cannot be shown in full. */
+  body?: string
+  bodyIncomplete?: boolean
+  action?: MemoryAction
+  targetTitle?: string
+  /** The draft and target revision presented for this answer. */
+  digest?: string
   createdAt: number
 }
 
@@ -3455,6 +3465,8 @@ export type BotRemoteCall =
       tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
+  /** Ask about an earlier send without authorizing a new one. */
+  | { kind: 'check_send'; hostId: string; sessionId: string; requestId: string }
   | ({
       kind: 'send_session'
       hostId: string

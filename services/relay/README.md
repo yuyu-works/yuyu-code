@@ -29,6 +29,8 @@
 
 赞助节点可设置 `KETTU_RELAY_RD_UDP=on`，在获批的 `KETTU_RELAY_STUN_LISTEN` 端口上[转发远程桌面画面](./PROTOCOL.md#desktop-video-over-udp)，默认关闭。
 
+如果账号服务已为节点配置独立的四层转发入口，可将 `KETTU_RELAY_NODE_PROXY_IPS` 设为可信代理的回源 IP，用逗号分隔，默认关闭。启用后，该实例仅接受这些地址的 TCP 连接。代理须在 TLS 前发送 PROXY v1 或 v2（TCP4 或 TCP6，不含 TLV），以便节点按真实客户端 IP 限流。请只信任由你控制或能保证来源的代理，限制防火墙入站，并让账号服务的回连验证也经过代理。此设置不会修改节点的注册地址。直连请保留独立实例。转发实例不支持 STUN 或远程桌面。
+
 ## 快速开始
 
 在有 systemd 的 Linux 服务器上，把域名解析过来，放开 80 和 443 端口，然后运行：

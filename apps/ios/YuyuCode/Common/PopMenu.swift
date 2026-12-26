@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Every small menu that opens at its button: one line a row, the icon first, the value and the
 // check at the end, and no text under a name. The one in use sits on a wash with its name in
@@ -101,7 +101,7 @@ extension EnvironmentValues {
 
 /// A button whose menu opens at it. With `primary`, a tap does that and a long press opens the menu.
 struct PopButton<Label: View>: View {
-  let items: () -> [PopItem]
+  private let itemsOnOpen: () -> () -> [PopItem]
   var primary: (() -> Void)?
   @ViewBuilder let label: Label
   @Environment(\.popState) private var pop
@@ -112,8 +112,14 @@ struct PopButton<Label: View>: View {
   init(
     items: @escaping () -> [PopItem], primary: (() -> Void)? = nil, @ViewBuilder label: () -> Label
   ) {
-    self.items = items
+    self.itemsOnOpen = { items }
     self.primary = primary
+    self.label = label()
+  }
+
+  /// Capture a menu's order at the tap while its rows keep reading live values.
+  init(itemsOnOpen: @escaping () -> () -> [PopItem], @ViewBuilder label: () -> Label) {
+    self.itemsOnOpen = itemsOnOpen
     self.label = label()
   }
 
@@ -150,7 +156,7 @@ struct PopButton<Label: View>: View {
 
   private func toggle() {
     guard let pop else { return }
-    if pop.open && pop.from == id { pop.close() } else { pop.show(items, from: id, at: frame) }
+    if pop.open && pop.from == id { pop.close() } else { pop.show(itemsOnOpen(), from: id, at: frame) }
   }
 }
 

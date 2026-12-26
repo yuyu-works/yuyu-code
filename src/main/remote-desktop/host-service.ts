@@ -59,6 +59,7 @@ import {
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
+  supportsRemoteDesktopInput,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
@@ -4133,7 +4134,7 @@ export class RemoteDesktopHostService {
 
   private async forwardViewerInput(
     viewer: ViewerRecord,
-    event: RemoteDesktopInputEvent,
+    input: RemoteDesktopInputEvent,
   ): Promise<void> {
     // A release can arrive in the same control packet. Only yield for a real handoff.
     const generation = viewer.inputGeneration
@@ -4146,17 +4147,20 @@ export class RemoteDesktopHostService {
     ) {
       return
     }
+    const event = this.pluginInput(input)
+    if (!event) return
     if (event.kind === 'key') {
       if (event.action === 'down') viewer.pressedKeys.add(event.code)
       else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
     }
     this.announcePointerInput(viewer, event)
     this.drag.noteInput(event)
-    await this.sendPluginControl(viewer, { type: 'input', event: this.pluginInput(event) })
+    await this.sendPluginControl(viewer, { type: 'input', event })
   }
 
   /** The event without what the running plugin did not name in its capabilities. */
-  private pluginInput(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent {
+  private pluginInput(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent | null {
+    if (!supportsRemoteDesktopInput(this.pluginState.capabilities, event)) return null
     if (
       event.kind !== 'mouseButton' ||
       event.clicks === undefined ||

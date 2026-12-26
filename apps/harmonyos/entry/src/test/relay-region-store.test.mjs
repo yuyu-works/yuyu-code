@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -7,7 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 const source = readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const factory = new Function(...Object.keys(kit), 'http', 'fileIo', 'preferences', 'accountSession', 'accountScopeKey',
-  'AppStorage', 'Date', 'setTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
+  'AppStorage', 'Date', 'setTimeout', 'clearTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
   stripTypeScriptTypes(source) + '\nreturn { store: relayRegions, relayRowsForDisplay };');
 const main = kit.RELAY_URL;
 const region = (id, overrides = {}) => ({
@@ -35,7 +36,7 @@ function setup(session) {
         return 'fixture-main-credential';
       } },
     credentials: [], relayTokenCalls: [],
-    timers: [], etag: '"current"', failWrite: false, identities: [], identifyHost: kit.relayHostId,
+    timers: [], waitTimers: [], etag: '"current"', failWrite: false, identities: [], identifyHost: kit.relayHostId,
   };
   if (session) f.account = session;
   f.signed = (serial, regions) => {
@@ -93,14 +94,30 @@ function setup(session) {
   const values = Object.keys(kit).map(key => overrides[key] ?? kit[key]);
   const result = factory(...values, http, fileIo, prefs, f.account, () => f.scope ?? '',
     { setOrCreate: (_key, snapshot) => f.snapshots.push(snapshot) }, { now: () => f.wall },
-    callback => { f.timers.push(callback); return f.timers.length; },
+    (callback, ms) => {
+      const timers = ms === 200 ? f.waitTimers : f.timers;
+      const timer = () => {
+        const index = timers.indexOf(timer);
+        if (index >= 0) timers.splice(index, 1);
+        callback();
+      };
+      timer.at = f.wall + ms;
+      timers.push(timer);
+      return timer;
+    },
+    timer => {
+      for (const timers of [f.timers, f.waitTimers]) {
+        const index = timers.indexOf(timer);
+        if (index >= 0) timers.splice(index, 1);
+      }
+    },
     async (origin, pin, timeoutMs, signal) => {
       f.pings.push(origin);
       return f.pinPing ? f.pinPing(origin, pin, timeoutMs, signal) : 7;
     },
-    async (origin, path, pin, headers) => {
+    async (origin, path, pin, headers, timeout, signal) => {
       f.pinnedGets.push({ origin, path, pin, headers });
-      return f.pinGet ? f.pinGet(origin, path, pin, headers) : null;
+      return f.pinGet ? f.pinGet(origin, path, pin, headers, timeout, signal) : null;
     },
     { TimeType: { STARTUP: 0 }, getUptime: type => { assert.equal(type, 0); return f.getUptime ? f.getUptime() : f.now; } });
   f.store = result.store;
@@ -602,6 +619,7 @@ const pageFactory = new Function(
   'relayRegions',
   'connectionSponsorStrings',
   'formatSponsorRouteLabel',
+  'accountUnreachableText',
   stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
 );
 const PageLogic = pageFactory(
@@ -616,6 +634,7 @@ const PageLogic = pageFactory(
   setup().store,
   connectionSponsorStrings,
   kit.formatSponsorRouteLabel,
+  remoteText.accountUnreachableText,
 );
 const strings = {
   language: 'en',
@@ -650,6 +669,7 @@ function pageLogic(regionStore = setup().store) {
     regionStore,
     connectionSponsorStrings,
     kit.formatSponsorRouteLabel,
+    remoteText.accountUnreachableText,
   );
   const view = new Logic();
   view.strings = { ...strings };
@@ -1604,6 +1624,56 @@ test('preferredRelayOriginForHost scopes global preference per host and honors p
   assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'own'), 'https://b-own.example');
   f.store.setPreference({ kind: 'own', origin: 'https://b-own.example' });
   assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'official'), null);
+});
+
+test('priority honors a healthy pick only when comparing an eligible relay of the same or lower tier', async () => {
+  const f = setup();
+  await f.start();
+  const own = 'https://own.example';
+  const relay = { id: 'host', urls: [main], own: { url: own },
+    policy: { mode: 'priority', order: ['own:' + own, 'community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'hk', rtt: 15 }, { id: 'primary', rtt: 60 }]));
+  const preferred = current => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', current);
+  const hk = region('hk').origin;
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'own', origin: own });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(preferred(), null);
+  assert.equal(preferred(own), null);
+  const cloudFirst = { ...relay, policy: { mode: 'priority', order: ['community', 'own:' + own] } };
+  assert.equal(f.store.preferredRelayOriginForHost(relay.id, cloudFirst, 'follow', own), hk);
+  assert.equal(preferred(hk), hk);
+  assert.equal(preferred(main), hk);
+  f.store.failed(hk);
+  assert.equal(preferred(main), null);
+  f.store.networkChanged();
+  assert.equal(preferred(main), hk);
+  f.store.noteDrain(hk);
+  assert.equal(preferred(main), null);
+});
+
+test('priority accepts the picked premium sponsor only while that host can use it', async () => {
+  const f = setup();
+  const premium = region('s-prem', { origin: 'https://203.0.113.31:7443', pin: 'pin-s-prem',
+    group: 'community', operator: 'sponsor', pool: 'premium', pro: true });
+  const sponsors = f.signed(2, [premium]);
+  f.verifySponsors = async () => null;
+  f.account.nodeToken = id => id === premium.id ? 'node-token' : null;
+  f.answer = { ...f.answer, sponsors };
+  await f.start();
+  const relay = { id: 'host', urls: [main], policy: { mode: 'priority', order: ['community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'primary', rtt: 60 }]));
+  f.store.setPreference({ kind: 'official', id: premium.id });
+  const preferred = () => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', main);
+  assert.equal(preferred(), null);
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors, regions: [{ id: premium.id, rtt: 120 }] });
+  assert.ok(f.store.resolveTargets(relay).some(target => target.node === premium.id));
+  assert.equal(preferred(), premium.origin);
+  f.store.setOfficialOnly(true);
+  assert.equal(preferred(), null);
 });
 
 test('cold-start QR pairing resolveTargets races top 3 fastest active official regions including pinned IPs alongside relay.urls and own', async () => {
@@ -3216,4 +3286,548 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   const pinned = await dial('https://203.0.113.5:7443', 'pin').catch(error => error);
   assert.equal(sent, 0, 'a revoked credential reached the socket');
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
+});
+
+test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+  const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
+  const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
+    read() { return this.value; }, write(value) { this.value = value; } };
+  const relay = {
+    read(binding) { return binding === this.binding ? this.value : null; },
+    write(binding, value) { this.binding = binding; this.value = value; },
+    remove() { this.value = null; },
+  };
+  const silent = deferred();
+  let online = true;
+  const now = () => f.wall;
+  const service = new kit.AccountService({
+    async request(path) {
+      if (!online) return silent.promise;
+      const body = path === '/api/oauth/token'
+        ? { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 }
+        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'] };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  }, now);
+  const open = () => Object.assign(new kit.AccountSession(service, vault, {}, () => {}, now), { relayVault: relay });
+  const f = setup(open());
+  assert.ok(await open().relayToken());
+  online = false;
+  assert.ok(f.account.initialize());
+  f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
+    version: 1, signed: f.answer, serial: 1, etag: f.etag,
+  }));
+  f.respond = () => silent.promise;
+  const start = deferred();
+  const verify = f.verify;
+  f.verify = async signed => { await start.promise; return verify(signed); };
+  const ready = f.initialize();
+  const near = region('hk').origin;
+  const calls = [];
+  const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+  const id = kit.encodeBase64Url(key.publicKey);
+  const link = new kit.HostConnection({
+    async dialRelay(origin, _id, token) {
+      calls.push([origin, token === 'kr1.near']);
+      throw new kit.HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: refused => f.store.token(refused),
+    relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+    resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  const attempt = link.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [main] }, lastRelay: near }, key)
+    .catch(error => error);
+  await turn();
+  start.resolve();
+  await ready;
+  await turn();
+  silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+  assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
+  assert.equal((await attempt).reason, 'offline');
+});
+
+test('the account service failure reaches the connection summary in both languages', async () => {
+  const f = setup();
+  const { host, relay } = await relayHost(13);
+  await f.store.registerOwnRelays([relay]);
+  await f.identify([host]);
+  const view = pageLogic(f.store);
+  const failed = { ...host, signal: 'unreachable', connectionReason: 'account_unreachable' };
+  for (const [language, label] of [['en', "Can't reach the account service"], ['zh-CN', '连不上账号服务']]) {
+    view.strings = { ...strings, language };
+    const summary = hosts => view.constructor.summaryOf({ status: 'signedIn' }, view.regions, hosts, view.strings);
+    assert.equal(summary([failed]), label);
+    assert.equal(view.reachLabel(failed), label);
+    assert.equal(summary([{ ...failed, connectionReason: undefined }]), "Can't reach");
+    assert.equal(summary([failed, { connection: 'relay' }]), 'Connected');
+  }
+});
+
+async function advanceWaits(f, count = 20) {
+  for (let i = 0; i < count; i++) {
+    for (const callback of f.waitTimers.splice(0)) callback();
+    await turn();
+  }
+}
+
+test('the first round is immediate and extra waits later rank local paths and the reported regions', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  const fast = region('fast');
+  const steady = region('steady');
+  f.answer = f.signed(1, [fast, steady]);
+  let count = 0;
+  f.store.ping = async origin => origin === steady.origin ? 300 : ++count % 5 === 0 ? 660 : 230;
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: fast.id, rtt: 10 }, { id: steady.id, rtt: 10 }]));
+  assert.deepEqual(f.store.preferredRegions(), [fast.id, steady.id]);
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(count, 1);
+  let changed = 0;
+  f.store.onStateChange = () => { changed++; };
+  await advanceWaits(f);
+  assert.deepEqual(f.store.preferredRegions(), [steady.id, fast.id]);
+  assert.ok(changed > 0);
+  assert.equal(f.store.rttForOrigin(fast.origin), 230);
+  assert.equal(f.store.resolveEndpoints(relay)[0], steady.origin);
+  assert.equal(f.store.resolveTargets(relay).find(ep => ep.origin === fast.origin).rttMs, 498);
+  assert.equal(count, 21);
+  await f.store.measureAll();
+  await advanceWaits(f);
+  assert.equal(count, 22);
+  f.store.setPreference({ kind: 'official', id: fast.id });
+  assert.equal(f.store.preferredRegions()[0], fast.id);
+  assert.equal(f.store.resolveEndpoints(relay)[0], fast.origin);
+});
+
+test('sponsor legs include rounded wait cost, disappear on a manual pick and stay silent with no results', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  const node = (id, ip) => region(id, { pin: 'pin-' + id, group: 'community', operator: 'sponsor',
+    origin: 'https://203.0.113.' + ip + ':7443' });
+  const fast = node('s-fast', 31);
+  const steady = node('s-steady', 32);
+  const none = node('s-none', 33);
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.signed(1, [region('primary', { origin: main })]), sponsors: f.signed(2, [fast, steady, none]) };
+  let count = 0;
+  f.pinPing = async (origin, pin) => {
+    if (origin === none.origin) return null;
+    if (origin === steady.origin) return 300;
+    assert.equal(pin, fast.pin);
+    return ++count % 6 === 0 ? 661 : 230;
+  };
+  assert.equal(f.store.preferSponsorMessage(), null);
+  await f.start();
+  await advanceWaits(f);
+  const said = () => JSON.parse(f.store.preferSponsorMessage());
+  assert.deepEqual(said().rtts, [{ id: fast.id, rtt: 424 }, { id: steady.id, rtt: 300 }, { id: none.id, rtt: null }]);
+  assert.deepEqual(said().regions, [steady.id, fast.id]);
+  f.store.setPreference({ kind: 'official', id: fast.id });
+  assert.equal(said().regions[0], fast.id);
+  assert.equal('rtts' in said(), false);
+  f.store.setPreference({ kind: 'auto' });
+  f.store.times.clear();
+  assert.equal(f.store.preferSponsorMessage(), null);
+});
+
+test('follow-up probes stop on background, policy denial, changed pin or network', async t => {
+  for (const reason of ['background', 'policy', 'pin', 'network']) await t.test(reason, async () => {
+    const f = setup();
+    f.store.networkChanged(false);
+    const target = region('timed', { origin: 'https://203.0.113.51:7443', pin: 'pinned' });
+    f.answer = f.signed(1, [target]);
+    let count = 0;
+    f.pinPing = async () => { count++; return 70; };
+    await f.start();
+    await advanceWaits(f, 1);
+    assert.equal(count, 2);
+    if (reason === 'background') f.store.setForeground(false);
+    if (reason === 'policy') f.store.setOfficialRelayAllowed(() => false);
+    if (reason === 'pin') target.pin = 'replaced';
+    if (reason === 'network') f.store.networkChanged();
+    await advanceWaits(f);
+    assert.equal(count, 2);
+    assert.equal(f.store.rttForOrigin(target.origin), 70);
+  });
+});
+
+test('a warm connection needs just one more GET per wait sample and none after permission is lost', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  const near = region('quick');
+  f.answer = f.signed(1, [near]);
+  await f.start();
+  assert.equal(f.pings.length, 2);
+  await advanceWaits(f, 2);
+  assert.equal(f.pings.length, 4);
+  f.store.setOfficialRelayAllowed(() => false);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 4);
+});
+
+test('a failed supplement keeps the last estimate until retry and a new network starts from raw timings', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  const near = region('quick');
+  const far = region('steady');
+  f.answer = f.signed(1, [near, far]);
+  let count = 0;
+  f.store.ping = async origin => origin === far.origin ? 300 : ++count % 5 === 0 ? 630 : 230;
+  await f.start();
+  await advanceWaits(f);
+  assert.equal(f.store.preferredRegions()[0], far.id);
+  f.now += kit.REGION_TIMING.measureEvery;
+  await f.store.measureAll();
+  f.store.ping = async () => null;
+  await advanceWaits(f);
+  assert.equal(f.store.preferredRegions()[0], far.id);
+  f.store.networkChanged();
+  assert.equal(f.store.preferredRegions()[0], near.id);
+});
+
+test('self-hosted waits use the owner pin and stop when that route is no longer permitted', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  const own = { url: 'https://own.example', pin: kit.encodeBase64Url(new Uint8Array(32)) };
+  const relay = { id: 'host', urls: [main], own };
+  let count = 0;
+  f.pinPing = async (origin, pin) => {
+    assert.equal(origin, own.url);
+    assert.equal(pin, own.pin);
+    count++;
+    return 30;
+  };
+  await f.start();
+  await advanceWaits(f);
+  await f.store.registerOwnRelays([relay]);
+  await f.store.measureAll();
+  const before = count;
+  await advanceWaits(f, 2);
+  assert.equal(count, before + 2);
+  f.store.setOwnRelayAllowed(() => false);
+  await advanceWaits(f);
+  assert.equal(count, before + 2);
+});
+
+test('one batch with several changed timings sends a single preference update', async () => {
+  const f = setup();
+  f.store.networkChanged(false);
+  f.store.ping = async () => 80;
+  await f.start();
+  f.store.ping = async () => 120;
+  let updates = 0;
+  f.store.onStateChange = () => { updates++; };
+  await advanceWaits(f);
+  assert.equal(updates, 1);
+});
+
+test('without a paired host, unknown and cellular allow one reading and wifi starts the extra samples', async () => {
+  const f = setup();
+  const near = region('quick');
+  f.answer = f.signed(1, [near]);
+  await f.start();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 2, 'network not known');
+  f.store.networkChanged(true);
+  await f.store.measureAll();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 4, 'cellular');
+  f.store.networkChanged(false);
+  await advanceWaits(f, 2);
+  assert.equal(f.pings.length, 6, 'wifi');
+  f.store.networkChanged(true);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 6, 'the rest of the batch was cancelled');
+  f.store.networkChanged(false);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 26);
+});
+
+function relayHistory(f) {
+  return JSON.parse(f.prefs.get('relayRest') ?? '{"nodes":{}}').nodes;
+}
+
+function restRelay(f, origin) {
+  for (let i = 0; i < 3; i++) f.store.dialed(origin, 'unreachable');
+  // Let the existing short cooldown expire without waiting in real time.
+  f.now += 16 * 60000;
+  f.wall += 16 * 60000;
+}
+
+test('relay rests survive a restart, ignore bad data and count each failed dial only once', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  const own = 'https://own.example';
+  f.store.dialed(hk, 'answered');
+  f.store.failed(hk, false);
+  f.store.failed(own);
+  f.store.dialed(own, 'joined');
+  f.store.dialed(own, 'unreachable');
+  assert.deepEqual(relayHistory(f), {});
+  f.store.dialed(hk, 'joined');
+  f.store.dialed(hk, 'unreachable');
+  assert.deepEqual(relayHistory(f)[hk].failures, [f.wall]);
+  f.store.failed(hk, true);
+  f.store.dialed(hk, 'unreachable');
+  const saved = f.prefs.get('relayRest');
+  assert.deepEqual(relayHistory(f)[hk], { joins: [f.wall], failures: [f.wall, f.wall, f.wall],
+    rests: 1, until: f.wall + 3600000, lastFailure: f.wall });
+  assert.ok(!JSON.stringify(f.snapshot()).includes('lastFailure'));
+  assert.ok(![...f.files.values()].some(value => value.includes('lastFailure')));
+
+  const reopen = async (data, wall) => {
+    const next = setup();
+    next.prefs.set('relayRest', data);
+    next.wall = wall;
+    next.now = 1;
+    await next.start();
+    return next.store;
+  };
+  const reopened = await reopen(saved, f.wall + 60000);
+  assert.equal(reopened.isCoolingDown(hk), false);
+  assert.equal(reopened.preferredRegions().includes('hk'), false);
+  for (const bad of ['{broken', JSON.stringify({ ...JSON.parse(saved), version: 2 }), '']) {
+    assert.ok((await reopen(bad, f.wall)).preferredRegions().includes('hk'));
+  }
+  assert.ok((await reopen(saved, f.wall - 1)).preferredRegions().includes('hk'));
+});
+
+test('relay rests apply before excluding the current path and never leave only main', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  const sh = region('sh').origin;
+  const relay = { id: 'host', urls: [main, hk, sh] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer,
+    [{ id: 'hk', rtt: 1 }, { id: 'sh', rtt: 90 }, { id: 'primary', rtt: 20 }]));
+  restRelay(f, hk);
+  const targets = excluding => f.store.resolveTargets(relay, { includeOfficial: true, excluding }).map(ep => ep.origin);
+  assert.ok(!targets().includes(hk));
+  assert.deepEqual(targets(sh), [main]);
+  assert.deepEqual(f.store.resolveEndpoints(relay, hk, sh), [main]);
+  assert.ok(!f.store.discoveryEndpoints().some(ep => ep.url === hk));
+  assert.ok(!f.store.preferredRegions().includes('hk'));
+  assert.ok(f.store.rttForOrigin(hk) !== null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(targets(sh)[0], hk);
+  assert.equal(f.store.preferredRegions()[0], 'hk');
+  f.store.setPreference({ kind: 'auto' });
+  restRelay(f, sh);
+  assert.ok(targets().includes(hk) && targets().includes(sh));
+  assert.deepEqual(f.store.preferredRegions().sort(), ['hk', 'sh']);
+});
+
+test('relay rests do not consume the cold start slots or let a last relay bypass the filter', async () => {
+  const f = setup();
+  f.answer = f.signed(2, ['hk', 'sh', 'sg', 'jp'].map(id => region(id)));
+  await f.start();
+  const relay = { id: 'cold', urls: [main] };
+  const hk = region('hk').origin;
+  restRelay(f, hk);
+  const endpoints = f.store.resolveEndpoints(relay, hk);
+  assert.ok(!endpoints.includes(hk));
+  assert.equal(endpoints.filter(url => url !== main).length, 3);
+});
+
+test('relay rests combine both preference lists, keep manual sponsors and omit resting legs', async () => {
+  const f = setup();
+  const sponsor = (id, ip) => region(id, { origin: 'https://203.0.113.' + ip + ':7443',
+    pin: 'pin-' + id, group: 'community', operator: 'sponsor' });
+  const [near, far] = [sponsor('s-near', 1), sponsor('s-far', 2)];
+  const sponsors = f.signed(5, [near, far]);
+  f.account.nodeToken = id => 'token-' + id;
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.signed(1, [region('hk'), region('primary', { origin: main })]), sponsors };
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'hk', rtt: 10 }]));
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors,
+    regions: [{ id: near.id, rtt: 5 }, { id: far.id, rtt: 10 }] });
+  const targets = () => f.store.resolveTargets(relay).map(ep => ep.origin);
+  const said = () => JSON.parse(f.store.preferSponsorMessage());
+  restRelay(f, near.origin);
+  f.pinPing = async () => 4;
+  await f.store.measureAll();
+  assert.equal(f.store.rttForOrigin(near.origin), 4);
+  assert.ok(!targets().includes(near.origin));
+  assert.deepEqual(said().regions, [far.id]);
+  assert.deepEqual(said().rtts, [{ id: far.id, rtt: 4 }]);
+  f.store.setPreference({ kind: 'official', id: near.id });
+  assert.ok(targets().includes(near.origin));
+  assert.equal(said().regions[0], near.id);
+  assert.equal(said().rtts, undefined);
+  f.store.setPreference({ kind: 'auto' });
+  restRelay(f, far.origin);
+  assert.equal(said(), null);
+  restRelay(f, region('hk').origin);
+  assert.deepEqual(said().regions.sort(), [far.id, near.id]);
+  assert.deepEqual(f.store.preferredRegions(), ['hk']);
+});
+
+test('relay rest clears at ten stable minutes and not on an ordinary probe or short join', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  restRelay(f, hk);
+  await f.store.measureAll();
+  assert.equal(relayHistory(f)[hk].joins.length, 0);
+  f.store.dialed(hk, 'joined');
+  f.store.stable(hk, f.wall - 599999);
+  assert.equal(relayHistory(f)[hk].rests, 1);
+  f.store.stable(hk, f.wall - 600000);
+  assert.equal(relayHistory(f)[hk], undefined);
+});
+
+const pinnedNode = (id, host) => region(id, { origin: 'https://203.0.113.' + host + ':7443', pin: 'pin-' + id });
+
+test('rest retry sleeps in background, retries once on return and accepts a refusal without timing it', async () => {
+  const f = setup();
+  const node = pinnedNode('west', 8);
+  f.answer = f.signed(1, [node, region('hk')]);
+  await f.start();
+  restRelay(f, node.origin);
+  const deadline = relayHistory(f)[node.origin].until;
+  assert.equal(f.timers.filter(t => t.at === deadline).length, 1);
+  f.store.setForeground(false);
+  assert.equal(f.timers.length, 1); // only the ordinary list refresh
+  f.wall = deadline + 1;
+  await turn();
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(true);
+  await turn();
+  assert.deepEqual(f.pinnedGets, [{ origin: node.origin, path: '/v1/ping', pin: node.pin, headers: undefined }]);
+  const next = relayHistory(f)[node.origin].until;
+  assert.equal(next, f.wall + 4 * 3600000);
+  const rtt = f.store.rttForOrigin(node.origin);
+  f.pinGet = async () => ({ status: 429 });
+  f.wall = next;
+  f.timers.find(t => t.at === next)();
+  await turn();
+  assert.equal(f.pinnedGets.length, 2);
+  assert.equal(f.store.rttForOrigin(node.origin), rtt);
+  assert.equal(relayHistory(f)[node.origin].until, 0);
+  assert.equal(relayHistory(f)[node.origin].rests, 2);
+  assert.equal(f.timers.length, 1);
+  assert.ok(f.store.preferredRegions().includes(node.id));
+});
+
+test('rest retry checks each node once on the new network and ignores an old reply after a join', async () => {
+  const f = setup();
+  const first = pinnedNode('one', 1);
+  const second = pinnedNode('two', 2);
+  f.answer = f.signed(1, [first, second, region('hk')]);
+  await f.start();
+  restRelay(f, first.origin);
+  restRelay(f, second.origin);
+  const late = deferred();
+  let inFlight;
+  f.pinGet = (url, path, pin, headers, timeout, signal) => {
+    if (url === first.origin) {
+      inFlight = signal;
+      return late.promise;
+    }
+    return { status: 503 };
+  };
+  f.store.networkChanged(true, false); // initial reading on restart
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(false);
+  f.store.networkChanged(false);
+  assert.equal(f.pinnedGets.length, 0);
+  f.store.setForeground(true);
+  await turn();
+  assert.deepEqual(f.pinnedGets.map(r => r.origin).sort(), [first.origin, second.origin]);
+  assert.ok(!f.store.preferredRegions().includes(first.id));
+  assert.ok(f.store.preferredRegions().includes(second.id));
+  f.store.setPreference({ kind: 'official', id: first.id });
+  assert.equal(f.store.preferredRegions()[0], first.id);
+  f.store.dialed(first.origin, 'joined');
+  assert.equal(inFlight.aborted, true);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[first.origin].until, 0);
+  assert.equal(relayHistory(f)[first.origin].rests, 1);
+  assert.equal(f.pinnedGets.length, 2);
+});
+
+test('rest retry accepts an HTTP error on a trusted unpinned origin and never contacts a saved address alone', async () => {
+  const f = setup();
+  const hk = region('hk').origin;
+  const removed = region('gone').origin;
+  const saved = { failures: [], joins: [], rests: 1, until: f.wall + 120000, lastFailure: null };
+  f.prefs.set('relayRest', JSON.stringify({ version: 1, nodes: { [removed]: saved, [hk]: saved } }));
+  await f.start();
+  const rtt = f.store.rttForOrigin(hk);
+  f.requests.length = 0;
+  f.respond = async () => ({ responseCode: 403 });
+  f.store.networkChanged(true);
+  await turn();
+  assert.deepEqual(f.requests.map(r => r.url), [hk + '/v1/ping']);
+  assert.equal(f.requests[0].options.usingCache, false);
+  assert.equal(relayHistory(f)[hk].until, 0);
+  assert.equal(f.store.rttForOrigin(hk), rtt);
+  assert.equal(f.httpRequests.at(-1).destroyed, true);
+});
+
+test('rest retry cancels a sponsor request when only official nodes are allowed', async () => {
+  const f = setup();
+  const node = { ...pinnedNode('s-near', 3), group: 'community', operator: 'sponsor' };
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.answer, sponsors: f.signed(2, [node]) };
+  await f.start();
+  restRelay(f, node.origin);
+  const late = deferred();
+  let inFlight;
+  f.pinGet = (url, path, pin, headers, timeout, signal) => { inFlight = signal; return late.promise; };
+  f.store.networkChanged(true);
+  await turn();
+  assert.equal(f.pinnedGets.length, 1);
+  f.store.setOfficialOnly(true);
+  assert.equal(inFlight.aborted, true);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[node.origin].rests, 1);
+  f.store.networkChanged(true);
+  assert.equal(f.pinnedGets.length, 1);
+});
+
+test('rest retry discounts a shared outage without starting another round of checks', async () => {
+  const f = setup();
+  const first = pinnedNode('one', 1);
+  const second = pinnedNode('two', 2);
+  f.answer = f.signed(1, [first, second]);
+  await f.start();
+  restRelay(f, first.origin);
+  restRelay(f, second.origin);
+  f.store.networkChanged(true);
+  await turn();
+  assert.equal(f.pinnedGets.length, 2);
+  for (const node of [first, second]) {
+    assert.equal(relayHistory(f)[node.origin].until, 0);
+    assert.equal(relayHistory(f)[node.origin].rests, 1);
+  }
+  assert.equal(f.timers.length, 1);
+});
+
+test('rest retry discards a late failure when a newer signed list replaces the pin', async () => {
+  const f = setup();
+  const node = pinnedNode('west', 8);
+  f.answer = f.signed(1, [node, region('hk')]);
+  await f.start();
+  restRelay(f, node.origin);
+  const late = deferred();
+  f.pinGet = (url, path, pin) => pin === node.pin ? late.promise : { status: 200 };
+  f.store.networkChanged(true);
+  await turn();
+  const updated = f.signed(2, [{ ...node, pin: 'new-pin' }]);
+  await f.store.adoptHostRegions('host', f.message(updated, [{ id: node.id, rtt: 2 }]));
+  await turn();
+  assert.deepEqual(f.pinnedGets.filter(r => r.path === '/v1/ping').map(r => r.pin), [node.pin, 'new-pin']);
+  late.resolve(null);
+  await turn();
+  assert.equal(relayHistory(f)[node.origin].until, 0);
+  assert.equal(relayHistory(f)[node.origin].rests, 1);
 });

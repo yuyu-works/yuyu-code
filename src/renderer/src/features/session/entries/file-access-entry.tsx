@@ -498,7 +498,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const homeDir = inferHomeDir(entry.paths)
   const allowSingleFile = entry.access === 'read' && !entry.hasDirectory
   const where = hostId !== null ? (other?.name ?? null) : served
-  const hostLabel = where ?? t('fileAccess.thisMac')
+  const hostLabel = where ? markHidden(where) : t('fileAccess.thisMac')
 
   // Settled tool card: collapsed into the `Request file access` tool row when present.
   if (entry.source === 'tool' && entry.outcome !== null) {

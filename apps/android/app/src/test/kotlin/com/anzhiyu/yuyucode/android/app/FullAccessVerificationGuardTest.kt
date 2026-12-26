@@ -171,8 +171,22 @@ class FullAccessVerificationGuardTest {
         val addResBlock = extractBalanced(botSettings, botSettings.indexOf('(', addResIdx), '(', ')')
         assertTrue(
             "BotSshGrantLevel.EXEC" in addResBlock && "mayChooseFullAccess(" in addResBlock,
-            "BotSettingsScreen.kt BotAddResourceSheet onAdd must verify SSH EXEC via mayChooseFullAccess()",
+            "BotSettingsScreen.kt BotAddResourceSheet must verify SSH EXEC via mayChooseFullAccess()",
         )
+
+        assertTrue("botSshTarget(" in applySshBlock)
+        assertTrue(onReqSshBlock.indexOf("saveSshGrant(") > onReqSshBlock.indexOf("mayChooseFullAccess("))
+        val execIdx = addResBlock.indexOf("onSshExecution =")
+        assertTrue(execIdx >= 0, "The resource sheet must pass the selected server to settings")
+        val exec = extractBalanced(addResBlock, addResBlock.indexOf('{', execIdx), '{', '}')
+        assertTrue("server.botSshTarget(" in exec && "mayChooseFullAccess(" in exec)
+        assertTrue(exec.indexOf("saveSshGrant(") > exec.indexOf("mayChooseFullAccess("))
+        val saveIdx = botSettings.indexOf("fun saveSshGrant(")
+        assertTrue(saveIdx >= 0)
+        val save = extractBalanced(botSettings, botSettings.indexOf('{', saveIdx), '{', '}')
+        assertTrue("host.state.value" in save && "shown == null" in save && "shown !=" in save)
+        val check = save.indexOf("sshServers.botSshTarget(")
+        assertTrue(check >= 0 && save.indexOf("host.updateBot(") > check)
 
         val newBot = File(root, "ui/bots/NewBotScreen.kt").readText()
         val newBotAddIdx = newBot.indexOf("BotAddResourceSheet(")

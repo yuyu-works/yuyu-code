@@ -31,6 +31,7 @@ export class ThreadRefDirectory implements ThreadRefLookup {
 
   github?: GitHubReferences;
   onGitHub: (url: string) => void = () => {};
+  onPluginLink?: (url: string) => boolean;
   private sessionId: string = '';
   private stopEvents?: () => void;
 

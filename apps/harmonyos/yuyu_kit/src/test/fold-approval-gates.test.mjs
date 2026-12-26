@@ -93,6 +93,7 @@ for (const path of [
   'theme/SshSessionStrings.ets',
   'theme/WorktreeStrings.ets',
   'yuyu/YuyuBotDiscard.ets',
+  'yuyu/YuyuBotMemoryStrings.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets',
@@ -778,13 +779,57 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
     Date.now = realNowMem;
   }
 
-  // 3. BotMemoryView & BotAVComponents never allow one-tap Remember on bodyless BotMemoryProposal; they open the original session
-  const botMemSrc = readFileSync(new URL('../../../entry/src/main/ets/components/BotMemoryView.ets', import.meta.url), 'utf8');
+  const { BotMemoryView } = load('components/BotMemoryView.ets', { ...parts, hostAdminStrings: () => ({ memoryViewAllOnHost: 'All' }) });
+  const answers = [];
+  const opened = [];
+  const proposal = { id: 's:e', sessionId: 's', entryId: 'e', title: 'Rule', description: '', createdAt: 0, action: 'remember', digest: 'v1' };
+  let current = { ...proposal, body: longBody };
+  const view = open(BotMemoryView, {
+    hostId: 'h', bot: { id: 'b', name: 'Bot' }, palette, lang: 'en',
+    reloadAll: async () => {},
+    store: {
+      isHostConnected: () => true,
+      botMemoryProposalsFor: () => [current],
+      answerBotMemoryProposal: async (...args) => { answers.push(args); },
+    },
+    onOpenSession: (...args) => opened.push(args),
+  });
+  assert.doesNotMatch(textOn(view), /Memory body line 12/);
+  let clock = 1000;
+  Date.now = () => clock;
+  try {
+    await press(view, 'Remember');
+    assert.deepEqual(answers, []);
+    assert.match(textOn(view), /Memory body line 12/);
+    await press(view, 'Remember');
+    assert.deepEqual(answers, []);
+    clock += 1000;
+    await press(view, 'Remember');
+    assert.deepEqual(answers.pop(), ['h', 'b', 's', 'e', true, 'v1']);
+  } finally {
+    Date.now = realNowMem;
+  }
+  current = { ...proposal, body: longBody + ' updated' };
+  assert.doesNotMatch(textOn(view), /Memory body line 12/);
+  await press(view, 'Don’t');
+  assert.deepEqual(answers, [['h', 'b', 's', 'e', false, 'v1']]);
+  current = { ...proposal, action: 'update', targetTitle: 'Original', body: 'Short' };
+  assert.match(textOn(view), /Original/);
+  await press(view, 'Remember');
+  assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true, 'v1']);
+  for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true },
+    { ...proposal, body: 'Legacy', digest: undefined }, { ...proposal, action: 'update', body: 'Unknown' }]) {
+    assert.ok(!controls(view).some(c => c.label === 'Remember'));
+    await press(view, 'Don’t');
+    assert.equal(answers.pop()[3], 'e');
+    await press(view, 'Open session');
+  }
+  assert.deepEqual(opened, Array(4).fill(['h/s', 'e']));
+  view.aboutToDisappear();
+
   const botAvSrc = readFileSync(new URL('../../../entry/src/main/ets/components/BotAVComponents.ets', import.meta.url), 'utf8');
   const botPanelSrc = readFileSync(new URL('../../../entry/src/main/ets/pages/BotPanelPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(botMemSrc, /answerProposal\(prop,\s*true\)/, 'BotMemoryView must not offer direct Remember without body');
   assert.doesNotMatch(botAvSrc, /answerProposal\(prop,\s*true\)/, 'BotAVComponents must not offer direct Remember without body');
-  assert.match(botMemSrc, /onOpenSession\(`\$\{this\.hostId\}\/\$\{prop\.sessionId\}`\)/);
   assert.match(botAvSrc, /onOpenSession\(`\$\{this\.hostId\}\/\$\{prop\.sessionId\}`\)/);
   assert.match(botPanelSrc, /BotMemoryView\(\{[\s\S]*?onOpenSession:/);
 });

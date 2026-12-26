@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/link"
 )
@@ -38,6 +39,18 @@ func parseNode(get func(string) string) (Config, error) {
 		STUNListen: get("KETTU_RELAY_STUN_LISTEN"),
 		RDUDP:      get("KETTU_RELAY_RD_UDP") == "on",
 		DataDir:    get("KETTU_RELAY_DATA"),
+	}
+	if peers := get("KETTU_RELAY_NODE_PROXY_IPS"); peers != "" {
+		if c.STUNListen != "" || c.RDUDP {
+			return Config{}, errors.New("KETTU_RELAY_NODE_PROXY_IPS requires STUN and desktop UDP to be off")
+		}
+		for part := range strings.SplitSeq(peers, ",") {
+			ip, err := netip.ParseAddr(strings.TrimSpace(part))
+			if err != nil || ip.Zone() != "" || !(ip.Unmap().IsGlobalUnicast() || ip.Unmap().IsLoopback()) {
+				return Config{}, errors.New("KETTU_RELAY_NODE_PROXY_IPS needs individual unicast IP addresses")
+			}
+			c.NodeProxyIPs = append(c.NodeProxyIPs, ip.Unmap())
+		}
 	}
 	if !filepath.IsAbs(c.DataDir) {
 		return Config{}, errors.New("KETTU_RELAY_NODE needs KETTU_RELAY_DATA, an absolute path")

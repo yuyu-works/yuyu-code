@@ -3,7 +3,7 @@
 // text as it is written; the host puts the value in only when it starts or connects to the server.
 // It has no `$`, so nothing that fills in `${VARIABLE}` reads it, nor is a variable read as one.
 
-import type { MarketServer } from './marketplace'
+import type { MarketServer, McpSpec } from './marketplace'
 
 const KEY = '[a-z][a-zA-Z0-9_]{0,63}'
 const REFERENCE = new RegExp(`\\{\\{secret:(${KEY})\\}\\}`, 'g')
@@ -40,6 +40,20 @@ export function fillPluginSecrets(
   return text.replace(EITHER, (whole, key: string | undefined, name: string | undefined) =>
     key !== undefined ? secret(key) : variable(name!, whole),
   )
+}
+
+/** Only headers and environment values expand variables. Arguments pass through literally. */
+export function pluginVariables(spec: McpSpec): string[] {
+  const names = new Set<string>()
+  const read = (text: string): void => {
+    for (const match of text.matchAll(EITHER)) {
+      if (match[2]) names.add(match[2])
+    }
+  }
+  for (const item of spec.type === 'http' ? spec.headers : spec.env) {
+    if (!('input' in item)) read(item.value)
+  }
+  return [...names]
 }
 
 /**
