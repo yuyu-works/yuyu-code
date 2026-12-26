@@ -301,10 +301,10 @@ private fun CardProjectPage(
         LazyColumn(
             state = scroll,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "tools") {
+            cardInsetItem(key = "tools") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val canBrowse = online && !missing && (path != null || item.panelSession != null)
                     ProjectShortcut(YuyuIcon.Folder, "Files", canBrowse) { panel(SessionPanelKind.Files) }
@@ -315,13 +315,13 @@ private fun CardProjectPage(
                     ProjectShortcut(YuyuIcon.Routines, "Routines", online) { onNavigate(AppRoute.Routines(host.id)) }
                 }
             }
-            item(key = "search") {
+            cardInsetItem(key = "search") {
                 CardSearch(query, YuyuStrings.tf("Search ^[%lld session](inflect: true)", dispatch.homeSessionCount(item))) { query = it }
             }
-            if (filter != RowFilter.All) item(key = "filter") {
+            if (filter != RowFilter.All) cardInsetItem(key = "filter") {
                 CardListButton(YuyuStrings.t(filter.label) + " ×") { filter = RowFilter.All }
             }
-            if (sections.isEmpty()) item(key = "empty") {
+            if (sections.isEmpty()) cardInsetItem(key = "empty") {
                 ListMessage(YuyuStrings.t(if (rows.isEmpty()) "No sessions yet" else "No matching sessions"))
             }
             cardSections(
@@ -341,14 +341,14 @@ private fun CardProjectPage(
                 val entry = workRows[id]
                 val owner = entry?.bot
                 if (entry != null && owner != null && entry.batch.isNotEmpty()) {
-                    WorkBatchRow(owner, entry, now) { onBatch(owner) }
+                    CardListInset { WorkBatchRow(owner, entry, now) { onBatch(owner) } }
                 } else CardSessionRow(
                     app, node, questions.forNode(node), now, onNavigate, swipe, bot = owner?.bot,
                     chosen = if (selecting) id in selected else null,
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )
             }
-            if (item.archivedCount > 0 && query.isBlank() && !selecting) item(key = "archived") {
+            if (item.archivedCount > 0 && query.isBlank() && !selecting) cardInsetItem(key = "archived") {
                 SectionLabel(YuyuStrings.t("Archived sessions"), item.archivedCount, expanded = false) {
                     onNavigate(AppRoute.ArchivedSessions(host.id, path, noProject = path == null))
                 }

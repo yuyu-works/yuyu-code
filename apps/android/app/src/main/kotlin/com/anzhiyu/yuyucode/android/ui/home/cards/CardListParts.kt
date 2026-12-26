@@ -256,6 +256,16 @@ internal fun SectionLabel(
     }
 }
 
+/** Swipe rows own their inset so their moving surface can reach the screen edge. */
+@Composable
+internal fun CardListInset(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { content() }
+}
+
+internal fun LazyListScope.cardInsetItem(key: String, content: @Composable () -> Unit) {
+    item(key = key) { CardListInset(content) }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 internal fun <T> LazyListScope.cardSections(
     sections: Map<SessionListSection, List<T>>,
@@ -287,7 +297,7 @@ internal fun <T> LazyListScope.cardSections(
         if (closed.isEmpty()) return
         val group = closed.toList()
         closed.clear()
-        item(key = "closed/${group.first()}") {
+        cardInsetItem(key = "closed/${group.first()}") {
             val colors = Palette.colors
             val shape = RoundedCornerShape(18.dp)
             Column(Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.lineSubtle, shape)) {
@@ -316,11 +326,13 @@ internal fun <T> LazyListScope.cardSections(
         emitClosedSections()
         if (section != SessionListSection.Main) {
             stickyHeader(key = id) {
-                SectionLabel(
-                    title(section, entries), sessionSectionCount(section, entries, batchStates),
-                    waiting = section == SessionListSection.Waiting,
-                    expanded = if (foldable) true else null,
-                ) { onExpand(expanded - id) }
+                CardListInset {
+                    SectionLabel(
+                        title(section, entries), sessionSectionCount(section, entries, batchStates),
+                        waiting = section == SessionListSection.Waiting,
+                        expanded = if (foldable) true else null,
+                    ) { onExpand(expanded - id) }
+                }
             }
         }
         items(entries, key = { "row/${key(it)}" }) { row(it) }

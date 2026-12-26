@@ -304,10 +304,10 @@ private fun BotLists(
         }
         LazyColumn(
             state = scroll, modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item("search") {
+            cardInsetItem("search") {
                 CardSearch(
                     query,
                     if (workTab) YuyuStrings.tf("Search ^[%lld session](inflect: true)", work.size)
@@ -315,7 +315,7 @@ private fun BotLists(
                 ) { query = it }
             }
             if (workTab) {
-                if (workSections.isEmpty()) item("empty") {
+                if (workSections.isEmpty()) cardInsetItem("empty") {
                     ListMessage(YuyuStrings.t(if (query.isBlank()) "No dispatched work yet" else "No matching sessions"))
                 }
                 cardSections(
@@ -330,13 +330,14 @@ private fun BotLists(
                     )
                 }
                 if (batch != null && archivedWork.isNotEmpty() && query.isBlank() && !selecting) {
-                    item("archived") {
+                    cardInsetItem("archived") {
                         SectionLabel(YuyuStrings.t("Archived sessions"), archivedWork.size, expanded = showArchivedWork) {
                             showArchivedWork = !showArchivedWork
                         }
                     }
                     if (showArchivedWork) items(archivedWork, key = { "archived/${it.id}" }) { session ->
                         HomeSessionCard(
+                            modifier = Modifier.padding(horizontal = 12.dp),
                             title = session.displayTitle,
                             subtitle = formatCardTime(session.archivedAt ?: session.updatedAt, now),
                             agentId = session.agentId.ifBlank { bot.agentId },
@@ -345,7 +346,7 @@ private fun BotLists(
                     }
                 }
             } else {
-                if (chatSections.isEmpty()) item("empty") {
+                if (chatSections.isEmpty()) cardInsetItem("empty") {
                     ListMessage(YuyuStrings.t(if (query.isBlank()) "Nothing here yet" else "No matching chats"))
                 }
                 cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->

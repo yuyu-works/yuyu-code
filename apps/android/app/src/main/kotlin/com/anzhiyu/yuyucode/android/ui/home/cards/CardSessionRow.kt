@@ -90,7 +90,7 @@ internal fun CardSessionRow(
     val interactive = online && chosen == null
     val readLabel = YuyuStrings.t(if (node.ownUnread) "Read (mark read)" else "Unread")
     HomeCardSwipe(
-        key = node.stableListKey, opened = swipe,
+        key = node.stableListKey, opened = swipe, horizontalInset = 12.dp,
         leading = if (!interactive) emptyList() else listOf(
             SwipeRowAction(if (node.ownUnread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = ::unread),
             SwipeRowAction(if (pinned) YuyuIcon.Unpin else YuyuIcon.Pin, pinLabel, colors.usageOrange, onClick = ::pin),

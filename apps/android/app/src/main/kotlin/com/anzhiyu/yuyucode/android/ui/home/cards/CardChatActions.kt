@@ -120,7 +120,7 @@ internal fun BotListChatRow(
     val readChange = if (unread) ChatChange.Read else ChatChange.Unread
     val interactive = enabled && chosen == null
     HomeCardSwipe(
-        key = chat.id, opened = swipe,
+        key = chat.id, opened = swipe, horizontalInset = 12.dp,
         leading = if (interactive && session != null && !chat.archived) listOf(
             SwipeRowAction(if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = { onChange(readChange) }),
             SwipeRowAction(
