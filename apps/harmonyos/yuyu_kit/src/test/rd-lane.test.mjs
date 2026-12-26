@@ -12,6 +12,7 @@ import {
   ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, LocalNetworkDenied,
 } from '../main/ets/remote-desktop/ClientDataLane.ts';
 import { P2pPunchError } from '../main/ets/remote-desktop/P2PProtocol.ts';
+import * as kit from '../main/ets/index.ts';
 import { RemoteDesktopClient, REMOTE_DESKTOP_PLUGIN_ID } from '../main/ets/remote-desktop/RemoteDesktopClient.ts';
 
 const keys = currentCryptoPrimitives();
@@ -72,7 +73,7 @@ async function fixture() {
           },
         });
         record.send = value => channel.send({ kind: 'json', value });
-        record.write = stream => channel.send({ kind: 'bytes', stream, data: Uint8Array.of(1) });
+        record.write = (stream, data = Uint8Array.of(1)) => channel.send({ kind: 'bytes', stream, data });
         deliver(reply);
       },
     };
@@ -354,7 +355,7 @@ async function nodeFixture(t) {
     transport.renew = async next => { assert.ok(current(next)); log.push('renewed'); };
     return transport;
   };
-  return { options, opened, log, grant, cancel, rd, state, watched, notify: () => watched.forEach(fn => fn()) };
+  return { options, opened, log, grant, cancel, rd, state, socket, watched, notify: () => watched.forEach(fn => fn()) };
 }
 
 test('RD node 16-way compatibility matrix sends no traffic on ordinary relays', async t => {
@@ -574,4 +575,630 @@ test('RD node renews on the same socket before expiry and never revives an expir
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(opened[0].closed, true);
   assert.equal(log.filter(x => x === 'renewed').length, 1);
+});
+
+test('a punch can win during consent without sending a byte to the node or preparing it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, log, opened, cancel } = await nodeFixture(t);
+  const peer = await fixture();
+  options.host.id = options.host.hostKey = peer.options.host.id;
+  options.deviceKey = peer.options.deviceKey;
+  options.controlFeatures = [...features, 'p2p-data'];
+  const punch = Promise.withResolvers(), answer = Promise.withResolvers();
+  options.openPeer = () => punch.promise;
+  let asked = 0, withdrawn = 0;
+  const dial = ClientDataLane.dial(options, { ...rdRequest, consent: () => { asked++; return answer.promise; },
+    withdraw: () => { withdrawn++; } });
+  t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+  await delay(1);
+  assert.deepEqual(log, ['grant'], 'look up the grant while punching');
+  t.mock.timers.tick(2999);
+  await delay(1);
+  assert.equal(asked, 0);
+  t.mock.timers.tick(1);
+  await until(() => asked === 1);
+  assert.deepEqual(log, ['grant']);
+  punch.resolve(await peer.socket('peer'));
+  const lane = await dial;
+  t.after(() => lane.close());
+  assert.equal(lane.route, 'p2p');
+  assert.equal(withdrawn, 1);
+  answer.resolve(true);
+  await delay(1);
+  assert.deepEqual(log, ['grant']);
+  assert.equal(opened.length, 0);
+});
+
+test('desktop paths start after 300ms, let direct catch up and dispose the peer and owner socket', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { options, opened, socket } = await fixture();
+  const cancel = new CancelController();
+  options.signal = cancel.signal;
+  options.host.addresses = [address('test.local')];
+  options.host.relay = { id: relayId, urls: [RELAY_URL], own: { url: owner } };
+  options.relayTargets = [{ origin: owner, sendsToken: false, own: true, pin: null }];
+  const direct = Promise.withResolvers(), stages = [], ends = [];
+  options.dialer.dialDirect = () => direct.promise;
+  options.dialer.dialRelay = () => socket('owner');
+  options.openPeer = () => socket('peer');
+  options.onStage = stage => stages.push(stage);
+  options.onEnded = error => ends.push(error);
+  const dial = ClientDataLane.dial(options, rdRequest);
+  t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+  t.mock.timers.tick(299);
+  assert.deepEqual(stages, ['direct']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stages, ['direct', 'p2p', 'ownRelay']);
+  await until(() => opened.filter(s => s.messages.length).length === 2);
+  t.mock.timers.tick(1100);
+  direct.resolve(await socket('direct'));
+  const lane = await dial;
+  t.after(() => lane.close());
+  assert.equal(lane.route, 'direct');
+  assert.deepEqual(opened.filter(s => !s.closed).map(s => s.name), ['direct']);
+  assert.equal(ends.length, 0);
+});
+
+test('desktop and window use the same approval only after rechecking the live grant', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const f = await nodeFixture(t);
+  const { options, rd, log, grant } = f;
+  let agreed = false, prompts = 0;
+  rd.access.rdApproval = async (accountId, node) => {
+    assert.equal(accountId, account);
+    assert.equal(node, grant.node);
+    return { approved: () => agreed, remember: () => { agreed = true; } };
+  };
+  const consent = async () => { prompts++; return true; };
+  const first = await ClientDataLane.dial(options, { ...rdRequest, consent });
+  first.close();
+  assert.equal(agreed, true, 'remember a checked yes');
+  options.controlFeatures = [...features, 'computer-live-v1'];
+  f.state.reply.features = options.controlFeatures;
+  const { lane } = await ClientDataLane.openComputerLive(options, '01234567-1234-1234-1234-0123456789ab', { consent });
+  lane.close();
+  assert.equal(prompts, 1);
+  agreed = false;
+  log.length = 0;
+  await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, consent: async () => {
+    rd.access.isRdGrantCurrent = () => false;
+    return true;
+  } }));
+  assert.equal(agreed, false);
+  assert.deepEqual(log, ['grant']);
+});
+
+test('a prepared node loses to a punch, or wins after 3s and cancels the outstanding punch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  for (const result of ['peer', 'late', 'failedHere']) {
+    const { options, log, opened, rd, cancel, socket } = await nodeFixture(t);
+    const punch = Promise.withResolvers(), notes = [];
+    options.punchFailed = result === 'failedHere';
+    options.notePunch = through => notes.push(through);
+    options.controlFeatures = [...features, 'p2p-data'];
+    let aborted = false;
+    options.openPeer = signal => { signal.onCancel(() => { aborted = true; }); return punch.promise; };
+    rd.access.rdApproval = async () => ({ approved: () => true, remember: assert.fail });
+    const dial = ClientDataLane.dial(options, { ...rdRequest, consent: assert.fail });
+    t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+    await delay(1);
+    assert.ok(log.includes('dedicated'), 'an approved node dials alongside the punch');
+    await until(() => opened[0]?.messages.length);
+    if (result === 'peer') {
+      punch.resolve(await socket('peer'));
+      const lane = await dial;
+      assert.equal(lane.route, 'p2p');
+      assert.ok(opened[0].closed);
+      assert.equal(log.at(-1)[0], 'cancel');
+      assert.deepEqual(notes, [true]);
+    } else {
+      if (result === 'late') t.mock.timers.tick(3000);
+      const lane = await dial;
+      assert.equal(lane.route, 'rdRelay');
+      assert.ok(aborted);
+      assert.deepEqual(notes, result === 'late' ? [false] : []);
+      assert.equal(opened[0].closed, false);
+    }
+    cancel.abort();
+    assert.ok(opened.every(s => s.closed));
+    assert.equal(log.filter(entry => entry[0] === 'cancel').length, 1);
+  }
+});
+
+test('node close 1000 and 4404 report the host leaving, 44xx refusals are final', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const [code, ending] of [[1000, 'left'], [4404, 'left'], [4403, 'refused'], [4429, 'refused'], [1006, 'lost']]) {
+    const { options, opened } = await nodeFixture(t);
+    const ended = Promise.withResolvers();
+    options.onEnded = ended.resolve;
+    await ClientDataLane.dial(options, rdRequest);
+    opened[0].disconnect(code);
+    assert.equal((await ended.promise).nodeEnd, ending, String(code));
+  }
+});
+
+test('a replacement uses only the control welcome and never combines replaces with takeOver', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const supports of [true, false]) {
+    const { options, opened } = await nodeFixture(t);
+    const features = supports ? ['data-lane', 'remote-desktop-replaces'] : ['data-lane'];
+    const client = new RemoteDesktopClient({ features, route: 'cloud', hostId: options.host.id });
+    const replaces = 'rd_0123456789abcdef';
+    const session = await client.open(options, { mode: 'control', takeOver: true, replaces }, {
+      consent: async () => true, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+    });
+    session.close();
+    const meta = opened[0].messages[1].meta;
+    assert.equal(meta.replaces, supports ? replaces : undefined);
+    assert.equal(meta.takeOver, supports ? undefined : true);
+  }
+});
+
+test('the desktop trace times the node and gives a closed vocabulary for errors and networks', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, grant } = await nodeFixture(t);
+  const lines = [];
+  const write = line => lines.push(line);
+  const trace = new kit.ViewerTrace(false, 'wifi', Date.now, write);
+  options.trace = trace;
+  const lane = await ClientDataLane.dial(options, rdRequest);
+  trace.finish('picture', lane.route);
+  lane.close();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /network=wifi .*rdRelay=0ms.*listed=0ms.*ask=0ms.*prepare=0ms.*prepared=0ms.*socket=0ms.*welcome=0ms.*picked=0ms.*picture=0ms route=rdRelay/);
+  assert.ok(!lines[0].includes(grant.token) && !lines[0].includes(grant.node.id));
+  const bad = new kit.ViewerTrace(true, 'secret', Date.now, write);
+  bad.mark('secret');
+  bad.failed('direct', 'secret');
+  bad.finish('secret', 'secret');
+  assert.doesNotMatch(lines.join(' '), /secret|Test node|invalid|alice|https|example/);
+});
+
+const onChannel = (host, name) => host.messages.find(m => m.target?.channel === 'rd/' + name);
+async function acceptStream(host, name) {
+  await until(() => onChannel(host, name));
+  const open = onChannel(host, name);
+  await host.send({ type: 'lane.ack', stream: open.stream, ok: true, initWindow: 256 * 1024 });
+  return open;
+}
+
+async function openingPaths(t, modern = true, withOwner = false) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const { options, opened, socket } = await fixture();
+  const direct = Promise.withResolvers(), cancel = new CancelController();
+  const picked = [], controls = [], frames = [], ends = [], punch = [], demotions = [];
+  options.signal = cancel.signal;
+  options.host.addresses = [address('test.local')];
+  options.dialer.dialDirect = () => direct.promise;
+  options.openPeer = () => socket('peer');
+  if (withOwner) {
+    options.host.relay = { id: relayId, urls: [RELAY_URL], own: { url: owner } };
+    options.relayTargets = [{ origin: owner, sendsToken: false, own: true, pin: null }];
+    options.dialer.dialRelay = () => socket('owner');
+  }
+  options.selected = route => picked.push(route);
+  options.notePunch = ok => punch.push(ok);
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'direct',
+    features: ['data-lane', ...(modern ? ['remote-desktop-replaces'] : [])] });
+  const result = client.open(options, { mode: 'control', takeOver: true }, {
+    keepViewOnly: () => demotions.push('view'),
+    onControl: event => controls.push(event), onVideo: frame => frames.push(frame),
+    onClose: error => ends.push(error), decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.after(() => cancel.abort());
+  t.mock.timers.tick(300);
+  await until(() => punch[0] === true);
+  direct.resolve(await socket('direct'));
+  const peer = opened.find(s => s.name === 'peer');
+  const first = opened.find(s => s.name === 'direct');
+  await until(() => onChannel(first, 'control'));
+  const control = onChannel(first, 'control');
+  const write = message => first.write(control.stream,
+    kit.encodeRemoteDesktopControlMessage({ viewerId: control.meta.viewerId, ...message }));
+  const startVideo = async () => {
+    await acceptStream(first, 'control');
+    await until(() => onChannel(first, 'video'));
+  };
+  async function usePeer() {
+    assert.equal(peer.closed, false, 'keep the connected peer until both streams open');
+    const next = await acceptStream(peer, 'control');
+    assert.notEqual(next.meta.viewerId, control.meta.viewerId);
+    assert.deepEqual(picked, []);
+    const video = await acceptStream(peer, 'video');
+    const session = await result;
+    assert.equal(session.viewerId, next.meta.viewerId);
+    assert.equal(video.meta.viewerId, session.viewerId);
+    assert.deepEqual(picked, ['p2p']);
+    assert.equal(first.closed, true);
+    assert.equal(session.closed, false);
+    assert.deepEqual(ends, []);
+    return next.meta;
+  }
+  return { first, peer, relay: opened.find(s => s.name === 'owner'), result, picked, control,
+    write, startVideo, usePeer, controls, frames, ends, demotions };
+}
+
+test('direct breaks after welcome and the already connected punch opens the desktop', async t => {
+  const f = await openingPaths(t);
+  assert.deepEqual(f.picked, [], 'welcome alone cannot select a route');
+  f.first.disconnect(1006);
+  const next = await f.usePeer();
+  assert.equal(next.replaces, f.control.meta.viewerId);
+  assert.equal(next.takeOver, undefined);
+});
+
+test('a first opening names the first candidate even when only the third opens both streams', async t => {
+  const f = await openingPaths(t, true, true);
+  assert.equal(f.control.meta.replaces, undefined);
+  f.first.disconnect(1006);
+  await until(() => onChannel(f.peer, 'control'));
+  const second = onChannel(f.peer, 'control').meta;
+  assert.equal(second.replaces, f.control.meta.viewerId);
+  f.peer.disconnect(1006);
+  const third = await acceptStream(f.relay, 'control');
+  assert.equal(third.meta.replaces, f.control.meta.viewerId, 'the first viewer remains the replacement target');
+  assert.equal(third.meta.takeOver, undefined);
+  await acceptStream(f.relay, 'video');
+  assert.equal((await f.result).viewerId, third.meta.viewerId);
+  assert.deepEqual(f.picked, ['ownRelay']);
+});
+
+test('video open timeout keeps the punch and isolates early and late direct events', async t => {
+  const f = await openingPaths(t);
+  await f.startVideo();
+  await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'control' });
+  await f.first.send({ type: 'ping' });
+  await until(() => f.first.messages.some(m => m.type === 'pong'));
+  t.mock.timers.tick(15000);
+  const next = await f.usePeer();
+  await f.write({ type: 'mode.changed', mode: 'view' });
+  await f.write({ type: 'session.closed', reason: 'host_disconnected' });
+  await f.first.write(onChannel(f.first, 'video').stream, kit.encodeRemoteDesktopVideoFrame({
+    kind: 'jpeg', seq: 1, timestampUs: 10, displayIndex: 0, width: 300, height: 200,
+    hardwareEncoded: false, cursorIncluded: false, payload: Uint8Array.of(1),
+  }));
+  f.first.disconnect(1006);
+  await f.peer.write(onChannel(f.peer, 'control').stream, kit.encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId: next.viewerId, activeDisplayIndex: 0, mode: 'control',
+  }));
+  await until(() => f.controls.some(event => event.viewerId === next.viewerId));
+  assert.deepEqual(f.controls.map(event => event.viewerId), [next.viewerId]);
+  assert.deepEqual(f.demotions, [], 'ignore a demotion from the retired path');
+  assert.deepEqual(f.frames, []);
+  assert.deepEqual(f.ends, []);
+});
+
+for (const modern of [true, false]) {
+  test('view-only during setup follows the next viewer ' + (modern ? 'with replaces' : 'on an old host'), async t => {
+    const f = await openingPaths(t, modern);
+    await f.startVideo();
+    await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'control' });
+    await f.write({ type: 'mode.changed', mode: 'view' });
+    await f.first.send({ type: 'ping' });
+    await until(() => f.first.messages.some(m => m.type === 'pong'));
+    assert.deepEqual(f.demotions, ['view'], 'apply the demotion before switching paths');
+    f.first.disconnect(1006);
+    const next = await f.usePeer();
+    assert.equal(next.replaces, modern ? f.control.meta.viewerId : undefined);
+    assert.equal(next.takeOver, undefined);
+    assert.equal(next.mode, 'view');
+    assert.deepEqual(f.demotions, ['view']);
+    assert.deepEqual(f.controls, []);
+  });
+}
+
+for (const end of ['host_disconnected', 'permission_lost', 'remote_off', 'forbidden']) {
+  test('no other path opens when the host stops setup with ' + end, async t => {
+    const f = await openingPaths(t);
+    await f.startVideo();
+    if (end === 'host_disconnected') await f.write({ type: 'session.closed', reason: end });
+    if (end === 'permission_lost') await f.write({ type: 'notice', code: end });
+    if (end === 'remote_off') await f.first.send({ type: 'closing', reason: end });
+    if (end === 'forbidden') await f.first.send({ type: 'lane.ack', ok: false,
+      stream: onChannel(f.first, 'video').stream, error: { code: end, message: 'Denied' } });
+    await until(() => f.peer.closed || onChannel(f.peer, 'control'));
+    assert.deepEqual(f.picked, [], 'no route was established');
+    await assert.rejects(f.result);
+    assert.equal(f.peer.closed, true);
+    assert.equal(onChannel(f.peer, 'control'), undefined);
+    if (end === 'host_disconnected') assert.equal(f.controls.at(-1).reason, end);
+    if (end === 'permission_lost') assert.equal(f.controls.at(-1).code, end);
+  });
+}
+
+test('a pending node question lasts through control and is withdrawn only after video opens', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, socket, opened, log } = await nodeFixture(t);
+  options.controlFeatures = [...features, 'p2p-data'];
+  const peer = Promise.withResolvers(), answer = Promise.withResolvers();
+  options.openPeer = () => peer.promise;
+  const events = [];
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'cloud', features });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: () => { events.push('ask'); return answer.promise; }, withdraw: () => events.push('withdraw'),
+    onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.mock.timers.tick(3000);
+  await until(() => events.length);
+  peer.resolve(await socket('peer'));
+  await acceptStream(opened[0], 'control');
+  await until(() => onChannel(opened[0], 'video'));
+  assert.deepEqual(events, ['ask'], 'the question still matters until video opens');
+  await acceptStream(opened[0], 'video');
+  const session = await result;
+  assert.deepEqual(events, ['ask', 'withdraw']);
+  answer.resolve(true);
+  await delay(1);
+  assert.deepEqual(log, ['grant']);
+  session.close();
+});
+
+test('an old host stays view-only across two failed paths and only the winning ready event is published', async t => {
+  const f = await openingPaths(t, false, true);
+  await f.startVideo();
+  await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'view' });
+  await f.first.send({ type: 'ping' });
+  await until(() => f.first.messages.some(m => m.type === 'pong'));
+  assert.equal(f.peer.closed, false, 'a punch is still available');
+  f.first.disconnect(1006);
+  await until(() => onChannel(f.peer, 'control'));
+  assert.equal(onChannel(f.peer, 'control').meta.mode, 'view');
+  f.peer.disconnect(1006);
+  const control = await acceptStream(f.relay, 'control');
+  assert.equal(control.meta.mode, 'view', 'read-only survives a second lost path');
+  assert.equal(control.meta.takeOver, undefined);
+  assert.equal(control.meta.replaces, undefined);
+  await f.relay.write(control.stream, kit.encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId: control.meta.viewerId, activeDisplayIndex: 0, mode: 'view',
+  }));
+  await acceptStream(f.relay, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['ownRelay']);
+  assert.deepEqual(f.controls.map(e => e.viewerId), [session.viewerId]);
+  assert.equal(new Set([f.control.meta.viewerId, onChannel(f.peer, 'control').meta.viewerId, session.viewerId]).size, 3);
+});
+
+test('a lost punch cannot hide a later node approval timeout', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, socket, opened, log } = await nodeFixture(t);
+  options.controlFeatures = [...features, 'p2p-data'];
+  const peer = Promise.withResolvers(), asked = Promise.withResolvers();
+  options.openPeer = () => opened.length ? Promise.reject(new Error('offline')) : peer.promise;
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'cloud', features,
+    request: async () => ({ enabled: true }) });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: () => { asked.resolve(); return new Promise(() => {}); },
+    onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  }).catch(error => error);
+  t.mock.timers.tick(3000);
+  await asked.promise;
+  peer.resolve(await socket('peer'));
+  await acceptStream(opened[0], 'control');
+  await until(() => onChannel(opened[0], 'video'));
+  opened[0].disconnect(1006);
+  await delay(1);
+  t.mock.timers.tick(120000);
+  assert.equal((await result).relay, 'approval-timeout', 'the last refusal still ends the opening');
+  assert.deepEqual(log, ['grant']);
+});
+
+async function openingNode(t, waiting = false) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, rd, opened, log, state, socket, notify } = await nodeFixture(t);
+  const punch = Promise.withResolvers(), picked = [];
+  let canceled = false;
+  options.punchFailed = !waiting;
+  let welcomed = false;
+  options.onStage = route => { if (route === 'rdRelay') welcomed = true; };
+  options.controlFeatures = [...features, 'p2p-data'];
+  options.openPeer = signal => {
+    signal.onCancel(() => { canceled = true; });
+    return punch.promise;
+  };
+  options.canRetryNode = () => true;
+  options.selected = route => picked.push(route);
+  options.dialer.dialRdRelay = () => socket('node', state.reply);
+  rd.access.rdApproval = async () => ({ approved: () => true, remember: assert.fail });
+  const client = new RemoteDesktopClient({ hostId: options.host.id, features, route: 'cloud',
+    request: async () => ({ enabled: true }) });
+  const result = client.open(options, { mode: 'control' }, {
+    consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  await until(() => welcomed);
+  const node = opened[0];
+  if (!waiting) {
+    await acceptStream(node, 'control');
+    await until(() => onChannel(node, 'video'));
+  }
+  return { node, log, picked, result, socket, punch, opened, canceled: () => canceled,
+    revoke() { rd.access.isRdGrantCurrent = () => false; notify(); } };
+}
+
+for (const [code, reason] of [[4430, 'busy'], [4403, 'forbidden'], [4429, 'refused'], [null, 'revoked']]) {
+  test('a node that is ' + reason + ' during video setup leaves the punch in progress', async t => {
+    const f = await openingNode(t);
+    if (code === null) f.revoke();
+    else f.node.disconnect(code);
+    await until(() => f.node.closed);
+    await delay(1);
+    assert.equal(f.canceled(), false, 'node refusal must leave the punch running');
+    t.mock.timers.tick(1100);
+    await delay(1);
+    assert.equal(f.log.filter(event => event[0] === 'prepare').length, 1, 'never retry a refused node');
+    assert.equal(f.log.filter(event => event[0] === 'cancel').length, 1);
+    f.punch.resolve(await f.socket('peer'));
+    const peer = f.opened.at(-1);
+    await acceptStream(peer, 'control');
+    await acceptStream(peer, 'video');
+    const session = await f.result;
+    assert.deepEqual(f.picked, ['p2p']);
+    assert.equal(session.viewerId, onChannel(peer, 'control').meta.viewerId);
+    assert.equal(session.closed, false);
+    session.close();
+  });
+}
+
+test('a busy node still explains the failure when the remaining punch also breaks', async t => {
+  const f = await openingNode(t);
+  f.node.disconnect(4430);
+  await delay(1);
+  f.punch.resolve(await f.socket('peer'));
+  const peer = f.opened.at(-1);
+  await until(() => peer.closed || onChannel(peer, 'control'));
+  assert.ok(onChannel(peer, 'control'), 'try the remaining route before reporting capacity');
+  peer.disconnect(1006);
+  await assert.rejects(f.result, error => error instanceof DataLaneFailure && error.relay === 'busy' &&
+    error.nodeEnd === 'refused' && error.nodeName === 'Test node' && error.maxStreams === rdEntry.rd.maxStreams);
+  assert.deepEqual(f.picked, []);
+});
+
+test('a host forbidding the video stream over a node ends the entire dial', async t => {
+  const f = await openingNode(t);
+  await f.node.send({ type: 'lane.ack', stream: onChannel(f.node, 'video').stream, ok: false,
+    error: { code: 'forbidden', message: 'Denied', data: { reason: 'rd_owner_disconnected' } } });
+  await until(() => f.node.closed);
+  await delay(1);
+  assert.equal(f.canceled(), true, 'a host refusal must stop the punch even over a node');
+  await assert.rejects(f.result, { code: 'forbidden', dataReason: 'rd_owner_disconnected' });
+  assert.deepEqual(f.picked, []);
+});
+
+for (const reason of ['remote_off', 'removed', 'rejected']) {
+  test('a host refusal on a waiting punch stops all paths immediately: ' + reason, async t => {
+    const f = await openingPaths(t, true, true);
+    await f.startVideo();
+    await f.peer.send({ type: 'closing', reason });
+    await until(() => f.peer.closed);
+    assert.ok(f.first.closed, 'stop the video open without waiting for the direct path to break');
+    assert.ok(f.relay.closed);
+    await assert.rejects(f.result, e => e instanceof DataLaneForbidden && e.message === reason);
+    assert.equal(onChannel(f.relay, 'control'), undefined);
+    assert.deepEqual(f.picked, []);
+  });
+}
+
+test('a lost waiting punch still leaves the owner route available', async t => {
+  const f = await openingPaths(t, true, true);
+  await f.startVideo();
+  f.peer.disconnect(1006);
+  await until(() => f.peer.closed);
+  assert.equal(f.first.closed, false);
+  f.first.disconnect(1006);
+  await acceptStream(f.relay, 'control');
+  await acceptStream(f.relay, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['ownRelay']);
+  session.close();
+});
+
+test('the computer can refuse a desktop before welcome even through a node', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, state, opened } = await nodeFixture(t);
+  state.reply = { type: 'closing', reason: 'removed' };
+  await assert.rejects(ClientDataLane.dial(options, rdRequest), DataLaneForbidden);
+  assert.equal(opened[0].closed, true);
+});
+
+async function waitingNode(t) {
+  const f = await openingNode(t, true);
+  f.punch.resolve(await f.socket('peer'));
+  const peer = f.opened.at(-1);
+  await acceptStream(peer, 'control');
+  await until(() => onChannel(peer, 'video'));
+  assert.equal(onChannel(f.node, 'control'), undefined);
+  return { ...f, peer };
+}
+
+for (const [code, reason] of [[4430, 'busy'], [4403, 'forbidden'], [null, 'policy'], [4431, 'account-limit']]) {
+  test('a waiting node explains the last failure after ' + reason, async t => {
+    const f = await waitingNode(t);
+    if (code === null) f.revoke();
+    else f.node.disconnect(code);
+    assert.equal(f.peer.closed, false);
+    f.peer.disconnect(1006);
+    await assert.rejects(f.result, e => {
+      assert.ok(e instanceof DataLaneFailure, 'report the node refusal, not just the lost punch');
+      assert.equal(e.relay, reason);
+      assert.equal(e.nodeEnd, code === null ? undefined : 'refused');
+      assert.equal(e.nodeName, 'Test node');
+      assert.equal(e.maxStreams, rdEntry.rd.maxStreams);
+      assert.equal(e.peer.kind, 'handshake');
+      return true;
+    });
+    assert.deepEqual(f.picked, []);
+    assert.equal(f.log.filter(entry => entry[0] === 'cancel').length, 1);
+  });
+}
+
+test('a waiting node refusal does not interrupt the punch that opens both streams', async t => {
+  const f = await waitingNode(t);
+  f.node.disconnect(4430);
+  await acceptStream(f.peer, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['p2p']);
+  assert.equal(session.closed, false);
+  session.close();
+});
+
+test('a host refusal through a waiting node stops the punch', async t => {
+  const f = await waitingNode(t);
+  await f.node.send({ type: 'closing', reason: 'remote_off' });
+  await until(() => f.node.closed);
+  assert.equal(f.peer.closed, true);
+  await assert.rejects(f.result, DataLaneForbidden);
+});
+
+for (const reason of ['busy', 'account-limit']) {
+  test('a full node from the last picture reports ' + reason + ' at preparation', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+    const { options, rd } = await nodeFixture(t);
+    options.lastRoute = 'rdRelay';
+    options.controlFeatures = [...features, 'p2p-data'];
+    let punches = 0;
+    options.openPeer = async () => { punches++; throw new Error('unreachable'); };
+    rd.access.rdApproval = async () => ({ approved: () => true });
+    rd.prepare = async () => reason;
+    await assert.rejects(ClientDataLane.dial(options, rdRequest), e =>
+      e instanceof DataLaneFailure && e.relay === reason && e.nodeName === 'Test node');
+    assert.equal(punches, 0, 'report capacity on the previous route without another punch');
+  });
+}
+
+test('a later failed direct dial cannot turn a waiting node limit into a refusal of the punch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, rd, socket, opened } = await nodeFixture(t);
+  const direct = Promise.withResolvers(), prepared = Promise.withResolvers();
+  options.lastRoute = 'rdRelay';
+  options.host.addresses = [address('test.local')];
+  options.dialer.dialDirect = () => direct.promise;
+  options.controlFeatures = [...features, 'p2p-data'];
+  options.openPeer = () => socket('peer');
+  rd.access.rdApproval = async () => ({ approved: () => true });
+  rd.prepare = () => prepared.promise;
+  let welcomed = false;
+  options.onStage = route => { if (route === 'rdRelay') welcomed = true; };
+  const client = new RemoteDesktopClient({ hostId: options.host.id, features, route: 'cloud',
+    request: async () => ({ enabled: true }) });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.mock.timers.tick(300);
+  await until(() => opened.length);
+  const peer = opened[0];
+  await acceptStream(peer, 'control');
+  await until(() => onChannel(peer, 'video'));
+  prepared.resolve();
+  await until(() => welcomed);
+  opened[1].disconnect(4431);
+  direct.reject(new Error('direct unavailable'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peer.closed, false, 'a waiting node cannot veto the opening punch');
+  await acceptStream(peer, 'video');
+  const session = await result;
+  assert.equal(session.viewerId, onChannel(peer, 'control').meta.viewerId);
+  session.close();
 });

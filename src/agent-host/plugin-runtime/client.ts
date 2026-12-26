@@ -171,7 +171,10 @@ export class PluginHostClient {
     this.heard.clear()
   }
 
-  /** Forgets a plugin, as when it is removed or turned off, and unloads its script. */
+  /**
+   * Forgets a plugin, as when it is removed, turned off or replaced by another version,
+   * unloading its script and clearing any crash-disabled state on the plugin host.
+   */
   async unregister(pluginId: string): Promise<void> {
     const generation = this.bumpGeneration(pluginId)
     const hadPlugin = this.plugins.delete(pluginId)
@@ -179,16 +182,22 @@ export class PluginHostClient {
     this.optional.delete(pluginId)
     this.hangs.delete(pluginId)
     this.heard.clear()
-    const needsDeactivate = this.holdsScript(pluginId)
+    // The host can already have restored a hang before its first status reaches us.
+    const needsUnload =
+      hadPlugin || this.statuses.has(pluginId) || this.inFlightActivations.has(pluginId)
     try {
-      if (this.port && needsDeactivate) {
+      if (this.port && needsUnload) {
         this.deactivatedGeneration.set(pluginId, generation)
-        await this.request({ type: 'deactivate', pluginId })
+        try {
+          await this.request({ type: 'deactivate', pluginId, forget: true })
+        } catch (error) {
+          if (!(error instanceof PluginRequestError && error.code === 'unavailable')) throw error
+        }
       }
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
-      if (hadPlugin || hadStatus || needsDeactivate) {
+      if (hadStatus || needsUnload) {
         this.changed([pluginId])
       }
       this.settleIdle()
@@ -648,8 +657,12 @@ export class PluginHostClient {
     this.inFlightActivations.clear()
     this.deactivatedGeneration.clear()
     this.invocations.clear()
-    // Only a disabled plugin outlives the process that held it.
-    this.statuses = new Map([...this.statuses].filter(([, plugin]) => plugin.state === 'disabled'))
+    // A port can change while the previous host is still acknowledging a removal.
+    this.statuses = new Map(
+      [...this.statuses].filter(
+        ([id, plugin]) => plugin.state === 'disabled' && this.plugins.has(id),
+      ),
+    )
     for (const id of this.statuses.keys()) dropped.delete(id)
     this.changed([...dropped])
   }
