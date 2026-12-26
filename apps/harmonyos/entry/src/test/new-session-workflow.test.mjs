@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -91,7 +92,7 @@ test('switching to workflows blocks even a late file picker tap', async () => {
 });
 
 const { WorkflowSheet } = load('components/WorkflowSheet.ets', {
-  ...kit, ...copy, ...load('theme/WorkflowStrings.ets'), ...load('theme/SessionStrings.ets'),
+  ...kit, ...copy, appStoreFallbackError, ...load('theme/WorkflowStrings.ets'), ...load('theme/SessionStrings.ets'),
 });
 
 test('the workflow picker hides old entries until retry succeeds and closes only on a valid pick', async () => {
@@ -136,6 +137,8 @@ test('the workflow picker hides old entries until retry succeeds and closes only
   assert.ok(textOn(sheet).includes('No workflows'));
   client.call = async () => ({});
   await store.refreshWorkflows('h1');
+  assert.equal(store.workflowsLoadedByHost.h1, false);
+  assert.ok(textOn(sheet).includes('Failed to load workflows'));
   assert.ok(controls(sheet).some(c => c.label.includes('Retry')));
   store.hostOnline = () => false;
   assert.ok(textOn(sheet).includes('offline'));

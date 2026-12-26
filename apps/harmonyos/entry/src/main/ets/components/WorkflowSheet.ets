@@ -13,6 +13,7 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { appStoreFallbackError } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -110,8 +111,9 @@ export struct WorkflowSheet {
 
             if (!this.store.hostOnline(this.hostId)) {
               Text(sessionStrings(this.lang).remoteHostOffline).fontColor(this.palette.ink3);
-            } else if (this.store.workflowsErrorByHost[this.hostId]) {
-              Text(this.store.workflowsErrorByHost[this.hostId]).fontColor(this.palette.ink2);
+            } else if (this.store.workflowsLoadedByHost[this.hostId] === false || this.store.workflowsErrorByHost[this.hostId]) {
+              Text(this.store.workflowsErrorByHost[this.hostId] ?? appStoreFallbackError('load_workflows', this.lang))
+                .fontColor(this.palette.ink2);
               Button(workflowCopy(this.lang).retry)
                 .onClick((): void => { void this.store.refreshWorkflows(this.hostId); });
             } else if (!this.store.workflowsLoadedByHost[this.hostId]) {

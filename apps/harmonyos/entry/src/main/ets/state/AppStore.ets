@@ -1265,6 +1265,7 @@ export class AppStore implements BotGrantLabelStore {
   routineRunsByKey: Record<string, RoutineRun[]> = {};
   workflows: WorkflowEntry[] = [];
   private workflowReads: Map<string, LiveSessionRequest> = new Map();
+  // A missing key means no current reply. False means the request ended without a usable list.
   workflowsLoadedByHost: Record<string, boolean> = {};
   workflowsErrorByHost: Record<string, string> = {};
   sessionOutputsByKey: Record<string, SessionOutputs> = {};
@@ -3974,12 +3975,12 @@ export class AppStore implements BotGrantLabelStore {
       this.workflowReads.set(hostId, request);
       const res = await client.call(request);
       if (!current()) return;
-      if (res.workflows === undefined) throw new Error();
+      if (res.workflows === undefined) return;
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
     } catch (error) {
-      if (!current()) return;
-      const hasMsg = error instanceof Error && error.message.trim().length > 0 && !this.isMethodUnavailable(error);
+      if (!current() || this.isMethodUnavailable(error)) return;
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
       const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
       if (hasMsg) {
         this.workflowsFallbackErrorByHost.delete(hostId);
@@ -3988,6 +3989,9 @@ export class AppStore implements BotGrantLabelStore {
       }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     } finally {
+      if (current() && !this.workflowsLoadedByHost[hostId]) {
+        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, false);
+      }
       if (this.workflowReads.get(hostId) === request) this.workflowReads.delete(hostId);
     }
   }
