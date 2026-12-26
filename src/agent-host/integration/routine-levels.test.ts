@@ -108,7 +108,12 @@ interface InsideBots {
 
 async function startHost(userDataPath?: string, skew = 0) {
   const server = new FakeAppServer()
-  server.on('turn/start', (_params, self) => ({ turn: turn(self.nextTurnId()) }))
+  const turns = new Map<string, string>()
+  server.on('turn/start', ({ threadId }, self) => {
+    const turnId = self.nextTurnId()
+    turns.set(String(threadId), turnId)
+    return { turn: turn(turnId) }
+  })
   server.on('turn/interrupt', ({ threadId, turnId }, self) => {
     self.notify('turn/completed', { threadId, turn: turn(String(turnId), 'interrupted') })
     return {}
@@ -263,6 +268,8 @@ async function startHost(userDataPath?: string, skew = 0) {
   }
   return {
     host,
+    server,
+    turns,
     window,
     bots,
     sessions,
@@ -923,5 +930,79 @@ describe('a synced Routine', () => {
     const [routine] = await routines.listRawForSync()
     expect(routine).toMatchObject({ id })
     expect(routine!.hold).toBeUndefined()
+  })
+})
+
+describe('Bot Routine permissions after an Overview answer (#1361)', () => {
+  async function scheduled(full = true, workspace = true) {
+    const folder = await keptFolder()
+    const h = await startHost(folder)
+    const botId = await makeBot(h, 'full')
+    const routineId = await ownRoutine(h, {
+      botId,
+      projectPath: workspace ? null : h.host.project,
+      botFullAccess: full,
+      permissionMode: undefined,
+    })
+    h.forward(HOUR + 60_000)
+    const { sessionId, trigger } = await h.runOf(routineId, 'my own routine')
+    expect(trigger).toBe('schedule')
+    const { id } = h.host.host.agentInbox.add({
+      sessionId,
+      botId,
+      routineId,
+      kind: 'hand_off',
+      title: 'Fetch changes?',
+      taskTitle: 'Mine',
+    })
+    const threadId = h.server.sent('turn/start').find((p) =>
+      JSON.stringify(p).includes('my own routine'),
+    )!.threadId as string
+    h.server.notify('turn/completed', { threadId, turn: turn(h.turns.get(threadId)!, 'completed') })
+    await vi.waitFor(async () => expect((await h.routines())[0]!.activeRun).toBeNull())
+    const reopen = async () => {
+      await h.stop()
+      return startHost(folder, HOUR + 60_000)
+    }
+    const answer = async (next: Host) => {
+      await next.window.request('agentInbox.answer', { id, answer: { text: 'Please fetch' } })
+      const sandbox = await next.sandboxOf('Please fetch', sessionId)
+      const mode = (await next.sessions.snapshot(sessionId)).session.config.find(
+        (option) => option.category === 'mode',
+      )?.value
+      return { sandbox, mode }
+    }
+    const approval = async (next: Host, command = 'git fetch') => {
+      const { answer } = next.server.request('item/commandExecution/requestApproval', {
+        threadId,
+        turnId: next.turns.get(threadId),
+        itemId: 'fetch',
+        command,
+        cwd: next.sessions.summary(sessionId).projectPath,
+        reason: null,
+        startedAtMs: 1,
+      })
+      let decision: unknown
+      void answer.then((value) => (decision = value))
+      return vi.waitFor(() => {
+        if (decision) return decision
+        if (next.sessions.summary(sessionId).permissionCount) return 'asked'
+        throw new Error('No approval or decision yet')
+      })
+    }
+    return { h, botId, routineId, sessionId, reopen, answer, approval }
+  }
+
+  it('starts an explicitly full Bot workspace run in Full access', async () => {
+    const { h, sessionId } = await scheduled()
+    expect(await h.sandboxOf('my own routine', sessionId)).toBe('dangerFullAccess')
+  })
+
+  it.each(['live', 'reopened'])('allows git fetch after an answer in a %s run', async (state) => {
+    const { h, reopen, answer, approval } = await scheduled()
+    const next = state === 'live' ? h : await reopen()
+    const options = await answer(next)
+    expect(await approval(next)).toEqual({ decision: 'accept' })
+    expect(options).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
   })
 })
