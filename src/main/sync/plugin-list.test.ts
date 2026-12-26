@@ -294,10 +294,34 @@ it('keeps the 0.2.13 folder credential and quota source on a new computer', asyn
   const received: Record<string, Record<string, string>> = {}
   const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
   expect(await b.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+  // Credentials tagged with a source wait for the installation to be visible.
+  expect(await b.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
   const [plugin] = await b.host().plugins.list()
   expect(received[plugin!.id]).toEqual(credential)
   const [quota] = b.host().plugins.quotaSources('en')
   expect(pluginQuotaSourceKey(quota!.pluginId, quota!.decl.id)).toBe(`plugin:${legacy}:usage`)
+  const writes = gateway.writes('acc', 'secrets')
+  for (const each of [a, b, a, b]) expect((await each.sync.sync()).conflicts).toEqual([])
+  expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+})
+
+it('keeps credentials off a different branch installed first on the other computer', async () => {
+  const gateway = new FakeSyncGateway()
+  const repos = pluginRepos()
+  const tokens: Record<string, Record<string, string>> = {}
+  const received: typeof tokens = {}
+  const a = await pluginComputer(gateway, repos, 'dev-a', undefined, tokens)
+  const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
+  const beta = `${REVIEW_KIT}/tree/beta`
+  const { id } = await a.host().install(beta)
+  await a.host().install(REVIEW_KIT)
+  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+  await b.host().install(beta)
+  tokens[id] = { token: 'beta-only' }
+  for (const each of [a, b, b, a, b]) {
+    expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    expect(received[id]).toBeUndefined()
+  }
 })
 
 /** An older app used the URL as entered, both in its sync state and in the vault. */

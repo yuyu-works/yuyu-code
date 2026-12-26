@@ -1082,6 +1082,7 @@ function arrivedBase(
 
 /** An item as this version sends it, without the addresses of a key, so those are no change. */
 function asSentHere(domain: ConfigSyncDomain, value: unknown): unknown {
+  if (isFields(value) && value.kind === 'plugin_secret') return value
   return domain === 'secrets' ? withoutLaterFields(value) : value
 }
 
@@ -2435,6 +2436,7 @@ export class ConfigSyncManager {
               chosenValue = {
                 kind: 'plugin_secret',
                 pluginId,
+                sourceId: (conflict.remoteValue as { sourceId?: string }).sourceId,
                 values: resolveProfileFields(values, remote, choice),
               }
             } else if (conflict.remoteChecksum !== 'deleted') {
