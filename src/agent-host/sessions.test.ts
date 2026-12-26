@@ -57254,13 +57254,15 @@ describe('role start options', () => {
         key: () => Buffer.alloc(32),
       }),
     })
-    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(async ({ providerId, model }) => ({
-      providerId,
-      model,
-      protocol: 'responses',
-      converted: false,
-      launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
-    }))
+    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(
+      async ({ providerId, model }) => ({
+        providerId,
+        model,
+        protocol: 'responses',
+        converted: false,
+        launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
+      }),
+    )
     return providers
   }
 
@@ -57428,7 +57430,10 @@ describe('role start options', () => {
       const manual = values('a', 'medium')
       expect(await actual(warm.id)).toMatchObject(defaults)
       await sessions.setConfigOption(warm.id, 'depth', 'medium')
-      const adopted = await sessions.create({ ...base, preparedId: warm.id, options: manual }, 'win')
+      const adopted = await sessions.create(
+        { ...base, preparedId: warm.id, options: manual },
+        'win',
+      )
       expect(adopted.id).toBe(warm.id)
       expect(await actual(adopted.id)).toMatchObject(manual)
       expect(options.rememberedOf(agentId)).toEqual(manual)

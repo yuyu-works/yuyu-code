@@ -1172,9 +1172,7 @@ function DraftComposer({
   }, [paneId, hostId, agentId, shownProviderId])
   const roleAgents = useMemo(() => menuAgents(onAgents ?? []), [onAgents])
   const overrides = useRoleChoice((s) => s.overrides)
-  const manual = useAgentOptionsStore((s) =>
-    agentId ? picksOf(s, hostId, agentId) : undefined,
-  )
+  const manual = useAgentOptionsStore((s) => (agentId ? picksOf(s, hostId, agentId) : undefined))
   const readyConfig = useAgentOptionsStore((s) =>
     agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
   )

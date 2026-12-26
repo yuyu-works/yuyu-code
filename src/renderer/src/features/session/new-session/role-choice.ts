@@ -58,7 +58,11 @@ export function roleStarted(): void {
 }
 
 /** Record the destination even when its options have not arrived yet. */
-export function overrideRole(kind: 'model' | 'effort', hostId: string | null, agentId: AgentId): void {
+export function overrideRole(
+  kind: 'model' | 'effort',
+  hostId: string | null,
+  agentId: AgentId,
+): void {
   const key = agentKey(hostId, agentId)
   useRoleChoice.setState(({ overrides }) => ({
     overrides: { ...overrides, [key]: { ...overrides[key], [kind]: true } },
