@@ -281,7 +281,8 @@ function RemoteScreenWatch({
     null,
   )
   const wheelRafRef = useRef<number | null>(null)
-  const hasDrawnLiveFrameRef = useRef(false)
+  // React clears the DOM ref before the detach effect takes the thumbnail.
+  const drawnCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
@@ -291,7 +292,17 @@ function RemoteScreenWatch({
     session?.phase === 'live' &&
     session.mode === 'control'
   const interactiveRef = useRef(interactive)
-  useEffect(() => {
+  const bindCanvas = useCallback(
+    (canvas: HTMLCanvasElement | null) => {
+      canvasRef.current = canvas
+      canvasCtxRef.current = null
+      if (!canvas) return
+      drawnCanvasRef.current = null
+      setRemoteDesktopCanvasInteractive(hostId, canvas, interactiveRef.current)
+    },
+    [hostId],
+  )
+  useLayoutEffect(() => {
     interactiveRef.current = interactive
     setRemoteDesktopCanvasInteractive(hostId, canvasRef.current, interactive)
   }, [hostId, interactive])
@@ -310,7 +321,6 @@ function RemoteScreenWatch({
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
       if (!canvas) return
-      hasDrawnLiveFrameRef.current = true
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
         canvas.height = height
@@ -326,6 +336,7 @@ function RemoteScreenWatch({
       }
       if (!ctx) return
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      drawnCanvasRef.current = canvas
     },
     [],
   )
@@ -351,7 +362,7 @@ function RemoteScreenWatch({
     let cancelled = false
     const img = new Image()
     img.onload = () => {
-      if (cancelled || hasDrawnLiveFrameRef.current) return
+      if (cancelled || drawnCanvasRef.current) return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -373,10 +384,12 @@ function RemoteScreenWatch({
 
   // Attach to (or start) the global keep-alive Remote Desktop session on mount.
   useEffect(() => {
-    hasDrawnLiveFrameRef.current = false
-    const canvas = canvasRef.current
+    drawnCanvasRef.current = null
     const sink = {
-      canvas,
+      // Retry replaces the canvas without remounting this pane.
+      get canvas() {
+        return canvasRef.current
+      },
       interactive: interactiveRef.current,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
@@ -387,7 +400,7 @@ function RemoteScreenWatch({
         cancelAnimationFrame(wheelRafRef.current)
         wheelRafRef.current = null
       }
-      const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
+      const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
@@ -644,7 +657,7 @@ function RemoteScreenWatch({
           }
         >
           <canvas
-            ref={canvasRef}
+            ref={bindCanvas}
             aria-label={hostName}
             className={interactive ? 'kp-cwin kp-cwin--interactive' : 'kp-cwin'}
             style={{ borderRadius: box?.radius ?? WINDOW_RADIUS }}
