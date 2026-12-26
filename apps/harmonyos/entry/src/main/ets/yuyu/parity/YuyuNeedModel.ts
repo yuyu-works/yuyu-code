@@ -1,5 +1,5 @@
 import {
-  groupResolvedByDay, permissionOpenKey, resolveBatchPermissionTarget,
+  groupResolvedByDay, permissionToVerify, resolveBatchPermissionTarget,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
@@ -83,11 +83,17 @@ export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
 }
 
+// A later permission can reuse the same session entry, even before its details arrive.
+export function batchAnswerKey(itemId: string, requestId: string): string {
+  return JSON.stringify([itemId, requestId]);
+}
+
 export function batchIdentity(item: NeedItem): string {
   const req = item.request?.asks ?? item.request;
   const permission = req?.entry?.permission;
-  return JSON.stringify([item.hostId, item.id, item.sessionId ?? '', item.request?.id ?? '',
-    permission ? permissionOpenKey(permission) : '']);
+  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.askedAt, item.botId,
+    item.botHomeHostId, item.request?.id, req?.entryId, permission?.resolvedOptionId, permission?.options,
+    permission ? permissionToVerify(permission, permission.options[0]?.optionId ?? '') : '']);
 }
 
 // A menu item may outlive the requests that were on screen. A changed batch
@@ -104,9 +110,12 @@ function answered(row: NeedReview, pending: Record<string, PendingSessionAskStat
     if (item.request && state?.answeredRequestIds?.includes(item.request.id)) return true;
     if (state?.answeredHere) return true;
   }
-  // The existing resolved list prefixes the original review key with "blk:".
+  // Single answers use the original review key. Batch answers also name the permission.
   const at = done.get(needKey(row));
-  return at !== undefined && at >= row.at;
+  if (at !== undefined && at >= row.at) return true;
+  const request = item?.request?.asks ?? item?.request;
+  const requestId = request?.entry?.permission?.requestId;
+  return !!requestId && done.has(scopedKey(row.hostId, batchAnswerKey(row.key, requestId)));
 }
 
 export function needView(input: NeedInput, now: number): NeedView {
