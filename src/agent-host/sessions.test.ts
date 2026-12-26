@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
+import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -87,6 +88,7 @@ import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
+import { IdleRelease } from './idle-release'
 import { SessionTools } from './session-tools'
 import type { SessionToolsDeps } from './session-tools/types'
 import { createValidators } from './validate'
@@ -110,11 +112,14 @@ import type {
   SessionTimings,
 } from './sessions/deps'
 import {
+  JsonFile,
+  parseSessionsFile,
   projectHooksFile,
   projectMcpFile,
   projectsFile,
   returnedFile,
   sessionsFile,
+  writeFileAtomic,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
@@ -139,7 +144,7 @@ import {
 } from './threads/model'
 import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
-import type { WorktreeManager } from './worktrees/manager'
+import type { PrepareState, WorktreeManager } from './worktrees/manager'
 
 const RM_TEMP_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const
 
@@ -168,6 +173,7 @@ function manager(
   projects: Partial<Projects> = {},
   extra: {
     dataDir?: string
+    file?: SessionManagerDeps['file']
     userDataPath?: string
     platform?: Platform
     appVersion?: string
@@ -258,7 +264,7 @@ function manager(
           ...projects,
         }) as unknown as Projects,
     scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
-    file: sessionsFile(rootDir, log),
+    file: extra.file ?? sessionsFile(rootDir, log),
     ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
@@ -32154,32 +32160,61 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     expect(closedSessions).toContain('acp-wt-ok')
   })
 
-  it('内存 critical (limit: 0) 下 worktree setup 失败后清理 heldFirst 并正常回收进程', async () => {
+  const first = 'Prompt before setup fails'
+  const failure = {
+    state: 'setup-failed',
+    failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
+  } as const
+
+  async function worktreeSession(
+    options: {
+      critical?: boolean
+      failed?: boolean
+      disconnect?: boolean
+      bot?: boolean
+      file?: SessionManagerDeps['file']
+    } = {},
+  ) {
     const repo = path.join(dir, 'repo-wt-limit-zero-fail')
     const wtPath = path.join(dir, 'wt-limit-zero-fail')
     await mkdir(repo, { recursive: true })
     await mkdir(wtPath, { recursive: true })
 
-    let onPrepareState:
-      | ((
-          state:
-            | { state: 'setup' }
-            | {
-                state: 'setup-failed'
-                failure: { stage: 'setup'; exitCode: number; message: string }
-              },
-        ) => void)
-      | null = null
+    let onPrepareState: (state: PrepareState) => void = () => {
+      throw new Error('Worktree preparation has not started')
+    }
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    cleanups.push(() => db.close())
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      page: async (id, before) => db.page(id, before ?? null),
+      write: async (id, change) => db.write(id, change),
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
     const closedSessions: string[] = []
     const prompts: string[] = []
 
+    const config: ConfigOption[] = []
+    if (options.bot) {
+      config.push({
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [{ value: 'auto', name: 'Auto' }],
+      })
+    }
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
-      register: () => {},
+      register: () => {
+        if (options.disconnect) connection.isClosed = true
+      },
       unregister: () => {},
       reopen: () => {},
-      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-fail', config: [] })),
+      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-fail', config })),
       resumeSession: vi.fn(async () => ({ config: [] })),
       closeSession: vi.fn(async (sid: string) => {
         closedSessions.push(sid)
@@ -32196,61 +32231,416 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
       connection,
       harnessVersion: '1.5.26',
     }
-    const { sessions } = manager(
-      {},
-      {
-        agents: {
-          name: () => 'Antigravity',
-          signedIn: () => {},
-          ensureReady: async () => runtime,
-          runtime: () => runtime,
-          status: () => ({ capabilities: runtime.init.capabilities }),
-        },
-        worktrees: {
-          settings: () => ({ waitForSetup: true }) as never,
-          create: async () => ({
-            path: wtPath,
-            branch: 'kettu/wt-fail',
-            base: 'main',
-            baseOid: 'abc123',
-          }),
-          prepare: (_project: string, _wt: unknown, onState: (s: never) => void) => {
-            onPrepareState = onState as unknown as typeof onPrepareState
-            onState({ state: 'setup' } as never)
-            return Promise.resolve({ state: 'setup' } as never)
-          },
-          stop: () => {},
-        },
-        idleRelease: {
-          rule: () => ({ outOfView: 0, inView: 0, limit: 0, now: true }),
-          memoryState: () => 'critical',
-          guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
-          setActive: () => {},
-          notify: () => {},
-        } as never,
-      },
-    )
-    await sessions.load()
-
-    const created = await sessions.create({
-      agentId: 'antigravity',
-      projectPath: repo,
-      worktree: { base: 'main' },
-      prompt: [{ type: 'text', text: 'Prompt before setup fails' }],
+    const idleRelease = new IdleRelease({
+      platform: 'darwin',
+      settings: () => ({ release: 'auto', inView: 15, outOfView: 5, limit: null }),
+      log,
+      changed: () => {},
     })
+    idleRelease.heard({ state: 'critical', available: 0 })
+    const extra: Parameters<typeof manager>[1] = {
+      threads,
+      idleRelease: options.critical ? idleRelease : undefined,
+      agents: {
+        name: () => 'Antigravity',
+        signedIn: () => {},
+        ensureReady: async () => runtime,
+        runtime: () => runtime,
+        status: () => ({ capabilities: runtime.init.capabilities }),
+      },
+      worktrees: {
+        settings: () => DEFAULT_WORKTREE_SETTINGS,
+        create: async () => ({
+          path: wtPath,
+          branch: 'kettu/wt-fail',
+          base: 'main',
+          baseOid: 'a'.repeat(40),
+        }),
+        prepare: async (_project, _wt, onState) => {
+          onPrepareState = onState
+          const state: PrepareState = options.failed ? failure : { state: 'setup' }
+          onState(state)
+          return state
+        },
+        isPreparing: () => false,
+        stop: () => {},
+      },
+    }
+    const createManager = (file?: SessionManagerDeps['file']) =>
+      manager(
+        {},
+        { ...extra, file, runningSessions: options.file && runningSessionsFile(dir, log) },
+      ).sessions
+    const sessions = createManager(options.file)
+    await sessions.load()
+    await sessions.reconcileInterruptedOnStartup()
+    const target = { agentId: 'antigravity', projectPath: repo } as const
+    const prompt = [{ type: 'text' as const, text: first }]
+    const create = () => sessions.create({ ...target, worktree: { base: 'main' }, prompt })
+    const fail = () => onPrepareState(failure)
+    const ready = () => onPrepareState({ state: 'ready' })
+    return { sessions, createManager, create, target, prompt, fail, ready, closedSessions, prompts }
+  }
 
-    // setup 期间受保护。
-    await new Promise((resolve) => setTimeout(resolve, 30))
+  it('内存 critical (limit: 0) 下 worktree setup 失败后清理 heldFirst 并正常回收进程', async () => {
+    const { sessions, create, fail, closedSessions, prompts } = await worktreeSession({
+      critical: true,
+    })
+    const created = await create()
     expect(closedSessions).toEqual([])
     expect(sessions.summary(created.id).status).toBe('ready')
 
-    // setup 失败后，应清理 heldFirst 并触发 refreshRelease，在 limit: 0 下立刻释放会话。
-    onPrepareState!({
-      state: 'setup-failed',
-      failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
-    })
+    fail()
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('closed'))
     expect(closedSessions).toContain('acp-wt-fail')
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(created.id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(closedSessions).toHaveLength(2))
+    expect(prompts).toEqual([first])
+  })
+
+  it.each(['retry', 'skip'])('sends the first prompt once after %s', async (action) => {
+    const { sessions, create, fail, ready, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    expect(prompts).toEqual([])
+    if (action === 'retry') {
+      sessions.retryWorktreeSetup(id)
+      expect(sessions.summary(id).worktree?.state).toBe('setup')
+      expect(prompts).toEqual([])
+      ready()
+    } else {
+      sessions.skipWorktreeSetup(id)
+    }
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const { entries, session } = await sessions.open(id)
+    expect(entries.filter((entry) => entry.kind === 'user')).toHaveLength(1)
+    expect(
+      entries.some((e) => e.kind === 'notice' && e.noticeCopy?.kind === 'closed_before_sent'),
+    ).toBe(false)
+    expect(session.queue).toEqual([])
+    expect(prompts).toEqual([first])
+  })
+
+  it.each(['retry', 'skip'])('keeps the queue on disk until %s after restart', async (action) => {
+    const { sessions, create, createManager, fail, ready, prompts, prompt } =
+      await worktreeSession()
+    const { id } = await create()
+    fail()
+    sessions.shutdown()
+    await sessions.flush()
+
+    const restored = createManager()
+    await restored.load()
+    expect(restored.summary(id).worktree?.state).toBe('setup-failed')
+    const { session, entries } = await restored.open(id)
+    const entry = entries.find((e) => e.kind === 'user')
+    expect(session.queue).toMatchObject([{ content: prompt, unsentEntry: entry?.id }])
+    expect(session.queuePaused).toBe(false)
+    expect(prompts).toEqual([])
+    if (action === 'retry') {
+      await restored.resumeQueue(id)
+      expect(restored.summary(id).status).toBe('closed')
+      restored.retryWorktreeSetup(id)
+      expect(prompts).toEqual([])
+      ready()
+    } else {
+      restored.skipWorktreeSetup(id)
+    }
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+    expect((await restored.open(id)).entries.filter((e) => e.kind === 'user')).toHaveLength(1)
+    expect(prompts).toEqual([first])
+  })
+
+  async function worktreeWithFailingIndex() {
+    let blocked = false
+    const failedWrite = vi.fn()
+    const file = new JsonFile<SessionsFile>({
+      file: sessionsFile(dir, log).file,
+      version: 1,
+      migrations: {},
+      parse: parseSessionsFile,
+      empty: () => ({ version: 1, sessions: [] }),
+      log,
+      writeFile: async (target, data) => {
+        if (blocked) {
+          failedWrite()
+          throw new Error('Index write failed')
+        }
+        await writeFileAtomic(target, data)
+      },
+    })
+    const fixture = await worktreeSession({ file })
+    const { id } = await fixture.create()
+    expect(await file.flushWritten()).toBe(true)
+    const block = (value = true) => {
+      blocked = value
+    }
+    const restart = async () => {
+      fixture.sessions.shutdown()
+      await fixture.sessions.flush()
+      const restored = fixture.createManager()
+      await restored.load()
+      await restored.reconcileInterruptedOnStartup()
+      return restored
+    }
+    return { ...fixture, id, file, block, restart, failedWrite }
+  }
+
+  it.each(['skip', 'retry', 'skip with a read-only index'])(
+    'does not repeat a first prompt after a failed dequeue write on %s',
+    async (action) => {
+      const { id, sessions, file, fail, ready, block, restart, failedWrite, prompts } =
+        await worktreeWithFailingIndex()
+      fail()
+      expect(await file.flushWritten()).toBe(true)
+      const saved = (await sessionsFile(dir, log).load()).sessions.find((item) => item.id === id)
+      expect(saved?.resumeWorktreeQueue).toBe(true)
+      expect(saved?.queue).toHaveLength(1)
+      if (action === 'skip with a read-only index') file.readOnly = true
+      else block()
+      if (action === 'retry') {
+        sessions.retryWorktreeSetup(id)
+        ready()
+      } else sessions.skipWorktreeSetup(id)
+      if (file.readOnly) expect(await file.flushWritten()).toBe(true)
+      else await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled())
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const before = await sessions.open(id)
+      const sentBeforeRestart = prompts.length
+      const restored = await restart()
+      restored.skipWorktreeSetup(id)
+      await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+      expect(prompts).toEqual([first])
+      expect(sentBeforeRestart).toBe(0)
+      expect(before.session.queue).toEqual(saved?.queue)
+      expect(before.session.queuePaused).toBe(true)
+      expect(
+        before.entries.some(
+          (entry) =>
+            entry.kind === 'notice' &&
+            entry.titleTemplate?.key === 'notice.worktreeQueueWrite.title',
+        ),
+      ).toBe(true)
+    },
+  )
+
+  it('recovers the first prompt after a failed enqueue write', async () => {
+    const { id, fail, file, block, restart, prompts, prompt } = await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+    restored.skipWorktreeSetup(id)
+    await restored.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+  })
+
+  it('keeps the fallback after both enqueue and dequeue writes fail', async () => {
+    const { id, sessions, fail, file, block, restart, prompts, prompt } =
+      await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+  })
+
+  it('checks a manual retry after a failed dequeue write until the disk recovers', async () => {
+    const { id, sessions, fail, file, block, restart, prompts } = await worktreeWithFailingIndex()
+    fail()
+    expect(await file.flushWritten()).toBe(true)
+    block()
+    sessions.skipWorktreeSetup(id)
+    const paused = () =>
+      vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    await paused()
+    await sessions.resumeQueue(id)
+    await paused()
+    expect(prompts).toEqual([])
+    block(false)
+    await sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const restored = await restart()
+    expect((await restored.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([first])
+  })
+
+  it('keeps the prompt when setup fails before the session opens', async () => {
+    const { sessions, create, prompts } = await worktreeSession({ failed: true })
+    const { id } = await create()
+    expect(sessions.summary(id).worktree?.state).toBe('setup-failed')
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+  })
+
+  it('does not send before setup when the agent disconnects during startup', async () => {
+    const { sessions, create, prompt, prompts } = await worktreeSession({
+      failed: true,
+      disconnect: true,
+    })
+    const { id } = await create()
+    const { session } = await sessions.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.status).toBe('closed')
+    expect(prompts).toEqual([])
+  })
+
+  it('keeps a prepared child prompt when setup fails before adoption', async () => {
+    const { sessions, target, prompt, fail, prompts } = await worktreeSession()
+    const parent = await sessions.create({ ...target, worktree: { base: 'main' } })
+    const child = { ...target, parentId: parent.id }
+    const prepared = await sessions.prepare(child, 'win-1')
+    fail()
+    const { id } = await sessions.create({ ...child, preparedId: prepared.id, prompt })
+    expect(id).toBe(prepared.id)
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+  })
+
+  it('keeps a reloaded archived child queued when its parent skips setup', async () => {
+    const { sessions, create, target, fail, prompts } = await worktreeSession()
+    const parent = await create()
+    const prompt = [{ type: 'text' as const, text: 'child' }]
+    const child = await sessions.create({ ...target, parentId: parent.id, prompt })
+    fail()
+    await sessions.queue(child.id, [{ type: 'text', text: 'withdraw' }])
+    const [opening, followUp] = (await sessions.open(child.id)).session.queue
+    if (!opening || !followUp) throw new Error('Missing child prompts')
+    await sessions.archive(child.id)
+    await sessions.unqueue(child.id, followUp.id)
+    sessions.skipWorktreeSetup(parent.id)
+    await vi.waitFor(() => expect(sessions.summary(parent.id).status).toBe('ready'))
+    expect((await sessions.open(child.id)).session.queue).toEqual([opening])
+    expect(prompts).toEqual([first])
+  })
+
+  it('delivers a follow-up queued during setup failure after the first prompt', async () => {
+    const { sessions, create, fail, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    await sessions.queue(id, [{ type: 'text', text: 'second' }])
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first, 'second']))
+  })
+
+  it('leaves only the follow-up when the user withdraws the first prompt', async () => {
+    const { sessions, create, fail, prompts } = await worktreeSession()
+    const { id } = await create()
+    await sessions.queue(id, [{ type: 'text', text: 'second' }])
+    fail()
+    const { queue } = (await sessions.open(id)).session
+    expect(queue).toHaveLength(2)
+    const [opening] = queue
+    if (!opening) throw new Error('Missing first prompt')
+    await sessions.unqueue(id, opening.id)
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual(['second']))
+  })
+
+  it('keeps the Bot sender when releasing work after a setup failure', async () => {
+    const { sessions, target, fail, prompts } = await worktreeSession({ bot: true })
+    const { sessionId } = await sessions.createBotWorkSession({
+      ...target,
+      model: null,
+      prompt: first,
+      title: 'Review changes',
+      level: 'commands',
+      bot: { botId: 'bot', role: 'work', homeHostId: null, requestId: 'request' },
+    })
+    fail()
+    const { queue } = (await sessions.open(sessionId)).session
+    expect(queue[0]?.from?.bot?.id).toBe('bot')
+    sessions.skipWorktreeSetup(sessionId)
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]).toContain(first)
+  })
+
+  it('keeps a paused queue paused through another setup failure and skip', async () => {
+    const { sessions, create, fail, prompts, prompt } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    await sessions.stopFromTool(id, false, { keepOwnQueued: true })
+    sessions.retryWorktreeSetup(id)
+    fail()
+    sessions.skipWorktreeSetup(id)
+    const { session } = await sessions.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+  })
+
+  it('clears a stored first prompt on stop before setup is skipped', async () => {
+    const { sessions, create, fail, createManager, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    sessions.shutdown()
+    await sessions.flush()
+    const restored = createManager()
+    await restored.load()
+    expect((await restored.stopFromTool(id)).clearedQueue).toBe(1)
+    restored.skipWorktreeSetup(id)
+    expect((await restored.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([])
+  })
+
+  async function releasedRoutine() {
+    const { sessions, target, fail, prompts } = await worktreeSession({ critical: true })
+    const controller = new AbortController()
+    const { id } = await sessions.createRun({
+      ...target,
+      options: {},
+      prompt: first,
+      routine: { routineId: 'routine', runId: 'run', trigger: 'manual', scheduledFor: null },
+      bot: { botId: 'bot', role: 'work', homeHostId: null, requestId: 'request' },
+      scope: { level: 'commands', web: false },
+      mode: null,
+      signal: controller.signal,
+    })
+    fail()
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+    const { queue } = (await sessions.open(id)).session
+    expect(queue).toHaveLength(1)
+    return { sessions, id, controller, prompts, queue }
+  }
+
+  it('withdraws a cancelled Bot routine prompt even after idle release', async () => {
+    const { sessions, id, controller, prompts } = await releasedRoutine()
+    controller.abort()
+    await sessions.cancel(id)
+    sessions.skipWorktreeSetup(id)
+    expect((await sessions.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([])
+  })
+
+  it('cannot undo removal of a cancelled routine prompt after idle release', async () => {
+    const { sessions, id, controller, prompts, queue } = await releasedRoutine()
+    const [opening] = queue
+    if (!opening) throw new Error('Missing routine prompt')
+    await sessions.unqueue(id, opening.id, true)
+    controller.abort()
+    await sessions.cancel(id)
+    const { restored } = await sessions.restoreUnqueued(id, opening.id)
+    sessions.skipWorktreeSetup(id)
+    expect(restored).toBe(false)
+    expect((await sessions.open(id)).session.queue).toEqual([])
     expect(prompts).toEqual([])
   })
 })

@@ -1109,6 +1109,7 @@ test('AppStore integrates read-ahead across connect, offline open, archive, dele
 test('AppStore drops a session deleted mid-read and clears everything on removeHost', async (t) => {
   const folder = makeFolder(t);
   const clock = new HandClock();
+  const deletedPrefs = [];
   const app = openApp(undefined, {
     isSessionPending,
     relayRegions: {
@@ -1140,6 +1141,7 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
       loadScopeHosts: async () => [],
       loadPairedHosts: async () => ({ hosts: [], unreadable: [], removable: [] }),
     },
+    deleteAppearancePref: key => deletedPrefs.push(key),
     writeAppearancePref: () => {},
     writeHomeFolds: () => {},
     writeStoredStringListPref: () => {},
@@ -1215,6 +1217,7 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
 
   // Removing host deletes its cached thread and stops read-ahead.
   await store.removeHost('h1');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1']);
   assert.equal(store.deviceCache.thread('h1', 's-keep'), undefined);
   assert.equal((await store.deviceCache.notes('h1')).size, 0);
 });
@@ -1709,6 +1712,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     static async loadPairedHosts() { return { hosts: [], unreadable: [], removable: [] }; }
   }
 
+  const deletedPrefs = [];
   const app = openApp(undefined, {
     APPEARANCE_KEY_STAR_RECORD: 'k_star',
     isSessionPending,
@@ -1748,6 +1752,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     homeHostFoldKey: (id) => `host:${id}`,
     HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'k_ho', flatProjectOrder: 'k_fpo' },
     LiveHost: StubLiveHost,
+    deleteAppearancePref: key => deletedPrefs.push(key),
     writeAppearancePref: () => {},
     writeHomeFolds: () => {},
     writeStoredStringListPref: () => {},
@@ -1780,8 +1785,10 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
   createdLink.callbacks.onState('offline');
   assert.notEqual(store.deviceCache.thread('h1', 's1'), undefined);
 
+  assert.deepEqual(deletedPrefs, []);
   // removed wipes the host cache and permanently stops the old ThreadReadAhead.
   createdLink.callbacks.onState('unreachable', 'removed');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1']);
   assert.equal(store.readAheads.has('h1'), false, 'removed must stop and discard read-ahead');
   assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'removed must delete host cached threads');
   assert.equal((await store.deviceCache.notes('h1')).size, 0);
@@ -1794,6 +1801,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
 
   // rejected also wipes the host cache and stops read-ahead.
   createdLink.callbacks.onState('unreachable', 'rejected');
+  assert.deepEqual(deletedPrefs, ['nf.official.h1', 'nf.official.h1']);
   assert.equal(store.readAheads.has('h1'), false, 'rejected must stop and discard read-ahead');
   assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'rejected must delete host cached threads');
   assert.equal((await store.deviceCache.notes('h1')).size, 0);
@@ -2163,6 +2171,7 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
   const { HostDownloads } = await import('../../../yuyu_kit/src/main/ets/protocol/HostDownloads.ts');
   const delivered = [];
   const rawSeen = [];
+  const failures = [];
   let releaseInflate = null;
   let inflateStarted = null;
   const resetGate = () => new Promise((resolve) => { inflateStarted = resolve; });
@@ -2175,6 +2184,7 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
         return await new Promise((resolve) => { releaseInflate = resolve; });
       },
     },
+    (id, cause) => failures.push([id, cause]),
   );
 
   // Case 1: cancelRequest while inflate is suspended.
@@ -2199,8 +2209,18 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
   const ending2 = downloads.end(4, true);
   await started;
   downloads.close();
+  assert.deepEqual(failures, [[2, 'transport']]);
+  assert.equal(downloads.active.size, 0);
+  assert.equal(downloads.allocated, 0);
+  assert.equal(downloads.rawResponseHandlers.size, 0);
+  downloads.expectRawResponse(2, b => rawSeen.push([2, b]));
+  downloads.beginResponse(2, 4, 1, false);
   releaseInflate(payload);
   await ending2;
   assert.deepEqual(rawSeen, []);
+  downloads.append(4, Uint8Array.of(7));
+  await downloads.end(4, true);
+  assert.deepEqual(rawSeen, [[2, Uint8Array.of(7)]]);
+  assert.deepEqual(failures, [[2, 'transport']]);
   assert.deepEqual(delivered, []);
 });

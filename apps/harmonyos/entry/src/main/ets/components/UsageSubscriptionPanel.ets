@@ -9,12 +9,13 @@ import { SubscriptionWebsite } from './UsageSubscriptionRow';
 
 @Component
 export struct UsageSubscriptionPanel {
-  @Prop card: UsageLimitsCard;
+  @Prop @Watch('followAccount') card: UsageLimitsCard;
   @Prop language: string;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number;
   @Prop now: number;
   @Prop refreshing: boolean = false;
+  @Prop loginNote: string = '';
   onRefresh: () => void = () => {};
   onSave: SaveSubscription = async () => [];
   @State private pendingDay: string = '';
@@ -24,7 +25,20 @@ export struct UsageSubscriptionPanel {
   private retryChange: SubscriptionChange | undefined = undefined;
   private closed: boolean = false;
 
+  private owner: string = '';
+
+  aboutToAppear(): void { this.owner = this.card.key; }
   aboutToDisappear(): void { this.closed = true; }
+
+  private followAccount(): void {
+    if (this.owner === this.card.key) return;
+    this.owner = this.card.key;
+    this.pendingDay = '';
+    this.failed = [];
+    this.retryChange = undefined;
+    this.saving = false;
+    this.unavailable = false;
+  }
 
   private t(en: string, zh: string): string {
     return usageLimitsText(this.language, en, zh);
@@ -151,7 +165,8 @@ export struct UsageSubscriptionPanel {
           .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.att)
           .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.attTint)
           .fontSize(scaledFont(14, this.textSizeIndex)).padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(8);
-        Text(subscriptionNote(this.card, this.now, this.language))
+        Text(this.loginNote && subscriptionRisk(this.card, this.now) === 'login' ?
+          this.loginNote : subscriptionNote(this.card, this.now, this.language))
           .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
       }
       if (this.card.limitsError) {

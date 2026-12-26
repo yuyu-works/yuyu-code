@@ -43,8 +43,6 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import {
-  botExampleDescription,
-  botExampleRoleMarkdown,
   botExampleTitle,
   botV2Strings,
   deriveBotHandle,
@@ -52,6 +50,7 @@ import {
 } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
@@ -338,7 +337,7 @@ export struct NewBotPage {
     this.name = botExampleTitle(spec.id, this.lang());
     this.handle = spec.defaultHandle;
     this.handleEditedManually = true;
-    this.description = botExampleDescription(spec.id, this.lang());
+    this.description = yuyuBotExampleDescription(spec.id, this.lang());
     this.avatar = spec.avatar;
     this.chatLevel = spec.defaultChatLevel;
     this.limits = {
@@ -347,7 +346,7 @@ export struct NewBotPage {
       timeLimitMinutes: spec.limits.timeLimitMinutes,
       maxUnattendedRounds: spec.limits.maxUnattendedRounds,
     };
-    this.roleMarkdown = botExampleRoleMarkdown(spec.id, this.lang());
+    this.roleMarkdown = yuyuBotExampleRoleMarkdown(spec.id, this.lang());
     this.step = 'form';
   }
 
@@ -724,7 +723,7 @@ export struct NewBotPage {
                       .fontSize(scaledFont(15, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink);
-                    Text(botExampleDescription(spec.id, this.lang()))
+                    Text(yuyuBotExampleDescription(spec.id, this.lang()))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .maxLines(2)

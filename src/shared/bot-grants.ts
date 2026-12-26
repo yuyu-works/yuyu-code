@@ -24,6 +24,7 @@ import {
   type BotRequest,
   type BotRequestSourceKind,
   type BotSshGrantLevel,
+  type BotTargetAccessOutcome,
   type BotTemporaryGrant,
   type BotWorkOrigin,
 } from './bots'
@@ -581,6 +582,39 @@ export function botTargetAccessRegisterOutcome(
     raisesLevel: !inheritedByComputer && migration.raisesLevel,
     inheritedByComputer,
   }
+}
+
+/** Older hosts recorded the selection before applying path and computer grants. */
+export function botTargetAccessReceipt(
+  card: Pick<
+    BotGrantAsk,
+    | 'requestedFolder'
+    | 'registerProjectOnly'
+    | 'grantsChecked'
+    | 'existingFolderGrantLevel'
+    | 'existingComputerGrantLevel'
+  > & { level?: BotGrantLevel },
+  outcome: Extract<BotTargetAccessOutcome, { decision: 'allow_once' | 'allow_permanent' }>,
+) {
+  const selected = outcome.level ?? card.level
+  const permanent = outcome.decision === 'allow_permanent' && !outcome.unregisteredProjects
+  const registered = permanent && !!(outcome.promotedProject || card.registerProjectOnly)
+  const folder = card.existingFolderGrantLevel
+  const computer = card.existingComputerGrantLevel
+  const migrated = permanent && !registered && !card.requestedFolder && !!(folder || computer)
+  if (!registered && !migrated) return { registered, migrated, level: selected ?? 'read' }
+  if (card.grantsChecked && outcome.level) return { registered, migrated, level: outcome.level }
+
+  const known = botTargetAccessRegisterOutcome(
+    outcome.level ?? 'read',
+    folder,
+    computer,
+  ).targetLevel
+  // A folder alone cannot rule out a higher computer grant on an unchecked receipt.
+  const uncertain =
+    (!computer && (!folder || !card.grantsChecked) && known !== 'full') ||
+    (!outcome.level && RANK[known] < RANK[card.level ?? 'full'])
+  return { registered, migrated, level: uncertain ? null : known }
 }
 
 /** Keep folder-only decisions at the selected level even when registration would inherit more. */

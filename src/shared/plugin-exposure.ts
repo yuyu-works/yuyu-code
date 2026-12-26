@@ -615,6 +615,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.toolSwitchAgent',
     'sessions.toolRespondPermission',
     'sessions.copyBotWork',
+    'sessions.botWorkFullAccess',
     'sessions.botWorkDelivery',
     'sessions.dismissRestartHint',
     'sessions.dismissReference',

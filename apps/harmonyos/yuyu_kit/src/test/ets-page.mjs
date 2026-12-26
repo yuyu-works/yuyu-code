@@ -163,7 +163,8 @@ export function load(path, parts = {}, stored = {}) {
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
     const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
-    scope.showAppAlert = load('state/AppAlert.ets', { securityLock }).showAppAlert;
+    const backSteps = parts.backSteps ?? { notifyCover() {} };
+    scope.showAppAlert = load('state/AppAlert.ets', { securityLock, backSteps }).showAppAlert;
   }
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));

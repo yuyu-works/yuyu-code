@@ -337,6 +337,26 @@ private final class RDCloud: Sendable {
     #expect(RDCandidate.ranked([penalized, first]) { _ in nil }.first?.node == first.node)
   }
 
+  @Test func prefersAnEligibleNodeOnlyForNewPictures() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let fastest = try #require(await regions.rdGrant())
+    await regions.setPreference(.official(id: cloud.example.regionId))
+    let chosen = try #require(await regions.rdGrant())
+    #expect(chosen.node.id == cloud.example.regionId)
+    #expect(await regions.rdGrant(for: fastest.node)?.node == fastest.node)
+    #expect(await regions.snapshot.rdNodes.first == fastest.node)
+    await regions.setPreference(.official(id: "absent"))
+    #expect(await regions.rdGrant()?.node == fastest.node)
+    await regions.setPreference(.automatic)
+    #expect(await regions.rdGrant()?.node == fastest.node)
+    await regions.setPreference(.official(id: fastest.node.id))
+    cloud.state.withLock { $0.secondToken = cloud.example.token }
+    #expect(await regions.rdGrant()?.node == chosen.node)
+    #expect(await regions.rdGrant(for: fastest.node) == nil)
+  }
+
   @Test func renewalAndRefusalRetryStayWithThePreparedNode() async throws {
     let cloud = RDCloud()
     let (regions, _) = await cloud.connected()
@@ -357,6 +377,7 @@ private final class RDCloud: Sendable {
         $0.now = cloud.example.date.addingTimeInterval(Double(offset) / 1000)
       }
     }
+    await regions.setPreference(.official(id: preferred.node.id))
     try rotate(1_000)
     let retried = try #require(await regions.rdGrant(renewing: prepared, refresh: true))
     #expect(retried.node == prepared.node)
@@ -890,12 +911,15 @@ private final class NodeBench: Sendable {
     }
 
     func ask(about node: RDNode) async -> Bool {
+      let accepted = await reply(to: node)
+      if accepted { agreed.withLock { $0 = node } }
+      return accepted
+    }
+
+    func reply(to node: RDNode) async -> Bool {
       asked.withLock { $0.append(node) }
       while true {
-        if let answer = answer.withLock({ $0 }) {
-          if answer { agreed.withLock { $0 = node } }
-          return answer
-        }
+        if let answer = answer.withLock({ $0 }) { return answer }
         guard (try? await Task.sleep(for: .milliseconds(5))) != nil else {
           withdrawn.withLock { $0 += 1 }
           return false
@@ -1127,6 +1151,61 @@ private final class NodeBench: Sendable {
 }
 
 extension RDRegionTests {
+  @Test(arguments: ["resume", "asking", "unchanged"])
+  func answersForTheSameDesktopConnectionOnly(_ change: String) async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .seconds(60)
+    let bench = try await NodeBench(timing: timing)
+    let viewer = try await bench.watched()
+    let original = try #require(bench.phone.agreed.withLock { $0 })
+    bench.cloud.state.withLock { $0.sponsors = bench.cloud.example.multiSponsors.json }
+    let target = try #require(await bench.regions.rdGrant()?.node)
+    try #require(original.id != target.id)
+    let contacts = await bench.nodeContacts
+    let request = try #require(RDNodeSwitch(via: bench.control, from: viewer.session))
+    bench.phone.answer.withLock { $0 = nil }
+    let pending = Task {
+      try await request.awaitApproval(target) { await bench.phone.reply(to: $0) }
+    }
+    defer { pending.cancel() }
+    try await waitFor { bench.phone.asked.withLock { $0.last == target } }
+    switch change {
+    case "resume":
+      let returning = try #require(RDNodeSwitch(via: bench.control, from: nil))
+      try await bench.dropSession {
+        #expect(!request.isCurrent)
+        #expect(RDNodeSwitch(via: bench.control, from: nil) == nil)
+      }
+      #expect(!returning.isCurrent)
+      #expect(viewer.ending == nil)
+    case "asking":
+      await bench.host.silence()
+      bench.desktop.closeStreams()
+      try await waitFor { viewer.isAsking }
+    default: break
+    }
+    bench.phone.answer.withLock { $0 = true }
+    let outcome = try await pending.value
+    if case .answered(true) = outcome {
+      bench.phone.agreed.withLock { $0 = target }
+      let next = bench.watch(after: .switching(to: target))
+      try await waitFor { next.ending != nil || next.pictures > 0 }
+      next.session.close()
+    } else if case .timedOut = outcome {
+      Issue.record("The prompt received an answer")
+    }
+    if change == "unchanged" {
+      #expect(bench.phone.hasAgreed(to: target))
+      #expect(await bench.nodeContacts > contacts)
+    } else {
+      #expect(bench.phone.hasAgreed(to: original))
+      #expect(await bench.nodeContacts == contacts)
+      #expect(bench.node.dials == 1)
+    }
+    viewer.session.close()
+    await bench.control.stop()
+  }
+
   /// The picture has a connection of its own, so the session coming back finds it where it was.
   @Test func keepsThePictureAndItsInputWhileTheSessionResumes() async throws {
     let bench = try await NodeBench()
@@ -1423,6 +1502,7 @@ extension RDRegionTests {
 
     // Another node is the better one for a new picture.
     bench.cloud.state.withLock { $0.sponsors = bench.cloud.example.multiSponsors.json }
+    await bench.regions.setPreference(.official(id: bench.cloud.example.secondId))
     let second = try await bench.watched(after: first.session.route)
     #expect(second.session.dialStages == [.dialingRelay])
     bench.node.close(nil)
@@ -1856,6 +1936,34 @@ extension RDRegionTests {
     #expect(bench.phone.asked.withLock { $0.count } == (isAsked ? 1 : 0))
     #expect(await bench.nodeContacts == 0)
     #expect(viewer.ending == nil)
+    await bench.control.stop()
+  }
+
+  @Test func explicitSwitchNeverSubstitutesAnotherNode() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let example = bench.cloud.example
+    bench.cloud.state.withLock { $0.sponsors = example.multiSponsors.json }
+    let target = try #require(await bench.regions.rdGrant()?.node)
+    bench.cloud.state.withLock { $0.secondToken = example.token }
+    let viewer = bench.watch(after: .switching(to: target))
+    try await waitFor { viewer.ending != nil }
+    #expect(bench.phone.asked.withLock { $0.isEmpty })
+    #expect(await bench.nodeContacts == 0)
+    #expect(bench.peers.count == 0)
+    await bench.control.stop()
+  }
+
+  @Test func refusesAPreferredNodeBeforeAnyContact() async throws {
+    let bench = try await NodeBench(p2p: .blocked)
+    let example = bench.cloud.example
+    bench.cloud.state.withLock { $0.sponsors = example.multiSponsors.json }
+    await bench.regions.setPreference(.official(id: example.regionId))
+    bench.phone.answer.withLock { $0 = false }
+    let viewer = bench.watch()
+    try await waitFor { viewer.ending != nil }
+    #expect(bench.phone.asked.withLock { $0.map(\.id) } == [example.regionId])
+    #expect(viewer.error?.dataLaneFailure?.relay == .declined)
+    #expect(await bench.nodeContacts == 0)
     await bench.control.stop()
   }
 

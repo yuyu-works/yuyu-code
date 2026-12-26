@@ -2,11 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import {
+import { all, load } from './ets-page.mjs';
+import * as kit from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+
+const {
   encodeBase64Url, isBareThreadRefLabel, markdownSpans, ownHostIdOf, parseInlineThreadRef, parseMarkdown, parseThreadRefLink, placeThreadRefs,
   requestRefMark, sessionRefMark, ThreadRefIndex,
-} from '../main/ets/index.ts';
-import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+} = kit;
 
 const SESSION = '4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11';
 const OTHER = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
@@ -206,4 +209,86 @@ test('other links, unknown ids, hashes and fenced code stay as they were', () =>
   // Outside a thread a link is its words alone.
   assert.deepEqual(placeThreadRefs(markdownSpans(`[my words](kettu://session/${SESSION})`)),
     [{ text: 'my words', style: 'plain' }]);
+});
+
+test('running marks follow rendered UTF-16 offsets and live status in replies and sent messages', () => {
+  const { MarkdownText } = load('components/MarkdownText.ets', kit);
+  const page = new MarkdownText.struct();
+  let mark = 'running';
+  page.threadRefs = {
+    github: {},
+    view: target => ({ ...view, mark: target.id === REQUEST ? 'background' : mark }),
+  };
+  const spans = markdownSpans(
+    `😀\`x\`[go](https://example.org)[A **B**](kettu://session/${SESSION})\`${REQUEST}\` \`${SESSION}\``,
+  );
+  const positions = () => page.refRanges(spans, 16, false, false)
+    .filter(range => range.mark === 'running').map(range => range.start);
+  // A surrogate pair, padded code, then a symbol and a narrow space before the link.
+  const first = '😀 x '.length + 2 + ' go'.length;
+  const second = first + '*A B*Live title '.length;
+  for (const user of [false, true]) {
+    page.user = user;
+    mark = 'running';
+    assert.deepEqual(positions(), [first, second]);
+    mark = 'done';
+    assert.deepEqual(positions(), []);
+  }
+});
+
+test('a mark moves when inline math changes from padded text to an image or an error', () => {
+  const { MarkdownText } = load('components/MarkdownText.ets', kit);
+  const page = new MarkdownText.struct();
+  page.threadRefs = lookup;
+  const spans = [{ style: 'code', inlineMath: true, text: 'a+b' }, ...markdownSpans(`\`${SESSION}\``)];
+  const range = () => page.refRanges(spans, 16, false, false)[0];
+  page.inlineMathPixelMap = () => undefined;
+  page.inlineMathIsParseError = () => false;
+  assert.equal(range().start, 5);
+  page.inlineMathPixelMap = () => ({});
+  assert.equal(range().start, 1);
+  page.inlineMathPixelMap = () => undefined;
+  page.inlineMathIsParseError = () => true;
+  assert.equal(range().start, 3);
+  assert.equal(range().end, 3 + '*Live title'.length);
+});
+
+test('reflow measures only running placeholders and drops obsolete positions', () => {
+  const text = { RectWidthStyle: { TIGHT: 0 }, RectHeightStyle: { TIGHT: 0 } };
+  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { text, LIGHT_PALETTE: { fox: 'orange' } });
+  const measured = [];
+  let rect = { left: 80, bottom: 60 };
+  const layout = {
+    getRectsForRange(range) {
+      measured.push(range);
+      return [{ rect }];
+    },
+  };
+  const ranges = [{ start: 0, end: 4, mark: 'background' }, { start: 5, end: 16, mark: 'running' }];
+  const layer = Object.assign(new RunningThreadRefs.struct(), {
+    press: { controller: { getLayoutManager: () => layout }, ranges: () => ranges },
+    sizeFp: 10,
+    getUIContext: () => ({ px2vp: px => px / 2, fp2px: fp => fp * 3 }),
+    content() {},
+  });
+  const reflow = () => all(layer, 'Stack')[0].onSizeChange[0]();
+  reflow();
+  assert.deepEqual(measured, [{ start: 5, end: 6 }]);
+  assert.deepEqual(layer.marks, [{ x: 40, y: 15 }]);
+  // None ignores the wrapper but still lets its canvas intercept the link underneath.
+  assert.deepEqual(all(layer, 'TurnDots')[0].hitTestBehavior, ['HitTestMode.BLOCK_DESCENDANTS']);
+  rect = { left: 0, bottom: 120 };
+  layer.sizeFp = 12;
+  reflow();
+  assert.deepEqual(layer.marks, [{ x: 0, y: 42 }]);
+  ranges[1].mark = 'done';
+  reflow();
+  assert.deepEqual(layer.marks, []);
+});
+
+test('layout without a bound text controller leaves no running marks', () => {
+  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { LIGHT_PALETTE: { fox: 'orange' } });
+  const layer = new RunningThreadRefs.struct();
+  all(layer, 'Stack')[0].onSizeChange[0]();
+  assert.deepEqual(layer.marks, []);
 });

@@ -60,6 +60,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     personal: { personalBotId: personal, routingMode: 'auto' },
   };
   const answers = {
+    'bots.list': () => ({ bots: [...mac.bots.values()] }),
     'bots.update': ({ botId, changes }) => {
       const bot = mac.bots.get(botId);
       for (const [key, value] of Object.entries(changes)) {
@@ -76,7 +77,9 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     'bots.sendChat': ({ botId }) => ({ bot: mac.bots.get(botId), sessionId: 's-1' }),
     'notifications.get': () => ({ choices: { muted: mac.muted } }),
     'notifications.set': ({ choices }) => ({ choices: { muted: mac.muted = choices.muted } }),
-    'attachments.add': ({ source }) => ({ id: `up-${mac.asked.length}`, name: source.name, type: 'text/plain' }),
+    'attachments.add': ({ source }) => ({
+      id: mac.missingUploadId ? undefined : `up-${mac.asked.length}`, name: source.name, type: 'text/plain',
+    }),
   };
   const client = new HostSessions('h1', 'Mac', async (raw, upload) => {
     if (store.hosts[0].signal !== 'connected') throw new Error('Not connected');
@@ -149,7 +152,7 @@ const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CAN
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note, ...pdfs(1)]));
-  assert.deepEqual(labels(page), ['', CANCEL, 'My Assistant', 'Writer', DRAFT, HAND]);
+  assert.deepEqual(labels(page), ['', CANCEL, copy.shareNewSession, 'My Assistant', 'Writer', DRAFT, HAND]);
   all(page, 'TextInput')[0].onChange[0]('Use the old template');
   await press(page, HAND);
   assert.deepEqual(ends, ['handed_over', 'h1/bot-assist']);
@@ -159,6 +162,30 @@ test('a share goes to the assistant while its computer is there', async () => {
   assert.deepEqual(sent.content.map((part) => part.text ?? part.ref.kind).sort(),
     ['Use the old template\n\nQuote for Li', 'attachment']);
   assert.deepEqual(mac.store.offlineBotShares, []);
+});
+
+test('a shared file with an unreadable receipt waits for a manual retry', async () => {
+  const mac = paired();
+  mac.missingUploadId = true;
+  const { page } = sharing(mac, shared([note, ...pdfs(1)]));
+  await press(page, HAND);
+  await mac.store.refreshBots('h1');
+  await settled();
+  const writes = () => mac.asked.filter(([method]) => ['attachments.add', 'bots.sendChat'].includes(method));
+  assert.deepEqual(writes().map(([method, params]) => [method, params.source?.bytes.byteLength]),
+    [['attachments.add', 3]]);
+  const [item] = kit.parseStoredBotShares(JSON.stringify(mac.store.offlineBotShares));
+  assert.equal(item.status, 'failed');
+  assert.equal(item.failure.kind, 'attachment_uncertain');
+  assert.deepEqual(item.fileUris, [pdfs(1)[0].uri]);
+  assert.deepEqual(mac.removed, []);
+  assert.match(mac.told.at(-1), /attachment.*check/i);
+  assert.match(shareFailureText(item, ASSISTANT.name, 'zh'), /附件.*核实/);
+
+  mac.missingUploadId = false;
+  await mac.store.retryOfflineBotShare(item.id);
+  assert.deepEqual(writes().map(([method]) => method), ['attachments.add', 'attachments.add', 'bots.sendChat']);
+  assert.deepEqual(mac.removed, item.fileUris);
 });
 
 test('a share goes to the Bot that was picked, also one without a chat, and into its draft', async () => {
@@ -216,7 +243,7 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
     mac.store.sessions = ['s-8', 's-9'].map((id, index) =>
       ({ id: `h1/${id}`, hostId: 'h1', hostName: 'Mac', title: id, updatedAt: index, origin: 'user' }));
     const session = sharing(mac, shared([note]));
-    assert.deepEqual(labels(session.page), ['', CANCEL, 's-9 Mac check', 's-8 Mac', DRAFT]);
+    assert.deepEqual(labels(session.page), ['', CANCEL, copy.shareNewSession, 's-9 Mac check', 's-8 Mac', DRAFT]);
     await press(session.page, 's-8 Mac');
     await press(session.page, DRAFT);
     assert.deepEqual(session.ends, ['drafted', 'h1/s-8']);
@@ -224,11 +251,22 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
   }
 
   const empty = paired({ bots: [], personal: null });
-  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL]);
+  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL, copy.shareNewSession]);
   empty.store.hosts = [];
   const unpaired = sharing(empty, shared([note]));
   await press(unpaired.page, copy.sharePairComputerAction);
   assert.deepEqual(unpaired.ends, ['cancelled', 'pair']);
+});
+
+test('an unknown account prompts another share after sign-in even without a paired computer', () => {
+  const mac = paired();
+  mac.store.hosts = [];
+  const { page } = sharing(mac, null);
+  page.loadError = 'login';
+  assert.match(textOn(page), /Sign in, then share again/);
+  assert.ok(!labels(page).includes(copy.sharePairComputerAction));
+  page.lang = 'zh';
+  assert.match(textOn(page), /登录好以后，再分享一次/);
 });
 
 test('a share that takes the place of another is the one on screen', () => {
@@ -563,4 +601,19 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
     assert.equal(page.handoffStatusTint(handoffs[3]), palette.dangerTint);
     page.aboutToDisappear?.();
   }
+});
+
+test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.listProjects = async () => [{ name: 'Project', path: '/p' }];
+  await press(page, copy.shareNewSession);
+  assert.ok(!labels(page).includes(HAND));
+  await press(page, 'Mac');
+  await press(page, 'Project Mac · /p');
+  assert.ok(labels(page).includes(copy.shareEdit));
+  await page.submitHandToIt();
+  assert.deepEqual(mac.asked, []);
+  await press(page, CANCEL);
+  assert.deepEqual(ends, ['paused']);
 });

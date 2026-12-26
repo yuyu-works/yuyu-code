@@ -86,6 +86,7 @@ export struct ComposerQueue {
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
+  onRestoreHeld: (id: string) => void = () => {};
   onResume: () => Promise<boolean> = async () => false;
   agentNameFor: (agentId: string) => string = (id: string): string => id;
 
@@ -784,6 +785,10 @@ export struct ComposerQueue {
     );
   }
 
+  private heldItemKey(item: HeldMessage): string {
+    return `${item.id}:${item.sending === true}:${item.switchTo?.agentId ?? ''}:${item.send?.unsure === true}:${item.send?.needsReview === true}`;
+  }
+
   private heldSubtitle(item: HeldMessage): string {
     if (item.sending === true) return sendingStatusText(this.language);
     if (item.switchTo !== undefined && item.switchTo.agentId.length > 0) {
@@ -806,7 +811,16 @@ export struct ComposerQueue {
           .fontSize(scaledFont(13, this.textSizeIndex))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (item.send?.unsure === true) {
+        if (item.send?.needsReview === true) {
+          Text(yuyuQueueStrings(this.language).reviewSend)
+            .fontColor(this.palette.warning)
+            .fontSize(scaledFont(12, this.textSizeIndex));
+          Button(yuyuQueueStrings(this.language).restoreDraft)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint)
+            .onClick((): void => this.onRestoreHeld(item.id));
+        } else if (item.send?.unsure === true) {
           Text(sessionStrings(this.language).notSureArrived)
             .fontColor(this.palette.warning)
             .fontSize(scaledFont(12, this.textSizeIndex));
@@ -1028,7 +1042,7 @@ export struct ComposerQueue {
                   ListItem() {
                     this.HeldRow(item);
                   }
-                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}:${item.send?.unsure === true ? '1' : '0'}`);
+                }, (item: HeldMessage): string => this.heldItemKey(item));
               }
               .width('100%')
               .constraintSize({ maxHeight: 196 })
@@ -1188,7 +1202,7 @@ export struct ComposerQueue {
                   ListItem() {
                     this.HeldRow(item);
                   }
-                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}:${item.send?.unsure === true ? '1' : '0'}`);
+                }, (item: HeldMessage): string => this.heldItemKey(item));
               }
               .width('100%')
               .constraintSize({ maxHeight: 196 })

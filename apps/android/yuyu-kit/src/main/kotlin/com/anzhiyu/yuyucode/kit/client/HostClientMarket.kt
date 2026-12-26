@@ -556,8 +556,11 @@ suspend fun HostClient.checkPluginUpdates(id: String? = null): List<InstalledYuy
         if (id != null) buildJsonObject { put("pluginId", id) } else JsonObject(emptyMap()),
     ).plugins
 
-suspend fun HostClient.applyPluginUpdate(id: String): InstalledYuyuPlugin =
-    pluginCall("plugins.applyUpdate", buildJsonObject { put("pluginId", id) })
+suspend fun HostClient.applyPluginUpdate(id: String, updateToken: String? = null): InstalledYuyuPlugin =
+    pluginCall("plugins.applyUpdate", buildJsonObject {
+        put("pluginId", id)
+        if (updateToken != null) put("updateToken", updateToken)
+    })
 
 suspend fun HostClient.declinePluginUpdate(id: String): InstalledYuyuPlugin =
     pluginCall("plugins.declineUpdate", buildJsonObject { put("pluginId", id) })

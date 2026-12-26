@@ -1,0 +1,195 @@
+import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/VolcengineAsrProtocol';
+
+export interface VoiceDraft {
+  target: string;
+  text: string;
+  caret: number;
+}
+
+export interface VoiceListener {
+  started(): void;
+  current(): boolean;
+  cancelled(): void;
+  result(text: string, replace?: boolean): void;
+  complete(): void;
+  failed(reason?: AsrFailure): void;
+}
+
+export interface VoiceEngine {
+  readonly timeoutFailure?: AsrFailure;
+  start(listener: VoiceListener): void;
+  finish(): void;
+  cancel(): void;
+  shutdown(): void;
+}
+
+interface VoiceInputPort {
+  supported: boolean;
+  request(): Promise<boolean>;
+  create(): Promise<VoiceEngine>;
+  canCapture(): boolean;
+  draft(): VoiceDraft;
+  insert(text: string, caret: number): void;
+  changed(): void;
+}
+
+export type VoicePhase = 'idle' | 'permission' | 'preparing' | 'recording' | 'finishing' |
+  'denied' | 'empty' | 'failed';
+
+export class VoiceInputController {
+  phase: VoicePhase = 'idle';
+  seconds: number = 0;
+  failure?: AsrFailure;
+  private words: string = '';
+  private original?: VoiceDraft;
+  private port: VoiceInputPort;
+  private generation: number = 0;
+  private engine?: VoiceEngine;
+  private timer: number = -1;
+  private timeout: number = -1;
+
+  constructor(port: VoiceInputPort) {
+    this.port = port;
+  }
+
+  get showMicrophone(): boolean {
+    return this.port.supported;
+  }
+
+  get active(): boolean {
+    return this.phase === 'permission' || this.phase === 'preparing' ||
+      this.phase === 'recording' || this.phase === 'finishing';
+  }
+
+  private current(id: number, original: VoiceDraft): boolean {
+    if (id !== this.generation) return false;
+    const draft = this.port.draft();
+    if (!this.port.canCapture() || draft.target !== original.target || draft.text !== original.text) {
+      this.cancel();
+      return false;
+    }
+    return true;
+  }
+
+  async start(original: VoiceDraft = this.port.draft()): Promise<void> {
+    if (!this.showMicrophone || this.active) return;
+    const id = ++this.generation;
+    this.failure = undefined;
+    this.original = original;
+    this.phase = 'permission';
+    if (!this.current(id, original)) return;
+    this.port.changed();
+    try {
+      const allowed = await this.port.request();
+      if (id !== this.generation) return;
+      if (!allowed) {
+        this.end('denied');
+        return;
+      }
+      if (!this.current(id, original)) return;
+      this.phase = 'preparing';
+      this.port.changed();
+      this.timeout = setTimeout((): void => this.fail(id), 12000);
+      const engine = await this.port.create();
+      if (!this.current(id, original)) {
+        engine.shutdown();
+        return;
+      }
+      this.engine = engine;
+      engine.start({
+        current: (): boolean => this.current(id, original),
+        cancelled: (): void => { if (id === this.generation) this.cancel(); },
+        started: (): void => {
+          if (!this.current(id, original) || this.phase !== 'preparing') return;
+          clearTimeout(this.timeout);
+          this.phase = 'recording';
+          const startedAt = Date.now();
+          this.timer = setInterval((): void => {
+            if (!this.current(id, original)) return;
+            this.seconds = Math.floor((Date.now() - startedAt) / 1000);
+            this.port.changed();
+          }, 1000);
+          this.timeout = setTimeout((): void => {
+            if (id === this.generation) this.finish();
+          }, 59000);
+          this.port.changed();
+        },
+        result: (text: string, replace: boolean = false): void => {
+          // System finals are clauses. Volcengine revises the entire transcript.
+          if (id === this.generation) this.words = replace ? text.trim() : this.words + text.trim();
+        },
+        complete: (): void => {
+          if (!this.current(id, original)) return;
+          const words = this.words;
+          if (words.length === 0) {
+            this.end('empty', false);
+            return;
+          }
+          this.end('idle', false, (): void => this.insert(original, words));
+        },
+        failed: (reason?: AsrFailure): void => this.fail(id, reason),
+      });
+    } catch {
+      this.fail(id);
+    }
+  }
+
+  finish(): void {
+    if (this.phase !== 'recording' || !this.engine) return;
+    const id = this.generation;
+    clearInterval(this.timer);
+    clearTimeout(this.timeout);
+    this.phase = 'finishing';
+    this.timeout = setTimeout((): void => this.fail(id), 12000);
+    this.port.changed();
+    try {
+      this.engine.finish();
+    } catch {
+      this.fail(id);
+    }
+  }
+
+  interrupt(reason: 'inactive' | 'background' | 'locked'): void {
+    // The system permission dialog takes focus before there is a recording.
+    if (reason === 'inactive' && this.phase === 'permission') return;
+    this.cancel();
+  }
+
+  cancel(): void {
+    if (this.active) this.end('idle');
+  }
+
+  private insert(original: VoiceDraft, words: string): void {
+    const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
+    this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+  }
+
+  private fail(id: number, reason?: AsrFailure): void {
+    const original = this.original;
+    if (!original || !this.current(id, original)) return;
+    this.failure = reason ?? this.engine?.timeoutFailure;
+    const words = this.words;
+    this.end('failed', true, words && this.failure ? (): void => this.insert(original, words) : undefined);
+  }
+
+  private end(phase: VoicePhase, cancel: boolean = true, insert?: () => void): void {
+    // Invalidate first: cancel and shutdown can themselves deliver callbacks.
+    this.generation++;
+    clearInterval(this.timer);
+    clearTimeout(this.timeout);
+    const engine = this.engine;
+    this.engine = undefined;
+    this.original = undefined;
+    this.words = '';
+    this.seconds = 0;
+    this.phase = phase;
+    if (engine) {
+      if (cancel) {
+        try { engine.cancel(); } catch { /* Already stopped. */ }
+      }
+      try { engine.shutdown(); } catch { /* Service may have exited. */ }
+    }
+    // Publish the result before the bar closes so its owner can switch directly to preview.
+    try { insert?.(); } finally { this.port.changed(); }
+  }
+}

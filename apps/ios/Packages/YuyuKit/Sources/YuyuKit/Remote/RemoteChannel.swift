@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 /// The device's line to one host over its direct addresses and the Kettu relay: the Noise
@@ -377,6 +378,10 @@ public actor RemoteChannel: HostChannel {
   private var session: Session?
   /// Counts connections, so an upload stops once its connection ends.
   private var connection = 0
+  /// A viewer can outlive its control connection. Check this synchronously when accepting a choice.
+  private nonisolated let desktopControl = Mutex<Int?>(nil)
+  nonisolated var desktopConnection: Int? { desktopControl.withLock { $0 } }
+
   private struct WindowSubscription {
     let connection: Int
     let account: String?
@@ -1223,6 +1228,8 @@ public actor RemoteChannel: HostChannel {
         if !resumed { closeAsides() }
         self.session = session
         connection += 1
+        let installed = connection
+        desktopControl.withLock { $0 = installed }
         // A relay picked during the move need not wait for the anti-flap failback.
         lastMoveAt = asked ? .now - timing.failbackCooldown : .now
         clearFailbackTimer()
@@ -3730,6 +3737,7 @@ public actor RemoteChannel: HostChannel {
   /// Ends the connection, leaving the session to the next one; `closingTransport` false when the
   /// transport goes on elsewhere.
   private func closeConnection(closingTransport: Bool = true) {
+    desktopControl.withLock { $0 = nil }
     // A resumed session must never replay credentials or adopt a late receipt.
     for (id, call) in calls where call.method == "account.attach" {
       finish(id, .failure(Self.dropped))

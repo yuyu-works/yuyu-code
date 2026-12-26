@@ -89,6 +89,7 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -1795,6 +1796,7 @@ export struct BotChannelReplyCard {
       .borderRadius(16)
       .border({ width: 0.8, color: this.approvalPalette().attRing })
       .bindSheet($$this.editing, this.EditSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,

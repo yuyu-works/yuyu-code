@@ -251,8 +251,6 @@ export class HostFilesState {
       return await client.call(request, bytes);
     } catch (error) {
       const reason = (error as CallFailure).code ?? (error as Error).message;
-      // HostLink rejects a write with offline before it reaches the wire.
-      if (reason === 'offline') throw new Error('offline');
       if (this.current(visit) && ['host_offline', 'host_restarted', 'timeout', 'Request cancelled',
         'Request timed out', 'transport', 'invalid_message'].includes(reason)) {
         this.uncertain = true;

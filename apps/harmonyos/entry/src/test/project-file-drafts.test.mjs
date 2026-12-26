@@ -4,8 +4,10 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -15,12 +17,13 @@ const pasteboard = {
   getSystemPasteboard: () => ({ setData: async text => copied.push(text) }),
 };
 const parts = {
-  pasteboard, HostCallError,
+  pasteboard, HostCallError, projectFilesText, ...load('state/AppearancePrefs.ets'),
   ...kit, ...protocol, ...drafts, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
   scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
 };
 const { FilePreviewPage, FileEditorPage, FileDraftReview, confirmFileDrafts } = load('pages/FileEditorPage.ets', parts);
-const { FilesPage } = load('components/FilesPage.ets', { ...parts, FilePreviewPage, FileDraftReview, confirmFileDrafts });
+const backSteps = new BackSteps();
+const { FilesPage } = load('components/FilesPage.ets', { ...parts, backSteps, FilePreviewPage, FileDraftReview, confirmFileDrafts });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const save = editor => controls(editor).find(b => b.label === editor.copy().save);
 const press = (editor, label) => controls(editor).findLast(b => b.label === label).press();
@@ -29,14 +32,14 @@ const note = 'sub/note.txt';
 async function project() {
   const accountSession = { state: { status: 'signedOut' } };
   let instance = 'official';
-  const { store } = openApp(new Map(), {
+  const { store, disk } = openApp(new Map(), {
     accountSession, currentHostStorageScope: () => instance,
     ...protocol, LiveHost: { async forgetHost() { if (f.forgetFails) throw new Error('locked'); } },
     removeAgentInboxHost: state => state, relayRegions: { setHostRoutePreference() {}, accountChanged() {} },
     homeHostFoldKey: id => 'host:' + id,
   });
   const f = {
-    store, writes: [], changes: [], dialogs: [],
+    store, disk, writes: [], changes: [], dialogs: [],
     switchTo(id, server = 'official') {
       instance = server;
       accountSession.state = { status: id ? 'signedIn' : 'signedOut', reading: { account: { id: id || 'old' } } };
@@ -258,6 +261,20 @@ test('a late receipt cannot clear a restored draft or resurrect a discarded one'
   assert.equal((await f.reopen()).text, 'A');
 });
 
+test('all four project file sheets notify a recording composer before covering it', async t => {
+  const f = await project();
+  const sheets = all(f.page, 'Column').map(c => c.bindSheet).filter(Boolean);
+  let covered = 0;
+  t.after(backSteps.watchCover(() => { covered++; }));
+  for (const name of ['ReviewSheet', 'FilePreviewBuilder', 'PromptDialogSheet', 'DeleteConfirmSheet']) {
+    const binding = sheets.find(([, builder]) => builder === f.page[name]);
+    assert.ok(binding, name);
+    const before = covered;
+    binding[2].onWillAppear?.();
+    assert.equal(covered, before + 1, name);
+  }
+});
+
 test('dismissing a project preview asks before discarding, cancelling or saving', async () => {
   const f = await project();
   const dismiss = () => {
@@ -387,13 +404,20 @@ test('forgetting a background computer clears its drafts and revokes old editors
   await other.start();
   await f.mount('/p', 'h2');
   (await f.edit()).applyTextChange('stay', true);
+  const removedPrefs = store.notificationChoicesKey('h1');
+  const keptPrefs = store.notificationChoicesKey('h2');
+  f.disk.set(removedPrefs, ['tasks']);
+  f.disk.set(keptPrefs, ['routines']);
   f.forgetFails = true;
   await store.removeHost('h1');
+  assert.deepEqual(f.disk.get(removedPrefs), ['tasks']);
   const old = await f.reopen();
   assert.equal(old.text, 'B');
   assert.equal(host.draft?.text, 'whole');
   f.forgetFails = false;
   await store.removeHost('h1');
+  assert.equal(f.disk.has(removedPrefs), false);
+  assert.deepEqual(f.disk.get(keptPrefs), ['routines']);
   old.applyTextChange('stale', true);
   whole.applyTextChange('stale', true);
   assert.equal((await f.reopen()).text, 'A');

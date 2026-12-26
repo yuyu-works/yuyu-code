@@ -1,5 +1,5 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
@@ -13,17 +13,28 @@ type SendRequest = (
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
   canSend?: () => boolean,
+  mode?: 'noReplay',
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
+  ['settings.get', 60000], ['settings.update', 60000],
+  ['notifications.get', 60000], ['notifications.set', 60000],
+  ['memory.overview', 60000], ['memory.setEnabled', 60000], ['memory.setBotEnabled', 60000],
+  ['agents.draftReport', 60000],
   ['sessions.open', 120000],
   ['sessions.importBatch', 120000],
   ['sessions.discoverImportable', 120000],
   ['storage.clean', 120000],
   ['storage.scan', 120000],
+  ['plugins.refs', 30000],
+  ['plugins.linkCard', 30000],
+  ['market.undoExtensionChange', 120000],
   ['sessions.watch', 60000],
   ['sessions.snapshot', 60000],
   ['sessions.show', 60000],
+  ['commands.list', 60000],
+  ['attachments.read', 60000],
+  ['sessions.refreshModels', 60000],
   ['worktrees.setupLog', 60000],
   ['worktrees.retrySetup', 60000],
   ['worktrees.skipSetup', 60000],
@@ -143,10 +154,11 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -194,20 +206,21 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend);
+      }, canSend, mode);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode);
     }
-    return this.rawCall(request, upload, undefined, canSend);
+    return this.rawCall(request, upload, undefined, canSend, mode);
   }
 
   private rawCall(
@@ -215,6 +228,7 @@ export class HostSessions {
     upload?: Uint8Array,
     onSettled?: () => void,
     current?: () => boolean,
+    mode?: 'noReplay',
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -232,7 +246,8 @@ export class HostSessions {
       const canSend = needsUnlock
         ? (): boolean => !this.isAppLocked() && (current === undefined || current())
         : current;
-      void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), upload, undefined, canSend, mode)
+        .catch((error: Error) => this.fail(request.id, error));
     });
   }
 
@@ -251,6 +266,10 @@ export class HostSessions {
     if (update === null) return;
     if (update.removedSessionIds !== undefined) this.pictures?.forget(update.removedSessionIds);
     const id = update.ack?.requestId ?? update.error?.requestId;
+    if (id !== undefined && update.error?.unreadable) {
+      this.fail(id, new HostResponseError('invalid_message'));
+      return;
+    }
     if (id !== undefined) {
       const call = this.calls.get(id);
       if (!call) return;

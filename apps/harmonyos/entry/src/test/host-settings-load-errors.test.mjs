@@ -16,6 +16,7 @@ import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -31,6 +32,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   isUnsentHostRequest,
   ...kit,
   ...serverCopy,
@@ -140,8 +142,9 @@ const PROVIDER = {
   models: [{ id: 'm1', name: 'Model One', enabled: true }],
 };
 
-function paired(handlers = {}, { online = true } = {}) {
+function paired(handlers = {}, { online = true, subscriptionDates = false } = {}) {
   const { store } = openApp(new Map(), {
+    SUBSCRIPTION_DATES: subscriptionDates,
     rpcFailureWords: serverCopy.rpcFailureWords,
     ...artifactsProtocol,
     ...mobileDeviceProtocol,
@@ -1244,6 +1247,72 @@ test('SSH distinguishes a local refusal from a lost import reply', async () => {
   assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
 });
 
+for (const timing of ['before disconnect', 'while offline', 'after reload']) {
+  test('SSH recovers only unchanged unsent picks when refusal arrives ' + timing, async () => {
+    const changed = { ...SSH_WEB, alias: 'changed' };
+    const existing = { ...SSH_WEB, alias: 'saved' };
+    const mac = paired({
+      'sshVault.get': SSH_VAULT,
+      'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, changed, existing] },
+    });
+    const page = await openPage(SshServersPage, mac);
+    await press(page, 'Import from SSH config');
+    await press(page, 'Select all');
+    const client = mac.store.clients.get('h1');
+    const send = client.send;
+    const refused = Promise.withResolvers();
+    client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? refused.promise : send(raw);
+    await press(page, 'Import 3');
+    assert.equal(page.importer.phase, 'sending');
+    if (timing === 'before disconnect') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.setOnline(false);
+    if (timing === 'while offline') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...existing, id: 'saved-1' }] };
+    mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+      existing, { ...changed, jumpAlias: 'other' }, SSH_WEB,
+    ] };
+    mac.setOnline(true);
+    await settled();
+    if (timing === 'after reload') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    assert.match(textOn(page), /Import request was not sent/);
+    assert.doesNotMatch(textOn(page), /may have gone through/);
+    assert.deepEqual(page.importer.selected, [2]);
+    assert.equal(mac.asked.includes('sshVault.importServers'), false);
+    await page.importer.load(page.rpc());
+    assert.equal(page.importer.notSent, false);
+  });
+}
+
+test('a delayed SSH refusal cannot clear uncertainty for the next submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  const old = Promise.withResolvers();
+  client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? old.promise : send(raw);
+  await press(page, 'Import 1');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, 'Select all');
+  await press(page, 'Import 1');
+  old.reject(new Error('offline'));
+  await settled();
+  assert.equal(page.importer.notSent, false);
+  assert.equal(page.importer.uncertain, true);
+  assert.deepEqual(page.importer.selected, []);
+});
+
 test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
   const answer = Promise.withResolvers();
   const mac = paired({
@@ -1684,4 +1753,33 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
     'reconnect reload must update untouched endpointResponses to the new server value',
   );
   assert.equal(page.apiKeyDraft, '');
+});
+
+test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {
+  const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
+    .HostNotificationsSettingsPage;
+  const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: false } };
+  const mac = paired({ 'notifications.get': state }, { subscriptionDates: true });
+  assert.doesNotMatch(textOn(await openPage(HostNotificationsSettingsPage, mac)), /Subscription expiry/);
+  const older = paired({ 'notifications.get': NOTIF_STATE }, { subscriptionDates: true });
+  assert.doesNotMatch(textOn(await openPage(Page, older)), /Subscription expiry/);
+  const page = await openPage(Page, mac);
+  assert.match(textOn(page), /Plan limits Subscription expiry/);
+  const toggle = () => all(page, 'Toggle').find(row => row.accessibilityText[0] === 'Subscription expiry');
+  const writes = [];
+  mac.handlers['notifications.set'] = ({ choices }) => {
+    writes.push(choices);
+    return { ...state, choices: { ...state.choices, ...choices } };
+  };
+  mac.setOnline(false);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, []);
+  mac.setOnline(true);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, [{ subscriptionExpiry: true }]);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.subscriptionExpiry, true);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
+  assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
 });
