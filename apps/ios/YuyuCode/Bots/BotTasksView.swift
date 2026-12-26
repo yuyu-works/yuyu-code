@@ -40,14 +40,14 @@ struct BotTasksView: View {
       waiting + working + current.queued.count + handed.queued.count
       + current.waitingHost.count + handed.waitingHost.count
       + current.todayDone.count + handed.todayDone.count
-    let sources = sources(current.needsYou)
+    let sources = sources(board.waitingTasks)
 
     List {
       if waiting > 0 {
         BotListHeader(title: Text("Waiting for you (board)"), count: waiting, warm: true)
         ForEach(board.grantAsks) { grantCard($0) }
         ForEach(board.replies) { replyCard($0) }
-        ForEach(current.needsYou) { waitingCard($0) }
+        ForEach(board.waitingTasks) { waitingCard($0) }
         ForEach(handed.needsYou) { handoffRow($0) }
         ForEach(board.groupAsks) { ask in
           sessionCard(String(localized: "\(ask.group.title) wants \(bot.name)")) {
