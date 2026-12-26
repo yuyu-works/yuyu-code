@@ -1,27 +1,69 @@
 // Task deliverables list and `task_delivery` thread entry card,
 // ported 1:1 from Kettu for iOS TaskDeliverables.swift and TaskDelivery.swift.
 
-import { parseGitHubPrUrl } from '@yuyu/kit';
+import { parseGitHubPrUrl, resolveRelativeMediaPath } from '@yuyu/kit';
 import type {
   TaskDeliverable,
   TaskDeliveryEntry,
+  TaskSummary,
 } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
+import { artifactCopy } from '../theme/ArtifactStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   formatCompactDuration,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { copyArtifactText } from './ArtifactExportHelper';
+import { LocalFilePreviewSheet } from './MediaViewerSheet';
 import { YuyuIcon } from './YuyuIcon';
+
+interface DeliveryFile {
+  hostId: string;
+  projectPath: string;
+  relativePath: string;
+}
 
 @Component
 export struct TaskDeliverablesList {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop taskId: string = '';
   @Prop deliverables: TaskDeliverable[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   onOpenDocument?: (artifactId: string, version: number, title: string) => void;
   onOpenLink?: (url: string) => void;
-  onOpenFile?: (path: string) => void;
+  @State private preview: DeliveryFile | undefined = undefined;
+  @State private showingFile: boolean = false;
+
+  private fileTarget(path: string): DeliveryFile | undefined {
+    // A delivery in chat may come from a different worktree than the conversation.
+    const task = this.store.taskViewFor(this.hostId, this.taskId)?.summary ??
+      this.store.tasks.find((row: TaskSummary): boolean => row.hostId === this.hostId && row.id === this.taskId);
+    const root = task?.worktreePath ?? task?.projectPath ?? '';
+    if (this.hostId.length === 0 || root.trim().length === 0) return undefined;
+    const relative = resolveRelativeMediaPath(path, '', root);
+    if (relative === null) return undefined;
+    return { hostId: this.hostId, projectPath: root, relativePath: relative };
+  }
+
+  @Builder
+  private FileSheet() {
+    if (this.preview !== undefined) {
+      LocalFilePreviewSheet({
+        store: this.store,
+        hostId: this.preview.hostId,
+        projectPath: this.preview.projectPath,
+        relativePath: this.preview.relativePath,
+        zh: this.lang === 'zh-CN',
+        palette: this.palette,
+        onClose: (): void => { this.showingFile = false; },
+      });
+    }
+  }
 
   private iconOf(item: TaskDeliverable): string {
     if (item.kind === 'pull_request') return 'pr';
@@ -59,8 +101,14 @@ export struct TaskDeliverablesList {
       this.onOpenDocument(item.artifactId, item.version ?? 1, item.title ?? '');
     } else if ((item.kind === 'pull_request' || item.kind === 'link') && this.onOpenLink !== undefined && item.url !== undefined) {
       this.onOpenLink(item.url);
-    } else if (item.kind === 'file' && this.onOpenFile !== undefined && item.path !== undefined) {
-      this.onOpenFile(item.path);
+    } else if (item.kind === 'file' && item.path !== undefined) {
+      const target = this.fileTarget(item.path);
+      if (target !== undefined) {
+        this.preview = target;
+        this.showingFile = true;
+      } else if (copyArtifactText(item.path)) {
+        this.store.showToast(artifactCopy(this.lang).copiedPath);
+      }
     }
   }
 
@@ -91,7 +139,11 @@ export struct TaskDeliverablesList {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
 
-              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+              if (item.kind === 'file' && this.fileTarget(item.path ?? '') === undefined) {
+                Text(artifactCopy(this.lang).copyPath).fontSize(13).fontColor(this.palette.control);
+              } else {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+              }
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -100,20 +152,28 @@ export struct TaskDeliverablesList {
           }
           .width('100%');
         },
-        (item: TaskDeliverable, idx: number): string => `${idx}:${item.kind}:${this.titleOf(item)}`,
+        (item: TaskDeliverable, idx: number): string => `${idx}:${JSON.stringify(item)}`,
       );
     }
     .width('100%')
     .borderRadius(12)
     .backgroundColor(this.palette.card)
     .border({ width: 0.75, color: this.palette.lineSubtle })
-    .clip(true);
+    .clip(true)
+    .bindSheet($$this.showingFile, this.FileSheet, {
+      height: SheetSize.LARGE,
+      dragBar: true,
+      showClose: false,
+      backgroundColor: this.palette.card,
+      onWillAppear: (): void => backSteps.notifyCover(),
+    });
   }
 }
 
 /** Thread entry block rendered inside StoreThreadEntryView for `task_delivery` entries. */
 @Component
 export struct TaskDeliveryBlock {
+  @ObjectLink store: AppStore;
   @Prop entry: TaskDeliveryEntry;
   @Prop hostId: string = '';
   @Prop palette: ThemePalette;
@@ -176,6 +236,9 @@ export struct TaskDeliveryBlock {
 
       if (this.entry.deliverables.length > 0) {
         TaskDeliverablesList({
+          store: this.store,
+          hostId: this.hostId,
+          taskId: this.entry.taskId,
           deliverables: this.entry.deliverables,
           palette: this.palette,
           lang: this.lang,
