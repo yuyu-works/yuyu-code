@@ -246,7 +246,7 @@ class RemoteChannelReconnectTest {
 
     @Test
     fun `sign out and marker withdrawal end a live viewer without ending control`() = runBlocking {
-        exerciseViewer(3, 3, consent = false)
+        exerciseViewer(3, 3, consent = false, multiple = true)
         exerciseViewer(3, 3) { it.service.setActive(false) }
         exerciseViewer(3, 3) {
             it.marked = false
@@ -351,6 +351,10 @@ class RemoteChannelReconnectTest {
         val fixture = RdTestCatalog("acct_1")
         if (multiple) fixture.secondLoad = 50
         val service = fixture.service
+        if (!consent) {
+            fixture.load = 100
+            service.setPreference(RelayPreference.Official(fixture.id))
+        }
         fixture.marked = viewer and 1 != 0
         val hostKey = NoiseKeyPair.generate()
         val device = NoiseKeyPair.generate()
@@ -429,7 +433,8 @@ class RemoteChannelReconnectTest {
                 sendJson(server, ch, welcomeJson(features = features))
             }
             val lost = CompletableDeferred<HostRpcException>()
-            val request = RdRelayRequest(binding.viewerId, {
+            val request = RdRelayRequest(binding.viewerId, { name ->
+                if (!consent) assertEquals(fixture.name, name)
                 assertEquals(0, probes.get())
                 assertEquals(0, prepared.get())
                 assertEquals(0, opened.get())
