@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.ui.projects.formatYearMonthHeader
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup.Kind
 import com.anzhiyu.yuyucode.kit.model.SessionListSection
+import com.anzhiyu.yuyucode.kit.model.sessionSectionCount
 import kotlinx.coroutines.delay
 
 @Composable
@@ -224,7 +225,7 @@ internal fun <T> LazyListScope.cardSections(
     searching: Boolean,
     key: (T) -> String,
     projectLabel: (T) -> String = { "" },
-    sessionCount: (T) -> Int = { 1 },
+    batchSize: (T) -> Int? = { null },
     row: @Composable (T) -> Unit,
 ) {
     for ((section, entries) in sections) {
@@ -248,7 +249,7 @@ internal fun <T> LazyListScope.cardSections(
                     }
                 }
                 SectionLabel(
-                    title, entries.sumOf(sessionCount), waiting = section == SessionListSection.Waiting,
+                    title, sessionSectionCount(entries, batchSize), waiting = section == SessionListSection.Waiting,
                     expanded = open.takeIf { folded && !searching },
                 ) { onExpand(if (open) expanded - id else expanded + id) }
             }

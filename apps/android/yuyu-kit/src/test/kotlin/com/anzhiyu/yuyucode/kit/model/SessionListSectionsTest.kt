@@ -6,6 +6,14 @@ import org.junit.jupiter.api.Test
 
 class SessionListSectionsTest {
     @Test
+    fun sectionCountsSessionsInsideWorkBatchesAlongsideStandaloneCards() {
+        val cards = listOf("regular", "single", "batch", "another")
+        val batchSizes = mapOf("single" to 0, "batch" to 5, "another" to 2)
+        assertEquals(9, sessionSectionCount(cards) { batchSizes[it] })
+        assertEquals(4, sessionSectionCount(cards))
+    }
+
+    @Test
     fun mainAndWaitingTakePrecedenceWithoutDuplicatingItems() {
         val groups = sessionListSections(
             listOf(

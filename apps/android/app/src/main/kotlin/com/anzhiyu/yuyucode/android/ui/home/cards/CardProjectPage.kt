@@ -327,7 +327,7 @@ private fun CardProjectPage(
             }
             cardSections(
                 sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey },
-                sessionCount = { workRows[it.stableListKey]?.batch?.size?.coerceAtLeast(1) ?: 1 },
+                batchSize = { workRows[it.stableListKey]?.batch?.size },
             ) { node ->
                 val id = node.stableListKey
                 val entry = workRows[id]

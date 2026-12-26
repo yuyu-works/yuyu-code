@@ -45,3 +45,7 @@ fun <T> sessionListSections(entries: List<SessionListEntry<T>>): Map<SessionList
         putAll(sections)
     }
 }
+
+/** Ordinary cards and individual work rows each count as one session. */
+fun <T> sessionSectionCount(items: List<T>, batchSize: (T) -> Int? = { null }): Int =
+    items.sumOf { (batchSize(it) ?: 0).coerceAtLeast(1) }
