@@ -262,3 +262,18 @@ test('new items next to a file start in its parent and retain the root and folde
     }
   }
 });
+
+test('offline project menus keep local actions and refresh reuses the list reads', async () => {
+  const { page, menu, calls } = browser(() => ({ paths: ['src.ts'] }));
+  await tick();
+  const entry = page.visibleRows()[0];
+  page.store.hostOnline = () => false;
+  assert.ok(!menu().some(item => item.value === 'New file'));
+  assert.deepEqual(page.rowMenu(entry).map(item => item.value), [page.copy().copyPath, page.copy().copyRelativePath]);
+  assert.match(textOn(page), /Computer offline/);
+  page.store.hostOnline = () => true;
+  assert.ok(menu().some(item => item.value === 'New folder'));
+  menu().find(item => item.value === 'Refresh').action();
+  await tick();
+  assert.equal(calls.filter(call => call[0] === 'files.list').length, 2);
+});

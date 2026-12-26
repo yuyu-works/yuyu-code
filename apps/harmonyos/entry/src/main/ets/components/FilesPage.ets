@@ -35,6 +35,10 @@ import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
+interface FileTreeView {
+  rows: FileTreeRow[];
+}
+
 @Component
 export struct FilesPage {
   @ObjectLink @Watch('draftOwnerChanged') store: AppStore;
@@ -287,14 +291,16 @@ export struct FilesPage {
   }
 
   private fileMenu(): MenuElement[] {
-    const items: MenuElement[] = [
-      { value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') },
-      { value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') },
-      {
-        value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden,
-        action: (): void => this.toggleHidden(),
-      },
-    ];
+    const items: MenuElement[] = [];
+    if (this.store.hostOnline(this.hostId)) {
+      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') });
+      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') });
+      items.push({ value: this.zh() ? '刷新' : 'Refresh', action: (): void => { void this.reload(); } });
+    }
+    items.push({
+      value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden,
+      action: (): void => this.toggleHidden(),
+    });
     if (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) {
       items.push({
         value: this.showIgnored ? `✓ ${projectFilesText(this.language).showIgnored}` : projectFilesText(this.language).showIgnored,
@@ -508,8 +514,11 @@ export struct FilesPage {
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
     const folder = row.folder ? row.path : parentFolderOf(row.path);
-    items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', folder) });
-    items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', folder) });
+    const online = this.store.hostOnline(this.hostId);
+    if (online) {
+      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', folder) });
+      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', folder) });
+    }
     items.push({
       value: this.copy().copyPath,
       action: (): void => this.copyString(`${this.projectPath.replace(/[\\/]+$/, '')}/${row.path}`),
@@ -518,6 +527,7 @@ export struct FilesPage {
     if (this.onMentionPath !== undefined) {
       items.push({ value: this.copy().mentionInChat, action: (): void => { this.onMentionPath?.(row.path); } });
     }
+    if (!online) return items;
     if (this.onOpenInTerminal !== undefined) {
       items.push({
         value: this.copy().openInTerminal,
@@ -676,12 +686,12 @@ export struct FilesPage {
   }
 
   @Builder
-  private Tree(rows: FileTreeRow[]) {
+  private Tree($$: FileTreeView) {
     List({ space: 2 }) {
-      if (rows.length === 0) {
+      if ($$.rows.length === 0) {
         ListItem() { this.EmptyTree(); }
       }
-      ForEach(rows, (row: FileTreeRow) => {
+      ForEach($$.rows, (row: FileTreeRow) => {
         ListItem() {
           Row({ space: 8 }) {
             YuyuIcon({
@@ -778,7 +788,7 @@ export struct FilesPage {
               .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(999)
               .backgroundColor(this.changesOnly ? this.palette.inkFill : this.palette.subtle)
               .onClick((): void => { this.changesOnly = true; });
-            if (this.clipMode !== 'none' && this.clipPaths.length > 0) {
+            if (this.store.hostOnline(this.hostId) && this.clipMode !== 'none' && this.clipPaths.length > 0) {
               Text(this.copy().paste)
                 .fontSize(12).fontWeight(600).fontColor(this.palette.control)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(999)
@@ -792,6 +802,9 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (!this.store.hostOnline(this.hostId) && !this.query.startsWith('?')) {
+        Text(projectFilesText(this.language).offline).fontSize(13).fontColor(this.palette.ink2).padding(6);
+      }
       if (this.list.truncated && !this.loading && !this.query.startsWith('?')) {
         Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
       }
@@ -844,7 +857,7 @@ export struct FilesPage {
           }.layoutWeight(1).width('100%').padding(12);
         }
       } else {
-        this.Tree(this.visibleRows());
+        this.Tree({ rows: this.visibleRows() });
       }
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),
