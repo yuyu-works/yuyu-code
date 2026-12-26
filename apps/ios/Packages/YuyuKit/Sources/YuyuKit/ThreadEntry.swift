@@ -2,7 +2,7 @@ import Foundation
 
 /// One item of a session's conversation. A kind this version cannot draw, or one that does not
 /// decode, becomes `unsupported`, shown as a card that says it is only shown on the host.
-public enum ThreadEntry: Hashable, Sendable, Identifiable {
+public indirect enum ThreadEntry: Hashable, Sendable, Identifiable {
   case user(UserEntry)
   case agent(AgentEntry)
   case thought(ThoughtEntry)
@@ -28,8 +28,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case surfaceAccess(SurfaceAccessEntry)
   case taskDelivery(TaskDeliveryEntry)
   case pluginDenial(PluginDenialEntry)
-  case extensionChange(ExtensionChangeEntry)
   case mcpChange(McpChangeEntry)
+  case extensionChange(ExtensionChangeEntry)
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
   case botChange(BotChangeEntry)
@@ -80,8 +80,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .surfaceAccess(let e): e.id
     case .taskDelivery(let e): e.id
     case .pluginDenial(let e): e.id
-    case .extensionChange(let e): e.id
     case .mcpChange(let e): e.id
+    case .extensionChange(let e): e.id
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
@@ -138,16 +138,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "surface_access": self = decode(ThreadEntry.surfaceAccess)
     case "task_delivery": self = decode(ThreadEntry.taskDelivery)
     case "plugin_denial": self = decode(ThreadEntry.pluginDenial)
-    case "extension_change":
-      if json["outcome"] != nil, let entry = try? value.decode(as: ExtensionChangeEntry.self),
-        entry.action == .install
-          ? entry.install != nil && entry.items.isEmpty : entry.install == nil && !entry.items.isEmpty
-      {
-        self = .extensionChange(entry)
-      } else {
-        self = .unsupported(id: id, kind: kind)
-      }
     case "mcp_change": self = decode(ThreadEntry.mcpChange)
+    case "extension_change": self = decode(ThreadEntry.extensionChange)
     case "bot_dispatch": self = decode(ThreadEntry.botDispatch)
     case "bot_handoff": self = decode(ThreadEntry.botHandoff)
     case "bot_change": self = decode(ThreadEntry.botChange)
@@ -353,6 +345,22 @@ public struct ThoughtEntry: Codable, Hashable, Sendable {
   public var durationMs: Double?
 }
 
+/// Why a question ended before the user answered it.
+public enum QuestionEnd: String, Codable, Sendable {
+  /// The user stopped the turn or the question.
+  case cancelled
+  /// The agent or the computer's Kettu stopped or restarted first.
+  case interrupted
+  /// A new message took its place.
+  case replaced
+  /// A reason of a newer host, which counts as none.
+  case unknown
+
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .unknown)
+  }
+}
+
 public struct ToolEntry: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, Sendable {
     case read, edit, delete, move, search, execute, think, fetch
@@ -395,6 +403,8 @@ public struct ToolEntry: Codable, Hashable, Sendable {
   public var label: String?
   /// The agent's question, when the call asks the user to pick an answer rather than to allow it.
   public var question: String?
+  /// Why its question ended with no answer; read it through `unanswered`.
+  public var questionEnd: QuestionEnd?
   /// A plan to approve: its number since the last approved plan, from 1.
   public var planVersion: Int?
   /// What a call of one of Kettu's workflow tools returned beside its text, which its card draws;
@@ -412,6 +422,20 @@ extension ToolEntry {
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
     public var lines: Int
+  }
+
+  /// Why its question is over without an answer; nil while it is open, once the user answered it,
+  /// and when the agent went on without one.
+  public var unanswered: QuestionEnd? {
+    if case .answered = permissionResult { return nil }
+    return questionEnd == .unknown ? nil : questionEnd
+  }
+
+  /// The first line of what its question asked.
+  public var askedLine: String {
+    let asked = question ?? title
+    let lines = asked.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+    return lines.first { !$0.isEmpty } ?? asked
   }
 
   /// The host left long parts out, which `sessions.entry` reads whole.
@@ -437,29 +461,19 @@ extension ToolEntry {
   }
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
-  public var isBatchSafePermission: Bool {
+  public var isBatchSafePermission: Bool { isBatchSafePermission(folder: nil) }
+
+  /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
+  /// one whose line in the batch's list says all it allows.
+  public func isBatchSafePermission(folder: String? = nil) -> Bool {
     guard let permission, permissionResult == nil, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe else { return false }
+    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).isWholeInLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 
-  /// Whether the lock screen and a widget can offer to allow it. Aligned with the desktop's
-  /// `allowOnceOption`, so buttons never appear locally and vanish when background APNs takes over.
-  public var fitsInlineApproval: Bool {
-    guard !asksForAccess else { return false }
-    switch toolKind {
-    case .execute:
-      let raw = (rawInput ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
-    }
-  }
 }
 
 /// What stands for a tool's output or change too long for the host to send with the thread: its
@@ -714,6 +728,9 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var kind: PermissionKind
+    /// A session grant may also change the session's access mode.
+    public var choosesFullAccess: Bool { kind.allows && id == kettuAllowSessionOptionId }
+
     /// What the option does, or what a question's answer means, in the agent's words.
     public var description: String?
     /// The option a card that confirms starts with chosen, such as the mode a plan builds in.
@@ -1064,6 +1081,8 @@ public struct ProjectMcpEntry: Codable, Hashable, Sendable {
   public var files: [String]?
   /// The servers the harness runs itself once allowed, which Kettu neither runs nor watches.
   public var selfRun: [String]?
+  /// The card asks whether the harness may trust the entire folder (may declare no servers).
+  public var folderTrust: Bool?
   /// Only names what the harness runs anyway, with nothing to answer: a muted line, not a card.
   public var notice: Bool?
   /// Nil while the request waits.
@@ -1073,6 +1092,20 @@ public struct ProjectMcpEntry: Codable, Hashable, Sendable {
 
   /// It waits for an answer: not a notice, and not answered yet.
   public var waits: Bool { notice != true && decision == nil }
+
+  /// True when this card asks to trust the whole folder rather than only starting declared MCPs.
+  public var isFolderTrust: Bool { folderTrust == true }
+
+  /// Folder path (or fallback project name) displayed on a `folderTrust` card, marked via `VisibleText.marked`.
+  public static func trustFolderDisplay(folderPath: String?, projectName: String?) -> String? {
+    if let raw = folderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+      return VisibleText.marked(raw)
+    }
+    if let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+      return VisibleText.marked(name)
+    }
+    return nil
+  }
 
   /// The card asks for the folder's settings as a whole and names their files.
   public var whole: Bool { files != nil }

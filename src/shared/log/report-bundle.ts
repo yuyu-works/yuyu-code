@@ -20,7 +20,8 @@ import {
 } from '../report'
 import type { SettingsFile } from '../settings'
 import { withMaskedMcpServers } from '../yuyu/mcp-server-mask'
-import { redactLogText, VERBOSE_PREFIX } from './process-log'
+import { makeFolder } from './make-folder'
+import { LOCAL_ONLY, redactLogText, VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
 
@@ -294,20 +295,27 @@ function relayMasker(settings: SettingsFile | null): RelayMasker | null {
   return { text, deep, entry, line }
 }
 
-/** A log record as the bundle holds it: a settings change's personal values left out. */
-function recordForReport(line: string): string {
-  if (!line.includes('"settings.update"')) return line
+/**
+ * A log record as the bundle holds it: without a settings change's personal values and what is for
+ * this computer alone, and null when it holds some of that and cannot be read.
+ */
+function recordForReport(line: string): string | null {
+  const hasLocal = line.includes(`"${LOCAL_ONLY}":`)
+  if (!hasLocal && !line.includes('"settings.update"')) return line
   let record: unknown
   try {
     record = JSON.parse(line)
   } catch {
-    return line
+    return hasLocal && RECORD_TIME.test(line) ? null : line
   }
-  if (!isObject(record) || record['source'] !== 'action' || record['message'] !== 'settings.update')
-    return line
-  const data = record['data']
-  if (!isObject(data) || !isObject(data['patch'])) return line
-  return JSON.stringify({ ...record, data: { ...data, patch: settingsForReport(data['patch']) } })
+  if (!isObject(record) || !isObject(record['data'])) return line
+  const data = { ...record['data'] }
+  delete data[LOCAL_ONLY]
+  const { source, message } = record
+  if (source === 'action' && message === 'settings.update' && isObject(data['patch'])) {
+    data['patch'] = settingsForReport(data['patch'])
+  }
+  return JSON.stringify({ ...record, data })
 }
 
 /** A session as the bundle lists it: with its title, project and branch only when chosen. */
@@ -485,6 +493,7 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
       if (verbose && !extras.has('verbose')) continue
       const lines = (await recordsInRange(group, from, to))
         .map(recordForReport)
+        .filter((line) => line !== null)
         .map((line) => relays?.line(line) ?? line)
       if (lines.length > 0) text(`logs/${name}.log`, `${lines.join('\n')}\n`)
     }
@@ -529,7 +538,7 @@ export async function writeReport(parts: ReportParts, dir: string): Promise<Repo
         message: `The report is ${zip.byteLength} bytes, over ${REPORT_MAX_BYTES}`,
       }
     }
-    await fs.mkdir(dir, { recursive: true })
+    await makeFolder(dir)
     const file = path.join(dir, `${randomUUID()}.zip`)
     await fs.writeFile(file, zip, { mode: 0o600 })
     return { ok: true, file, files: reportListing(files), size: zip.byteLength }

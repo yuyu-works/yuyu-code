@@ -9,6 +9,7 @@ import {
   BOT_SSH_GRANT_LEVELS,
   botGrantId,
   botGrantIsFullAccess,
+  visibleInlineText,
   managedSshServerEndpoint,
 } from '@yuyu/kit';
 import type {
@@ -38,6 +39,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 type ResourcePickerTab = 'local' | 'ssh';
 
@@ -212,11 +214,7 @@ export struct BotAddResourceSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -487,7 +485,7 @@ export struct BotAddResourceSheet {
                       YuyuIcon({ icon: 'terminal', iconSize: 16, tint: this.palette.ink2 });
                       Column({ space: 1 }) {
                         Row({ space: 6 }) {
-                          Text(srv.alias)
+                          Text(visibleInlineText(srv.name?.trim() ? srv.name! : srv.alias))
                             .fontSize(scaledFont(14, this.store.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.palette.ink);
@@ -501,7 +499,7 @@ export struct BotAddResourceSheet {
                               .borderRadius(5);
                           }
                         }
-                        Text(managedSshServerEndpoint(srv))
+                        Text(visibleInlineText(managedSshServerEndpoint(srv)))
                           .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3);
@@ -528,7 +526,7 @@ export struct BotAddResourceSheet {
                       };
                       if (!this.isAlreadyGranted(g)) this.toggleGrant(g);
                     });
-                  }, (srv: ManagedSshServer): string => `ssh-${srv.id}`);
+                  }, (srv: ManagedSshServer): string => `ssh-${srv.id}-${srv.name ?? srv.alias}-${managedSshServerEndpoint(srv)}`);
                 }
                 .width('100%')
                 .backgroundColor(this.palette.subtle)

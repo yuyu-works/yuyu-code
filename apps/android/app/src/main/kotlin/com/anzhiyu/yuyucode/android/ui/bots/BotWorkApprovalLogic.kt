@@ -362,9 +362,14 @@ internal fun resolveBotWorkApprovalSubRequest(entry: BotWorkRequestEntry): Threa
         elicitation != null -> ThreadRequest.Elicitation(tool, perm, elicitation)
         plan != null -> ThreadRequest.PlanApproval(tool, perm, plan)
         !questions.isNullOrEmpty() -> ThreadRequest.Questions(tool, perm, questions)
-        else -> ThreadRequest.Permission(tool, perm)
+        // The work session's title is not the tool's.
+        else -> ThreadRequest.Permission(tool.copy(title = entry.toolTitle), perm)
     }
 }
+
+/** The plain permission a Bot's work session waits for; null for a question, plan or form. */
+internal fun botWorkPermission(entry: BotWorkRequestEntry): ThreadRequest.Permission? =
+    resolveBotWorkApprovalSubRequest(entry) as? ThreadRequest.Permission
 
 /**
  * 解析全局请求弹窗中 `bot_work` 会话受限请求的合法提交目标 `(homeHostId, mainSessionId)`；

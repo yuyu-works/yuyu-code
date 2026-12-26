@@ -541,7 +541,9 @@ private struct SlideElementView: View {
         if let text, !text.isEmpty {
           styledText(text, style: style)
             .padding(8)
-            .frame(width: width, height: height, alignment: boxAlignment(style, defaultValign: .middle, defaultAlign: .center))
+            .frame(
+              width: width, height: height,
+              alignment: boxAlignment(style, defaultValign: .middle, defaultAlign: .center))
         }
       }
     case .table(let rows, let size):
@@ -569,7 +571,10 @@ private struct SlideElementView: View {
 
     if style.bullets == true {
       let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-      VStack(alignment: alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading), spacing: fontSize * 0.35) {
+      VStack(
+        alignment: alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading),
+        spacing: fontSize * 0.35
+      ) {
         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
           if !line.trimmingCharacters(in: .whitespaces).isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 0) {

@@ -4,6 +4,37 @@ import YuyuKit
 
 @Suite("AppLockState")
 struct AppLockStateTests {
+  @Test @MainActor func sessionGrantPromptsOnceAndCancellationStopsTheAnswer() async {
+    typealias Option = PendingPermission.Option
+    for requireAllow in [false, true] {
+      for requireFull in [false, true] {
+        func gate(_ option: Option) -> AppLockState.ApprovalGate {
+          AppLockState.requiredApprovalGate(
+            allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess,
+            requireBeforeAllowing: requireAllow, requireBeforeFullAccess: requireFull)
+        }
+        for kind in [PermissionKind.allowOnce, .allowAlways] {
+          let session = Option(id: kettuAllowSessionOptionId, name: "Allow", kind: kind)
+          let expected: AppLockState.ApprovalGate = requireFull ? .fullAccess : (requireAllow ? .allow : .none)
+          let required = gate(session)
+          #expect(required == expected)
+          var prompts = 0
+          var sends = 0
+          func cancel() async -> Bool {
+            prompts += 1
+            return false
+          }
+          if await required.authorize(allow: cancel, fullAccess: cancel) { sends += 1 }
+          #expect(prompts == (expected == .none ? 0 : 1))
+          #expect(sends == (expected == .none ? 1 : 0))
+        }
+        let once = Option(id: "once", name: "Always allow in this session", kind: .allowOnce)
+        #expect(gate(once) == (requireAllow ? .allow : .none))
+        #expect(gate(Option(id: "deny", name: "Deny", kind: .rejectOnce)) == .none)
+      }
+    }
+  }
+
   @Test func transientInactiveDoesNotBlurCover() {
     var state = AppLockState(isEnabled: true, locked: false)
     _ = state.setGuardsMain(true)
@@ -276,5 +307,270 @@ struct AppLockStateTests {
     }
     #expect(unchangedOn)
     #expect(authCalls == 2)
+  }
+
+  @Test func approvalGateCollapsesAllowAndFullAccessIntoSinglePrompt() {
+    // Neither setting enabled -> never prompts.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: false, requireBeforeFullAccess: false
+      ) == .none)
+
+    // Decline/cancel never prompts even when both settings are enabled.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: false, choosesFullAccess: false, requireBeforeAllowing: true, requireBeforeFullAccess: true
+      ) == .none)
+
+    // Only full-access lock enabled -> still gates actions choosing Full access.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: false, requireBeforeFullAccess: true
+      ) == .fullAccess)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: false, choosesFullAccess: true, requireBeforeAllowing: false, requireBeforeFullAccess: true
+      ) == .fullAccess)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: false, requireBeforeAllowing: false, requireBeforeFullAccess: true
+      ) == .none)
+
+    // Only allow lock enabled -> gates allowing actions.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: true, requireBeforeFullAccess: false
+      ) == .allow)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: false, choosesFullAccess: true, requireBeforeAllowing: true, requireBeforeFullAccess: false
+      ) == .none)
+
+    // Both locks enabled -> collapses to a single `.fullAccess` prompt (never prompts twice).
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: true, requireBeforeFullAccess: true
+      ) == .fullAccess)
+  }
+
+  @Test func detectsFullAccessOnBotAndRoutineChangeEntries() {
+    let fullBot = BotChangeEntry(
+      id: "bc1",
+      action: .create,
+      bot: .init(
+        name: "Dev", handle: "dev",
+        grants: [.project(hostId: nil, hostName: "Mac", path: "/repo", name: "repo", level: .full)]))
+    #expect(fullBot.grantsFullAccess)
+
+    let commandsBot = BotChangeEntry(
+      id: "bc2",
+      action: .update,
+      bot: .init(
+        name: "Dev", handle: "dev",
+        grants: [.project(hostId: nil, hostName: "Mac", path: "/repo", name: "repo", level: .commands)]))
+    #expect(!commandsBot.grantsFullAccess)
+
+    let deletingFullBot = BotChangeEntry(
+      id: "bc3",
+      action: .delete,
+      bot: fullBot.bot)
+    #expect(!deletingFullBot.grantsFullAccess)
+
+    let sshExecGrant = BotGrant.ssh(serverId: "srv-prod", name: "prod", level: .exec)
+    let sshReadGrant = BotGrant.ssh(serverId: "srv-prod", name: "prod", level: .read)
+    #expect(sshExecGrant.isFullAccess)
+    #expect(!sshReadGrant.isFullAccess)
+
+    let sshExecBot = BotChangeEntry(
+      id: "bc-ssh-exec",
+      action: .update,
+      bot: .init(name: "Ops", handle: "ops", grants: [sshExecGrant]))
+    #expect(sshExecBot.grantsFullAccess)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: sshExecBot.grantsFullAccess,
+        requireBeforeAllowing: false, requireBeforeFullAccess: true
+      ) == .fullAccess)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: sshExecBot.grantsFullAccess,
+        requireBeforeAllowing: false, requireBeforeFullAccess: false
+      ) == .none)
+
+    let sshReadBot = BotChangeEntry(
+      id: "bc-ssh-read",
+      action: .update,
+      bot: .init(name: "Ops", handle: "ops", grants: [sshReadGrant]))
+    #expect(!sshReadBot.grantsFullAccess)
+
+    let deletingSshExecBot = BotChangeEntry(
+      id: "bc-ssh-del",
+      action: .delete,
+      bot: sshExecBot.bot)
+    #expect(!deletingSshExecBot.grantsFullAccess)
+
+    let fullRoutine = RoutineChangeEntry(
+      id: "rc1",
+      action: .create,
+      routine: .init(name: "Nightly", permissionMode: .fullAccess))
+    #expect(fullRoutine.grantsFullAccess)
+
+    let askRoutine = RoutineChangeEntry(
+      id: "rc2",
+      action: .update,
+      routine: .init(name: "Nightly", permissionMode: .ask))
+    #expect(!askRoutine.grantsFullAccess)
+
+    let deletingFullRoutine = RoutineChangeEntry(
+      id: "rc3",
+      action: .delete,
+      routine: fullRoutine.routine)
+    #expect(!deletingFullRoutine.grantsFullAccess)
+  }
+
+  @Test func blocksExternalQuestionTextReplyWhenAppLockOrAllowLockIsEnabled() {
+    #expect(!AppLockState.blocksExternalQuestionTextReply(appLockEnabled: false, requireBeforeAllowing: false))
+    #expect(AppLockState.blocksExternalQuestionTextReply(appLockEnabled: true, requireBeforeAllowing: false))
+    #expect(AppLockState.blocksExternalQuestionTextReply(appLockEnabled: false, requireBeforeAllowing: true))
+    #expect(AppLockState.blocksExternalQuestionTextReply(appLockEnabled: true, requireBeforeAllowing: true))
+  }
+
+  @Test func increasingAppLockDelayRequiresAuthentication() async {
+    var authCalls = 0
+
+    // Loosening the delay (0s -> 15m) prompts; failure or cancel keeps the tighter delay.
+    let rejected = await AppLockState.resolveProtectedDelayChange(current: 0, requested: 900) {
+      authCalls += 1
+      return false
+    }
+    #expect(rejected == 0)
+    #expect(authCalls == 1)
+
+    // Loosening succeeds once authentication confirms.
+    let confirmed = await AppLockState.resolveProtectedDelayChange(current: 0, requested: 900) {
+      authCalls += 1
+      return true
+    }
+    #expect(confirmed == 900)
+    #expect(authCalls == 2)
+
+    // Tightening the delay (15m -> 1m -> immediately) never prompts.
+    let tightened = await AppLockState.resolveProtectedDelayChange(current: 900, requested: 60) {
+      authCalls += 1
+      return false
+    }
+    #expect(tightened == 60)
+    #expect(authCalls == 2)
+
+    let immediate = await AppLockState.resolveProtectedDelayChange(current: 60, requested: 0) {
+      authCalls += 1
+      return false
+    }
+    #expect(immediate == 0)
+    #expect(authCalls == 2)
+
+    // Choosing the current delay does not prompt.
+    let unchanged = await AppLockState.resolveProtectedDelayChange(current: 60, requested: 60) {
+      authCalls += 1
+      return false
+    }
+    #expect(unchanged == 60)
+    #expect(authCalls == 2)
+  }
+
+  @Test func hidesExternalShortcutDetailsOnlyWhenAppLockIsEnabled() {
+    #expect(!AppLockState.hidesExternalShortcutDetails(appLockEnabled: false, requireBeforeAllowing: false))
+    #expect(!AppLockState.hidesExternalShortcutDetails(appLockEnabled: false, requireBeforeAllowing: true))
+    #expect(AppLockState.hidesExternalShortcutDetails(appLockEnabled: true, requireBeforeAllowing: false))
+    #expect(AppLockState.hidesExternalShortcutDetails(appLockEnabled: true, requireBeforeAllowing: true))
+  }
+
+  @Test func lockedShortcutDialogReportsOnlyCountsInEnglishAndChinese() async {
+    await ShownLanguageTestGate.withLanguage("en") {
+      let oneBoth = AppLockState.lockedShortcutDialog(needs: 1, running: 2)
+      #expect(oneBoth == "1 needs you, and 2 working. Unlock Yuyu Code to see details.")
+      #expect(!oneBoth.contains("Kettu"))
+
+      let manyBoth = AppLockState.lockedShortcutDialog(needs: 3, running: 4)
+      #expect(manyBoth == "3 need you, and 4 working. Unlock Yuyu Code to see details.")
+
+      let oneOnly = AppLockState.lockedShortcutDialog(needs: 1, running: 0)
+      #expect(oneOnly == "1 needs you. Unlock Yuyu Code to see details.")
+
+      let manyOnly = AppLockState.lockedShortcutDialog(needs: 2, running: 0)
+      #expect(manyOnly == "2 need you. Unlock Yuyu Code to see details.")
+
+      let workingOnly = AppLockState.lockedShortcutDialog(needs: 0, running: 3)
+      #expect(workingOnly == "3 working. Nothing needs you.")
+
+      let quiet = AppLockState.lockedShortcutDialog(needs: 0, running: 0)
+      #expect(quiet == "Nothing needs you and nothing is working.")
+    }
+
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      let oneBoth = AppLockState.lockedShortcutDialog(needs: 1, running: 2)
+      #expect(oneBoth.contains("1"))
+      #expect(oneBoth.contains("2"))
+      #expect(oneBoth.contains("鱼鱼 Code"))
+      #expect(!oneBoth.contains("Kettu"))
+
+      let manyBoth = AppLockState.lockedShortcutDialog(needs: 3, running: 4)
+      #expect(manyBoth.contains("3"))
+      #expect(manyBoth.contains("4"))
+      #expect(manyBoth.contains("鱼鱼 Code"))
+
+      let oneOnly = AppLockState.lockedShortcutDialog(needs: 1, running: 0)
+      #expect(oneOnly.contains("1"))
+      #expect(oneOnly.contains("鱼鱼 Code"))
+
+      let manyOnly = AppLockState.lockedShortcutDialog(needs: 2, running: 0)
+      #expect(manyOnly.contains("2"))
+      #expect(manyOnly.contains("鱼鱼 Code"))
+
+      let workingOnly = AppLockState.lockedShortcutDialog(needs: 0, running: 3)
+      #expect(workingOnly.contains("3"))
+
+      let quiet = AppLockState.lockedShortcutDialog(needs: 0, running: 0)
+      #expect(!quiet.isEmpty)
+    }
+  }
+
+  @Test func looseningHostToggleRequiresFullAccessVerificationOnlyInPermissiveDirection() {
+    // Strict permissions: turning off loosens (requires verification), turning on tightens.
+    #expect(
+      AppLockState.requiresFullAccessVerificationForToggle(current: true, requested: false, permissiveValue: false))
+    #expect(
+      !AppLockState.requiresFullAccessVerificationForToggle(current: false, requested: true, permissiveValue: false))
+    #expect(
+      !AppLockState.requiresFullAccessVerificationForToggle(current: false, requested: false, permissiveValue: false))
+
+    // Computer use and agent password typing: turning on loosens, turning off tightens.
+    #expect(
+      AppLockState.requiresFullAccessVerificationForToggle(current: false, requested: true, permissiveValue: true))
+    #expect(
+      !AppLockState.requiresFullAccessVerificationForToggle(current: true, requested: false, permissiveValue: true))
+    #expect(
+      !AppLockState.requiresFullAccessVerificationForToggle(current: true, requested: true, permissiveValue: true))
+  }
+
+  @Test func sshExecApprovalUsesFullAccessGateWhileReadAndDeclineSkipIt() {
+    // Only full-access lock enabled: exec triggers .fullAccess, read and decline stay .none.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: false, requireBeforeFullAccess: true)
+        == .fullAccess)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: false, requireBeforeAllowing: false, requireBeforeFullAccess: true)
+        == .none)
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: false, choosesFullAccess: false, requireBeforeAllowing: true, requireBeforeFullAccess: true)
+        == .none)
+    // Neither setting enabled: no extra prompt even for exec.
+    #expect(
+      AppLockState.requiredApprovalGate(
+        allows: true, choosesFullAccess: true, requireBeforeAllowing: false, requireBeforeFullAccess: false)
+        == .none)
   }
 }

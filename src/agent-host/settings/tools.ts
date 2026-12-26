@@ -2,11 +2,15 @@
 // Bot work sessions cannot show settings cards. Secrets, paths and actions stay off limits.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { isAgentId, type AgentId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
+import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { TOOL_CLOSED } from '@shared/plugin-tools'
+import { lockedNow } from '@shared/proxy-text'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
-import type { GateAction, GateDecision } from '../permission-gates'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import {
   asksAlways,
   CATALOG,
@@ -14,7 +18,6 @@ import {
   coerce,
   keywordKeys,
   literalWords,
-  lockedNow,
   mergePatches,
   optionsOf,
   optionWords,
@@ -32,16 +35,40 @@ import {
   type SettingScalar,
   type CatalogSection,
 } from '@shared/settings-catalog'
+import { setsApprovals } from '@shared/settings-catalog-plugins'
+import {
+  closedSetting,
+  NO_WIDER_THAN_AUTO,
+  pluginAccess,
+  startModeRank,
+} from '@shared/settings-plugins'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
+import { callingPlugin } from '../session-tools/plugin-caller'
+import { widerThanAllowed } from '../sessions/plugin-steering'
+import { fields, Refusal, StaleUndo } from './changes'
+import {
+  applySteps,
+  assignments,
+  ASSIGN_WORKFLOW_STEPS,
+  previewSteps,
+  workflowStepsTool,
+  type WorkflowStepsDeps,
+} from './workflow-steps'
 
+export { ASSIGN_WORKFLOW_STEPS, StaleUndo }
 export const FIND_SETTINGS = 'find_settings'
 export const OPEN_SETTINGS = 'open_settings'
 export const CHANGE_SETTINGS = 'change_settings'
 /** Allowed when the agent starts: Kettu's own card is the only ask. */
-export const SETTINGS_TOOL_NAMES = [FIND_SETTINGS, OPEN_SETTINGS, CHANGE_SETTINGS]
+export const SETTINGS_TOOL_NAMES = [
+  FIND_SETTINGS,
+  OPEN_SETTINGS,
+  CHANGE_SETTINGS,
+  ASSIGN_WORKFLOW_STEPS,
+]
 /** How long a card waits before nothing changes. */
 export const SETTINGS_WAIT_MS = 10 * 60_000
 /** The rows one call may change. */
@@ -146,6 +173,7 @@ export const SETTINGS_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
+  workflowStepsTool,
 ]
 
 const NAMES = new Set(SETTINGS_TOOL_NAMES)
@@ -176,12 +204,18 @@ export interface LocalFacts {
 
 export interface SettingsToolsDeps {
   platform: Platform
+  workflowSteps?: WorkflowStepsDeps
   /** The settings and the owner's facts, from main or the daemon. */
   read(): Promise<SettingsSnapshot>
   /** Applies a patch with the Settings page's checks; throws the owner's reason when refused. */
   apply(patch: SettingsPatch): Promise<SettingsSnapshot>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
+  /**
+   * How far the user lets a plugin's sessions with the agent go. It follows the start mode a plugin
+   * may change, so without this check a plugin could let itself go further.
+   */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Updates a MemoryService routing setting (`memory.defaultBackend` / `memory.layerOverrides.*`). */
   setMemorySetting?(id: SettingId, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
@@ -229,17 +263,11 @@ interface Row {
 
 /** A card a call opened, which the agent's next call with the same changes picks up. */
 interface CardJob {
+  tool: string
   key: string
   count: number
   confirmed: boolean
   result: Promise<CallToolResult>
-}
-
-class Refusal extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'Refusal'
-  }
 }
 
 const SECTION_TITLES: Partial<Record<CatalogSection, string>> = {
@@ -273,15 +301,9 @@ function failed(message: string): CallToolResult {
   return { content: [{ type: 'text', text: message }], isError: true }
 }
 
-function fields(input: unknown, allowed: readonly string[]): Record<string, unknown> {
-  if (input === undefined) return {}
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new Refusal('The arguments must be an object.')
-  }
-  const o = input as Record<string, unknown>
-  const unknown = Object.keys(o).find((key) => !allowed.includes(key))
-  if (unknown !== undefined) throw new Refusal(`Unknown argument ${unknown}.`)
-  return o
+/** A plugin asks nobody, so the rows that keep the user safe are closed to it. */
+function isPlugin(caller: Caller): boolean {
+  return caller.external?.transport === 'plugin'
 }
 
 /** Keys in a fixed order, so two equal objects read the same. */
@@ -314,9 +336,11 @@ export class SettingsTools {
     try {
       switch (name) {
         case FIND_SETTINGS:
-          return await this.find(input)
+          return await this.find(caller, input)
         case OPEN_SETTINGS:
           return await this.openRow(caller, input)
+        case ASSIGN_WORKFLOW_STEPS:
+          return await this.assign(caller, input, deadline)
         case CHANGE_SETTINGS:
           return await this.change(caller, input, deadline)
         default:
@@ -330,6 +354,10 @@ export class SettingsTools {
 
   /** Sets a change's rows back, unless one of them changed again since. */
   async undo(items: readonly SettingChangeItem[]): Promise<void> {
+    if (items.some((item) => item.workflowStep)) {
+      if (!this.deps.workflowSteps) throw new Refusal('This host cannot undo workflow pins.')
+      return applySteps(this.deps.workflowSteps, items, 'undo')
+    }
     const snapshot = await this.deps.read()
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
@@ -415,7 +443,14 @@ export class SettingsTools {
     return { id: parsed.id, item: parsed.item, entry }
   }
 
-  private async find(input: unknown): Promise<CallToolResult> {
+  /** How far the plugin that calls may let the agent go; the least when nothing says so. */
+  private async ceilingOf(caller: Caller, agentId: string | null): Promise<ModeRank> {
+    const pluginId = callingPlugin(caller)
+    if (pluginId === null || !isAgentId(agentId)) return 1
+    return (await this.deps.pluginCeiling?.(pluginId, agentId)) ?? 1
+  }
+
+  private async find(caller: Caller, input: unknown): Promise<CallToolResult> {
     const o = fields(input, ['query'])
     const query = o.query === undefined || o.query === null ? '' : o.query
     if (typeof query !== 'string' || query.length > QUERY_CHARS) {
@@ -436,7 +471,8 @@ export class SettingsTools {
       )
     }
     const full = words !== '' && rows.length <= MAX_FOUND
-    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full))
+    const plugin = isPlugin(caller)
+    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full, plugin))
     const lines: string[] = []
     let section: string | null = null
     for (const row of listed) {
@@ -571,11 +607,36 @@ export class SettingsTools {
     )
   }
 
+  /** Whether every change of the row asks the user in a card, whatever the session may do. */
+  private alwaysAsks({ entry, item }: Row, ctx: CatalogContext): boolean {
+    return entry.access === 'ask' || (entry.store === 'plugin' && setsApprovals(ctx, item))
+  }
+
   private access(
     row: Row,
+    ctx: CatalogContext,
     file: SettingsSnapshot['file'],
+    plugin: boolean,
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
+    const closed = plugin ? closedSetting(entry) : null
+    if (closed) {
+      return {
+        may: 'no',
+        how: `closed to plugins: ${TOOL_CLOSED[closed]}; only the user changes it, on the page`,
+      }
+    }
+    if (plugin && entry.access === 'ask') {
+      return {
+        may: 'no',
+        how: 'closed to plugins: it always requires user confirmation in a card; only the user changes it, on the page',
+      }
+    }
+    if (plugin && changeable(entry) && !lockedNow(row.id, file, row.item)) {
+      const limit = pluginAccess(entry)
+      const only = typeof limit === 'object' ? `, to ${limit.only}` : ''
+      return { may: 'yes', how: `a plugin may change it${only}; it applies at once` }
+    }
     if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
         return {
@@ -583,7 +644,7 @@ export class SettingsTools {
           how: 'Raising it always requires confirmation. Lowering it follows the ordinary change_settings rules.',
         }
       }
-      return entry.access === 'ask'
+      return this.alwaysAsks(row, ctx)
         ? {
             may: 'asks',
             how: 'you may change it when the user asks; it always asks the user in a card in every mode',
@@ -627,6 +688,7 @@ export class SettingsTools {
     snapshot: SettingsSnapshot,
     facts: SettingFacts,
     full: boolean,
+    plugin: boolean,
   ) {
     const { entry } = row
     const id = toolId(row.id, row.item)
@@ -637,21 +699,25 @@ export class SettingsTools {
     const place = this.place(row, ctx, t)
     const value = this.valueOf(row, snapshot, facts)
     const text = this.valueText(row, value, ctx, t)
-    const access = this.access(row, snapshot.file)
+    const access = this.access(row, ctx, snapshot.file, plugin)
+    const limit = plugin ? pluginAccess(entry) : 'open'
     const takes =
       access.may === 'no'
         ? undefined
         : entry.kind === 'choice'
-          ? optionsOf(entry, ctx, row.item).map((o) => ({
-              value: o.value,
-              label: this.label(o.label, ctx, t),
-            }))
+          ? optionsOf(entry, ctx, row.item)
+              .filter((o) => typeof limit !== 'object' || limit.allows(o.value, ctx, row.item))
+              .map((o) => ({
+                value: o.value,
+                label: this.label(o.label, ctx, t),
+              }))
           : entry.kind === 'switch'
             ? [
                 { value: true, label: t('agentSettings.on') },
                 { value: false, label: t('agentSettings.off') },
               ]
             : undefined
+    const own = entry.own?.(ctx, row.item)
     const description = full ? this.descriptionOf(row, ctx, t) : undefined
     // A secret's value, whatever the owner sent, goes out only as whether it is set.
     const shown = entry.kind === 'secret' ? undefined : value
@@ -663,13 +729,15 @@ export class SettingsTools {
           : 'value: not read here',
       takes && takes.length > 0
         ? `takes ${takes.map((o) => `${JSON.stringify(o.value)} (${o.label})`).join(', ')}`
-        : entry.kind === 'number' && access.may !== 'no'
-          ? entry.nullable
-            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
-            : `takes a whole number from ${entry.min} to ${entry.max}`
-          : entry.kind === 'text' && access.may !== 'no'
-            ? `takes a text of at most ${entry.chars} characters, "" to clear it`
-            : null,
+        : own && access.may !== 'no'
+          ? `takes ${own.takes}`
+          : entry.kind === 'number' && access.may !== 'no'
+            ? entry.nullable
+              ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+              : `takes a whole number from ${entry.min} to ${entry.max}`
+            : entry.kind === 'text' && access.may !== 'no'
+              ? `takes a text of at most ${entry.chars} characters, "" to clear it`
+              : null,
       access.how,
     ].filter((bit): bit is string => bit !== null)
     const englishPart = english !== name ? ` (${english})` : ''
@@ -725,6 +793,46 @@ export class SettingsTools {
     return reply(text, { opened, place })
   }
 
+  private direct(sessionId: string): boolean {
+    return (
+      this.deps.gate?.(sessionId, 'settings.change') === 'allow' ||
+      this.deps.directAccess(sessionId)
+    )
+  }
+
+  private async assign(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
+    const steps = this.deps.workflowSteps
+    const { sessionId } = caller
+    const owner = () =>
+      !caller.external &&
+      !caller.subagent &&
+      !this.deps.isBotWork?.(sessionId) &&
+      steps?.owner(sessionId)
+    if (!steps || !owner()) throw new Refusal(this.deps.words('agentSettings.workflow.owner'))
+    const direct = heldSinceCall(() => this.direct(sessionId))
+    const changes = assignments(input)
+    const key =
+      ASSIGN_WORKFLOW_STEPS +
+      stable(
+        [...changes].sort(
+          (a, b) => a.workflowId.localeCompare(b.workflowId) || a.stepId.localeCompare(b.stepId),
+        ),
+      )
+    const waiting = this.jobs.get(sessionId)?.find((job) => job.key === key)
+    if (waiting) return this.follow(sessionId, waiting, deadline)
+    const { items, skipped } = await previewSteps(steps, changes)
+    if (!owner()) throw new Refusal(this.deps.words('agentSettings.workflow.owner'))
+    const already = skipped.length ? ` Skipped input steps: ${skipped.join(', ')}.` : ''
+    if (!items.length) return reply(`Nothing to change.${already}`, { changed: false, skipped })
+    return this.applyOrAsk(caller, key, deadline, items, already, direct(), (confirmed) =>
+      applySteps(steps, items, () => {
+        if (!owner() || (!confirmed && !direct())) {
+          throw new Refusal(this.deps.words('agentSettings.workflow.owner'))
+        }
+      }),
+    )
+  }
+
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
     if (this.deps.isBotWork?.(caller.sessionId)) {
       throw new Refusal(
@@ -756,6 +864,7 @@ export class SettingsTools {
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
+    const plugin = isPlugin(caller)
     const seen = new Set<string>()
     const items: { row: Row; to: SettingScalar; from: SettingScalar; item: SettingChangeItem }[] =
       []
@@ -777,8 +886,9 @@ export class SettingsTools {
       seen.add(id)
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
-      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
-        problems.push(`${id} (${place} › ${name}): ${this.access(row, snapshot.file).how}.`)
+      const access = this.access(row, ctx, snapshot.file, plugin)
+      if (access.may === 'no') {
+        problems.push(`${id} (${place} › ${name}): ${access.how}.`)
         continue
       }
       const coerced = coerce(row.entry, ctx, row.item, change.value)
@@ -786,15 +896,36 @@ export class SettingsTools {
         problems.push(`${id} (${place} › ${name}) ${coerced.error}.`)
         continue
       }
+      const limit = plugin ? pluginAccess(row.entry) : 'open'
+      if (typeof limit === 'object' && !limit.allows(coerced.value, ctx, row.item)) {
+        problems.push(
+          `${id} (${place} › ${name}): a plugin may set only ${limit.only}, since ` +
+            `${TOOL_CLOSED.trust}; ${JSON.stringify(coerced.value)} is not known to be one.`,
+        )
+        continue
+      }
+      if (limit === NO_WIDER_THAN_AUTO) {
+        const ceiling = await this.ceilingOf(caller, row.item)
+        const rank = startModeRank(coerced.value, ctx, row.item)
+        if (rank === null || rank > ceiling) {
+          problems.push(
+            `${id} (${place} › ${name}): ${widerThanAllowed(ceiling, String(coerced.value))}`,
+          )
+          continue
+        }
+      }
       const from = this.valueOf(row, snapshot, facts) ?? null
       if (sameValue(from, coerced.value)) {
         unchanged.push(`${place} › ${name}`)
         continue
       }
-      const warning =
+      const warningKey =
         asksAlways(row.entry, from, coerced.value) && row.entry.warning
-          ? this.deps.words(row.entry.warning)
-          : undefined
+          ? row.entry.warning
+          : row.entry.store === 'plugin' && setsApprovals(ctx, row.item)
+            ? 'agentSettings.warning.pluginApprovalRules'
+            : undefined
+      const warning = warningKey ? this.deps.words(warningKey) : undefined
       items.push({
         row,
         from,
@@ -824,33 +955,57 @@ export class SettingsTools {
       )
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
-    const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    const direct =
-      this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow' ||
-      this.deps.directAccess(caller.sessionId)
-    if (direct && !askAlways) {
+    const askAlways = items.some(
+      ({ row, from, to }) => this.alwaysAsks(row, ctx) || asksAlways(row.entry, from, to),
+    )
+    return this.applyOrAsk(
+      caller,
+      key,
+      deadline,
+      items.map(({ item }) => item),
+      already,
+      this.direct(caller.sessionId) && !askAlways,
+      async (confirmed) => this.applyItems(items, confirmed ? await this.deps.read() : snapshot),
+    )
+  }
+
+  private async applyOrAsk(
+    caller: Caller,
+    key: string,
+    deadline: number,
+    items: SettingChangeItem[],
+    already: string,
+    direct: boolean,
+    apply: (confirmed: boolean) => Promise<void>,
+  ): Promise<CallToolResult> {
+    const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
+    if (waiting) return this.follow(caller.sessionId, waiting, deadline)
+    if (direct) {
       try {
-        await this.applyItems(items, snapshot)
+        await apply(false)
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
-      this.deps.recorded(
-        caller.sessionId,
-        items.map(({ item }) => item),
-      )
-      return changedResult(
-        items.map(({ item }) => item),
-        false,
-        already,
+      const line = this.deps.recorded(caller.sessionId, items)
+      return changedResult(items, false, already, line !== null)
+    }
+    if (isPlugin(caller)) {
+      throw new Refusal(
+        'A plugin cannot confirm settings changes in a card; only the user changes these settings.',
       )
     }
-    const card = this.deps.ask(caller.sessionId, { items: items.map(({ item }) => item) })
+    const card = this.deps.ask(caller.sessionId, { items })
     if (!card) throw new Refusal('This session is not open, so it shows no card.')
-    const job: CardJob = { key, count: items.length, confirmed: false, result: null! }
-    job.result = card.answer.then((answer) => {
-      job.confirmed = answer.decision === 'change'
-      return this.answered(caller.sessionId, card.entryId, items, answer, already)
-    })
+    const job: CardJob = {
+      tool: items[0]?.workflowStep ? ASSIGN_WORKFLOW_STEPS : CHANGE_SETTINGS,
+      key,
+      count: items.length,
+      confirmed: false,
+      result: card.answer.then((answer) => {
+        job.confirmed = answer.decision === 'change'
+        return this.answered(caller.sessionId, card.entryId, items, answer, already, apply)
+      }),
+    }
     job.result.catch(() => {})
     this.jobs.set(caller.sessionId, [...(this.jobs.get(caller.sessionId) ?? []), job])
     return this.follow(caller.sessionId, job, deadline)
@@ -860,9 +1015,10 @@ export class SettingsTools {
   private async answered(
     sessionId: string,
     entryId: string,
-    items: { row: Row; to: SettingScalar; item: SettingChangeItem }[],
+    items: SettingChangeItem[],
     answer: SettingsAnswer,
     already: string,
+    apply: (confirmed: boolean) => Promise<void>,
   ): Promise<CallToolResult> {
     if (answer.decision !== 'change') {
       const text =
@@ -874,7 +1030,7 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await this.applyItems(items, await this.deps.read())
+      await apply(true)
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
@@ -883,11 +1039,7 @@ export class SettingsTools {
       )
     }
     this.deps.settle(sessionId, entryId, { kind: 'changed' })
-    return changedResult(
-      items.map(({ item }) => item),
-      true,
-      already,
-    )
+    return changedResult(items, true, already)
   }
 
   /** The card's outcome once it has one, or by the deadline that the user has not answered yet. */
@@ -933,32 +1085,41 @@ function filePatches(
   })
 }
 
-/** An undo refused because a row changed again since: its line no longer offers it. */
-export class StaleUndo extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'StaleUndo'
-  }
-}
-
 function changedResult(
   items: SettingChangeItem[],
   asked: boolean,
   already: string,
+  /** The thread shows the change; a caller without a session has none. */
+  inThread = true,
 ): CallToolResult {
   const lines = items.map(
     (item) => `${item.place} › ${item.name}: ${item.from.text} → ${item.to.text}`,
   )
   const text =
     `${asked ? 'The user pressed Change. ' : ''}Changed ${lines.join('; ')}.${already} ` +
-    'It takes effect at once; the thread shows a line the user can undo.'
-  return reply(text, { changed: true, rows: items.map((item) => item.id) })
+    `It takes effect at once${inThread ? '; the thread shows a line the user can undo' : ''}.`
+  const assignments = items.flatMap(({ workflowStep, to }) => {
+    if (!workflowStep) return []
+    const pin = typeof to.value === 'string' ? JSON.parse(to.value) : null
+    return [
+      {
+        workflow_id: workflowStep.workflowId,
+        step_id: workflowStep.stepId,
+        pin: pin && { agent: pin.agentId, model: pin.model, effort: pin.effort },
+      },
+    ]
+  })
+  return reply(text, {
+    changed: true,
+    rows: items.map((item) => item.id),
+    ...(assignments.length ? { assignments } : {}),
+  })
 }
 
 function stillWaiting(job: CardJob): CallToolResult {
   const rows = `${job.count} setting${job.count === 1 ? '' : 's'}`
   const text = job.confirmed
-    ? `The user pressed Change and ${PRODUCT_NAME} is applying it. Call change_settings again with the same changes for the outcome.`
-    : `The user has not answered the card to change ${rows} yet, and nothing changed. Call change_settings again with the same changes to keep waiting on the same card; it shows no second one.`
+    ? `The user pressed Change and ${PRODUCT_NAME} is applying it. Call ${job.tool} again with the same changes for the outcome.`
+    : `The user has not answered the card to change ${rows} yet, and nothing changed. Call ${job.tool} again with the same changes to keep waiting on the same card; it shows no second one.`
   return reply(text, { waiting: true, confirmed: job.confirmed })
 }

@@ -13,6 +13,7 @@ import {
   type BotSyncMode,
   type PortableBotRoutingProfile,
 } from '@shared/bots'
+import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
   isPortableAgent,
@@ -20,11 +21,14 @@ import {
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
+  type HostSyncDeletedMemory,
+  type HostSyncMemoryProject,
   type HostSyncProjectMetaItem,
   type HostSyncReadRanges,
   type HostSyncSnapshot,
   type SyncUnavailableItem,
   type SyncUnavailableReason,
+  type SyncedModelEdits,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import {
@@ -33,6 +37,7 @@ import {
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
+import { syncedModelEdits } from '@shared/model-edits'
 import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import {
@@ -50,7 +55,13 @@ import type { KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
-import type { InstalledYuyuPlugin, PluginSettingValue } from '@shared/plugins'
+import {
+  declaredSettings,
+  type InstalledYuyuPlugin,
+  type PluginSettingValue,
+} from '@shared/plugins'
+import { pluginProvider } from '@shared/plugin-additions'
+import { settingTravels } from '@shared/plugin-settings'
 import { normalizeMemoryProvidersConfig, type MemoryProvidersConfig } from '@shared/plugin-memory'
 import {
   PROVIDER_PROTOCOLS,
@@ -63,13 +74,16 @@ import {
   type ProviderModel,
   type ProviderProtocol,
 } from '@shared/providers'
-import type {
-  PermissionScope,
-  Routine,
-  RoutineOption,
-  Schedule,
-  TimeLimitMinutes,
+import {
+  keptRunFields,
+  type KeptRunFields,
+  type PermissionScope,
+  type Routine,
+  type RoutineOption,
+  type Schedule,
+  type TimeLimitMinutes,
 } from '@shared/routines'
+import { routineHoldOf } from '@shared/routine-hold'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isOwnRelayId } from '@shared/remote/relay'
 import type { OwnRelayConfig, RelayRoutingMode, SettingsFile } from '@shared/settings'
@@ -77,7 +91,6 @@ import type {
   ManagedSshServer,
   SshCredentialMeta,
   SshCredentialSecret,
-  SshHostKey,
   SshServerTier,
   SshSignInMode,
 } from '@shared/ssh-vault'
@@ -109,6 +122,9 @@ import {
   type ThemeTweak,
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+import { isAsInstalled } from './availability'
+import { isNoPart, keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
+import { portableHostKey, type PortableHostKey } from './ssh-bookmarks'
 import type { FolderIssue } from './synced-files'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
@@ -124,22 +140,26 @@ export const MAX_THEME_TWEAK_SYNC_BYTES = THEME_PACKAGE_MAX_BYTES
 /** Item id prefix used for per-theme tweaks inside the `themes` sync domain. */
 export const THEME_TWEAK_SYNC_PREFIX = 'tweak:'
 
-/** 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。 */
+/**
+ * 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。
+ * What a setting here gains after a release needs a key of its own: see `SPLIT_SETTINGS`.
+ */
 export const PORTABLE_SETTINGS_KEYS = [
   'general.language',
   'general.defaultAgent',
+  'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
   'general.restoreLastSession',
   'general.newSessionList',
   'general.confirmQuitWhileRunning',
   'general.background',
+  'general.minimizeOnClose',
   'general.trayIcon',
   'general.sessionTitles',
   'general.promptSuggestions',
   'general.continueAfterLimit',
   'general.autoResumeAfterUpdate',
-  'general.autoSwitchAccountOnLimit',
   'general.autoArchiveFinishedSessions',
   'general.autoArchiveFinishedBotWork',
   // Note: general.archiveInactiveConfirmedDays stays local-only, so a computer that gets this choice
@@ -154,11 +174,17 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.theme',
   'appearance.colorTheme',
   'appearance.themeMix',
+  'appearance.themeComponents',
+  // Note: appearance.trustInKettuLook stays local-only: it keeps themes away from approvals and
+  // sign-in, so one computer's choice never takes that away on another.
   'appearance.appIcon',
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
+  // Note: appearance.backgroundMotion stays local-only: it depends on what each computer can spare.
+  // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',
+  'appearance.effortTranslated',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.codeLigatures',
@@ -179,8 +205,12 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
+  'appearance.sidebarOrder.plugins',
   'appearance.sidebarHidden',
+  'appearance.sidebarHidden.plugins',
+  'appearance.pluginSlots',
   'appearance.trayWidgets',
+  'appearance.trayWidgets.plugins',
   'appearance.fonts',
   // Note: appearance.agentIconImages stays local-only: it holds the user's own pictures.
   'appearance.agentIcons',
@@ -207,6 +237,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
+  'notifications.plugins',
+  'notifications.pluginKinds',
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',
@@ -228,17 +260,20 @@ export const PORTABLE_SETTINGS_KEYS = [
   'workflow.customModelTiers',
   'startModes',
   'idleSessions',
+  'idleSessions.compact',
   'startedSessions',
   'bots',
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
   'usage.indicators',
+  'usage.indicators.cacheHit',
   'updates.automatic',
   'updates.source',
   // Note: updates.channel stays machine-local so opting one computer into beta never switches
   // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
+  'updates.checkAgents',
   'memory.providers',
 ] as const
 
@@ -260,9 +295,12 @@ export const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSett
 /**
  * Whether a synced value marks its setting as cleared. The mark is `null` rather than a `deleted`
  * record because 0.1.94 and earlier apply it, while they would answer a `deleted` one by uploading
- * their own value again.
+ * their own value again. An entry a list does not have reads as cleared too: the list may be from a
+ * version that did not know the entry, which is no choice against it.
  */
 export function isClearedSetting(key: string, value: unknown): boolean {
+  const split = splitSetting(key)
+  if (split) return isNoPart(split, value)
   return value === null && CLEARABLE_SETTINGS_KEYS.has(key)
 }
 
@@ -501,6 +539,8 @@ export interface PortablePluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  /** Absent from a computer with a version before it, and where there is nothing of it. */
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }
@@ -533,6 +573,8 @@ export interface PortableBotPersonaItem {
   collab?: Bot['collab']
   routing?: PortableBotRoutingProfile | null
   showWorkInProjects?: Bot['showWorkInProjects']
+  ownTools?: Bot['ownTools']
+  installedTools?: boolean
   syncMode?: BotSyncMode
   homeHostId?: string | null
   homeHostName?: string | null
@@ -555,6 +597,8 @@ export interface PortableRoutineItem {
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   keepAllRunSessions?: boolean
+  /** The turn that made or changed it, null for the owner's own; an older Kettu omits it. */
+  hold?: Routine['hold'] | null
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: false
 }
@@ -572,7 +616,7 @@ export interface PortableSshBookmarkItem {
   signIn?: SshSignInMode
   credentialId?: string
   jumpServerId?: string
-  hostKey?: SshHostKey
+  hostKey?: PortableHostKey
 }
 
 export interface PortableSshCredentialItem {
@@ -603,6 +647,8 @@ export interface PortableProviderModel {
   reasoningLevels?: readonly NonNullable<ProviderModel['reasoningLevels']>[number][]
   protocols?: readonly ProviderProtocol[]
   price: ModelPrice | null
+  /** The user took the price out (see `ProviderModel.priceCleared`). */
+  priceCleared?: boolean
   enabled: boolean
   recommended?: boolean
   source: ProviderModel['source']
@@ -628,6 +674,8 @@ export interface PortableModelProviderItem {
   models: PortableProviderModel[]
   /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
   modelsPicked?: boolean
+  /** What the user edited of the models (see `ProviderModel`); 0.1.99 and earlier omit it. */
+  modelEdits?: SyncedModelEdits[]
   needsCredentials: boolean
 }
 
@@ -638,7 +686,12 @@ export type PortableOptionalItem =
   | PortableSshCredentialItem
   | PortableModelProviderItem
 
-/** 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。 */
+/**
+ * 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。
+ * Never add a key. The object syncs as one item, which a released version sends back without the
+ * keys it does not know, and the two versions then answer each other without end. A new setting
+ * syncs through `PORTABLE_SETTINGS_KEYS`.
+ */
 export const CLIENT_PREFS_KEYS = [
   'general.language',
   'general.defaultAgent',
@@ -808,6 +861,12 @@ export interface LocalSyncInput {
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
+  /** The open projects, by which a memory from another computer finds its own. */
+  memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
@@ -849,6 +908,18 @@ export interface SyncProviderOptions {
   maxThemeTweakBytes?: number
 }
 
+export function memoryItemId({
+  layer,
+  id,
+  projectKey,
+  botId,
+}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
+  if (layer === 'global') return `global:${id}`
+  return layer === 'project'
+    ? `project:${projectKey || 'default'}:${id}`
+    : `bot:${botId || 'default'}:${id}`
+}
+
 export interface ExportedSyncItems {
   settings: Record<string, unknown>
   themes: Record<string, PortableThemeItem>
@@ -873,6 +944,12 @@ export interface ExportedSyncItems {
   readRanges?: HostSyncReadRanges
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
+  /** The plugins that are here as their installation left them, by their synced IDs. */
+  untouchedPlugins?: string[]
   /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
   originals?: LocalOriginals
 }
@@ -998,7 +1075,10 @@ export function extractPortableSettings(
   const out: Record<string, unknown> = {}
 
   for (const key of PORTABLE_SETTINGS_KEYS) {
-    const raw = getNestedValue(settings, key)
+    const split = splitSetting(key)
+    const raw = split
+      ? split.read(getNestedValue(settings, split.parent))
+      : getNestedValue(settings, key)
     if (raw === undefined) {
       // Only a missing key is cleared: a value that cannot leave this device is left out instead.
       if (
@@ -1050,7 +1130,7 @@ export function extractPortableSettings(
       continue
     }
 
-    out[key] = cloneJson(raw)
+    out[key] = cloneJson(withoutSplitParts(key, raw))
   }
 
   return out
@@ -1064,7 +1144,11 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   portable: Record<string, unknown>,
 ): T {
   const next = cloneJson(currentSettings)
-  for (const [key, value] of Object.entries(portable)) {
+  // A part goes into its setting after the setting itself.
+  const entries = Object.entries(portable).toSorted(
+    ([a], [b]) => Number(splitSetting(a) !== undefined) - Number(splitSetting(b) !== undefined),
+  )
+  for (const [key, value] of entries) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
     if (key === 'bots' && isRecord(value)) {
       const currentBots = getNestedValue(currentSettings, 'bots')
@@ -1079,6 +1163,12 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
       setNestedValue(next, 'bots', merged)
       continue
     }
+    const split = splitSetting(key)
+    if (split) {
+      const setting = getNestedValue(next, split.parent)
+      if (setting !== undefined) setNestedValue(next, split.parent, split.with(setting, value))
+      continue
+    }
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf && isRecord(value)) {
       const current = getNestedValue(next, key)
@@ -1088,7 +1178,7 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
       })
       continue
     }
-    setNestedValue(next, key, value)
+    setNestedValue(next, key, keepSplitParts(key, value, getNestedValue(next, key)))
   }
   return next
 }
@@ -1533,10 +1623,15 @@ export function sanitizePluginItem(
     source = { kind: 'github', url }
   }
 
-  const secretSettingKeys = new Set<string>(
-    (plugin.contents?.settings ?? [])
-      .filter((setting) => setting.type === 'secret')
-      .map((setting) => setting.key),
+  // A plugin that lists none must not end the sync of everything else.
+  const declared = (plugin.contents && declaredSettings(plugin.contents)) ?? []
+  const secretSettingKeys = new Set<string>([
+    ...(plugin.secretsSet ?? []),
+    ...declared.filter((setting) => setting.type === 'secret').map((setting) => setting.key),
+  ])
+  // A path, an agent or a shortcut is this computer's own.
+  const localKeys = new Set(
+    declared.filter((setting) => !settingTravels(setting.type)).map((setting) => setting.key),
   )
 
   const cleanValues: Record<string, PluginSettingValue> = {}
@@ -1546,7 +1641,9 @@ export function sanitizePluginItem(
       strippedSecretSetting = true
       continue
     }
-    if (typeof val === 'string' && looksLikeSecretValue(val)) {
+    if (localKeys.has(key) || val === null) continue
+    const texts = Array.isArray(val) ? val : typeof val === 'string' ? [val] : []
+    if (texts.some((text) => looksLikeSecretValue(text))) {
       strippedSecretSetting = true
       continue
     }
@@ -1579,6 +1676,9 @@ export function sanitizePluginItem(
     ...(plugin.channelKinds ? { channelKinds: cloneJson(plugin.channelKinds) } : {}),
     hasScript: plugin.contents.script !== null,
     ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...('agreedAccess' in plugin && plugin.agreedAccess?.length
+      ? { agreedAccess: [...plugin.agreedAccess] }
+      : {}),
     permissions: [...(plugin.contents.permissions ?? [])],
     needsCredentials,
   }
@@ -1627,6 +1727,7 @@ export function sanitizeBotPersona(
     // from older sync clients that omit `routing` entirely.
     routing: portableRouting !== undefined ? cloneJson(portableRouting) : null,
     ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    ...syncedBotTools(bot),
     syncMode,
     ...(syncMode === 'single_host' && cleanHostId !== null ? { homeHostId: cleanHostId } : {}),
     ...(syncMode === 'single_host' && cleanHostName !== null
@@ -1662,6 +1763,13 @@ export function prepareBotPersonaForApply(
   return copy
 }
 
+/** The kept runs as they sync: with the smaller number the user of this computer is asked about. */
+function syncedKeptRunFields(routine: Routine): KeptRunFields {
+  const { keptRunSessions, keepAllRunSessions, syncedKeptRunSessions } = routine
+  if (syncedKeptRunSessions !== undefined) return keptRunFields(syncedKeptRunSessions, routine)
+  return { keptRunSessions, ...(keepAllRunSessions !== undefined ? { keepAllRunSessions } : {}) }
+}
+
 /** 导出 Routine 模板：剥离本机绝对路径与执行历史，并强制置 `enabled: false` 防跨机重复触发。 */
 export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
   const projectName = routine.projectPath
@@ -1682,10 +1790,8 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
       ? { allowSubsessions: Boolean(routine.allowSubsessions) }
       : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
-    keptRunSessions: routine.keptRunSessions,
-    ...(routine.keepAllRunSessions !== undefined
-      ? { keepAllRunSessions: routine.keepAllRunSessions }
-      : {}),
+    ...syncedKeptRunFields(routine),
+    hold: routineHoldOf(routine),
     enabled: false,
   }
 }
@@ -1738,8 +1844,9 @@ export function sanitizeSshCredential(cred: SshCredentialMeta): PortableSshCrede
 }
 
 /**
- * Exports SSH bookmark metadata (host/port/user/alias/hostKey plus portable `signIn` and
- * `credentialId` references), stripping private keys, passwords, and local config paths.
+ * Exports SSH bookmark metadata (host/port/user/alias/host key plus portable `signIn` and
+ * `credentialId` references), stripping private keys, passwords, local config paths, and when and
+ * where this computer verified the host key.
  */
 export function sanitizeSshBookmark(
   server: ManagedSshServer,
@@ -1760,6 +1867,7 @@ export function sanitizeSshBookmark(
       options.portableCredentialIds.has(rawCredentialId))
       ? rawCredentialId
       : undefined
+  const hostKey = portableHostKey(server.hostKey)
   return {
     kind: 'ssh_bookmark',
     id: server.id,
@@ -1773,7 +1881,7 @@ export function sanitizeSshBookmark(
     ...(signIn ? { signIn } : {}),
     ...(credentialId ? { credentialId } : {}),
     ...(server.jumpServerId ? { jumpServerId: server.jumpServerId } : {}),
-    ...(server.hostKey ? { hostKey: cloneJson(server.hostKey) } : {}),
+    ...(hostKey ? { hostKey } : {}),
   }
 }
 
@@ -1825,6 +1933,7 @@ export function sanitizeModelProviderStructure(
     ...(model.reasoningLevels !== undefined ? { reasoningLevels: [...model.reasoningLevels] } : {}),
     ...(model.protocols !== undefined ? { protocols: [...model.protocols] } : {}),
     price: model.price ? cloneJson(model.price) : null,
+    ...(model.priceCleared && !model.price ? { priceCleared: true } : {}),
     enabled: Boolean(model.enabled),
     ...(model.recommended !== undefined ? { recommended: model.recommended } : {}),
     source: model.source,
@@ -1847,6 +1956,7 @@ export function sanitizeModelProviderStructure(
     budget: provider.budget ? cloneJson(provider.budget) : null,
     models,
     ...(provider.modelsPicked ? { modelsPicked: true } : {}),
+    modelEdits: syncedModelEdits(provider.models),
     needsCredentials: provider.authKind !== 'none',
   }
 }
@@ -2171,6 +2281,7 @@ export function exportPortableWorkspace(
 
   // 7. plugins 域
   const plugins: Record<string, PortablePluginItem> = {}
+  const untouchedPlugins: string[] = []
   for (const plugin of input.plugins ?? []) {
     const clean = sanitizePluginItem(plugin)
     if (!clean) {
@@ -2179,6 +2290,8 @@ export function exportPortableWorkspace(
       continue
     }
     plugins[clean.id] = clean
+    const settings = declaredSettings(plugin.contents) ?? []
+    if (isAsInstalled(clean, settings)) untouchedPlugins.push(clean.id)
   }
 
   // 8. optional 域（仅当对应可选开关显式开启时导出）
@@ -2292,14 +2405,10 @@ export function exportPortableWorkspace(
       )
       const cloned = cloneJson(entry)
       if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
-      memory[`project:${resolvedKey}:${entry.id}`] = cloned
+      memory[memoryItemId(cloned)] = cloned
       continue
     }
-    const itemId =
-      entry.layer === 'global'
-        ? `global:${entry.id}`
-        : `bot:${entry.botId || 'default'}:${entry.id}`
-    memory[itemId] = cloneJson(entry)
+    memory[memoryItemId(entry)] = cloneJson(entry)
   }
 
   // 10. secrets 域（E2EE 凭据库，由独立 HKDF 子密钥加密，绝不含主机/设备身份私钥）
@@ -2307,7 +2416,8 @@ export function exportPortableWorkspace(
   if (input.secretsVault) {
     const vault = input.secretsVault
     for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
-      if (providerId && apiKey) {
+      // The key of a plugin's provider is a copy of the plugin's own secret, which syncs as that.
+      if (providerId && apiKey && pluginProvider(providerId) === null) {
         secrets[`provider-key:${providerId}`] = { kind: 'provider_key', providerId, apiKey }
       }
     }
@@ -2505,6 +2615,9 @@ export function exportPortableWorkspace(
     ...(missingScopes ? { missingScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(input.readRanges ? { readRanges: input.readRanges } : {}),
+    ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
+    ...(input.uninstalledPlugins ? { uninstalledPlugins: input.uninstalledPlugins } : {}),
+    ...(untouchedPlugins.length > 0 ? { untouchedPlugins } : {}),
   }
 
   // Second line of defense: nothing that looks like a secret leaves in a plain domain, and no

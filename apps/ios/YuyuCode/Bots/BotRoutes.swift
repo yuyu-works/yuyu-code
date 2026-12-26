@@ -35,7 +35,7 @@ struct BotPanelRoute: Hashable, Codable {
     var icon: ImageResource {
       switch self {
       case .tasks: .taskDaily
-      case .memory: .brain
+      case .memory: .idea
       case .space: .folder
       }
     }
@@ -55,50 +55,36 @@ enum BotSidebarRoute: Hashable {
   case spaceFile(BotWorkspaceEntry)
 }
 
-/// 指向某只 Bot 的 4 栏配置中心（与桌面端 Bot v3 同源：大脑 / 授权 / 入口 / 系统）。
+/// One page of a Bot's settings, each opened from its row on About.
 struct BotSettingsRoute: Hashable, Codable {
-  enum Tab: String, Hashable, Codable, CaseIterable, Identifiable {
-    case brain
-    case access
-    case triggers
-    case system
+  enum Tab: String, Hashable, Codable, CaseIterable {
+    case about
+    case identity, role, agent
+    case projects, servers, workspace
+    case channels, webhooks, routines, others, guardrails
+    case notifications, limits, home, lifecycle
 
-    var id: String { rawValue }
+    /// The names other pages used for the four former tabs.
+    static let brain = Tab.about
+    static let access = Tab.projects
+    static let triggers = Tab.channels
+    static let system = Tab.lifecycle
 
-    /// 兼容历史 5 标签持久化值，避免升级后旧导航路由解码失败。
+    /// A stored route of an older version opens the page that took over its tab.
     init(from decoder: any Decoder) throws {
       let raw = try decoder.singleValueContainer().decode(String.self)
       switch raw {
-      case "brain", "role": self = .brain
-      case "access", "resources": self = .access
-      case "triggers", "collab", "entries": self = .triggers
-      case "system", "advanced": self = .system
-      default: self = .brain
-      }
-    }
-
-    var title: LocalizedStringKey {
-      switch self {
-      case .brain: "Brain"
-      case .access: "Access"
-      case .triggers: "Triggers"
-      case .system: "System"
-      }
-    }
-
-    var icon: ImageResource {
-      switch self {
-      case .brain: .brain
-      case .access: .shieldCheck
-      case .triggers: .plug
-      case .system: .sliders
+      case "access", "resources": self = .projects
+      case "triggers", "collab", "entries": self = .channels
+      case "system", "advanced": self = .lifecycle
+      default: self = Tab(rawValue: raw) ?? .about
       }
     }
   }
 
   var hostId: String
   var botId: String
-  var tab: Tab = .brain
+  var tab: Tab = .about
 }
 
 /// 指向推入式整页新建 Bot，支持从 `bot_change` 提议卡预填。
@@ -115,6 +101,7 @@ struct NewBotRoute: Hashable, Codable {
     var roleMarkdown: String
     var limits: BotLimits
     /// 若来自会话内提议卡片「Edit first」，创建成功后一并回填该卡片。
+    var sourceHostId: String? = nil
     var sourceSessionId: String?
     var sourceEntryId: String?
   }
@@ -141,15 +128,6 @@ enum BotV2Labels {
     case .write: String(localized: "Write")
     case .commands: String(localized: "Commands")
     case .full: String(localized: "Full access")
-    }
-  }
-
-  static func grantLevelDescription(_ level: BotGrantLevel) -> String {
-    switch level {
-    case .read: String(localized: "Inspect files and git history without modifying anything.")
-    case .write: String(localized: "Read and edit files without running shell commands.")
-    case .commands: String(localized: "Edit files and run commands inside granted folders.")
-    case .full: String(localized: "Run without routine permission prompts. Use with care.")
     }
   }
 
@@ -209,6 +187,9 @@ enum BotV2Labels {
   ) -> (text: String, ink: Color, tint: Color) {
     if status == .waitingUser, request?.isInterruptedWaiting == true {
       return (String(localized: "Interrupted"), Palette.att, Palette.attTint)
+    }
+    if status == .failed, request?.interruptedRoutineId != nil {
+      return (String(localized: "Interrupted"), Palette.ink2, Palette.subtle)
     }
     return requestStatusLabel(status)
   }
@@ -279,6 +260,7 @@ enum BotV2Labels {
   /// Short localized label for one not-done failure reason bucket.
   static func notDoneCategoryTitle(_ category: BotNotDoneCategory) -> String {
     switch category {
+    case .interrupted: String(localized: "Interrupted")
     case .usageLimit: String(localized: "Usage limit")
     case .worktree: String(localized: "Worktree")
     case .auth: String(localized: "Auth")
@@ -304,6 +286,7 @@ enum BotV2Labels {
 
   /// Concise single-line reason shown on not-done rows in the sheet and Last 7 days list.
   static func notDoneMetaLine(_ request: BotRequest) -> String {
+    if request.interruptedRoutineId != nil { return String(localized: "Interrupted") }
     if request.status == .approvalTimeout {
       return String(localized: "Approval timed out · No answer in 30 min, slot released")
     }
@@ -317,13 +300,14 @@ enum BotV2Labels {
     var parts: [String] = [err ?? String(localized: "Failed")]
     if let attempt = request.attempt, attempt > 1 {
       let count = attempt - 1
-      parts.append(String(localized: "retried ^[\(count) time](inflect: true)"))
+      parts.append(String(counted: "retried ^[\(count) time](inflect: true)"))
     }
     return parts.joined(separator: " · ")
   }
 
   /// Single-line subtitle for the 1-item direct dock strip.
   static func notDoneSingleSubtitle(_ request: BotRequest) -> String {
+    if request.interruptedRoutineId != nil { return shortRowTime(request.endTimestampMs) }
     let reason: String =
       if request.status == .approvalTimeout {
         String(localized: "Approval timed out")
@@ -354,16 +338,31 @@ enum BotV2Labels {
   }
 
   static func byteSizeText(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    ShownLanguage.formatByteCount(bytes, style: .file, allowedUnits: [.bytes, .kb, .mb, .gb])
   }
 
   static func exampleTitle(_ id: String) -> String {
     switch id {
-    case "dev-manager": String(localized: "Dev Manager")
-    case "pr-reviewer": String(localized: "PR Reviewer")
-    case "ci-oncall": String(localized: "CI On-Call")
+    case "dev-manager": String(localized: "Dev manager")
+    case "pr-reviewer": String(localized: "Reviewer")
+    case "ci-oncall": String(localized: "On call")
     default: id
     }
+  }
+
+  /// What it does in two words, under its name on a card.
+  static func exampleLine(_ id: String) -> String {
+    switch id {
+    case "dev-manager": String(localized: "Ships code")
+    case "pr-reviewer": String(localized: "Reads PRs")
+    case "ci-oncall": String(localized: "Watches")
+    default: ""
+    }
+  }
+
+  /// The name a Bot made from it starts with.
+  static func exampleName(_ id: String) -> String {
+    id == "dev-manager" ? String(localized: "Dev") : exampleTitle(id)
   }
 
   static func exampleDescription(_ id: String) -> String {
@@ -380,7 +379,7 @@ enum BotV2Labels {
     case "dev-manager":
       """
       # Role
-      Coordinate engineering tasks across my authorized repositories. Break down complex requests into isolated work sessions and summarize progress clearly.
+      Split work into jobs, hand each to a session, report back here. Keep big requests in separate sessions and say clearly how far each one is.
 
       # Delivery
       After tests pass, push the branch and open a pull request targeting `dev`. Wait for review before merging.
@@ -484,7 +483,7 @@ struct BotGrantLevelPill: View {
       .padding(.horizontal, compact ? 6 : 8)
       .padding(.vertical, compact ? 2.5 : 3.5)
       .background(style.tint, in: Capsule())
-      .fixedSize()
+      .fixedSize(horizontal: false, vertical: true)
   }
 }
 
@@ -500,6 +499,6 @@ struct BotSshLevelPill: View {
       .padding(.horizontal, 7)
       .padding(.vertical, 3)
       .background(style.tint, in: Capsule())
-      .fixedSize()
+      .fixedSize(horizontal: false, vertical: true)
   }
 }

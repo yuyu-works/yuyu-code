@@ -6,6 +6,7 @@ import {
   pickPreferredRevealRowIndex,
   type SidebarRevealAvailability,
   type SidebarRevealPlan,
+  type SidebarRevealResult,
   type SidebarRevealUnavailableReason,
 } from '@shared/sidebar-reveal'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
@@ -47,6 +48,8 @@ const REVEAL_PULSE_MS = 950
 const REVEAL_PULSE_REDUCED_MS = 750
 const VISIBLE_EDGE_MARGIN_PX = 8
 const MAX_FIND_FRAMES = 10
+/** Twice what a fold takes to glide open. */
+const MAX_GLIDE_WAIT_MS = 640
 
 const SIDEBAR_REVEAL_KEYS = {
   pinnedGroup: PINNED_GROUP,
@@ -148,6 +151,7 @@ function scheduleRowReveal(
 ): void {
   if (typeof requestAnimationFrame !== 'function') return
   let attempts = 0
+  const giveUpAt = performance.now() + MAX_GLIDE_WAIT_MS
   const tick = () => {
     pendingRafId = null
     if (seq !== activeRevealSeq) return
@@ -158,6 +162,11 @@ function scheduleRowReveal(
       }
       return
     }
+    // While a list around the row glides open, there is not yet room to scroll the row into.
+    if (row.closest('[data-folding]') && performance.now() < giveUpAt) {
+      pendingRafId = requestAnimationFrame(tick)
+      return
+    }
     const reduced = prefersReducedMotion()
     const didScroll = scrollRowIntoSidebar(row, reduced)
     if (source === 'manual' || didExpand || didScroll) {
@@ -165,6 +174,35 @@ function scheduleRowReveal(
     }
   }
   pendingRafId = requestAnimationFrame(tick)
+}
+
+/** What to open for the row of `sessionId` to show, or why the sidebar lists no such row. */
+function revealPlan(sessionId: string): SidebarRevealResult {
+  const projectsState = useProjectsStore.getState()
+  return computeSessionRevealPlan({
+    sessionId,
+    sessionsById: useSessionsStore.getState().byId,
+    projects: projectsState.projects,
+    tasks: useTasksStore.getState().summaries,
+    noProjects: projectsState.noProjects,
+    projectGroups: projectsState.projectGroups,
+    hosts: sidebarHosts(),
+    away: awayHosts(),
+    sessionStatusFilters: useViewStore.getState().sessionStatusFilters,
+    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
+    draftedIds: draftedIds(),
+    shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
+    fallbackTitle: i18n.t('app:newSession'),
+    locale: i18n.language || undefined,
+    hostOfPath,
+    keys: SIDEBAR_REVEAL_KEYS,
+  })
+}
+
+/** The headings, groups and folder around the row of `sessionId`, outermost first. */
+export function sessionContainerKeys(sessionId: string): readonly string[] {
+  const plan = revealPlan(sessionId)
+  return plan.ok ? plan.expandCollapsedKeys : []
 }
 
 /**
@@ -178,31 +216,7 @@ export function revealSession(
   options?: RevealSessionOptions,
 ): RevealSessionOutcome {
   const source: RevealSessionSource = options?.source ?? 'manual'
-  const sessionsState = useSessionsStore.getState()
-  const projectsState = useProjectsStore.getState()
-  const tasksState = useTasksStore.getState()
-  const hosts = sidebarHosts()
-
-  const viewState = useViewStore.getState()
-  const plan = computeSessionRevealPlan({
-    sessionId,
-    sessionsById: sessionsState.byId,
-    projects: projectsState.projects,
-    tasks: tasksState.summaries,
-    noProjects: projectsState.noProjects,
-    projectGroups: projectsState.projectGroups,
-    hosts,
-    away: awayHosts(),
-    sessionStatusFilters: viewState.sessionStatusFilters,
-    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
-    draftedIds: draftedIds(),
-    shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
-    fallbackTitle: i18n.t('app:newSession'),
-    locale: i18n.language || undefined,
-    hostOfPath,
-    keys: SIDEBAR_REVEAL_KEYS,
-  })
-
+  const plan = revealPlan(sessionId)
   if (!plan.ok) return plan
 
   const seq = ++activeRevealSeq

@@ -426,8 +426,9 @@ export class Attachments {
     })
   }
 
+  /** Reads the records, dropping old ones and the saved bytes no record holds. */
   async load(): Promise<void> {
-    const data = await this.file.load()
+    const [data] = await Promise.all([this.file.load(), this.sent.load()])
     for (const record of data.attachments) this.records.set(record.id, record)
   }
 
@@ -877,8 +878,8 @@ export class Attachments {
     await this.dropUnheld(released)
   }
 
-  flush(): Promise<void> {
-    return this.file.flush()
+  async flush(): Promise<void> {
+    await Promise.all([this.file.flush(), this.sent.flush()])
   }
 
   /** Folder where sent attachment copies live (including per-session copies). */

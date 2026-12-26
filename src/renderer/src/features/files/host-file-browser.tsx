@@ -63,6 +63,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
@@ -674,7 +675,7 @@ export function HostFileBrowserDialog({
           size="viewer"
           showCloseButton
           data-host-file-browser=""
-          className="flex h-[82vh] max-h-[min(820px,var(--dialog-room))] flex-col overflow-hidden"
+          className="flex h-[82vh] max-h-[min(820px*var(--ui-scale),var(--dialog-room))] flex-col overflow-hidden"
         >
           <DialogHeader className="shrink-0">
             <DialogTitle>{t('hostBrowser.title', { host: hostName })}</DialogTitle>
@@ -964,7 +965,7 @@ export function HostFileBrowserDialog({
                             </button>
                           )}
                           {!dir && !isRenaming && (
-                            <span className="shrink-0 text-[11px] text-tertiary tabular">
+                            <span className="shrink-0 text-[calc(11px*var(--ui-scale))] text-tertiary tabular">
                               {formatStorageBytes(entry.size)}
                             </span>
                           )}
@@ -1002,8 +1003,9 @@ export function HostFileBrowserDialog({
                                 title={t('tree.copyPath')}
                                 aria-label={t('tree.copyPath')}
                                 onClick={() => {
-                                  void navigator.clipboard.writeText(entry.path)
-                                  toast(t('hostBrowser.copiedPath'))
+                                  void copyOrTell(entry.path, () =>
+                                    toast(t('hostBrowser.copiedPath')),
+                                  )
                                 }}
                               >
                                 <HugeiconsIcon
@@ -1053,7 +1055,7 @@ export function HostFileBrowserDialog({
                   </ul>
                 )}
                 {truncated && (
-                  <p className="border-t border-border p-2 text-center text-[11px] text-tertiary">
+                  <p className="border-t border-border p-2 text-center text-[calc(11px*var(--ui-scale))] text-tertiary">
                     {t('hostBrowser.truncated')}
                   </p>
                 )}

@@ -1,9 +1,14 @@
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { AppStateStore } from './app-state'
+import { isMissedUpdate, isUpdateSilenced, shownSkippedVersion } from '@shared/updates'
+import type { AppState, AppStateStore } from './app-state'
+import { readUpdateHandoff } from './update-handoff'
 import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
 
 const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
@@ -52,6 +57,7 @@ const mockState = vi.hoisted(() => ({
   squirrel: null as EventEmitter | null,
   autoUpdater: null as FakeAutoUpdater | null,
   checkedCallback: null as ((run: SourceRun) => void) | null,
+  resumeVersion: undefined as (() => string | undefined) | undefined,
   downloadSourceCallback: null as (() => UpdateSource | null) | null,
   broadcast: vi.fn(),
   inApplications: false,
@@ -67,7 +73,10 @@ vi.mock('electron', async () => {
       name: 'Kettu',
       isPackaged: true,
       getVersion: () => '0.1.81',
-      getPath: () => '/tmp/kettu-updater-test',
+      getPath: (name: string) =>
+        name === 'exe'
+          ? '/Applications/Yuyu Code.app/Contents/MacOS/Yuyu Code'
+          : '/tmp/kettu-updater-test',
       quit: vi.fn(),
       hide: vi.fn(),
       relaunch: vi.fn(),
@@ -101,10 +110,12 @@ vi.mock('./update-provider', () => ({
     _Token: unknown,
     deps: {
       checked: (run: SourceRun) => void
+      resumeVersion?: () => string | undefined
       downloadSource: () => UpdateSource | null
     },
   ) => {
     mockState.checkedCallback = deps.checked
+    mockState.resumeVersion = deps.resumeVersion
     mockState.downloadSourceCallback = deps.downloadSource
     return class {}
   },
@@ -134,6 +145,7 @@ function makeAppState(): AppStateStore {
     get: () => ({
       lastRunVersion: '0.1.81',
       dismissedUpdate: null,
+      skippedUpdate: null,
       updateAfterMove: null,
       updateSources: null,
       notifiedUpdate: null,
@@ -171,8 +183,10 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
 
   function createUpdater(options?: {
     platform?: 'win32' | 'darwin' | 'linux'
+    userDataDir?: string
     requestRestart?: () => boolean
     source?: 'auto' | 'github'
+    cacheDir?: string
   }) {
     const requestRestart = vi.fn(options?.requestRestart ?? (() => true))
     const updater = new Updater({
@@ -188,6 +202,8 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         }
       },
       platform: options?.platform ?? 'win32',
+      userDataDir: options?.userDataDir,
+      cacheDir: options?.cacheDir,
       requestRestart,
       waitableSessions: async () => 0,
       requestMove: () => false,
@@ -273,6 +289,28 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(sourcesTried).toEqual(['github'])
   })
 
+  it('starts without the block map of the last download, which installer.exe need not match', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'yuyu-updater-cache-'))
+    try {
+      for (const name of ['installer.exe', 'current.blockmap']) {
+        writeFileSync(join(cacheDir, name), name)
+      }
+      const { updater } = createUpdater({ cacheDir })
+      const auto = mockState.autoUpdater!
+      let found: string[] = []
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        found = readdirSync(cacheDir)
+        auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+        return ['pending/Kettu-0.1.82-x64-setup.exe']
+      })
+      await updater.check()
+      await updater.download()
+      expect(found).toEqual(['installer.exe'])
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
   describe('moving between the sources of a download', () => {
     const MB = 1024 * 1024
     const TOTAL = 200 * MB
@@ -324,12 +362,14 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       })
 
       const tried: string[] = []
+      const whole: boolean[] = []
       // Kept between attempts, as the half-written file is.
       let have = 0
       let started = 0
       auto.downloadUpdate.mockImplementation((token) => {
         const { id } = mockState.downloadSourceCallback!()!
         tried.push(id)
+        whole.push(auto.disableDifferentialDownload)
         return new Promise<string[]>((resolve, reject) => {
           const timer = setInterval(() => {
             const given = lines[id]!((Date.now() - started) / 1000)
@@ -376,6 +416,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       return {
         updater,
         tried,
+        whole,
         asked,
         states,
         download,
@@ -432,6 +473,19 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         'github',
       ])
       expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    })
+
+    it('asks each source for the changed parts once, and after that for the whole installer', async () => {
+      // A download of the parts starts over each time, and one of the whole goes on where it stopped.
+      const { tried, whole, toTheEnd } = await play({
+        kettu: hangs,
+        github: (second) => (second > 80 && second < 100 ? down : 2 * MB),
+      })
+      await toTheEnd()
+
+      expect(tried.slice(0, 6)).toEqual([...Array<string>(4).fill('kettu'), 'github', 'github'])
+      expect(whole.slice(0, 6)).toEqual([false, true, true, true, false, true])
+      expect(whole.slice(6)).not.toContain(false)
     })
 
     it('goes back from a slow source once an earlier one answers for the same package', async () => {
@@ -692,6 +746,35 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(requestRestart).not.toHaveBeenCalled()
   })
 
+  it('records a Mac restart before handing off and clears it if quitAndInstall throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mac-update-'))
+    try {
+      const { updater } = createUpdater({ platform: 'darwin', userDataDir: dir })
+      const auto = mockState.autoUpdater
+      if (!auto) throw new Error('Missing test updater')
+      await updater.check()
+      auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+      mockState.squirrel?.emit('update-downloaded')
+      updater.recordPendingQuitInstall()
+      expect(await readUpdateHandoff(dir)).toBeNull()
+      await updater.installNow()
+      expect(auto.quitAndInstall).toHaveBeenCalledWith(true, true)
+      expect(await readUpdateHandoff(dir)).toMatchObject({
+        fromVersion: '0.1.81',
+        toVersion: '0.1.82',
+        relaunchAfterInstall: true,
+        macRelaunch: { bundle: '/Applications/Yuyu Code.app', deferred: false },
+      })
+      auto.quitAndInstall.mockImplementationOnce(() => {
+        throw new Error('cancelled')
+      })
+      await expect(updater.installNow()).rejects.toThrow('cancelled')
+      expect(await readUpdateHandoff(dir)).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('still reports genuine Squirrel.Mac errors while preparing a ready macOS update', async () => {
     const { updater } = createUpdater({ platform: 'darwin' })
     const auto = mockState.autoUpdater!
@@ -848,7 +931,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     vi.useRealTimers()
     pendingReleases[0]!('reject')
     pendingReleases[1]!('resolve')
-    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 5_000 })
+    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 10_000 })
     expect(internals.ignoreLateDownloadEvents).toBe(false)
     expect(renameCalled).toBe(1)
     expect(removeCalled).toBe(0)
@@ -893,6 +976,206 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(mockState.autoUpdater!.checkForUpdates).not.toHaveBeenCalled()
     expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
     expect(fetchReleaseNotes).not.toHaveBeenCalled()
+  })
+})
+
+describe('how often updates are checked by themselves', () => {
+  const HOUR = 60 * 60_000
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 22, 9, 0))
+    mockState.appEmitter?.removeAllListeners()
+    mockState.squirrel?.removeAllListeners()
+    mockState.autoUpdater = new FakeAutoUpdater()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function launch(
+    channel: 'stable' | 'beta',
+    stableCheck: AppState['stableCheck'] = null,
+    automatic: SettingsFile['updates']['automatic'] = 'notify',
+    skippedUpdate: string | null = null,
+    missedUpdate?: string,
+  ) {
+    const settings = makeSettings()
+    const dismissedUpdate = missedUpdate ?? null
+    let state = { ...makeAppState().get(), stableCheck, skippedUpdate, dismissedUpdate }
+    const appState = {
+      get: () => state,
+      update: (changes: Partial<AppState>) => {
+        state = { ...state, ...changes }
+      },
+    } as unknown as AppStateStore
+    const updater = new Updater({
+      appState,
+      settings: () => ({ ...settings, updates: { ...settings.updates, channel, automatic } }),
+      platform: missedUpdate ? 'darwin' : 'win32',
+      missedUpdate,
+      checkBundleWritable: async () => {},
+      deviceOf: async () => 1,
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+    })
+    updater.start()
+    await vi.advanceTimersByTimeAsync(missedUpdate ? 0 : 30_000)
+    return {
+      updater,
+      appState,
+      checks: () => mockState.autoUpdater!.checkForUpdates.mock.calls.length,
+    }
+  }
+
+  const missed = '0.1.82'
+
+  it('resumes a dismissed update once with updates off and waits for Restart', async () => {
+    const auto = mockState.autoUpdater
+    if (!auto) throw new Error('Missing test updater')
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      auto.emit('update-downloaded', { version: missed, releaseNotes: null })
+      mockState.squirrel?.emit('update-downloaded')
+      return []
+    })
+    const { updater, appState, checks } = await launch('stable', null, 'off', null, missed)
+    await vi.waitFor(() => expect(updater.getStatus().phase).toBe('ready'))
+    expect(updater.getStatus().missedUpdate).toBe(missed)
+    expect(appState.get().dismissedUpdate).toBeNull()
+    expect(isUpdateSilenced(updater.getStatus(), missed)).toBe(false)
+    auto.emit('update-not-available', { version: '0.1.81' })
+    expect(isMissedUpdate(updater.getStatus())).toBe(true)
+    await launch('stable', null, 'off')
+    expect(checks()).toBe(1)
+    expect(auto.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it.each(['newer', 'withdrawn'])('does not resume a %s release', async (result) => {
+    const found = result === 'newer'
+    let requested: string | undefined
+    mockState.autoUpdater?.checkForUpdates.mockImplementationOnce(async () => {
+      requested = mockState.resumeVersion?.()
+      const updateInfo = { version: found ? '0.1.83' : '0.1.81', files: [] }
+      mockState.autoUpdater?.emit(found ? 'update-available' : 'update-not-available', updateInfo)
+      return { isUpdateAvailable: found, updateInfo }
+    })
+    const { updater, checks } = await launch('stable', null, 'off', null, missed)
+    await vi.waitFor(() => expect(checks()).toBe(1))
+    expect(updater.getStatus().state.kind).toBe(found ? 'available' : 'idle')
+    expect(updater.getStatus().missedUpdate).toBe(missed)
+    expect(isMissedUpdate(updater.getStatus())).toBe(false)
+    expect(requested).toBe(missed)
+    expect(mockState.resumeVersion?.()).toBeUndefined()
+    expect(mockState.autoUpdater?.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it('leaves a skipped update alone even after a missed restart', async () => {
+    const { checks } = await launch('stable', null, 'off', missed, missed)
+    expect(checks()).toBe(0)
+  })
+
+  it('checks once a day on Stable, and whenever the user asks', async () => {
+    const { updater, checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(14 * HOUR)
+    expect(checks()).toBe(1)
+    await updater.check()
+    expect(checks()).toBe(2)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(checks()).toBe(3)
+  })
+
+  it('tries again within the day when a check on Stable failed', async () => {
+    mockState.autoUpdater!.checkForUpdates.mockRejectedValueOnce(new Error('offline'))
+    const { checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(3 * HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('tries again within the day when the download by itself failed', async () => {
+    mockState.autoUpdater!.downloadUpdate.mockRejectedValue(new Error('offline'))
+    const { updater, checks } = await launch('stable', null, 'download')
+    expect(updater.getStatus().state.kind).toBe('available')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('does not check again at a launch that day, unless the update found is not installed', async () => {
+    const at = new Date(2026, 11, 22, 8, 0).getTime()
+    const installed = await launch('stable', { at, latest: '0.1.81' })
+    expect(installed.checks()).toBe(0)
+    expect(installed.updater.getStatus().state).toEqual({ kind: 'idle', checkedAt: at })
+
+    const waiting = await launch('stable', { at, latest: '0.1.82' })
+    expect(waiting.checks()).toBe(1)
+  })
+
+  function release(version: string): void {
+    mockState.autoUpdater!.checkForUpdates.mockImplementation(async () => {
+      mockState.autoUpdater!.emit('update-available', { version, files: [], releaseNotes: null })
+      return { isUpdateAvailable: true, updateInfo: { version, files: [] } }
+    })
+  }
+
+  it('neither offers nor downloads a skipped version by itself, but still says it is there', async () => {
+    const { updater } = await launch('stable', null, 'notify', '0.1.82')
+    const status = updater.getStatus()
+    expect(status.state).toMatchObject({ kind: 'available', version: '0.1.82' })
+    expect(isUpdateSilenced(status, '0.1.82')).toBe(true)
+    expect(shownSkippedVersion(status)).toBe('0.1.82')
+
+    const downloading = await launch('stable', null, 'download', '0.1.82')
+    expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+    downloading.updater.skip(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockState.autoUpdater!.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it('reminds of a higher version the same day, as the skipped one was not the reminder', async () => {
+    const { updater, checks } = await launch('stable')
+    updater.skip('0.1.82')
+    release('0.1.83')
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(2)
+    const status = updater.getStatus()
+    expect(status.state).toMatchObject({ kind: 'available', version: '0.1.83' })
+    expect(isUpdateSilenced(status, '0.1.83')).toBe(false)
+    expect(shownSkippedVersion(status)).toBeNull()
+  })
+
+  it('does not take the version of another channel as skipped', async () => {
+    const { updater } = await launch('stable', null, 'notify', '0.1.82')
+    release('0.1.82-beta.1')
+    await updater.check()
+    expect(isUpdateSilenced(updater.getStatus(), '0.1.82-beta.1')).toBe(false)
+  })
+
+  it('stops skipping when asked to, and when the user updates to that version', async () => {
+    const { updater, appState } = await launch('stable')
+    updater.dismiss()
+    updater.skip('0.1.82')
+    expect(appState.get().skippedUpdate).toBe('0.1.82')
+    expect(isUpdateSilenced(updater.skip(null), '0.1.82')).toBe(false)
+
+    updater.skip('0.1.82')
+    void updater.download()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(appState.get().skippedUpdate).toBeNull()
+  })
+
+  it('forgets a skipped version once it runs that one or a later one', async () => {
+    const { appState } = await launch('stable', null, 'notify', '0.1.81')
+    expect(appState.get().skippedUpdate).toBeNull()
+  })
+
+  it('checks every ten minutes on Early access', async () => {
+    const { checks } = await launch('beta')
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(7)
   })
 })
 

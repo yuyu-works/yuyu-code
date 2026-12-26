@@ -22,7 +22,7 @@ struct CodexDeviceSignInButton: View {
   }
 }
 
-private struct CodexDeviceSignInSheet: View {
+struct CodexDeviceSignInSheet: View {
   let host: HostModel
   let agent: AgentStatus
   @Environment(\.dismiss) private var dismiss

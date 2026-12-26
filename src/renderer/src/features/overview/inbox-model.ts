@@ -7,6 +7,7 @@ import {
   formatHomeBadgeCount,
   hasOwnBlockingTaskNeed,
 } from '@shared/home-inbox'
+import { mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   askedAccessOf,
   type AgentId,
@@ -121,9 +122,10 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     case 'device_access':
     case 'surface_access':
     case 'computer_app':
-    case 'project_mcp':
     case 'project_hooks':
       return entry.decision === null
+    case 'project_mcp':
+      return !entry.notice && entry.decision === null
     case 'computer_setup':
     case 'control_ask':
     case 'problem_report':
@@ -205,11 +207,24 @@ function plainSessionName(summary: SessionSummary): string {
   return title || summary.id
 }
 
+function jsonToolDisplayTitle(
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'titleTemplate' | 'rawInput'>,
+): { title: string; mono: boolean } {
+  const base = firstLine(entry.title) || entry.title
+  const strip = (text: string) =>
+    entry.toolKind === 'execute' ? text.replace(/^run\s+/i, '').trim() : text.trim()
+  const stripped = strip(base)
+  const titled = strip(toolTitle({ ...entry, title: stripped || base })) || base
+  const summary = mcpToolSummaryOf(entry.rawInput, [base, stripped, titled].filter(Boolean))
+  return { title: summary ?? titled, mono: false }
+}
+
 function toolDisplayTitle(
   entry: Pick<ToolEntry, 'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput'>,
   projectPath: string,
 ): { title: string; mono: boolean } {
   if (entry.toolKind === 'execute') {
+    if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
     const raw = entry.rawInput ?? toolTitle(entry).replace(/^run\s+/i, '')
     return { title: firstLine(raw) || entry.title, mono: true }
   }
@@ -224,6 +239,7 @@ function toolDisplayTitle(
     return { title: relativePath(location, projectPath) || entry.title, mono: false }
   }
   if (entry.toolKind === 'delete' && entry.rawInput) {
+    if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
     return { title: firstLine(entry.rawInput) || entry.title, mono: true }
   }
   return {

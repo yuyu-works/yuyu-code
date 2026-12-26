@@ -20,6 +20,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
 import { choiceWords, nameWords, optionName } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
@@ -68,10 +69,7 @@ function PlanBody({
 }) {
   const { t } = useTranslation('session')
   const copy = () => {
-    navigator.clipboard
-      .writeText(markdown)
-      .then(() => toast(t('planCard.copied')))
-      .catch(() => toast(t('planCard.copyFailed')))
+    void copyOrTell(markdown, () => toast(t('planCard.copied')))
   }
   const body = <Markdown markdown={markdown} className="markdown-compact" />
   return (

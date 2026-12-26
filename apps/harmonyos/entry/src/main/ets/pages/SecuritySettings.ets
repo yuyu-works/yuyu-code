@@ -1,6 +1,7 @@
 // Security & Biometric Lock settings subpage backed by HarmonyOS @kit.UserAuthenticationKit
 // and Window privacy mode.
 
+import { emptyNotificationSnapshot, NOTIFICATION_STATE_KEY, notificationController, NotificationSnapshot } from '../state/NotificationController';
 import type { AppStore } from '../state/AppStore';
 import {
   AuthAttemptOutcome,
@@ -24,6 +25,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 
 export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: YuyuStrings): string {
   switch (outcome) {
@@ -51,6 +53,7 @@ export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: Yuy
 @Component
 export struct SecuritySettings {
   @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @StorageLink(NOTIFICATION_STATE_KEY) notifState: NotificationSnapshot = emptyNotificationSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -126,6 +129,75 @@ export struct SecuritySettings {
         this.toast(msg);
       }
     });
+  }
+
+  private handleTimeoutChange(ms: number): void {
+    if (this.busy || ms === this.security.timeoutMs) {
+      return;
+    }
+    this.busy = true;
+    const promptTitle = yuyuSecurityText(this.strings.language).promptChangeAutoLock;
+    void securityLock.setTimeoutMs(ms, promptTitle).then((outcome: AuthAttemptOutcome): void => {
+      this.busy = false;
+      const msg = securityOutcomeMessage(outcome, this.strings);
+      if (msg.length > 0) {
+        this.toast(msg);
+      }
+    });
+  }
+
+  private handlePinFallbackToggle(next: boolean): void {
+    if (this.busy || next === this.security.allowPinFallback) {
+      return;
+    }
+    this.busy = true;
+    const promptTitle = yuyuSecurityText(this.strings.language).promptChangePinFallback;
+    void securityLock.setAllowPinFallback(next, promptTitle).then((outcome: AuthAttemptOutcome): void => {
+      this.busy = false;
+      const msg = securityOutcomeMessage(outcome, this.strings);
+      if (msg.length > 0) {
+        this.toast(msg);
+      }
+    });
+  }
+
+  private async changeVerification(full: boolean, next: boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const title = yuyuSecurityText(this.strings.language).promptChangeSecurity;
+      const outcome = full ? await securityLock.setConfirmFullAccess(next, title)
+        : await securityLock.verifySensitiveAction(title);
+      if (!full && outcome === 'success') notificationController.setRequireAuthBeforeAllow(next);
+      this.toast(securityOutcomeMessage(outcome, this.strings));
+    } finally {
+      this.busy = false;
+      securityLock.refreshCapability();
+    }
+  }
+
+  @Builder
+  private VerificationRow(full: boolean) {
+    Row({ space: 12 }) {
+      Stack() {
+        YuyuIcon({ icon: full ? 'shield' : 'shield-check', iconSize: 20, tint: this.palette.iconInk });
+      }
+      .width(24);
+      Text(full ? yuyuSecurityText(this.strings.language).confirmFullAccess
+        : yuyuSecurityText(this.strings.language).confirmApprovals)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      ForEach([this.security.rev], (_rev: number) => {
+        Toggle({ type: ToggleType.Switch,
+          isOn: full ? this.security.confirmFullAccess : this.notifState.prefs.requireAuthBeforeAllow })
+          .selectedColor(this.palette.switchOn)
+          .enabled(!this.busy && hasAnyEnrolledAuth(this.security.capability))
+          .onChange((on: boolean): void => { void this.changeVerification(full, on); });
+      }, (rev: number): string => `verify:${full}:${rev}`);
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 });
   }
 
   build() {
@@ -233,11 +305,15 @@ export struct SecuritySettings {
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.security.allowPinFallback })
-                .selectedColor(this.palette.switchOn)
-                .onChange((on: boolean) => {
-                  securityLock.setAllowPinFallback(on);
-                });
+              // Keyed by rev so a cancelled verification snaps the Toggle back to ground truth.
+              ForEach([this.security.rev], (_rev: number) => {
+                Toggle({ type: ToggleType.Switch, isOn: this.security.allowPinFallback })
+                  .selectedColor(this.palette.switchOn)
+                  .enabled(!this.busy)
+                  .onChange((on: boolean) => {
+                    this.handlePinFallbackToggle(on);
+                  });
+              }, (rev: number) => `pin:${rev}:${this.security.allowPinFallback}`);
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 13, bottom: 13 });
@@ -269,6 +345,18 @@ export struct SecuritySettings {
           }
         }
         .groupCard();
+      }
+      .width('100%');
+
+      Column() {
+        this.SectionHeader(yuyuSecurityText(this.strings.language).sensitiveActions);
+        Column() {
+          this.VerificationRow(false);
+          this.RowDivider(14);
+          this.VerificationRow(true);
+        }
+        .groupCard();
+        this.SectionFooter(yuyuSecurityText(this.strings.language).sensitiveFooter);
       }
       .width('100%');
 
@@ -361,8 +449,9 @@ export struct SecuritySettings {
         .backgroundColor(Color.Transparent)
       },
     })
+    .enabled(!this.busy)
     .onClick(() => {
-      securityLock.setTimeoutMs(ms);
+      this.handleTimeoutChange(ms);
     });
   }
 

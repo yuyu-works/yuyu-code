@@ -26,33 +26,34 @@ struct ComposerArea: View {
   @State private var takingPhoto = false
   @State private var choosingFiles = false
   @State private var attachDialogOpen = false
-  @State private var card: ComposerCard?
-  /// Model & agent picker bottom sheet state (`g3-session/model.html`).
+  /// The drawer of agents and models.
   @State private var modelSheetOpen = false
   @State private var queueOpen = false
-  @State private var area: CGRect = .zero
   /// Stable global top Y of `ComposerTray` so expanding/collapsing the queue above it never
   /// feeds back into its own height calculation.
   @State private var trayTop: CGFloat = 0
   /// Global bottom edge of the limit card, from which its height is limited.
   @State private var limitCardBottom: CGFloat = 0
-  @State private var controlTop: CGFloat = 0
   @State private var caret = 0
   @State private var moveCaret: Int?
   @State private var files = MentionFiles()
   @State private var pluginMentions = PluginMentionSearch()
   @State private var history: InputHistory?
-  /// The expired cache's pop was closed, or the message it warned about went.
-  @State private var cachePopDismissed = false
+  /// The prompt cache once it has run out, which brings its notice while a message is being written.
+  @State private var expiredCache: CacheExpiry?
+  /// When the cache was last written that the expiry notice was closed for, so it stays closed until
+  /// the next one expires, and the drop its own notice was closed for.
+  @State private var closedExpiryNotice: Double?
+  @State private var closedDropNotice: Double?
   @State private var historyOpen = false
-  /// The model button's press that slides onto a row of the model menu.
-  @State private var slide = ModelSlide()
   @State private var voice = VoiceInputController()
   @Environment(AppModel.self) private var app
+  @Environment(\.menuSafeTop) private var menuSafeTop
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
+  @AppStorage(ComposerPreferences.cacheExpiryNoticeKey) private var tellsExpiredCache = true
+  @AppStorage(ComposerPreferences.cacheDropNoticeKey) private var tellsCacheDrop = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.menuSafeTop) private var menuSafeTop
 
   private var running: Bool { session.isActivelyRunning }
   private var displayedQueue: [QueuedPrompt] { model.displayedQueue(for: session.queue) }
@@ -77,16 +78,6 @@ struct ComposerArea: View {
     if let botContext { return botContext.bot }
     guard let botId = session.bot?.botId else { return nil }
     return model.host.bot(botId)
-  }
-
-  /// Active background `bot_work` request rendered as a single-line live strip above the composer tray.
-  private var activeBotWorkRequest: BotRequest? {
-    if let req = botContext?.activeWorkRequest { return req }
-    guard let bot = currentBot else { return nil }
-    return model.host.requests(forBot: bot.id)
-      .filter { $0.archivedAt == nil && ($0.status == .running || $0.status == .queued || $0.status == .received) }
-      .sorted { $0.updatedAt > $1.updatedAt }
-      .first
   }
 
   /// The agent the next message goes to: the one picked to take over, or the session's own.
@@ -119,7 +110,7 @@ struct ComposerArea: View {
   /// The options the controls show: the picked agent's as they will start, or the session's.
   private var options: [ConfigOption] {
     guard let picked = model.switchingTo, picked != session.agentId else { return model.config }
-    return model.host.agentOptions.first { $0.agentId == picked }?.startConfig(picks: model.switchOptions) ?? []
+    return model.host.startOptions(of: picked, picks: model.switchOptions, provider: activeProvider)
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
@@ -128,6 +119,17 @@ struct ComposerArea: View {
     } else {
       model.setOption(id, value)
     }
+  }
+
+  /// Host-reported pending permission mode switch on the active session.
+  private var pendingModeSwitch: (option: ConfigOption, pending: ConfigOption.Pending)? {
+    guard model.handover == nil, !switchingOtherAgent,
+      let shown = model.config.first(where: { $0.category == .mode && !$0.isBoolean }),
+      let pending = shown.pending,
+      let live = session.config.first(where: { $0.id == shown.id }),
+      live.pending != nil
+    else { return nil }
+    return (live, pending)
   }
 
   /// The permission request a typed reply answers: it is denied with the words as what to do instead.
@@ -148,6 +150,9 @@ struct ComposerArea: View {
     for (link, reference) in draftReferences {
       if let title = model.host.references.found[reference.url]?.title { titles[link] = title }
     }
+    for token in SessionMentionDraft.tokens(in: model.draft) {
+      titles[token] = model.host.summary(String(token.dropFirst("@session:".count)))?.shownTitle
+    }
     return titles
   }
 
@@ -156,9 +161,9 @@ struct ComposerArea: View {
     session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
   }
 
-  /// Active `/word` slash completion query at the caret while focused and uncovered by a floating card.
+  /// Active `/word` slash completion query at the caret while focused.
   private var activeSlash: SlashQuery? {
-    guard focused, card == nil, !commands.isEmpty else { return nil }
+    guard focused, !commands.isEmpty else { return nil }
     return SlashQuery.nextPopoverState(
       from: slashPopover,
       text: model.draft,
@@ -182,7 +187,7 @@ struct ComposerArea: View {
   /// Whether the `@` mention picker can offer files, session browser tabs, terminals, devices, or plugins.
   private var canOpenMention: Bool {
     guard model.host.state.isConnected else { return false }
-    return canMentionFiles
+    return canMentionFiles || session.origin == .user
       || !model.host.browserTabs.tabs(for: model.id).isEmpty
       || !SessionResource.of(model, matching: "").isEmpty
       || !HostPlugins.of(model.host).mentionSources.isEmpty
@@ -278,6 +283,7 @@ struct ComposerArea: View {
         let folder = canMentionFiles ? model.folder : nil
         let fileRows = folder.map { files.rows(mention.query, used: MentionFiles.used(in: model.entries, folder: $0)) }
         MentionList(
+          model: model, query: mention.query,
           rows: fileRows ?? [],
           loading: folder != nil && files.paths == nil,
           browserTabs: model.host.browserTabs.matching(mention.query, for: model.id),
@@ -285,6 +291,10 @@ struct ComposerArea: View {
           plugins: pluginMentions.groups
         ) {
           if let folder { pickMention($0, at: mention, in: folder) }
+        } write: { word in
+          let (text, at) = mention.replaced(in: model.draft, with: word)
+          model.draft = text
+          moveCaret = at
         } pickBrowserTab: { tab in
           let (text, at) = mention.replaced(in: model.draft, with: tab.mention)
           model.attachments.attachSurface(tab.ref, token: tab.mentionToken)
@@ -314,7 +324,7 @@ struct ComposerArea: View {
           .lineLimit(1)
           Spacer(minLength: 4)
           Button("Answer") {
-            withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = false }
+            withAnimation(.easeOut(duration: 0.22)) { model.returnToDock() }
           }
           .fontWeight(.medium)
           .foregroundStyle(Palette.control)
@@ -369,8 +379,7 @@ struct ComposerArea: View {
         }
         // Also under those: a limit pauses the queue, and what waits in it goes on with its Resume.
         if !displayedQueue.isEmpty {
-          let canTuckUnderTray =
-            model.heldCards.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
+          let canTuckUnderTray = model.heldCards.isEmpty && pendingModeSwitch == nil
           ComposerQueue(
             model: model,
             queue: displayedQueue,
@@ -383,17 +392,20 @@ struct ComposerArea: View {
           )
           .zIndex(0)
         }
+        if let pendingSwitch = pendingModeSwitch {
+          ModeSwitchTab(
+            option: pendingSwitch.option,
+            pending: pendingSwitch.pending,
+            online: connected,
+            onCancel: pendingSwitch.option.cancelPendingValue.map { cancelValue in
+              { setOption(pendingSwitch.option.id, cancelValue) }
+            }
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
       }
       if !model.heldCards.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
-      }
-      if isBotMainComposer, let activeReq = activeBotWorkRequest {
-        BotLiveWorkStrip(request: activeReq) {
-          botContext?.onOpenActiveWork()
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 7)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       if case .error(let issue) = voice.phase {
         VoiceErrorBanner(
@@ -457,7 +469,12 @@ struct ComposerArea: View {
         }
       } row: {
         trayRow
+      } state: {
+        if let cacheNotice {
+          cacheNoticeRow(cacheNotice).transition(.opacity)
+        }
       }
+      .typing(!historyOpen && (connected || reconnecting) ? $focused : nil)
       .onGeometryChange(for: CGFloat?.self) {
         let frame = $0.frame(in: .global)
         return GeometrySafety.isValidRect(frame) ? frame.minY : nil
@@ -471,15 +488,14 @@ struct ComposerArea: View {
       queueOpen = false
       slashPopover = SlashPopoverState()
       completedSlash = nil
-      cachePopDismissed = false
     }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
+    .animation(.easeOut(duration: 0.22), value: pendingModeSwitch?.pending)
     .animation(.easeOut(duration: 0.22), value: handingOver)
     .animation(.easeOut(duration: 0.22), value: model.heldCards.count)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
-    .animation(.easeOut(duration: 0.22), value: activeBotWorkRequest?.id)
     .task(id: mentionFolder) {
       guard let folder = mentionFolder else {
         files.forget()
@@ -517,66 +533,13 @@ struct ComposerArea: View {
     .onChange(of: SlashTriggerInput(text: model.draft, caret: caret)) { _, input in
       syncSlashPopover(text: input.text, caret: input.caret)
     }
-    .overlay(alignment: .top) {
-      if cachePopShown {
-        CacheExpiredPop(
-          tokens: cacheSnapshot.cachedContextTokens,
-          estimate: cacheSnapshot.expiry?.estimate ?? false,
-          summarizeFirst: $model.summarizeBeforeSend
-        ) {
-          withAnimation(.easeOut(duration: 0.18)) {
-            cachePopDismissed = true
-            model.summarizeBeforeSend = false
-          }
-        }
-        .alignmentGuide(.top) { $0[.bottom] + 8 }
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-      }
-    }
-    .animation(.easeOut(duration: 0.2), value: cachePopShown)
-    .onChange(of: session.usage?.cache) {
-      cachePopDismissed = false
-    }
-    .coordinateSpace(.named(ComposerCard.space))
-    .onGeometryChange(for: CGRect.self) {
-      $0.frame(in: .global)
-    } action: { frame in
-      if GeometrySafety.rectChangedMeaningfully(from: area, to: frame) {
-        area = frame
-      }
-    }
-    .overlay(alignment: .bottom) { cardLayer }
-    .sheet(isPresented: $modelSheetOpen, onDismiss: { model.choosingAgent = false }) {
-      ComposerModelMenu(
-        model: model,
-        agentId: agentId,
-        options: options,
-        running: running,
-        activeProvider: activeProvider,
-        baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
-        hasTurns: switchingOtherAgent ? false : model.hasTurns,
-        providers: model.host.providers,
-        agentProviders: model.host.agentProviders,
-        startsOnAgents: model.choosingAgent,
-        maxHeight: 640,
-        slide: slide,
-        sheetMode: true,
-        set: setOption,
-        pickProvider: { selection in model.selectProvider(selection) },
-        close: {
-          modelSheetOpen = false
-          model.choosingAgent = false
-        }
-      )
-      .equatable()
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
-      .yuyuSheet()
-    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: cacheNotice)
+    .task(id: cacheSnapshot.expiry) { await followCacheExpiry() }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
+    .onChange(of: focused, initial: true) { model.composing = focused }
     .voiceInput(voice, keyboard: keyboard)
     .coversVoiceInput(
-      modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles || card != nil
+      modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles
     )
     .animation(.easeOut(duration: 0.2), value: voice.phase)
     .onAppear {
@@ -585,6 +548,7 @@ struct ComposerArea: View {
       }
     }
     .onDisappear {
+      model.composing = false
       voice.onAutoFinish = nil
       voice.cancel()
     }
@@ -651,7 +615,7 @@ struct ComposerArea: View {
             },
             style: .callout,
             references: SlashQuery.committedTokens(in: model.draft, commands: commands, active: slash),
-            chips: model.attachments.mentionTokens,
+            chips: model.attachments.mentionTokens + SessionMentionDraft.tokens(in: model.draft),
             chipTitles: chipTitles,
             tinted: matches.isEmpty
               ? mention.map { NSRange(location: $0.start, length: 1 + ($0.query as NSString).length) }
@@ -684,13 +648,6 @@ struct ComposerArea: View {
       }
       .padding(.horizontal, 8)
       controlRow
-        .onGeometryChange(for: CGFloat?.self) {
-          let frame = $0.frame(in: .named(ComposerCard.space))
-          return GeometrySafety.isValidRect(frame) ? frame.minY : nil
-        } action: { top in
-          guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
-          controlTop = top
-        }
     }
   }
 
@@ -708,19 +665,9 @@ struct ComposerArea: View {
       .layoutPriority(3)
       .offline(!connected)
       if let mode {
-        Button {
-          toggle(.mode)
-        } label: {
-          // The mode gives way to its icon before the model's name is cut.
-          ViewThatFits(in: .horizontal) {
-            ModeChipLabel(mode: mode)
-            ModeChipLabel(mode: mode, compact: true)
-          }
-        }
-        .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
-        .layoutPriority(1)
-        .offline(!connected || model.handover != nil)
-        .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
+        ModeButton(mode: mode) { modeItems }
+          .layoutPriority(1)
+          .offline(!connected || model.handover != nil)
       }
       Spacer(minLength: 0)
       Button {
@@ -737,7 +684,20 @@ struct ComposerArea: View {
         )
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
-      .layoutPriority(2)
+      .drawer(isPresented: $modelSheetOpen) {
+        AgentPanel(
+          host: model.host, agentId: agentId, options: options, running: running, activeProvider: activeProvider,
+          baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
+          hasTurns: switchingOtherAgent ? false : model.hasTurns, set: setOption,
+          pickProvider: { model.selectProvider($0) },
+          choose: { agent, values, selection in
+            model.switchTo(agent, options: values)
+            if let selection { model.selectProvider(selection) }
+          },
+          takeoverNote: Text("Takes over from your next message"), startsOnOthers: model.choosingAgent
+        )
+        .onDisappear { model.choosingAgent = false }
+      }
       .offline(!connected || model.handover != nil)
       .accessibilityLabel(
         ComposerOptions.modelLabel(
@@ -772,15 +732,8 @@ struct ComposerArea: View {
     }
   }
 
-  /// Sends the current draft, compacting first when `Summarize first` is active on an expired cache.
   private func sendCurrentDraft() {
-    let shouldSummarize = model.summarizeBeforeSend && cacheExpiredEligible && model.switchingTo == nil && !running
-    let hasCompact = ComposerSummarizeFirst.supportsCompactCommand(commands)
-    model.send(
-      runningMode: runningSendMode,
-      summarizeFirst: shouldSummarize,
-      hasCompactCommand: hasCompact
-    )
+    model.send(runningMode: runningSendMode)
   }
 
   /// Resolved state for the primary action button and separate Stop button.
@@ -852,85 +805,43 @@ struct ComposerArea: View {
     switch state.primary {
     case .denyAndSend:
       if let waiting {
-        Menu {
-          Button {
-            model.send(runningMode: .queue)
-          } label: {
-            Label("Queue it", image: .queue)
-          }
-        } label: {
+        PopButton(
+          items: { [.row(String(localized: "Queue it"), icon: .queue) { model.send(runningMode: .queue) }] },
+          primary: { model.deny(waiting) }
+        ) {
           SendFace(face: .send, compactHitArea: compactHitArea)
-        } primaryAction: {
-          model.deny(waiting)
         }
-        .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .accessibilityLabel("Deny and send")
         .accessibilityHint("Hold to queue instead")
       }
     case .queueDraft:
-      Menu {
-        Button {
-          model.send(runningMode: .queue)
-        } label: {
-          Label {
-            Text("Queue it")
-          } icon: {
-            Image(icon: .queue)
-          }
-          Text("Sends when this turn ends")
-        }
-        Button {
-          model.sendIntoTurn()
-        } label: {
-          Label {
-            Text("Send now")
-          } icon: {
-            Image(icon: .bolt)
-          }
-          Text("Sends it into this turn straight away")
-        }
-      } label: {
+      PopButton(
+        items: {
+          [
+            .row(String(localized: "Queue it"), icon: .queue, on: true) { model.send(runningMode: .queue) },
+            .row(String(localized: "Send now"), icon: .bolt) { model.sendIntoTurn() },
+          ]
+        },
+        primary: { model.send(runningMode: .queue) }
+      ) {
         SendFace(face: .send, compactHitArea: compactHitArea)
-      } primaryAction: {
-        model.send(runningMode: .queue)
       }
-      .menuOrder(.fixed)
-      .tint(Palette.ink)
-      .menuIndicator(.hidden)
       .buttonStyle(.plain)
       .accessibilityLabel("Queue it")
       .accessibilityHint("Hold for Send now")
     case .steerDraft:
-      Menu {
-        Button {
-          model.send(runningMode: .steer)
-        } label: {
-          Label {
-            Text("Send now")
-          } icon: {
-            Image(icon: .bolt)
-          }
-          Text("Sends it into this turn straight away")
-        }
-        Button {
-          model.send(runningMode: .queue)
-        } label: {
-          Label {
-            Text("Queue it")
-          } icon: {
-            Image(icon: .queue)
-          }
-          Text("Sends when this turn ends")
-        }
-      } label: {
+      PopButton(
+        items: {
+          [
+            .row(String(localized: "Send now"), icon: .bolt, on: true) { model.send(runningMode: .steer) },
+            .row(String(localized: "Queue it"), icon: .queue) { model.send(runningMode: .queue) },
+          ]
+        },
+        primary: { model.send(runningMode: .steer) }
+      ) {
         SendFace(face: .send, compactHitArea: compactHitArea)
-      } primaryAction: {
-        model.send(runningMode: .steer)
       }
-      .menuOrder(.fixed)
-      .tint(Palette.ink)
-      .menuIndicator(.hidden)
       .buttonStyle(.plain)
       .accessibilityLabel("Send now")
       .accessibilityHint("Hold to queue instead")
@@ -982,9 +893,7 @@ struct ComposerArea: View {
             .padding(.trailing, 3)
             .fixedSize()
             .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
-          Text(verbatim: model.host.displayName)
-            .lineLimit(1)
-            .truncationMode(.tail)
+          TrayPlaceName(name: model.host.displayName)
             .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
         }
         .frame(minHeight: 34, alignment: .leading)
@@ -1028,9 +937,7 @@ struct ComposerArea: View {
               .padding(.trailing, 3)
               .fixedSize()
               .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
-            Text(verbatim: model.host.displayName)
-              .lineLimit(1)
-              .truncationMode(.tail)
+            TrayPlaceName(name: model.host.displayName)
               .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
           }
           .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
@@ -1142,114 +1049,26 @@ struct ComposerArea: View {
   // MARK: Menus
 
   private func openModelMenu() {
-    card = nil
     model.refreshModels()
     modelSheetOpen = true
   }
 
-  private func toggle(_ next: ComposerCard) {
-    if next == .model {
-      openModelMenu()
-      return
+  private var modeItems: [PopItem] {
+    guard let mode = options.first(where: { $0.category == .mode }) else { return [] }
+    let ceiling = isBotMainComposer ? botContext?.chatCeiling ?? .full : .full
+    let capped = botContext?.isOutsideGroup == true && ceiling != .full
+    let limits = botContext.flatMap { context -> (title: String, open: () -> Void)? in
+      guard isBotMainComposer else { return nil }
+      return capped
+        ? (String(localized: "Settings › Triggers"), context.onOpenEntries)
+        : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
-    withAnimation(cardAnimation(opening: card != next)) { card = card == next ? nil : next }
-  }
-
-  private func closeCard() {
-    model.choosingAgent = false
-    modelSheetOpen = false
-    withAnimation(cardAnimation(opening: false)) { card = nil }
-  }
-
-  private func cardAnimation(opening: Bool) -> Animation {
-    if reduceMotion { return .easeOut(duration: 0.15) }
-    return opening ? .spring(response: 0.3, dampingFraction: 0.82) : .easeOut(duration: 0.15)
-  }
-
-  /// The open menu over the thread, right above its button, and under it a layer that closes the
-  /// menu on a tap without passing the tap on.
-  private var cardLayer: some View {
-    let bounds = GeometrySafety.overlayVerticalBounds(area: area, controlTop: controlTop)
-    let bottom = bounds.bottom
-    // What the menu may take: up to under the top bar, so the keyboard takes height from it.
-    let room = FloatingMenuLayout.maxHeightAbove(
-      anchorY: bounds.anchorY,
-      containerTop: menuSafeTop
-    )
-    let areaWidth = GeometrySafety.isValidRect(area) ? area.width : 0
-    let modeMenuLeading = CGFloat(
-      SessionViewportLayout.modeMenuLeadingPadding(
-        containerWidth: Double(areaWidth)
-      )
-    )
-    return ZStack(alignment: .bottomLeading) {
-      if card != nil {
-        Color.clear
-          .contentShape(Rectangle())
-          .onTapGesture(perform: closeCard)
-          .accessibilityHidden(true)
-      }
-      if card == .mode, let mode = options.first(where: { $0.category == .mode }) {
-        let botCeiling = botContext?.chatCeiling ?? .full
-        let botOutsideCapped = botContext?.isOutsideGroup == true && botCeiling != .full
-        let modeDisabled: ((String) -> Bool)? =
-          isBotMainComposer && botCeiling != .full
-          ? { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: botCeiling) }
-          : nil
-        let footerNote: String? =
-          if isBotMainComposer, botContext != nil {
-            botOutsideCapped
-              ? String(
-                localized:
-                  "Outside group chats are capped at \(BotV2Labels.grantLevelTitle(botCeiling)); higher modes are locked."
-              )
-              : String(
-                localized:
-                  "Applies to this Bot's chat in its workspace; work sessions dispatched to projects stay within Access."
-              )
-          } else {
-            nil
-          }
-        let footerActionTitle: String? =
-          if isBotMainComposer, botContext != nil {
-            botOutsideCapped ? String(localized: "Settings › Triggers") : String(localized: "Settings › Access")
-          } else {
-            nil
-          }
-        ModeMenu(
-          option: mode,
-          running: running,
-          maxHeight: room,
-          isDisabled: modeDisabled,
-          footerNote: footerNote,
-          footerActionTitle: footerActionTitle,
-          onFooterAction: botContext.map { ctx in
-            {
-              closeCard()
-              if botOutsideCapped {
-                ctx.onOpenEntries()
-              } else {
-                ctx.onOpenProjects()
-              }
-            }
-          }
-        ) { value in
-          setOption(mode.id, .string(value))
-          closeCard()
-        }
-        .padding(.leading, modeMenuLeading)
-        .padding(.trailing, 12)
-        .padding(.bottom, bottom)
-        .transition(cardTransition(anchor: .bottomLeading))
-      }
-    }
-    .frame(height: bounds.totalHeight, alignment: .bottom)
-    .frame(maxWidth: .infinity)
-  }
-
-  /// Grows from its button.
-  private func cardTransition(anchor: UnitPoint, scale: CGFloat = 0.9) -> AnyTransition {
-    reduceMotion ? .opacity : .scale(scale: scale, anchor: anchor).combined(with: .opacity)
+    return ModeMenu.items(
+      mode, running: running,
+      isDisabled: ceiling == .full
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+      limits: limits
+    ) { setOption(mode.id, .string($0)) }
   }
 
   private func syncSlashPopover(text: String, caret: Int) {
@@ -1305,7 +1124,6 @@ struct ComposerArea: View {
 
   /// Commands in the + menu: a slash at the caret on a word boundary, which opens their list.
   private func startCommand() {
-    card = nil
     let (text, at) = SlashQuery.insert(in: model.draft, at: caret)
     completedSlash = nil
     highlighted = 0
@@ -1367,22 +1185,51 @@ struct ComposerArea: View {
     moveCaret = (history.draft as NSString).length
   }
 
-  /// Whether the session currently has an expired prompt cache eligible for Summarize-first
-  /// handling, independent of whether `FailurePop` temporarily occupies the overlay slot.
-  private var cacheExpiredEligible: Bool {
-    guard !cachePopDismissed, !running, !model.draft.isEmpty,
-      let expiry = cacheSnapshot.expiry, !expiry.estimate
-    else {
-      return false
+  /// What the tray says about the prompt cache between turns: that a message is started on an expired
+  /// one, else that the last turn's hits fell sharply. It never stands in the way of Send, and makes
+  /// room for a switch of agent or provider, which writes the cache anew anyway.
+  private var cacheNotice: CacheNotice? {
+    guard !running, session.status != .starting, !historyOpen, model.switchingTo == nil,
+      model.providerSwitchNotice == nil
+    else { return nil }
+    let cache = cacheSnapshot
+    if tellsExpiredCache, model.hasDraftContent, let expiry = cache.expiry, expiry == expiredCache,
+      expiry.lastRequestAt != closedExpiryNotice, cache.cachedContextTokens >= CacheExpiry.noticeMinTokens
+    {
+      return .expired(tokens: cache.cachedContextTokens, estimate: expiry.estimate)
     }
-    return expiry.phase(now: Date.now.timeIntervalSince1970 * 1000) == .expired
+    if tellsCacheDrop, let drop = cache.drop, drop.at != closedDropNotice { return .dropped(drop) }
+    return nil
   }
 
-  /// Once the prompt cache has expired, typing a message brings a pop over the composer that says
-  /// what the next message costs; it never stands in the way of Send.
-  private var cachePopShown: Bool {
-    // A failure says its own pop in the same place.
-    cacheExpiredEligible && model.actionFailure == nil
+  @ViewBuilder private func cacheNoticeRow(_ notice: CacheNotice) -> some View {
+    switch notice {
+    case .expired:
+      CacheNoticeRow(notice: notice, disable: { tellsExpiredCache = false }) {
+        closedExpiryNotice = cacheSnapshot.expiry?.lastRequestAt
+      }
+    case .dropped(let drop):
+      CacheNoticeRow(notice: notice) { closedDropNotice = drop.at }
+    }
+  }
+
+  /// Marks the prompt cache as expired once its time is up, also while a message is being written.
+  private func followCacheExpiry() async {
+    guard let expiry = cacheSnapshot.expiry else {
+      expiredCache = nil
+      return
+    }
+    let left = expiry.remainingMs(now: Date.now.timeIntervalSince1970 * 1000)
+    if left > 0 {
+      expiredCache = nil
+      // Left to itself, the system may end a long wait up to a minute late.
+      do {
+        try await Task.sleep(for: .milliseconds(Int64(left.rounded(.up))), tolerance: .milliseconds(500))
+      } catch {
+        return
+      }
+    }
+    expiredCache = expiry
   }
 
   /// Next-message suggestion shown in the empty box when the session is idle and nothing else
@@ -1438,7 +1285,7 @@ struct ComposerArea: View {
     }
     if running { return steersByDefault ? "Send into this turn" : "Queue a message" }
     if session.origin == .botMain, let bot = currentBot {
-      return bot.handle.isEmpty ? "Message \(bot.name)…" : "Message \(bot.name) (@\(bot.handle))…"
+      return "Message \(bot.name)…"
     }
     if session.origin == .task { return "Reply… the flow moves on when it reports" }
     // A task this session's workflow card started runs on its own.
@@ -1449,62 +1296,51 @@ struct ComposerArea: View {
   }
 }
 
-/// Which of the composer's menus is open over the thread.
-enum ComposerCard: Equatable {
-  case model, mode
-
-  nonisolated static let space = "composer"
-}
-
-/// The model menu over a session's composer, redrawn only when what it shows changes: the composer
-/// redraws on every batch of a running turn, and the menu's actions only call into the session and
-/// the composer's state, so skipping a redraw with the same values never leaves a stale action.
-private struct ComposerModelMenu: View, Equatable {
-  let model: SessionModel
-  let agentId: String
-  let options: [ConfigOption]
-  let running: Bool
-  let activeProvider: SessionProviderView?
-  let baseProvider: SessionProviderView?
-  let hasTurns: Bool
-  let providers: [HostModelProvider]
-  let agentProviders: [String: AgentProvidersConfig]
-  let startsOnAgents: Bool
-  let maxHeight: CGFloat
-  let slide: ModelSlide
-  var sheetMode = false
-  let set: (String, ConfigValue) -> Void
-  let pickProvider: (ModelMenuProviderSelection) -> Void
-  let close: () -> Void
-
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.model === rhs.model && lhs.agentId == rhs.agentId && lhs.options == rhs.options
-      && lhs.running == rhs.running && lhs.activeProvider == rhs.activeProvider
-      && lhs.baseProvider == rhs.baseProvider && lhs.hasTurns == rhs.hasTurns
-      && lhs.providers == rhs.providers && lhs.agentProviders == rhs.agentProviders
-      && lhs.startsOnAgents == rhs.startsOnAgents && lhs.maxHeight == rhs.maxHeight
-      && lhs.slide === rhs.slide && lhs.sheetMode == rhs.sheetMode
-  }
+/// Notice banner shown over the composer while a permission mode switch waits to apply.
+private struct ModeSwitchTab: View {
+  let option: ConfigOption
+  let pending: ConfigOption.Pending
+  let online: Bool
+  let onCancel: (() -> Void)?
 
   var body: some View {
-    ModelMenu(
-      agentId: agentId,
-      host: model.host,
-      options: options,
-      running: running,
-      set: set,
-      activeProvider: activeProvider,
-      baseProvider: baseProvider,
-      hasTurns: hasTurns,
-      onPickProvider: pickProvider,
-      agentNote: "Takes over from your next message",
-      startsOnAgents: startsOnAgents,
-      choose: { agent, values in model.switchTo(agent, options: values) },
-      close: close,
-      maxHeight: maxHeight,
-      slide: slide,
-      sheetMode: sheetMode
+    let rawModeName = option.choiceName(for: pending.value)
+    let shownModeName = option.shownChoiceName(for: pending.value)
+    let dangerous = ModeIcon.isFullAccess(pending.value, name: rawModeName)
+    let message = ModeSwitchCopy.bannerMessage(pending: pending, modeName: shownModeName)
+    HStack(alignment: .center, spacing: 9) {
+      Image(icon: ModeIcon.icon(pending.value, name: rawModeName))
+        .font(Typography.icon(16))
+        .foregroundStyle(dangerous ? Palette.dangerStrong : Palette.iconInk)
+        .accessibilityHidden(true)
+      Text(verbatim: message)
+        .foregroundStyle(Palette.ink2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+      if pending.wait != .restarting, let onCancel {
+        Button(action: onCancel) {
+          Text(verbatim: String(localized: "Cancel"))
+            .fontWeight(.medium)
+            .foregroundStyle(Palette.control)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offline(!online)
+        .layoutPriority(1)
+      }
+    }
+    .font(.footnote)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
     )
+    .padding(.horizontal, 8)
+    .padding(.bottom, 6)
   }
 }
 
@@ -1790,120 +1626,36 @@ struct AttachMenu: View {
   var quickDispatch: (() -> Void)?
 
   var body: some View {
-    Menu {
-      if let quickDispatch {
-        Section {
-          Button(action: quickDispatch) {
-            Label {
-              Text("Quick dispatch")
-            } icon: {
-              Image(icon: .bolt)
-            }
-          }
-        }
-      }
-      Section {
-        Button(action: choosePhotos) {
-          Label {
-            Text("Photos")
-          } icon: {
-            Image(icon: .image)
-          }
-        }.disabled(!canAttach)
-        Button(action: takePhoto) {
-          Label {
-            Text("Take photo")
-          } icon: {
-            Image(icon: .camera)
-          }
-        }.disabled(!canAttach || !CameraPicker.isAvailable)
-        Button(action: chooseFiles) {
-          Label {
-            Text("Choose files")
-          } icon: {
-            Image(icon: .folder)
-          }
-        }.disabled(!canAttach)
-      }
-      Section {
-        Button {
-          mention?()
-        } label: {
-          Label {
-            Text("Mention")
-          } icon: {
-            Image(icon: .at)
-          }
-        }.disabled(mention == nil)
-        if let command {
-          Button(action: command) {
-            Label {
-              Text("Commands")
-            } icon: {
-              Image(icon: .slash)
-            }
-          }
-        } else {
-          Menu {
-            ForEach(commands, id: \.name) { command in
-              Button {
-                addCommand(command)
-              } label: {
-                Text("/\(command.name)")
-                Text(command.description)
-              }
-            }
-          } label: {
-            Label {
-              Text("Slash commands")
-            } icon: {
-              Image(icon: .slash)
-            }
-          }
-          .disabled(commands.isEmpty)
-        }
-        if history != nil {
-          Button {
-            history?()
-          } label: {
-            Label {
-              Text("History")
-            } icon: {
-              Image(icon: .history)
-            }
-          }
-        }
-      }
-      if let sideChat {
-        Section {
-          Button(action: sideChat) {
-            Label {
-              Text("Side chat")
-            } icon: {
-              Image(icon: .sideChat)
-            }
-          }
-        }
-      }
-      if let workflow {
-        Section {
-          Button(action: workflow) {
-            Label {
-              Text("Workflow")
-            } icon: {
-              Image(icon: .flowchart)
-            }
-          }
-        }
-      }
-    } label: {
-      PlusLabel()
+    PopButton(items: items) { PlusLabel() }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Add")
+  }
+
+  private func items() -> [PopItem] {
+    var out: [PopItem] = [
+      .tiles([
+        .row(String(localized: "Photos"), icon: .image, disabled: !canAttach) { choosePhotos() },
+        .row(
+          String(localized: "Camera"), icon: .camera, disabled: !canAttach || !CameraPicker.isAvailable
+        ) { takePhoto() },
+        .row(String(localized: "Files"), icon: .folder, disabled: !canAttach) { chooseFiles() },
+      ]),
+      .line,
+      .row(String(localized: "Mention"), icon: .at, disabled: mention == nil) { mention?() },
+    ]
+    if let command {
+      out.append(.row(String(localized: "Slash commands"), icon: .slash) { command() })
+    } else if !commands.isEmpty {
+      out.append(
+        .more(
+          String(localized: "Slash commands"), icon: .slash,
+          commands.map { command in .row("/\(command.name)") { addCommand(command) } }))
     }
-    .menuOrder(.fixed)
-    // The rows' icons in ink, as the composer's other menus draw them.
-    .tint(Palette.ink)
-    .buttonStyle(.plain)
-    .accessibilityLabel("Add")
+    if let history { out.append(.row(String(localized: "History"), icon: .history) { history() }) }
+    if let sideChat { out.append(.row(String(localized: "Side chat"), icon: .sideChat) { sideChat() }) }
+    if let workflow { out.append(.row(String(localized: "Run a workflow"), icon: .flowchart) { workflow() }) }
+    if let quickDispatch { out.append(.row(String(localized: "Quick dispatch"), icon: .bolt) { quickDispatch() }) }
+    return out
   }
 
   private var canAttach: Bool { attachments?.canAttach ?? false }
@@ -1975,5 +1727,20 @@ private struct ComposerBalancedPlaceRow: Layout {
       anchor: .leading,
       proposal: ProposedViewSize(width: w1, height: bounds.height)
     )
+  }
+}
+
+/// The computer's name after its mark in the tray. Where not even a few letters fit, the mark stands
+/// alone rather than before a bare "…".
+private struct TrayPlaceName: View {
+  let name: String
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      Text(verbatim: name).lineLimit(1).fixedSize()
+      Text(verbatim: name).lineLimit(1).truncationMode(.tail)
+        .frame(minWidth: 46, idealWidth: 46, maxWidth: .infinity, alignment: .leading)
+      Color.clear.frame(width: 0, height: 1)
+    }
   }
 }

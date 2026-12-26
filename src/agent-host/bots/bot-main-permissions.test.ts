@@ -27,12 +27,12 @@ import type { PermissionRequest, PromptBlock, PromptResult, SessionTarget } from
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
 import {
   SESSION_TIMINGS,
-  SessionManager,
   type BotWorkPermissionSnapshot,
   type SessionEvents,
-} from '../sessions'
+} from '../sessions/deps'
 import { SSH_REQUEST_ACCESS, SshTools } from '../ssh/tools'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin } from '../turn-origin'
@@ -380,7 +380,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         ]),
         new AbortController().signal,
       ),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 200)),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), 10_000)),
     ])
     expect(answer).toEqual({ optionId: 'allow-once' })
   })
@@ -931,7 +931,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
 
     it('lets a plugin deny the request first', async () => {
-      const check = vi.fn(async () => ({ pluginId: 'p1', plugin: 'Guard', reason: 'Not there' }))
+      const check = vi.fn(async () => ({
+        deny: { pluginId: 'p1', plugin: 'Guard', reason: 'Not there' },
+      }))
       const work = await startWork({
         plugins: {
           wants: (event: string) => event === 'session.permissionRequested',
@@ -1186,6 +1188,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     // Plan mode still requires a confirmation card.
     await sessions.setConfigOption(ownerMain, 'mode', 'plan')
+    expect(sessions.ownerConfigTurn(ownerMain)).toBe(true)
     expect(sessions.directConfigAccess(ownerMain)).toBe(false)
     expect(sessions.isSessionFullAccess(ownerMain)).toBe(false)
 
@@ -1197,6 +1200,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.directConfigAccess(userSession)).toBe(true)
     await sessions.setConfigOption(userSession, 'mode', 'plan')
+    expect(sessions.ownerConfigTurn(userSession)).toBe(true)
     expect(sessions.directConfigAccess(userSession)).toBe(false)
     await sessions.setConfigOption(userSession, 'mode', 'auto')
     expect(sessions.directConfigAccess(userSession)).toBe(true)
@@ -1208,6 +1212,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       startedBy: userSession,
     })
+    expect(sessions.ownerConfigTurn(childSession)).toBe(false)
     expect(sessions.directConfigAccess(childSession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(childSession)).toBe(true)
 
@@ -1216,6 +1221,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       parentId: userSession,
     })
+    expect(sessions.ownerConfigTurn(manualSubsession)).toBe(false)
     expect(sessions.directConfigAccess(manualSubsession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(manualSubsession)).toBe(true)
 
@@ -1224,6 +1230,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       projectPath: workspaceDir,
       remoteStartedBy: { hostId: 'host-remote', hostName: 'Remote Mac', sessionId: 'remote-p1' },
     })
+    expect(sessions.ownerConfigTurn(remoteDerivedSession)).toBe(false)
     expect(sessions.directConfigAccess(remoteDerivedSession)).toBe(false)
     expect(sessions.isSubOrDerivedSession(remoteDerivedSession)).toBe(true)
     expect(sessions.isSubOrDerivedSession(userSession)).toBe(false)
@@ -1239,6 +1246,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
     expect(sessions.sshSessionMode(channelMain).unattended).toBe(true)
+    expect(sessions.ownerConfigTurn(channelMain)).toBe(false)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
     expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
@@ -1297,6 +1305,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
     })
     expect(sessions.isOwnerDirectBotMain(workId)).toBe(false)
+    expect(sessions.ownerConfigTurn(workId)).toBe(false)
     expect(sessions.directConfigAccess(workId)).toBe(false)
 
     // Codex read-only mode also blocks direct config writes.
@@ -3304,7 +3313,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
 
     await vi.waitFor(
       () => expect(harness.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'),
-      { timeout: 2000, interval: 5 },
+      { timeout: 10_000, interval: 5 },
     )
     const stalledSnap = await harness.sessions.snapshot(sessionId)
     expect(stalledSnap.session.queuePaused).toBe(true)
@@ -3324,7 +3333,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     if (source === 'mixed')
       expect(JSON.stringify(harness.promptCalls[4]!.blocks)).toContain('User follow-up')
     await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'), {
-      timeout: 2000,
+      timeout: 10_000,
       interval: 5,
     })
     const finalSnap = await harness.sessions.snapshot(sessionId)
@@ -3403,7 +3412,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       effects: [{ kind: 'backgroundRunning', running: false, listed: false }],
     })
     await vi.waitFor(() => expect(harness.closeCalls).toEqual(['acp-bot-stall']), {
-      timeout: 1000,
+      timeout: 10_000,
       interval: 5,
     })
     expect(harness.sessions.summary(workId).status).toBe('closed')

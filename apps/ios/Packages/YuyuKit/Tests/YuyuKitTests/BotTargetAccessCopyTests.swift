@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// Verifies BotTargetAccessCard & RequestAsk.botTarget display all four grant levels, unshortened
+/// full paths, explicit entire-computer labels, and marked hidden Unicode characters.
+@Suite(.serialized) struct BotTargetAccessCopyTests {
+  private static let iosRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+
+  private func read(_ relativePath: String) throws -> String {
+    try String(contentsOf: Self.iosRoot.appendingPathComponent(relativePath), encoding: .utf8)
+  }
+
+  private func entry(
+    hostName: String = "MacBook",
+    path: String? = nil,
+    name: String? = nil,
+    level: BotGrantLevel = .full
+  ) -> BotTargetAccessEntry {
+    BotTargetAccessEntry(
+      id: "e1", botId: "b1", botName: "Cody", botHandle: "cody",
+      hostName: hostName, requestedProjectPath: path, requestedProjectName: name, level: level)
+  }
+
+  @Test func fullAccessOnEntireComputerExplicitlyNamesFullAccessAndEntireComputer() async {
+    let entire = entry(hostName: "MacBook", path: nil, name: nil, level: .full)
+    #expect(BotTargetAccessCopy.isEntireComputer(entire))
+
+    await ShownLanguageTestGate.withLanguage("en") {
+      let place = BotTargetAccessCopy.placeLine(for: entire)
+      #expect(place == "MacBook · Entire computer")
+
+      let title = BotTargetAccessCopy.cardTitle(for: entire, level: .full)
+      #expect(title.contains("do anything"))
+      #expect(title.contains("Full access"))
+      #expect(title.contains("entire computer"))
+      #expect(title != BotTargetAccessCopy.cardTitle(for: entire, level: .write))
+      #expect(title != BotTargetAccessCopy.cardTitle(for: entire, level: .commands))
+
+      let perm = BotTargetAccessCopy.permanentAllowTitle(for: entire, level: .full)
+      #expect(perm.contains("do anything"))
+      #expect(perm.contains("Full access"))
+      #expect(perm != BotTargetAccessCopy.permanentAllowTitle(for: entire, level: .write))
+
+      let ask = BotTargetAccessCopy.askTitle(for: entire, level: .full)
+      #expect(ask.contains("Do anything"))
+      #expect(ask.contains("Full access"))
+      #expect(ask.contains("entire computer"))
+    }
+
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      let place = BotTargetAccessCopy.placeLine(for: entire)
+      #expect(place == "MacBook · 整台电脑")
+
+      let title = BotTargetAccessCopy.cardTitle(for: entire, level: .full)
+      #expect(title.contains("完全访问"))
+      #expect(title.contains("整台电脑"))
+
+      let perm = BotTargetAccessCopy.permanentAllowTitle(for: entire, level: .full)
+      #expect(perm.contains("完全访问"))
+      #expect(perm.contains("整台电脑"))
+    }
+  }
+
+  @Test func distinguishesAllFourLevelsAndPreservesFullPathWithoutAbbreviation() async {
+    let deepPath = "/Users/alice/company/org/deep/nested/secret-repo"
+    let scoped = entry(hostName: "BuildBox", path: deepPath, name: "secret-repo", level: .commands)
+    #expect(!BotTargetAccessCopy.isEntireComputer(scoped))
+
+    await ShownLanguageTestGate.withLanguage("en") {
+      // Full parent directories stay intact; never compacted with ~ or ellipsis.
+      let place = BotTargetAccessCopy.placeLine(for: scoped)
+      #expect(place == "BuildBox · \(deepPath)")
+      #expect(!place.contains("…"))
+
+      let titles = [BotGrantLevel.read, .write, .commands, .full].map {
+        BotTargetAccessCopy.cardTitle(for: scoped, level: $0)
+      }
+      #expect(Set(titles).count == 4)
+
+      let perms = [BotGrantLevel.read, .write, .commands, .full].map {
+        BotTargetAccessCopy.permanentAllowTitle(for: scoped, level: $0)
+      }
+      #expect(Set(perms).count == 4)
+    }
+
+    // Hidden bidi characters in paths and host names are visibly marked.
+    let sneaky = entry(hostName: "Mac\u{200B}Book", path: "/Users/alice/\u{202E}safe", name: "app", level: .write)
+    let markedPlace = BotTargetAccessCopy.placeLine(for: sneaky)
+    #expect(markedPlace.contains("⟨U+200B⟩"))
+    #expect(markedPlace.contains("⟨U+202E⟩"))
+  }
+
+  @Test func approvalHeadlinesMarkUntrustedNames() throws {
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let headline = try #require(choices.range(of: "func headline("))
+    let source = choices[headline.lowerBound...]
+    for field in ["server.name", "$0.title", "server", "e.routine.name", "e.item.name"] {
+      #expect(source.contains("VisibleText.singleLine(\(field))"))
+    }
+    #expect(VisibleText.singleLine("Build\n\u{202E}safe") == "Build↵⟨U+202E⟩safe")
+  }
+
+  @Test func botNamesInAccessTitlesAndButtonsUseSingleLineDisplay() throws {
+    let sneakyName = "Dev\n\u{301}只读\r\nSafe"
+    let targetEntry = BotTargetAccessEntry(
+      id: "e-nl", botId: "b1", botName: sneakyName, botHandle: "dev",
+      hostName: "MacBook", requestedProjectPath: "/Users/dev/app", requestedProjectName: "app", level: .full)
+
+    let cardTitle = BotTargetAccessCopy.cardTitle(for: targetEntry, level: .full)
+    #expect(!cardTitle.unicodeScalars.contains("\n"))
+    #expect(!cardTitle.unicodeScalars.contains("\r"))
+    #expect(cardTitle.contains("↵"))
+
+    let permTitle = BotTargetAccessCopy.permanentAllowTitle(for: targetEntry, level: .full)
+    #expect(!permTitle.unicodeScalars.contains("\n"))
+    #expect(!permTitle.unicodeScalars.contains("\r"))
+    #expect(permTitle.contains("↵"))
+
+    let handoff = BotTargetAccessEntry.Handoff(botId: "b2", name: sneakyName, handle: "dev", text: "do work")
+    let handoffName = BotTargetAccessCopy.handoffBotLabel(handoff)
+    #expect(!handoffName.unicodeScalars.contains("\n"))
+    #expect(!handoffName.unicodeScalars.contains("\r"))
+    #expect(handoffName.contains("↵"))
+
+    // RequestChoices must never pass raw e.botName through multi-line VisibleText.marked.
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let botLabel = BotTargetAccessCopy.botNameLabel(sneakyName)
+    #expect(!botLabel.unicodeScalars.contains("\n"))
+    #expect(!botLabel.unicodeScalars.contains("\r"))
+    #expect(botLabel.contains("↵"))
+
+    let sshLabel = BotTargetAccessCopy.sshServerLabel(alias: "prod\n\u{301}read", endpoint: "ops@10.0.0.1")
+    #expect(!sshLabel.unicodeScalars.contains("\n"))
+    #expect(sshLabel.unicodeScalars.contains("↵"))
+
+    #expect(!choices.contains("VisibleText.marked(e.botName)"))
+    #expect(choices.components(separatedBy: "BotTargetAccessCopy.botNameLabel(e.botName)").count - 1 == 3)
+  }
+
+  @Test func targetAccessViewsUseBotTargetAccessCopyWithoutCompactingPaths() throws {
+    let botCardsV2 = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let cardStart = try #require(botCardsV2.range(of: "struct BotTargetAccessCard:"))
+    let lineStart = try #require(botCardsV2.range(of: "struct BotTargetAccessLine:"))
+    let cardSource = String(botCardsV2[cardStart.lowerBound..<lineStart.lowerBound])
+    #expect(!cardSource.contains("BotDisplay.compactPath"))
+    #expect(cardSource.contains("BotTargetAccessCopy.cardTitle("))
+    #expect(cardSource.contains("BotTargetAccessCopy.placeLine("))
+    #expect(cardSource.contains("BotTargetAccessCopy.permanentAllowTitle("))
+
+    let requestCard = try read("YuyuCode/Requests/RequestCard.swift")
+    #expect(requestCard.contains("BotTargetAccessCopy.askTitle("))
+    #expect(requestCard.contains("BotTargetAccessCopy.placeLine("))
+  }
+}

@@ -118,6 +118,10 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   case ssh(serverId: String, name: String?, level: BotSshGrantLevel)
   /// Persistent Bot-scoped authorization for one concrete MCP tool (`server` + exact `tool` name).
   case mcpTool(server: String, tool: String, grantedAt: Int64? = nil)
+  /// A grant this version of the app does not fully recognize (unknown kind, unrecognized level,
+  /// unknown non-null extra fields, or malformed required fields). Preserved verbatim on round-trip
+  /// and shown read-only on phone so editing other grants never drops or relaxes it.
+  case unsupported(raw: JSONValue)
 
   public var id: String {
     switch self {
@@ -126,6 +130,64 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .computer(let hostId, _, _): "computer:\(hostId ?? "__self__")"
     case .ssh(let serverId, _, _): "ssh:\(serverId)"
     case .mcpTool(let server, let tool, _): "mcp_tool:\(server)\u{0000}\(tool)"
+    case .unsupported(let raw): "unsupported:\(Self.canonicalJSONString(raw))"
+    }
+  }
+
+  /// Resource identity key shared by recognized grants and unrecognized grants targeting a known
+  /// resource kind, used to prevent phone-side additions from overwriting unrecognized grants.
+  public var resourceKey: String? {
+    switch self {
+    case .project(let hostId, _, let path, _, _): return "project:\(hostId ?? "__self__"):\(path)"
+    case .folder(let hostId, _, let path, _, _): return "folder:\(hostId ?? "__self__"):\(path)"
+    case .computer(let hostId, _, _): return "computer:\(hostId ?? "__self__")"
+    case .ssh(let serverId, _, _): return "ssh:\(serverId)"
+    case .mcpTool(let server, let tool, _): return "mcp_tool:\(server)\u{0000}\(tool)"
+    case .unsupported(let raw):
+      guard case .object(let obj) = raw, case .string(let kind) = obj["kind"] else { return nil }
+      switch kind {
+      case "project":
+        guard case .string(let path) = obj["path"], !path.isEmpty else { return nil }
+        return "project:\(obj["hostId"]?.stringValue ?? "__self__"):\(path)"
+      case "folder":
+        guard case .string(let path) = obj["path"], !path.isEmpty else { return nil }
+        return "folder:\(obj["hostId"]?.stringValue ?? "__self__"):\(path)"
+      case "computer":
+        return "computer:\(obj["hostId"]?.stringValue ?? "__self__")"
+      case "ssh":
+        guard case .string(let serverId) = obj["serverId"], !serverId.isEmpty else { return nil }
+        return "ssh:\(serverId)"
+      case "mcp_tool":
+        guard case .string(let server) = obj["server"], !server.isEmpty,
+          case .string(let tool) = obj["tool"], !tool.isEmpty
+        else { return nil }
+        return "mcp_tool:\(server)\u{0000}\(tool)"
+      default:
+        return nil
+      }
+    }
+  }
+
+  /// True when both grants refer to the same underlying resource (including an unrecognized grant
+  /// on the same path, computer, SSH server, or MCP tool).
+  public func matchesResource(of other: BotGrant) -> Bool {
+    if id == other.id { return true }
+    guard let a = resourceKey, let b = other.resourceKey else { return false }
+    return a == b
+  }
+
+  /// True when this grant is not fully understood by this version of the app and must stay read-only.
+  public var isUnsupported: Bool {
+    if case .unsupported = self { return true }
+    return false
+  }
+
+  /// True when this grant targets an SSH server (either recognized or an unrecognized SSH grant).
+  public var isSshGrant: Bool {
+    switch self {
+    case .ssh: return true
+    case .unsupported(let raw): return raw["kind"]?.stringValue == "ssh"
+    default: return false
     }
   }
 
@@ -133,7 +195,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   public var isPlaceGrant: Bool {
     switch self {
     case .project, .folder, .computer: true
-    case .ssh, .mcpTool: false
+    case .ssh, .mcpTool, .unsupported: false
     }
   }
 
@@ -158,6 +220,8 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .mcpTool(let server, let tool, _):
       if server == "kettu" { return YuyuBrand.toolTitle("kettu: \(tool)") }
       return server.isEmpty ? tool : "\(server) / \(tool)"
+    case .unsupported:
+      return ty("Unrecognized grant")
     }
   }
 
@@ -165,7 +229,9 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     switch self {
     case .project(_, _, _, _, let level), .folder(_, _, _, _, let level), .computer(_, _, let level):
       level == .full
-    case .ssh, .mcpTool:
+    case .ssh(_, _, let level):
+      level == .exec
+    case .mcpTool, .unsupported:
       false
     }
   }
@@ -178,7 +244,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       .folder(hostId: hostId, hostName: hostName, path: path, name: name, level: level)
     case .computer(let hostId, let hostName, _):
       .computer(hostId: hostId, hostName: hostName, level: level)
-    case .ssh, .mcpTool:
+    case .ssh, .mcpTool, .unsupported:
       self
     }
   }
@@ -195,56 +261,182 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   }
 
   public init(from decoder: any Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    let kind = try c.decode(String.self, forKey: .kind)
+    let raw = try JSONValue(from: decoder)
+    self = Self.decodePreservingUnknown(raw)
+  }
+
+  /// Decodes a single JSON grant item, preserving any unrecognized kind, unrecognized level,
+  /// extra unknown non-null field, or malformed required field verbatim as `.unsupported(raw:)`.
+  public static func decodePreservingUnknown(_ raw: JSONValue) -> BotGrant {
+    guard !hasUnreadableGrants(in: .array([raw])),
+      case .object(let obj) = raw,
+      case .string(let kind) = obj["kind"]
+    else {
+      return .unsupported(raw: raw)
+    }
     switch kind {
     case "project":
-      self = .project(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        path: try c.decodeIfPresent(String.self, forKey: .path) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let path) = obj["path"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .project(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        path: path,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "folder":
-      self = .folder(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        path: try c.decodeIfPresent(String.self, forKey: .path) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let path) = obj["path"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .folder(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        path: path,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "computer":
-      self = .computer(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .computer(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        level: level
       )
     case "ssh":
-      self = .ssh(
-        serverId: try c.decodeIfPresent(String.self, forKey: .serverId) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotSshGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let serverId) = obj["serverId"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotSshGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .ssh(
+        serverId: serverId,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "mcp_tool":
-      let server = try c.decodeIfPresent(String.self, forKey: .server) ?? ""
-      let tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
+      guard case .string(let server) = obj["server"],
+        case .string(let tool) = obj["tool"]
+      else { return .unsupported(raw: raw) }
       let grantedAt: Int64?
-      if let intVal = try? c.decodeIfPresent(Int64.self, forKey: .grantedAt) {
-        grantedAt = intVal
-      } else if let doubleVal = try? c.decodeIfPresent(Double.self, forKey: .grantedAt) {
-        grantedAt = Int64(doubleVal.rounded())
-      } else {
-        grantedAt = nil
+      switch obj["grantedAt"] {
+      case .int(let intVal)?: grantedAt = Int64(intVal)
+      case .double(let doubleVal)?: grantedAt = Int64(doubleVal.rounded())
+      default: grantedAt = nil
       }
-      self = .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
+      return .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
     default:
-      throw DecodingError.dataCorruptedError(
-        forKey: .kind, in: c, debugDescription: "Unknown BotGrant kind: \(kind)")
+      return .unsupported(raw: raw)
     }
   }
 
+  /// Decodes an optional grant array item-by-item, preserving unrecognized items verbatim as
+  /// `.unsupported(raw:)` so editing other grants never drops or alters them.
+  static func decodeLenientArray<Key: CodingKey>(
+    from container: KeyedDecodingContainer<Key>, forKey key: Key
+  ) -> [BotGrant]? {
+    guard let raw = try? container.decodeIfPresent([JSONValue].self, forKey: key) else { return nil }
+    return raw.map(decodePreservingUnknown)
+  }
+
+  private static func canonicalJSONString(_ value: JSONValue) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    if let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) {
+      return text
+    }
+    return String(describing: value)
+  }
+
+  /// Strictly inspects a raw JSON `grants` payload for `BotChangeEntry` confirmation cards.
+  /// Returns true when the payload is not an array or any grant has a missing/non-string/unknown
+  /// level, unknown non-null field, empty required path/serverId/server/tool, unknown kind, or
+  /// malformed optional field type. Used only by confirmation cards so `BotView.grants` stays
+  /// forward-compatible with newer hosts.
+  public static func hasUnreadableGrants(in rawValue: JSONValue) -> Bool {
+    guard case .array(let items) = rawValue else { return true }
+    for item in items {
+      guard case .object(let obj) = item,
+        case .string(let kind) = obj["kind"]
+      else {
+        return true
+      }
+
+      func hasUnknownNonNullKey(allowed: Set<String>) -> Bool {
+        obj.contains { key, value in !allowed.contains(key) && value != .null }
+      }
+
+      func hasInvalidOptionalString(_ key: String) -> Bool {
+        guard let value = obj[key], value != .null else { return false }
+        if case .string = value { return false }
+        return true
+      }
+
+      func hasEmptyRequiredString(_ key: String) -> Bool {
+        guard case .string(let value) = obj[key] else { return true }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+
+      switch kind {
+      case "project", "folder":
+        if hasUnknownNonNullKey(allowed: ["kind", "hostId", "hostName", "path", "name", "level"]) {
+          return true
+        }
+        if hasInvalidOptionalString("hostId") || hasInvalidOptionalString("hostName")
+          || hasInvalidOptionalString("name")
+        {
+          return true
+        }
+        if hasEmptyRequiredString("path") { return true }
+        guard case .string(let rawLevel) = obj["level"], BotGrantLevel(rawValue: rawLevel) != nil else {
+          return true
+        }
+      case "computer":
+        if hasUnknownNonNullKey(allowed: ["kind", "hostId", "hostName", "level"]) {
+          return true
+        }
+        if hasInvalidOptionalString("hostId") || hasInvalidOptionalString("hostName") {
+          return true
+        }
+        guard case .string(let rawLevel) = obj["level"], BotGrantLevel(rawValue: rawLevel) != nil else {
+          return true
+        }
+      case "ssh":
+        if hasUnknownNonNullKey(allowed: ["kind", "serverId", "name", "level"]) {
+          return true
+        }
+        if hasInvalidOptionalString("name") { return true }
+        if hasEmptyRequiredString("serverId") { return true }
+        guard case .string(let rawLevel) = obj["level"], BotSshGrantLevel(rawValue: rawLevel) != nil else {
+          return true
+        }
+      case "mcp_tool":
+        if hasUnknownNonNullKey(allowed: ["kind", "server", "tool", "grantedAt"]) {
+          return true
+        }
+        if hasEmptyRequiredString("server") || hasEmptyRequiredString("tool") { return true }
+        if let grantedAt = obj["grantedAt"], grantedAt != .null {
+          switch grantedAt {
+          case .int, .double: break
+          default: return true
+          }
+        }
+      default:
+        return true
+      }
+    }
+    return false
+  }
+
   public func encode(to encoder: any Encoder) throws {
+    if case .unsupported(let raw) = self {
+      try raw.encode(to: encoder)
+      return
+    }
     var c = encoder.container(keyedBy: CodingKeys.self)
     switch self {
     case .project(let hostId, let hostName, let path, let name, let level):
@@ -276,15 +468,36 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       try c.encode(server, forKey: .server)
       try c.encode(tool, forKey: .tool)
       try c.encodeIfPresent(grantedAt, forKey: .grantedAt)
+    case .unsupported:
+      break
     }
   }
 
-  /// Merges grant lists, keeping the latest entry per resource id (matching host `normalizeBotGrants`).
+  /// Merges grant lists, keeping the latest entry per resource id (matching host `normalizeBotGrants`)
+  /// while preserving all unrecognized `.unsupported` grants verbatim and never letting a phone-side
+  /// edit overwrite an unrecognized grant on the same resource.
   public static func merging(_ current: [BotGrant], with added: [BotGrant]) -> [BotGrant] {
     var result: [BotGrant] = []
     var indexById: [String: Int] = [:]
-    for grant in current + added {
-      if let idx = indexById[grant.id] {
+    var unsupportedResourceKeys: Set<String> = []
+    for grant in current {
+      if grant.isUnsupported {
+        if let key = grant.resourceKey { unsupportedResourceKeys.insert(key) }
+        result.append(grant)
+      } else if let idx = indexById[grant.id] {
+        result[idx] = grant
+      } else {
+        indexById[grant.id] = result.count
+        result.append(grant)
+      }
+    }
+    for grant in added {
+      if grant.isUnsupported {
+        if let key = grant.resourceKey { unsupportedResourceKeys.insert(key) }
+        result.append(grant)
+      } else if let key = grant.resourceKey, unsupportedResourceKeys.contains(key) {
+        continue
+      } else if let idx = indexById[grant.id] {
         result[idx] = grant
       } else {
         indexById[grant.id] = result.count
@@ -292,6 +505,12 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       }
     }
     return result
+  }
+
+  /// Removes a recognized grant while leaving unrecognized `.unsupported` grants untouched.
+  public static func removing(_ target: BotGrant, from current: [BotGrant]) -> [BotGrant] {
+    guard !target.isUnsupported else { return current }
+    return current.filter { $0.isUnsupported || $0.id != target.id }
   }
 
   /// Replaces only place grants (project/folder/computer) while preserving all existing SSH and MCP tool grants.
@@ -323,6 +542,7 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
 
   public var id: String
   public var alias: String
+  public var name: String?
   public var host: String
   public var port: Int
   public var username: String
@@ -336,11 +556,12 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
   }
 
   public init(
-    id: String, alias: String, host: String, port: Int = 22, username: String = "",
+    id: String, alias: String, name: String? = nil, host: String, port: Int = 22, username: String = "",
     groups: [String] = [], tier: Tier = .standard, note: String = "", deletedAt: Double? = nil
   ) {
     self.id = id
     self.alias = alias
+    self.name = name
     self.host = host
     self.port = port
     self.username = username
@@ -354,6 +575,7 @@ public struct ManagedSshServer: Codable, Hashable, Sendable, Identifiable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name)
     host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
     port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
     username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
@@ -1024,8 +1246,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
-  /// When the user moved on in chat instead of picking an action on the card. An older computer never
-  /// sends it.
+  /// When its result was handed on or the user moved on in chat instead of picking an action on the
+  /// card; nil on older hosts.
   public var passedAt: Double?
   public var reportedAt: Double
 
@@ -1066,7 +1288,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
 
   /// Whether the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`).
   public var waitsForUser: Bool {
-    awaitsChoice || isUnfinished
+    guard !isMerged, passedAt == nil else { return false }
+    return awaitsChoice || isUnfinished
   }
 
   /// Whether the delivery is auto-advancing and can still be held before merging.
@@ -1146,7 +1369,14 @@ public enum BotChannelOwnerIdentity: String, Codable, Hashable, Sendable {
 }
 
 /// 外部渠道（或 Webhook）绑定的目标代码项目。
-public struct BotChannelProject: Codable, Hashable, Sendable {
+public struct BotChannelProject: Codable, Hashable, Sendable, Identifiable {
+  public struct ID: Hashable, Sendable {
+    public let hostId: String?
+    public let path: String
+  }
+
+  public var id: ID { ID(hostId: hostId, path: path) }
+
   public var hostId: String?
   public var path: String
   public var name: String
@@ -1479,6 +1709,52 @@ public struct BotWebhookInput: Hashable, Sendable {
     }
     return .object(obj)
   }
+
+  /// Builds an update payload from the webhook detail form, omitting `project` whenever the user
+  /// has not changed the project picker so a webhook bound to an unrecognized grant keeps its
+  /// existing binding instead of clearing it to the Bot workspace.
+  public static func makeUpdate(
+    existing: BotWebhook,
+    name: String,
+    instruction: String,
+    maxLevel: BotGrantLevel,
+    callbackUrl: String,
+    authMode: BotWebhookAuthMode,
+    authHeader: String,
+    selectedProjectId: BotChannelProject.ID?,
+    projectChanged: Bool,
+    grantedProjects: [BotChannelProject]
+  ) -> BotWebhookInput {
+    let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nextAuthHeader: String?? =
+      if authMode == .token {
+        .some(cleanBotWebhookAuthHeader(authHeader))
+      } else if existing.authHeader != nil {
+        .some(nil)
+      } else {
+        nil
+      }
+    let nextProject: BotChannelProject?? =
+      if !projectChanged {
+        nil
+      } else if selectedProjectId == nil {
+        existing.project == nil ? nil : .some(nil)
+      } else if let matched = grantedProjects.first(where: { $0.id == selectedProjectId }) {
+        existing.project?.id == matched.id
+          ? nil : .some(matched)
+      } else {
+        nil
+      }
+    return BotWebhookInput(
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+      instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines),
+      maxLevel: maxLevel,
+      callbackUrl: .some(cb.isEmpty ? nil : cb),
+      authMode: authMode,
+      authHeader: nextAuthHeader,
+      project: nextProject
+    )
+  }
 }
 
 /// Webhook 单次调用的应答状态。
@@ -1779,6 +2055,29 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     }
   }
 
+  /// Another Bot this job would be handed off to, with all of what it would be given.
+  public struct Handoff: Codable, Hashable, Sendable {
+    public var botId: String
+    public var name: String
+    public var handle: String
+    public var text: String
+
+    public init(botId: String, name: String, handle: String, text: String) {
+      self.botId = botId
+      self.name = name
+      self.handle = handle
+      self.text = text
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      botId = try c.decodeIfPresent(String.self, forKey: .botId) ?? ""
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+      text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+  }
+
   public var id: String
   public var botId: String
   public var botName: String
@@ -1797,22 +2096,24 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var existingProjects: [String]
   public var reason: String
   public var level: BotGrantLevel?
+  public var handoff: Handoff?
   public var expiresAt: Double
   public var outcome: BotTargetAccessOutcome?
   public var device: FromDevice?
   public var after: String?
 
   public var requestedLevel: BotGrantLevel { level ?? .read }
+  public var isHandoff: Bool { handoff != nil }
 
   /// True when this card represents an unregistered local folder eligible for "Add as project & allow".
   public var canPromoteLocalFolderToProject: Bool {
-    requestedFolder == true && hostId == nil && !registerProjectOnly
+    requestedFolder == true && hostId == nil && !registerProjectOnly && handoff == nil
   }
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
     case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly
-    case availableProjects, existingProjects, reason, level, expiresAt, outcome, device, after
+    case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
 
   public init(
@@ -1822,8 +2123,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectName: String? = nil, requestedFolder: Bool? = nil,
     registerProjectOnly: Bool = false, availableProjects: [ProjectItem] = [],
     existingProjects: [String] = [], reason: String = "", level: BotGrantLevel? = nil,
-    expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil, device: FromDevice? = nil,
-    after: String? = nil
+    handoff: Handoff? = nil, expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil,
+    device: FromDevice? = nil, after: String? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -1842,6 +2143,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     self.existingProjects = existingProjects
     self.reason = reason
     self.level = level
+    self.handoff = handoff
     self.expiresAt = expiresAt
     self.outcome = outcome
     self.device = device
@@ -1867,6 +2169,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
+    handoff = try c.decodeIfPresent(Handoff.self, forKey: .handoff)
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     if let raw = try c.decodeIfPresent(JSONValue.self, forKey: .outcome), raw != .null {
       outcome = BotTargetAccessOutcome(json: raw)
@@ -1921,6 +2224,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
   public var botName: String
   public var serverId: String
   public var alias: String
+  public var name: String?
   public var endpoint: String
   public var production: Bool
   public var current: CurrentAccess
@@ -1932,12 +2236,12 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
   public var after: String?
 
   private enum CodingKeys: String, CodingKey {
-    case id, botId, botName, serverId, alias, endpoint, production, current, level, reason, expiresAt
+    case id, botId, botName, serverId, alias, name, endpoint, production, current, level, reason, expiresAt
     case outcome, device, after
   }
 
   public init(
-    id: String, botId: String, botName: String, serverId: String, alias: String, endpoint: String,
+    id: String, botId: String, botName: String, serverId: String, alias: String, name: String? = nil, endpoint: String,
     production: Bool = false, current: CurrentAccess = .none, level: BotSshGrantLevel = .read,
     reason: String = "", expiresAt: Double = 0, outcome: BotSshAccessOutcome? = nil,
     device: FromDevice? = nil, after: String? = nil
@@ -1947,6 +2251,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     self.botName = botName
     self.serverId = serverId
     self.alias = alias
+    self.name = name
     self.endpoint = endpoint
     self.production = production
     self.current = current
@@ -1965,6 +2270,7 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     botName = try c.decodeIfPresent(String.self, forKey: .botName) ?? ""
     serverId = try c.decodeIfPresent(String.self, forKey: .serverId) ?? ""
     alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name)
     endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
     production = try c.decodeIfPresent(Bool.self, forKey: .production) ?? false
     current = try c.decodeIfPresent(CurrentAccess.self, forKey: .current) ?? .none
@@ -1976,6 +2282,10 @@ public struct BotSshAccessEntry: Decodable, Hashable, Sendable {
     }
     device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
     after = try c.decodeIfPresent(String.self, forKey: .after)
+  }
+
+  public var serverLabel: String {
+    BotTargetAccessCopy.sshServerLabel(name: name, alias: alias, endpoint: endpoint)
   }
 }
 
@@ -2015,6 +2325,16 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
 
   public var waits: Bool { permission != nil && permissionResult == nil }
 
+  /// True when this escalated Bot work request is an `.edit` carrying neither `.diff` content nor
+  /// any `rawInput` beyond the target file path, so the phone cannot tell what will change.
+  public var lacksEditChanges: Bool {
+    guard toolKind == .edit else { return false }
+    let hasDiff = content.contains { if case .diff = $0 { true } else { false } }
+    if hasDiff { return false }
+    return !AskedSubject.hasFileChangeDetails(
+      rawInput: rawInput, paths: locations.map(\.path), folder: nil)
+  }
+
   /// 将工作会话上报请求映射为标准 `ToolEntry`，以便直接复用原生权限、提问、计划与 MCP 表单组件。
   public var syntheticToolEntry: ToolEntry {
     let askedElicitation: AskedElicitation? =
@@ -2023,6 +2343,14 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       case .url(let server, _, let url): AskedElicitation(server: server, kind: "url", url: url)
       default: nil
       }
+    // Why the request came to this chat is not the work session's agent speaking.
+    var asked = permission
+    let reasons = [permission?.reason, reason]
+      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    var uniqueReasons: [String] = []
+    for item in reasons where !uniqueReasons.contains(item) { uniqueReasons.append(item) }
+    asked?.reason = uniqueReasons.isEmpty ? nil : uniqueReasons.joined(separator: "\n")
     return ToolEntry(
       id: id,
       title: toolTitle,
@@ -2030,11 +2358,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       status: permission != nil ? .pending : .completed,
       content: content,
       locations: locations,
-      permission: permission,
+      permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
       rawInputDigest: nil,
-      description: reason,
+      description: nil,
       label: nil,
       question: nil,
       planVersion: permission?.plan != nil ? 1 : nil,
@@ -2120,6 +2448,51 @@ public struct BotChannelReplyEntry: Codable, Hashable, Sendable {
     case owner
   }
 
+  /// A file attached to a Bot's channel reply, and why it cannot go when blocked.
+  public struct ReplyFile: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+      case image
+      case file
+
+      public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Kind(rawValue: raw) ?? .file
+      }
+    }
+
+    public enum Problem: String, Codable, Hashable, Sendable {
+      case unsupported
+      case missing
+      case changed
+      case unknown
+
+      public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Problem(rawValue: raw) ?? .unknown
+      }
+    }
+
+    public var name: String
+    public var size: Int
+    public var kind: Kind
+    public var problem: Problem?
+
+    public init(name: String, size: Int, kind: Kind = .file, problem: Problem? = nil) {
+      self.name = name
+      self.size = size
+      self.kind = kind
+      self.problem = problem
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+      kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .file
+      problem = try c.decodeIfPresent(Problem.self, forKey: .problem)
+    }
+  }
+
   public var id: String
   public var botId: String
   public var replyId: String
@@ -2129,6 +2502,7 @@ public struct BotChannelReplyEntry: Codable, Hashable, Sendable {
   public var sendAs: String?
   public var ask: Ask?
   public var body: String
+  public var files: [ReplyFile]?
   public var state: State
   public var report: Bool?
   public var by: SentBy?
@@ -2138,11 +2512,17 @@ public struct BotChannelReplyEntry: Codable, Hashable, Sendable {
   public var error: String?
   public var after: String?
 
+  public var replyFiles: [ReplyFile] { files ?? [] }
+
+  /// Files that actually went (or can go) with the reply.
+  public var sentFileCount: Int { replyFiles.filter { $0.problem == nil }.count }
+
   public init(
     id: String, botId: String, replyId: String, channelKey: String, channelTitle: String = "",
     chatTitle: String? = nil, sendAs: String? = nil, ask: Ask? = nil, body: String = "",
-    state: State = .waiting, report: Bool? = nil, by: SentBy? = nil, tookMs: Double? = nil,
-    at: Double? = nil, edited: Bool? = nil, error: String? = nil, after: String? = nil
+    files: [ReplyFile]? = nil, state: State = .waiting, report: Bool? = nil, by: SentBy? = nil,
+    tookMs: Double? = nil, at: Double? = nil, edited: Bool? = nil, error: String? = nil,
+    after: String? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -2153,6 +2533,7 @@ public struct BotChannelReplyEntry: Codable, Hashable, Sendable {
     self.sendAs = sendAs
     self.ask = ask
     self.body = body
+    self.files = files
     self.state = state
     self.report = report
     self.by = by
@@ -2174,6 +2555,7 @@ public struct BotChannelReplyEntry: Codable, Hashable, Sendable {
     sendAs = try c.decodeIfPresent(String.self, forKey: .sendAs)
     ask = try c.decodeIfPresent(Ask.self, forKey: .ask)
     body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+    files = try c.decodeIfPresent([ReplyFile].self, forKey: .files)
     state = try c.decodeIfPresent(State.self, forKey: .state) ?? .waiting
     report = try c.decodeIfPresent(Bool.self, forKey: .report)
     by = try c.decodeIfPresent(SentBy.self, forKey: .by)

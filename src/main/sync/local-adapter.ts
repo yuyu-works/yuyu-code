@@ -40,7 +40,12 @@ import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-provi
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import { keepSpecSecrets, keepUrlSecrets } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
-import { DEFAULT_SETTINGS, type OwnRelayConfig, type SettingsPatch } from '@shared/settings'
+import {
+  DEFAULT_SETTINGS,
+  type OwnRelayConfig,
+  type SettingsFile,
+  type SettingsPatch,
+} from '@shared/settings'
 import { THEME_ID } from '@shared/themes'
 import {
   carriedKeyTargets,
@@ -54,13 +59,15 @@ import {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import type { MarketKeys, MarketKeyValues } from '../market-keys'
+import { unreadFiles } from '../unread-files'
 import type { SettingsStore } from '../settings'
 import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
-import { canCopyConflictValue, canonicalJson, computeSyncChecksum } from './merge'
+import { canCopyConflictValue } from './conflict-copy'
+import { canonicalJson, computeSyncChecksum } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
@@ -87,6 +94,7 @@ import {
   isAddedAgentEnv,
   isClearedSetting,
   PORTABLE_SETTINGS_KEYS,
+  PORTABLE_SETTINGS_SECTIONS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
   type LocalOriginals,
@@ -115,6 +123,8 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
+import { SPLIT_SETTINGS, splitSetting } from './split-settings'
+import { withoutLocalChoices } from './local-agents'
 
 const FILE_MODE = 0o600
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
@@ -292,6 +302,19 @@ function mergeSyncedRelayOrder(
   return merged
 }
 
+/**
+ * The name to show that a kept skill has on this device. It is not synced, since a version that
+ * does not know it would send the skill back without it.
+ */
+function localDisplayName(
+  list: readonly MarketSkill[],
+  id: string,
+  name: string,
+): Pick<MarketSkill, 'displayName'> {
+  const displayName = list.find((skill) => skill.id === id && skill.name === name)?.displayName
+  return displayName === undefined ? {} : { displayName }
+}
+
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
 function upsertMarketEntryById<T extends { id: string; name: string }>(
   list: T[],
@@ -445,6 +468,12 @@ const TOP_LEVEL_PORTABLE_SETTINGS_KEY_SET = new Set<string>(
   PORTABLE_SETTINGS_KEYS.filter((key) => !key.includes('.')),
 )
 
+/** The settings nobody chose, with the parts of them that sync under a key of their own. */
+function withSplitParts(unset: readonly string[]): string[] {
+  const parts = Object.entries(SPLIT_SETTINGS).filter(([, { parent }]) => unset.includes(parent))
+  return [...unset, ...parts.map(([key]) => key)]
+}
+
 /** 根据便携设置变更集合构建合法的 `SettingsPatch`（仅触碰白名单键）。 */
 function buildPortableSettingsPatch(
   current: Record<string, unknown>,
@@ -456,7 +485,9 @@ function buildPortableSettingsPatch(
   for (const key of Object.keys(portable)) {
     if (!PORTABLE_SETTINGS_KEY_SET.has(key) || key === 'memory.providers') continue
     if (portable[key] === undefined) continue
-    const dot = key.indexOf('.')
+    const split = splitSetting(key)
+    const path = split?.parent ?? key
+    const dot = path.indexOf('.')
     if (dot < 0) {
       if (key === 'bots' && isRecord(next.bots)) {
         const cleanBots = { ...next.bots }
@@ -464,11 +495,19 @@ function buildPortableSettingsPatch(
         if (Object.keys(cleanBots).length > 0) patch[key] = cleanBots
         continue
       }
-      patch[key] = next[key]
+      const setting = next[path]
+      const came = split ? split.with({}, portable[key]) : portable[key]
+      if (PORTABLE_SETTINGS_SECTIONS.has(path) && isRecord(setting) && isRecord(came)) {
+        // Written along, a default of another field would count as chosen here and upload.
+        const fields = Object.keys(came).map((field) => [field, setting[field]])
+        patch[path] = { ...(patch[path] as object | undefined), ...Object.fromEntries(fields) }
+        continue
+      }
+      patch[path] = setting
       continue
     }
-    const section = key.slice(0, dot)
-    const field = key.slice(dot + 1)
+    const section = path.slice(0, dot)
+    const field = path.slice(dot + 1)
     const nextSection = next[section]
     if (!isRecord(nextSection) || !Object.hasOwn(nextSection, field)) continue
     const bucket = isRecord(patch[section]) ? (patch[section] as Record<string, unknown>) : {}
@@ -537,10 +576,19 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
       : {}),
     hasScript: Boolean(item.hasScript),
     ...(item.hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...(item.agreedAccess ? { agreedAccess: [...item.agreedAccess] } : {}),
     permissions: [...item.permissions],
     needsCredentials: Boolean(item.needsCredentials),
   }
 }
+
+/** The files whose contents sync takes from the stores that hold them, which cannot tell. */
+const SYNCED_FILES = new Set([
+  'settings.json',
+  'ssh-servers.json',
+  'published-artifacts.json',
+  'theme-sources.json',
+])
 
 /**
  * 桌面端工作区同步适配器：打通全部 7 个核心域 + 4 个可选扩展域的本机读写、删除与安全回滚。
@@ -556,6 +604,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     string,
     { item: LocalThemeInput | LocalThemeTweakInput; checksum: string }
   >()
+  private loggedFailedThemes = ''
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -710,6 +759,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return moved
   }
 
+  /** The names of the workflows plugins brought, as given and in lower case. */
+  private async pluginWorkflowIds(): Promise<ReadonlySet<string>> {
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    return readPluginWorkflowIdsFromState(this.workflowsStateFile, host?.pluginWorkflowIds)
+  }
+
   async readConflictWorkflows(ids: ReadonlySet<string>): Promise<LocalSyncInput> {
     if (this.deps.settings.readOnly) return {}
     const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
@@ -726,6 +781,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   }
 
   async readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput> {
+    // What stands in for a file that could not be read would go to the other computers as changes.
+    const unread = unreadFiles().filter((name) => SYNCED_FILES.has(name))
+    if (unread.length > 0) throw new Error(`Could not read ${unread.join(', ')}`)
     if (this.deps.settings.readOnly) {
       throw new Error('settings.json is from a newer version, so this computer does not sync')
     }
@@ -745,7 +803,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ? await this.deps.themes.syncTweakInputs()
       : []
     const failedThemeIds = this.deps.themes?.failedThemeIds?.() ?? []
-    if (failedThemeIds.length > 0) {
+    const failedThemes = failedThemeIds.join(', ')
+    const loggedBefore = failedThemes === this.loggedFailedThemes
+    this.loggedFailedThemes = failedThemes
+    if (failedThemeIds.length > 0 && !loggedBefore) {
       this.deps.log?.warn(
         `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load`,
       )
@@ -932,7 +993,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return {
       settings: file,
       unsetSettings: [
-        ...this.deps.settings.unsetKeys(),
+        ...withSplitParts(this.deps.settings.unsetKeys()),
         ...(hostSnapshot?.memoryProvidersUnset ? ['memory.providers'] : []),
       ],
       themes,
@@ -967,6 +1028,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           : {}),
       },
       ...(hostSnapshot?.memories ? { memories: hostSnapshot.memories } : {}),
+      ...(hostSnapshot?.deletedMemories ? { deletedMemories: hostSnapshot.deletedMemories } : {}),
+      ...(hostSnapshot?.uninstalledPlugins
+        ? { uninstalledPlugins: hostSnapshot.uninstalledPlugins }
+        : {}),
+      ...(hostSnapshot?.memoryProjects ? { memoryProjects: hostSnapshot.memoryProjects } : {}),
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
@@ -988,12 +1054,23 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     // It reads back as a missing value, which is what a clear leaves.
     if (isClearedSetting(key, value)) return value
-    const [section = '', field] = key.split('.')
-    const patch = { [section]: field === undefined ? value : { [field]: value } }
+    const split = splitSetting(key)
+    const [section = '', field] = (split?.parent ?? key).split('.')
+    const settingIn = (settings: SettingsFile): unknown => {
+      const next = (settings as unknown as Record<string, unknown>)[section]
+      return field === undefined ? next : isRecord(next) ? next[field] : undefined
+    }
+    const rest = settingIn(split?.dependsOnRest ? this.deps.settings.get() : DEFAULT_SETTINGS)
+    const given = split ? split.with(rest, value) : value
+    const patch = { [section]: field === undefined ? given : { [field]: given } }
     if (!isAccepted(patch)) return undefined
-    const merged = mergeSettings(DEFAULT_SETTINGS, patch as SettingsPatch)
-    const next = (merged as unknown as Record<string, unknown>)[section]
-    return field === undefined ? next : isRecord(next) ? next[field] : undefined
+    const here = settingIn(mergeSettings(DEFAULT_SETTINGS, patch as SettingsPatch))
+    if (!split) return here
+    const part = split.read(here)
+    // yuyu: What an item comes after may not be here, and the place it gets instead is no choice.
+    if (split.dependsOnRest) return part
+    // One it cannot hold would read back as left out, which is another choice.
+    return canonicalJson(part) === canonicalJson(value) ? value : undefined
   }
 
   recoverSyncedSettings(): Promise<boolean> {
@@ -1024,17 +1101,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  /** `originals`: what a snapshot being restored held, for the parts that never upload. */
+  /** `restored`: the snapshot the user restores, with what it held of the parts that never upload. */
   async applyRemoteChanges(
     batch: SyncApplyBatch,
-    originals?: LocalOriginals,
+    restored?: { originals?: LocalOriginals },
   ): Promise<SyncApplyResult> {
+    const originals = restored?.originals
     const upsertOutcomes: SyncApplyItemOutcome[] = []
     const deleteOutcomes: SyncApplyItemOutcome[] = []
     const current = this.deps.settings.get()
-    const settingsPatch: Record<string, unknown> = buildPortableSettingsPatch(
-      current as unknown as Record<string, unknown>,
-      batch.settings,
+    const local = current as unknown as Record<string, unknown>
+    // A snapshot the user restores also takes the place of an account chosen here.
+    const settingsPatch = buildPortableSettingsPatch(
+      local,
+      restored ? batch.settings : withoutLocalChoices(local, batch.settings),
     ) as Record<string, unknown>
 
     let nextMcpServers: MarketServer[] | null = null
@@ -1124,6 +1204,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       domain: 'optional' | 'hosts-network'
       itemId: string
       item: PortableSshBookmarkItem
+      replaces?: boolean
     }> = []
     const sshCredentialDeletes: Array<{
       domain: 'optional' | 'hosts-network'
@@ -1365,6 +1446,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           const nextEntry: MarketSkill = {
             id: skillItem.id,
             name: skillItem.name,
+            ...localDisplayName(list, skillItem.id, skillItem.name),
             description: skillItem.description,
             source: skillItem.source,
             origin:
@@ -1427,7 +1509,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (opt.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
         } else if (opt.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'optional', item: opt })
         } else if (opt.kind === 'bot_persona') {
           const item = structuredClone(opt) as HostSyncBotPersonaItem
           const localMatch = localBotMap?.get(item.id)
@@ -1494,6 +1576,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           modelProviderUpserts.push({
             ...structuredClone(opt),
             ...(original ? { original } : {}),
+            replaces: upsert.replaces === true,
           })
           modelProviderUpsertIds.push(upsert.itemId)
         }
@@ -1582,7 +1665,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (item.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
         } else if (item.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'hosts-network', item })
         } else if (item.kind === 'own_relay') {
           ownRelayUpserts.push({ itemId: upsert.itemId, item })
         } else if (item.kind === 'relay_prefs') {
@@ -1694,8 +1777,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const prefs = upsert.value as PortableClientPrefsItem
         if (prefs && prefs.kind === 'client_prefs' && isRecord(prefs.fields)) {
           const merged = buildPortableSettingsPatch(
-            current as unknown as Record<string, unknown>,
-            prefs.fields,
+            local,
+            restored ? prefs.fields : withoutLocalChoices(local, prefs.fields),
           ) as Record<string, unknown>
           mergeMissingSettingsPatch(settingsPatch, merged)
         }
@@ -1937,6 +2020,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               const entry: MarketSkill = {
                 id: applied.id,
                 name: applied.name,
+                ...localDisplayName(list, applied.id, applied.name),
                 description: applied.description,
                 source: 'local',
                 origin: applied.managedDir,
@@ -2377,7 +2461,19 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         }
         const deletedCredIds = new Set(sshCredentialDeletes.map(({ id }) => id))
-        for (const { domain, itemId, item } of orderedBookmarks) {
+        const applied = new Map<
+          string,
+          { checksum: string; replaces: boolean; outcome: SyncApplyItemOutcome }
+        >()
+        for (const { domain, itemId, item, replaces } of orderedBookmarks) {
+          // A bookmark is synced in two domains. Written again, the change of its address would be
+          // past, and a host key that came along with it would be taken.
+          const checksum = computeSyncChecksum(item)
+          const same = applied.get(itemId)
+          if (same?.checksum === checksum && (same.replaces || !replaces)) {
+            upsertOutcomes.push({ ...same.outcome, domain })
+            continue
+          }
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
@@ -2425,13 +2521,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                   : {}),
                 jumpServerId: item.jumpServerId ?? null,
               },
-              { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
+              {
+                preserveId: true,
+                ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
+              },
             )
-            upsertOutcomes.push(
-              missingCredential
-                ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
-                : { domain, itemId, status: 'applied' },
-            )
+            const outcome: SyncApplyItemOutcome = missingCredential
+              ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+              : { domain, itemId, status: 'applied' }
+            applied.set(itemId, { checksum, replaces: replaces === true, outcome })
+            upsertOutcomes.push(outcome)
           } catch (error: unknown) {
             this.deps.log?.warn(`Failed to apply synced SSH bookmark: ${syncErrorKind(error)}`)
             upsertOutcomes.push({
@@ -2781,11 +2880,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (asked && !asked.has(refOf('upsert', domain, itemId))) continue
         if (!asked && !leavesOut && isAsNow(currentMap, itemId, value)) continue
-        batch.upserts.push({ domain, itemId, value })
+        batch.upserts.push({ domain, itemId, value, replaces: true })
       }
     }
 
-    const result = await this.applyRemoteChanges(batch, snapshotState.originals)
+    const result = await this.applyRemoteChanges(batch, snapshotState)
     const lost = result.upserts?.filter(({ domain, itemId }) => {
       const then = (snapshotState[domain] ?? {}) as Record<string, unknown>
       const now = (currentExported[domain] ?? {}) as Record<string, unknown>
@@ -2804,6 +2903,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     itemId: string
     remoteValue: unknown
     remoteDeviceLabel: string
+    /** The ids of what is synced or has still to be written here, in lower case. */
+    taken?: ReadonlySet<string>
   }): Promise<void> {
     if (!canCopyConflictValue(params.domain, params.remoteValue)) {
       throw new Error('This item cannot be kept twice')
@@ -2820,24 +2921,40 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     const logicalItemId = decodeSyncItemId(params.itemId) ?? params.itemId
     const suffix = sanitizeFileStem(`conflict-${params.remoteDeviceLabel || 'remote'}`).slice(0, 32)
-    const save = async (dir: string, name: string, extension: string, content: string) => {
+    const save = async (
+      dir: string,
+      name: string,
+      extension: string,
+      content: string,
+      idPrefix: string,
+      ofPlugins?: ReadonlySet<string>,
+    ) => {
       const base = `${sanitizeFileStem(name).slice(0, 80)}-${suffix}`
       await mkdir(dir, { recursive: true })
-      const taken = new Set(
+      const files = new Set(
         (await readdir(dir)).map((file) => file.replace(/\.[^.]+$/, '').toLowerCase()),
       )
+      const isTaken = (stem: string): boolean =>
+        files.has(stem) ||
+        ofPlugins?.has(stem) === true ||
+        params.taken?.has(`${idPrefix}${stem}`) === true
       let stem = base
-      for (let n = 2; taken.has(stem.toLowerCase()); n++) stem = `${base}-${n}`
+      for (let n = 2; isTaken(stem.toLowerCase()); n++) stem = `${base}-${n}`
       await writeForSync(join(dir, `${stem}${extension}`), content, FILE_MODE)
     }
     if (params.domain === 'workflows') {
       const wf = params.remoteValue as PortableWorkflowItem
-      await save(this.workflowsDir, wf.id || wf.name || logicalItemId, '.yaml', wf.content)
+      const name = wf.id || wf.name || logicalItemId
+      // A copy with the name of a plugin's workflow would count as the plugin's and never sync.
+      const ofPlugins = await this.pluginWorkflowIds()
+      await save(this.workflowsDir, name, '.yaml', wf.content, '', ofPlugins)
       await agentHost?.applyChanges({ refreshWorkflows: true }).catch(() => {})
       return
     }
     const item = params.remoteValue as PortableCommandRoleItem
     const name = item.name || logicalItemId.replace(/^(?:command|role):/, '')
-    await save(item.kind === 'role' ? this.rolesDir : this.commandsDir, name, '.md', item.content)
+    const isRole = item.kind === 'role'
+    const dir = isRole ? this.rolesDir : this.commandsDir
+    await save(dir, name, '.md', item.content, isRole ? 'role:' : 'command:')
   }
 }

@@ -145,6 +145,92 @@ export function countInstalledOnComputer(input: InstalledCountInput): InstalledC
   }
 }
 
+export interface InstalledTabsCountInput {
+  plugins: number | null
+  nativePlugins: number
+  mcp: number
+  skills: number
+  workflows: number
+  userThemes: number
+  avatarPacks: number
+}
+
+export interface InstalledTabsCount {
+  plugins: number | undefined
+  mcp: number
+  skills: number
+  workflows: number
+  themes: number
+  avatars: number
+  total: number | undefined
+}
+
+/**
+ * Computes Installed header and tab counts strictly from user-installed items so built-in items
+ * (such as the default theme and built-in tools) never inflate the installed total.
+ */
+export function countInstalledTabs(input: InstalledTabsCountInput): InstalledTabsCount {
+  const plugins = input.plugins === null ? undefined : input.plugins + input.nativePlugins
+  const mcp = input.mcp
+  const skills = input.skills
+  const workflows = input.workflows
+  const themes = input.userThemes
+  const avatars = input.avatarPacks
+  return {
+    plugins,
+    mcp,
+    skills,
+    workflows,
+    themes,
+    avatars,
+    total:
+      plugins === undefined ? undefined : plugins + mcp + skills + workflows + themes + avatars,
+  }
+}
+
+export type InstalledCountTabId = 'plugins' | 'mcp' | 'skills' | 'workflows' | 'themes' | 'avatars'
+
+export interface OtherInstalledTabEntry {
+  id: InstalledCountTabId
+  count: number
+}
+
+const INSTALLED_COUNT_TAB_ORDER: readonly InstalledCountTabId[] = [
+  'plugins',
+  'mcp',
+  'skills',
+  'workflows',
+  'themes',
+  'avatars',
+]
+
+/**
+ * When the active Installed tab has zero user-installed items, lists the other tabs that hold
+ * installed items (in tab order) so the empty state can explain where they live and jump to them.
+ */
+export function otherInstalledTabs(
+  currentTab: string,
+  counts: InstalledTabsCount,
+): OtherInstalledTabEntry[] {
+  const currentCount =
+    currentTab === 'plugins' ||
+    currentTab === 'mcp' ||
+    currentTab === 'skills' ||
+    currentTab === 'workflows' ||
+    currentTab === 'themes' ||
+    currentTab === 'avatars'
+      ? counts[currentTab]
+      : null
+  if (currentCount !== 0 || counts.total === 0) return []
+  const result: OtherInstalledTabEntry[] = []
+  for (const id of INSTALLED_COUNT_TAB_ORDER) {
+    if (id === currentTab) continue
+    const count = counts[id]
+    if (count !== undefined && count > 0) result.push({ id, count })
+  }
+  return result
+}
+
 /** Display order for Built into Kettu tool groups, putting everyday tools first. */
 export const BUILTIN_GROUP_DISPLAY_ORDER = [
   'sessions',

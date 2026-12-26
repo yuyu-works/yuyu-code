@@ -683,11 +683,25 @@ public enum HomeProjectGrouping {
       out.append(HomeProjectBucket(project: nil, nodes: scratch.sorted(by: latestFirst)))
     }
 
-    let pinnedRaw = active.filter { $0.pinnedAt != nil }
+    let pinned = orderedPins(active, noProject: noProject)
     let unpinned = active.filter { $0.pinnedAt == nil }
+    for project in pinned + unpinned {
+      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
+      out.append(HomeProjectBucket(project: project, nodes: nodes))
+    }
+    return out
+  }
+
+  public static func newSessionProjects(_ projects: [Project], noProject: NoProject?) -> [Project] {
+    let recent = projects.filter { $0.pinnedAt == nil }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+    return orderedPins(projects, noProject: noProject) + recent
+  }
+
+  private static func orderedPins(_ active: [Project], noProject: NoProject?) -> [Project] {
+    let pinnedRaw = active.filter { $0.pinnedAt != nil }
     let pinnedOrder = noProject?.pinnedProjectOrder ?? []
     let pinnedRank = Dictionary(pinnedOrder.enumerated().map { ($1, $0) }) { first, _ in first }
-    let pinned = pinnedRaw.sorted { a, b in
+    return pinnedRaw.sorted { a, b in
       switch (pinnedRank[a.path], pinnedRank[b.path]) {
       case (let x?, let y?): return x != y ? x < y : a.path < b.path
       case (_?, nil): return true
@@ -698,11 +712,6 @@ public enum HomeProjectGrouping {
         return ax != bx ? ax < bx : a.path < b.path
       }
     }
-    for project in pinned + unpinned {
-      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
-      out.append(HomeProjectBucket(project: project, nodes: nodes))
-    }
-    return out
   }
 
   private static func latestFirst(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
@@ -721,13 +730,15 @@ public struct HomeProjectSessionGroup: Identifiable, Equatable, Sendable {
   }
 
   public let kind: Kind
-  public var nodes: [HomeTreeNode]
+  public var rows: [HomeTreeRow]
 
   public var id: Kind { kind }
+  /// The sessions and tasks of its rows, folded or not.
+  public var nodes: [HomeTreeNode] { rows.flatMap(\.nodes) }
 
-  public init(kind: Kind, nodes: [HomeTreeNode]) {
+  public init(kind: Kind, rows: [HomeTreeRow]) {
     self.kind = kind
-    self.nodes = nodes
+    self.rows = rows
   }
 }
 
@@ -739,9 +750,11 @@ public enum HomeProjectSessionOrder {
   public enum Unlisted: Sendable { case top, bottom }
 
   /// The pinned rows first, in the Pinned group's order, then the rest by `sort`: by day while
-  /// they follow activity or creation, the dates the sort reads, else as one group.
+  /// they follow activity or creation, the dates the sort reads, else as one group. With
+  /// `foldingIn`, the project's path, the rest has one row for each Bot with several work sessions.
   public static func groups(
     _ nodes: [HomeTreeNode],
+    foldingIn projectPath: String? = nil,
     sort: SessionSort,
     order: [String]?,
     pinnedSort: SessionSort,
@@ -750,14 +763,14 @@ public enum HomeProjectSessionOrder {
     now: Date = .now,
     calendar: Calendar = .current
   ) -> [HomeProjectSessionGroup] {
-    let pinned = nodes.filter { $0.pinnedAt != nil }
-    let rest = nodes.filter { $0.pinnedAt == nil }
+    let pinned = HomeTreeRow.rows(nodes.filter { $0.pinnedAt != nil }, foldingIn: nil)
+    let rest = HomeTreeRow.rows(nodes.filter { $0.pinnedAt == nil }, foldingIn: projectPath)
     var groups: [HomeProjectSessionGroup] = []
     if !pinned.isEmpty {
       groups.append(
         HomeProjectSessionGroup(
           kind: .pinned,
-          nodes: sorted(
+          rows: sorted(
             pinned,
             by: pinnedSort,
             order: pinnedOrder,
@@ -776,17 +789,17 @@ public enum HomeProjectSessionOrder {
     )
     switch sort {
     case .activity, .created:
-      for node in ordered {
-        let at = sort == .created ? node.createdAt : node.updatedAt
+      for row in ordered {
+        let at = sort == .created ? row.createdAt : row.updatedAt
         let kind = day(at, now: now, calendar: calendar)
         if groups.last?.kind == kind {
-          groups[groups.count - 1].nodes.append(node)
+          groups[groups.count - 1].rows.append(row)
         } else {
-          groups.append(HomeProjectSessionGroup(kind: kind, nodes: [node]))
+          groups.append(HomeProjectSessionGroup(kind: kind, rows: [row]))
         }
       }
     default:
-      if !ordered.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, nodes: ordered)) }
+      if !ordered.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, rows: ordered)) }
     }
     return groups
   }
@@ -804,19 +817,19 @@ public enum HomeProjectSessionOrder {
     return .month(month)
   }
 
-  public static func sorted(
-    _ nodes: [HomeTreeNode],
+  private static func sorted(
+    _ rows: [HomeTreeRow],
     by sort: SessionSort,
     order: [String]?,
     unlisted: Unlisted,
-    untitledSessionTitle: String = "New session"
-  ) -> [HomeTreeNode] {
+    untitledSessionTitle: String
+  ) -> [HomeTreeRow] {
     switch sort {
-    case .activity: return nodes.sorted(by: latest)
-    case .created: return nodes.sorted(by: newest)
-    case .pin: return nodes.sorted(by: pinOrder)
+    case .activity: return rows.sorted(by: latest)
+    case .created: return rows.sorted(by: newest)
+    case .pin: return rows.sorted(by: pinOrder)
     case .name:
-      return nodes.sorted { a, b in
+      return rows.sorted { a, b in
         let compared = a.title(untitledSessionTitle: untitledSessionTitle).compare(
           b.title(untitledSessionTitle: untitledSessionTitle),
           options: [.caseInsensitive, .diacriticInsensitive, .numeric],
@@ -829,10 +842,10 @@ public enum HomeProjectSessionOrder {
     case .custom:
       var rank: [String: Int] = [:]
       for (index, id) in (order ?? []).enumerated() where rank[id] == nil { rank[id] = index }
-      let rankOf: (HomeTreeNode) -> Int? = { node in
-        rank[node.id] ?? node.startedHereSession.flatMap { rank[$0.id] }
+      let rankOf: (HomeTreeRow) -> Int? = { row in
+        rank[row.id] ?? row.nodes.first?.startedHereSession.flatMap { rank[$0.id] }
       }
-      return nodes.sorted { a, b in
+      return rows.sorted { a, b in
         switch (rankOf(a), rankOf(b)) {
         case (let x?, let y?): return x != y ? x < y : a.id < b.id
         case (_?, nil): return unlisted == .bottom
@@ -843,19 +856,19 @@ public enum HomeProjectSessionOrder {
     }
   }
 
-  private static func latest(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func latest(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
     if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
     return a.id < b.id
   }
 
-  private static func newest(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func newest(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
     if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
     return a.id < b.id
   }
 
-  private static func pinOrder(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func pinOrder(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     let x = a.pinnedAt ?? 0
     let y = b.pinnedAt ?? 0
     return x != y ? x < y : a.id < b.id

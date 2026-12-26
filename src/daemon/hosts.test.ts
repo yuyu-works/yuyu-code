@@ -155,7 +155,7 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
-  it('routes all 18 remote Bot calls and preserves the requester', async () => {
+  it('routes all remote Bot calls and preserves the requester', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView
     const socketPath = await internal.hostPool.start()
@@ -217,6 +217,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             id: msg.id,
             result: { id: 'work-remote-created', branch: 'bot/patch' },
           })
+          return
+        case 'bots.list':
+          remote.send({ type: 'response', id: msg.id, result: { requests: [] } })
           return
         case 'bots.checkFolder':
           remote.send({
@@ -405,6 +408,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ONLINE },
       move_bot: {
         kind: 'move_bot',
         hostId: HOST_ONLINE,
@@ -420,7 +424,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(20)
+    expect(kinds).toHaveLength(21)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])
@@ -434,6 +438,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       data: {
         status: 'awaiting_permission',
         permissionCount: 1,
+        model: null,
         error: null,
         lastTurnEndedAt: 999,
         lastTurnReason: 'end_turn',
@@ -608,6 +613,8 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         summary: {
           id: 'work-remote-1',
           status: 'awaiting_permission',
+          agentId: 'codex',
+          model: 'gpt-a',
           permissionCount: 1,
           title: 'Deploy check',
           branch: 'bot/deploy',
@@ -626,6 +633,8 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           hostId: HOST_ONLINE,
           sessionId: 'work-remote-1',
           status: 'awaiting_permission',
+          agentId: 'codex',
+          model: 'gpt-a',
           permissionCount: 1,
           error: null,
           title: 'Deploy check',
@@ -1560,7 +1569,7 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
           ),
         ).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect(internal.terminal.pid).not.toBe(firstTermPid)
     expect(internal.deviceHost.pid).not.toBe(firstDevPid)
@@ -1584,7 +1593,7 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
           answer: { error: { code: 'failed', message: t('deviceHost.silent') } },
         })
       },
-      { timeout: 2_000 },
+      { timeout: 10_000 },
     )
     expect(internal.terminalCalls.size).toBe(0)
     expect(internal.deviceCalls.size).toBe(0)

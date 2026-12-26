@@ -588,14 +588,12 @@ it('keeps more open messages than one answer holds and reads them in pages over 
   const userDataPath = await tempFolder('kettu-inbox-pages-data-')
   const projectDir = await tempFolder('kettu-inbox-pages-project-')
   const { host, id } = await readySession({ userDataPath, projectDir })
-
-  const inboxPath = path.join(userDataPath, 'state', 'agent-inbox.json')
   await host.stop()
   hosts.pop()
 
   const baseAt = Date.now() - 100_000
   const doneItem: AgentInboxItem = {
-    id: 'ibx-done-old',
+    id: 'ibx-done-cap',
     sessionId: id,
     kind: 'hand_off',
     renderKind: 'question',
@@ -627,16 +625,12 @@ it('keeps more open messages than one answer holds and reads them in pages over 
   const openIds = openItems.map((item) => item.id).toReversed()
 
   await writeFile(
-    inboxPath,
-    JSON.stringify(
-      {
-        version: 1,
-        legacyAutoReportsArchivedAt: baseAt,
-        items: [doneItem, ...openItems],
-      },
-      null,
-      2,
-    ),
+    path.join(userDataPath, 'state', 'agent-inbox.json'),
+    JSON.stringify({
+      version: 1,
+      legacyAutoReportsArchivedAt: baseAt,
+      items: [doneItem, ...openItems],
+    }),
   )
 
   const restarted = await startTestHost({ userDataPath, projectDir })

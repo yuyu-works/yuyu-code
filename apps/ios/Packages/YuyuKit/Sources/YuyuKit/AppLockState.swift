@@ -162,6 +162,98 @@ public struct AppLockState: Equatable, Sendable {
     declined = true
   }
 
+  /// Which biometric/passcode gate applies when an action allows a request and/or grants Full
+  /// access, collapsing both settings into a single prompt when both apply.
+  public enum ApprovalGate: Equatable, Sendable {
+    case none
+    case allow
+    case fullAccess
+
+    @MainActor public func authorize(allow: () async -> Bool, fullAccess: () async -> Bool) async -> Bool {
+      switch self {
+      case .none: true
+      case .allow: await allow()
+      case .fullAccess: await fullAccess()
+      }
+    }
+  }
+
+  public static func requiredApprovalGate(
+    allows: Bool,
+    choosesFullAccess: Bool,
+    requireBeforeAllowing: Bool,
+    requireBeforeFullAccess: Bool
+  ) -> ApprovalGate {
+    if choosesFullAccess && requireBeforeFullAccess { return .fullAccess }
+    if allows && requireBeforeAllowing { return .allow }
+    return .none
+  }
+
+  /// Whether an out-of-app permission allow (notification, Live Activity, or widget) must be
+  /// blocked because App Lock or approval lock is enabled. Deny (`allow == false`) is never blocked.
+  public static func blocksExternalPermissionAnswer(
+    allow: Bool,
+    appLockEnabled: Bool,
+    requireBeforeAllowing: Bool
+  ) -> Bool {
+    allow && (appLockEnabled || requireBeforeAllowing)
+  }
+
+  /// Whether an out-of-app question choice tap must be blocked because App Lock is enabled.
+  public static func blocksExternalQuestionOption(appLockEnabled: Bool) -> Bool {
+    appLockEnabled
+  }
+
+  /// Whether an out-of-app custom text reply to a waiting question must be blocked because
+  /// App Lock or approval lock is enabled.
+  public static func blocksExternalQuestionTextReply(
+    appLockEnabled: Bool,
+    requireBeforeAllowing: Bool
+  ) -> Bool {
+    appLockEnabled || requireBeforeAllowing
+  }
+
+  /// Whether read-only out-of-app shortcuts (`ProjectSessionsIntent`, `WhatNeedsMeIntent`) must
+  /// hide session titles and request details. Only App Lock enables redaction; requiring
+  /// verification before allowing does not affect read-only summaries.
+  public static func hidesExternalShortcutDetails(
+    appLockEnabled: Bool,
+    requireBeforeAllowing: Bool
+  ) -> Bool {
+    appLockEnabled
+  }
+
+  /// Counts-only spoken summary for read-only shortcuts when App Lock is enabled, reporting only
+  /// waiting and running counts without session titles, project names, or request details.
+  public static func lockedShortcutDialog(needs: Int, running: Int) -> String {
+    let needs = max(0, needs)
+    let running = max(0, running)
+    if needs == 1 {
+      return running > 0
+        ? ty("1 needs you, and \(running) working. Unlock Yuyu Code to see details.")
+        : ty("1 needs you. Unlock Yuyu Code to see details.")
+    }
+    if needs > 1 {
+      return running > 0
+        ? ty("\(needs) need you, and \(running) working. Unlock Yuyu Code to see details.")
+        : ty("\(needs) need you. Unlock Yuyu Code to see details.")
+    }
+    if running > 0 {
+      return ty("\(running) working. Nothing needs you.")
+    }
+    return ty("Nothing needs you and nothing is working.")
+  }
+
+  /// Whether changing a boolean host/security setting moves it in a more permissive direction and
+  /// therefore requires Full access verification.
+  public static func requiresFullAccessVerificationForToggle(
+    current: Bool,
+    requested: Bool,
+    permissiveValue: Bool
+  ) -> Bool {
+    requested != current && requested == permissiveValue
+  }
+
   /// Resolves a toggle change for a setting that requires authentication before turning off.
   /// Turning the setting on succeeds without authenticating; turning it off calls `authenticate`
   /// and keeps the setting enabled when authentication fails or is cancelled.
@@ -174,6 +266,20 @@ public struct AppLockState: Equatable, Sendable {
     guard requested != current else { return current }
     if requested { return true }
     return await authenticate() ? false : true
+  }
+
+  /// Resolves a change to App Lock's background lock delay. Shortening or keeping the same delay
+  /// succeeds immediately; increasing the delay (weakening App Lock) calls `authenticate` and
+  /// keeps the current delay when authentication fails or is cancelled.
+  public static func resolveProtectedDelayChange(
+    current: Int,
+    requested: Int,
+    isolation: isolated (any Actor)? = #isolation,
+    authenticate: () async -> Bool
+  ) async -> Int {
+    guard requested != current else { return current }
+    if requested < current { return requested }
+    return await authenticate() ? requested : current
   }
 
   private mutating func leave(delaySeconds: Int, now: Date) {

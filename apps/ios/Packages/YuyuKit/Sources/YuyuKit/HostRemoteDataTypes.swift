@@ -267,6 +267,15 @@ public struct HostSyncKeyHandoffRequest: Codable, Hashable, Sendable, Identifiab
   }
 }
 
+/// A copy of the synced parts a host kept before a sync changed them.
+public struct HostSyncSnapshot: Codable, Hashable, Sendable, Identifiable {
+  public var id: String
+  /// Unix milliseconds.
+  public var createdAt: Double
+  public var itemCount: Int
+  public var sizeBytes: Int
+}
+
 public struct HostConfigSyncState: Codable, Hashable, Sendable {
   public var enabled: Bool
   public var status: String
@@ -289,6 +298,8 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
   public var requireExecutableGate: Bool?
   public var pendingApprovals: [HostSyncPendingApproval]
   public var conflicts: [HostSyncConflict]
+  /// The copies kept there, the newest first; nil from hosts that do not say.
+  public var snapshots: [HostSyncSnapshot]?
   public var handoff: HostSyncKeyHandoffRequest?
   public var onlinePeers: [HostSyncOnlinePeer]
   /// Empty too for a computer from before this list.
@@ -318,7 +329,7 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
     case enabled, status, plan, cloudOff, keyInitialized, keyFingerprint, lastSyncAt, vaultGeneration
     case objectCount, syncedDomainCount, usedBytes, quotaBytes, coreDomains, optionalDomains
     case backendId, availableBackends, relayPushEnabled, autoTrustPairedKeyHandoff, requireExecutableGate
-    case pendingApprovals, conflicts, handoff, onlinePeers, issues, error
+    case pendingApprovals, conflicts, snapshots, handoff, onlinePeers, issues, error
   }
 
   public init(from decoder: any Decoder) throws {
@@ -344,6 +355,8 @@ public struct HostConfigSyncState: Codable, Hashable, Sendable {
     requireExecutableGate = try c.decodeIfPresent(Bool.self, forKey: .requireExecutableGate)
     pendingApprovals = try c.decodeIfPresent([HostSyncPendingApproval].self, forKey: .pendingApprovals) ?? []
     conflicts = try c.decodeIfPresent([HostSyncConflict].self, forKey: .conflicts) ?? []
+    // One that does not read leaves the rest of the state.
+    snapshots = try? c.decodeIfPresent([HostSyncSnapshot].self, forKey: .snapshots)
     handoff = try c.decodeIfPresent(HostSyncKeyHandoffRequest.self, forKey: .handoff)
     onlinePeers = try c.decodeIfPresent([HostSyncOnlinePeer].self, forKey: .onlinePeers) ?? []
     issues = try c.decodeIfPresent([HostSyncIssue].self, forKey: .issues) ?? []
@@ -404,22 +417,5 @@ extension HostClient {
     var params: JSONObject = [:]
     if let targetHostId { params["targetHostId"] = .string(targetHostId) }
     return try await call("sync.handoff", .object(params))
-  }
-
-  public func resolveSyncGateItems(approveIds: [String], rejectIds: [String]) async throws -> HostConfigSyncState {
-    try await call(
-      "sync.resolveGateItems",
-      [
-        "approveIds": .array(approveIds.map(JSONValue.string)),
-        "rejectIds": .array(rejectIds.map(JSONValue.string)),
-      ])
-  }
-
-  public func approveSyncKeyHandoff(requestId: String) async throws -> HostConfigSyncState {
-    try await call("sync.approveKeyHandoff", ["requestId": .string(requestId)])
-  }
-
-  public func rejectSyncKeyHandoff(requestId: String) async throws -> HostConfigSyncState {
-    try await call("sync.rejectKeyHandoff", ["requestId": .string(requestId)])
   }
 }

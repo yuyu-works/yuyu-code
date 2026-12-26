@@ -389,6 +389,8 @@ let ownPin = "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tk"
 final class FakeRelays: Sendable {
   enum Mode: Sendable {
     case up
+    /// Holds the reply to the device's handshake until the test lets it through.
+    case held(Latch)
     /// Takes the socket and never answers.
     case silent
     /// Cannot be reached.
@@ -574,6 +576,7 @@ final class FakeRelaySocket: RelaySocket {
       line.finish()
     }
     for await (data, trip, due) in sent {
+      if case .held(let latch) = mode { await latch.pass() }
       if !relays.passes(trip), due > .now { try? await Task.sleep(until: due) }
       deliver(.data(data))
     }
@@ -1288,7 +1291,8 @@ private struct MoveSetup: Sendable {
     listening: Bool = true, standby: Bool = false, timing: RemoteChannel.Timing = fastTiming
   ) async throws -> MoveSetup {
     let setup = await RelaySetup(addresses: [loopback])
-    setup.relays.latency.withLock { $0 = .milliseconds(100) }
+    // Slow enough that the direct path still wins when the machine stalls for over 100 ms.
+    setup.relays.latency.withLock { $0 = .milliseconds(200) }
     await setup.base.host.useRelay(setup.hostRelay)
     await setup.base.host.listen(at: listening ? [loopback] : [])
     await setup.base.host.speak(3)
@@ -1308,7 +1312,10 @@ private struct MoveSetup: Sendable {
 
 @Suite struct DirectMoves {
   @Test func movesTheSessionToADirectConnectionAndBackToTheRelayWhenItDrops() async throws {
-    let t = try await MoveSetup.onTheRelay()
+    var timing = fastTiming
+    // However long the way back to the relay takes, the host does not count as offline meanwhile.
+    timing.reconnecting = patience
+    let t = try await MoveSetup.onTheRelay(timing: timing)
     // A request the host read and answered, its answer still on its way when the device moves.
     await t.host.mute(true)
     let pending = Task { try await t.channel.request("echo", "kept") }
@@ -1990,6 +1997,37 @@ extension RemoteChannel {
     if let asked { #expect(try await asked.value == "rescued") }
     if cause != .drop { #expect(recorder.states == [.connecting, .connected]) }
     await channel.releaseRD(desktop)
+    await channel.stop()
+  }
+
+  @Test func finishesAnEarlyMoveWhenTheDesktopClosesDuringTheProbe() async throws {
+    var timing = timing
+    timing.now = setup.relays.usePathClock()
+    timing.relayWaitingEarlyCompare = .zero
+    timing.waitingAnswer = .seconds(30)
+    // Only a failing path should be left for this slower relay.
+    let (channel, recorder) = try await connect(beside: 1000, timing)
+    let (desktop, _) = try await channel.openDesktop()
+    // Let the ping sent while opening the desktop finish before silencing this connection.
+    #expect(try await channel.request("echo", 1) == 1)
+    await setup.base.host.silence()
+    let tried = tries
+    let handshake = Latch()
+    handshake.shut()
+    defer { handshake.open() }
+    setup.relays.set(.held(handshake), for: ownRelay)
+    await channel.checkConnection()
+    await channel.comparePaths()
+    try await waitFor { handshake.held == 1 }
+    let probe = try #require(setup.relays.sockets.last)
+
+    await channel.releaseRD(desktop)
+    handshake.open()
+    try await recorder.until { probe.isClosed || $0.reaches.last == Self.there }
+    #expect(!probe.isClosed)
+    #expect(tries == tried + 1)
+    #expect(recorder.reaches.last == Self.there)
+    #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
 

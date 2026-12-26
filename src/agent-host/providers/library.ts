@@ -6,21 +6,31 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
+import { hostFetch } from '../network'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
-import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
+import type {
+  HostSyncModelProviderItem,
+  HostSyncSnapshot,
+  SyncedModelEdits,
+} from '@shared/config-sync-bridge'
+import { MODEL_EDIT_FIELDS, modelEdits } from '@shared/model-edits'
 import {
   isSensitiveProviderHeader,
   LEFT_OUT,
   providerQueryCredentials,
   sanitizeProviderUrl,
 } from '@shared/left-out-values'
+import { pluginProvider } from '@shared/plugin-additions'
+import { providerNewModels } from '@shared/provider-new-models'
+import { keepPriceCleared } from '@shared/provider-price'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_MAX_COUNT,
   PROVIDER_MAX_MODELS,
+  PROVIDER_NEW_MODELS,
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
   isLoopbackUrl,
@@ -45,13 +55,14 @@ import {
   type ProviderErrorKind,
   type ProviderKind,
   type ProviderModel,
+  type ProviderNewModels,
   type ProviderPreset,
-  type ProviderPresetModel,
   type ProviderPresetManifest,
   type ProviderPresetsState,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
   type ProviderQuotaSpec,
+  type ProviderRefreshBalancesInput,
   type ProviderRefreshModelsInput,
   type ProviderRefreshModelsResult,
   type ProviderStatus,
@@ -73,7 +84,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
 import type { Fetch } from '../proxy-fetch'
-import { detectProviderBalance, readProviderBalance } from './balance'
+import { detectProviderBalance, hasBalanceReader, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import { probeProviderQuota } from './quota'
@@ -92,9 +103,9 @@ import {
 } from './key-hosts'
 import { legacyKeysToHold } from './legacy-keys'
 import {
-  detailsBesidePreset,
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
+  cachedManifestWins,
   endpointsMatchRoute,
   fetchProviderManifest,
   hasLegacyYuyuEndpoints,
@@ -102,22 +113,36 @@ import {
   loadBundledProviderManifest,
   mergePresetIntoProvider,
   parseProviderManifest,
+  presetModelBeside,
   presetModelsToProviderModels,
   verifyProviderManifest,
   type SignedProviderManifest,
 } from './manifest'
+import {
+  agentModelsOf,
+  knownModels,
+  storedModel,
+  withMakerFacts,
+  withPublicContext,
+} from './model-facts'
+import { ModelFactsFeed } from './model-facts-feed'
 import { fetchProviderModels, testProviderConnection } from './probe'
+import { refuseTakenModelIds } from './model-additions'
+import { markEdits, syncedModels } from './model-edits'
+import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const STORE_VERSION = 1
+/** How long a balance is not asked for again unless the user asks. */
+export const BALANCE_FRESH_MS = 2 * 60_000
 const MANIFEST_REFRESH_TIMEOUT_MS = 15_000
 const MANIFEST_INITIAL_DELAY_MS = 60_000
 const MANIFEST_REFRESH_INTERVAL_MS = 60 * 60_000
 /** Minimum interval between automatic `/v1/models` checks for loopback local proxies. */
 export const LOCAL_MODELS_FRESH_MS = 5_000
+/** How often clients hear that a provider's models were checked and are the same. */
+const CHECK_TOLD_EVERY_MS = 60_000
 /** Minimum interval between automatic `/v1/models` checks for remote providers. */
 export const REMOTE_MODELS_FRESH_MS = 60_000
-const AUTO_ENABLE_MAX_ADDED = 20
-const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -150,15 +175,29 @@ interface StoredProvider {
   models: ProviderModel[]
   /** Only a user's removal of a listed model counts as a change for sync. */
   removedModels?: string[]
+  /** yuyu: The models a listing or a preset added here, also once they are no longer new. */
+  foundModels?: string[]
   modelsPicked?: boolean
+  disabled?: boolean
+  newModels?: ProviderNewModels
   createdAt: number
   updatedAt: number
 }
+
+/** How asking a provider for its models went. */
+interface ModelsRefreshOutcome {
+  changed: boolean
+  failed?: boolean
+}
+
+const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 
 interface StoredProvidersFile {
   version: typeof STORE_VERSION
   checkedProviderKeys: true
   providers: StoredProvider[]
+  /** Written after a start that could not read the whole list, so providers may be missing. */
+  partial?: true
 }
 
 interface StoredManifestCache {
@@ -388,6 +427,13 @@ function sameEndpoints(a: ProviderEndpoints, b: ProviderEndpoints): boolean {
   return true
 }
 
+/** Why a provider that is not there any more cannot be used. */
+export function providerGoneError(providerId: string): Error {
+  return pluginProvider(providerId)
+    ? new HostError('unavailable', t('modelProviders.pluginGone'))
+    : new Error(`Provider ${providerId} not found`)
+}
+
 export function unconfirmedKeyError(name: string): HostError {
   return new HostError('unavailable', t('modelProviders.keyUnconfirmed', { name }))
 }
@@ -401,6 +447,15 @@ function sensitiveHeaders(headers: Record<string, string>): Record<string, strin
   return Object.fromEntries(
     Object.entries(headers).filter(
       ([name, value]) => value.trim() !== LEFT_OUT && isSensitiveProviderHeader(name, value),
+    ),
+  )
+}
+
+function hasHeldHeaders({ headers, held }: StoredProvider): boolean {
+  const active = new Set(Object.keys(headers).map((name) => name.toLowerCase()))
+  return Boolean(
+    held?.headers?.some((set) =>
+      Object.keys(set.values).some((name) => !active.has(name.toLowerCase())),
     ),
   )
 }
@@ -446,6 +501,25 @@ function keyGiven({ held }: StoredProvider): HeldCredentials | undefined {
   return held?.headers && { headers: held.headers }
 }
 
+/**
+ * yuyu: The marks of an item from 0.2.2 and later that lack them: those versions told which models
+ * their user edited, not which fields, so any field with a value may be the user's.
+ */
+function wholeModelMarks(
+  models: readonly ProviderModel[],
+  edited: readonly string[] | undefined,
+): SyncedModelEdits[] | undefined {
+  const notEdited = Object.fromEntries(MODEL_EDIT_FIELDS.map((field) => [field, false]))
+  return edited
+    ? models.map((model) => ({
+        id: model.id,
+        edits: edited.includes(model.id)
+          ? modelEdits({ ...model, userModified: true })
+          : { ...notEdited },
+      }))
+    : undefined
+}
+
 function removedByUser(
   current: StoredProvider,
   next: readonly ProviderModel[],
@@ -458,121 +532,23 @@ function removedByUser(
   return removed.size ? [...removed] : undefined
 }
 
-function cloneProvider(provider: StoredProvider): StoredProvider {
-  return structuredClone(provider)
+/** yuyu: The models that came here without anyone choosing them, which sync leaves out. */
+function foundIn({ models, foundModels }: StoredProvider): Set<string> {
+  const ids = new Set([...(foundModels ?? []), ...modelsHere(models).found])
+  const found = models.filter(({ id, userModified }) => !userModified && ids.has(id))
+  return new Set(found.map(({ id }) => id))
 }
 
-/**
- * Reconciles a provider's cached models against a fresh upstream `/v1/models` listing:
- * - When `complete` is true (default), removes missing `synced` models only if unedited.
- *   Other missing models keep their settings and are marked `missingUpstream` until they return.
- * - When `complete` is false (partial discovery across multi-endpoint providers), preserves absent
- *   models and their flags/enabled state while still refreshing matched models and adding new ones.
- * - Refreshes metadata on unchanged models unless the user edited them (`userModified`).
- * - Appends newly discovered models, auto-enabling them for local/curated catalogs while
- *   keeping explicit user toggles untouched.
- */
-export function mergeUpstreamModels(
-  currentModels: readonly ProviderModel[],
-  upstream: readonly ProviderDiscoveredModel[],
-  options: {
-    isLocal: boolean
-    isLocalPreset?: boolean
-    presetId: string | null
-    complete?: boolean
-    /** What the preset gives, for a provider that follows it. */
-    presetModels?: readonly ProviderPresetModel[]
-    /** The user unticked every model, so new ones arrive unticked too. */
-    cleared?: boolean
-  },
-): { changed: boolean; models: ProviderModel[] } {
-  const presetById = new Map(options.presetModels?.map((model) => [model.id, model]))
-  const complete = options.complete !== false
-  if (upstream.length === 0) {
-    if (!complete || !options.isLocal || currentModels.length === 0) {
-      return { changed: false, models: [...currentModels] }
-    }
-    let changed = false
-    const nextModels = currentModels.map((model) => {
-      if (model.missingUpstream) return model
-      changed = true
-      return { ...model, missingUpstream: true }
-    })
-    return { changed, models: nextModels }
-  }
+/** yuyu: The same once a listing or a preset has made `next` of the provider's models. */
+function foundAfter(current: StoredProvider, next: readonly ProviderModel[]): string[] | undefined {
+  const here = new Set(current.models.map(({ id }) => id))
+  const found = foundIn(current)
+  const ids = next.map(({ id }) => id).filter((id) => found.has(id) || !here.has(id))
+  return ids.length ? ids : undefined
+}
 
-  const upstreamById = new Map<string, ProviderDiscoveredModel>()
-  for (const item of upstream) {
-    if (!upstreamById.has(item.id)) upstreamById.set(item.id, item)
-  }
-
-  const existingIds = new Set(currentModels.map((m) => m.id))
-  let addedCount = 0
-  for (const id of upstreamById.keys()) {
-    if (!existingIds.has(id)) addedCount++
-  }
-
-  const existingEnabled = currentModels.filter((m) => m.enabled).length
-  const allExistingEnabled = currentModels.length === 0 || existingEnabled === currentModels.length
-  const isLocalLike = options.isLocal || options.isLocalPreset === true
-  const catalogSize = complete
-    ? upstreamById.size
-    : Math.max(upstreamById.size, currentModels.length)
-  const isSmallCuratedCatalog =
-    addedCount <= AUTO_ENABLE_MAX_ADDED &&
-    (allExistingEnabled || catalogSize <= AUTO_ENABLE_CURATED_MAX_UPSTREAM)
-  const shouldAutoEnableNew =
-    options.cleared !== true &&
-    (isLocalLike ||
-      (options.presetId === null && isSmallCuratedCatalog) ||
-      (allExistingEnabled && addedCount <= AUTO_ENABLE_MAX_ADDED))
-
-  const nextModels: ProviderModel[] = []
-  for (const model of currentModels) {
-    const match = upstreamById.get(model.id)
-    if (!match) {
-      if (!complete) {
-        nextModels.push(model)
-        continue
-      }
-      if (model.source === 'synced' && !model.userModified) {
-        continue
-      }
-      nextModels.push(model.missingUpstream ? model : { ...model, missingUpstream: true })
-      continue
-    }
-    const base: ProviderModel = { ...model }
-    if (base.missingUpstream !== undefined) delete base.missingUpstream
-    if (!model.userModified) {
-      Object.assign(base, detailsBesidePreset(match, presetById.get(model.id)))
-    }
-    nextModels.push(base)
-  }
-
-  for (const discovered of upstreamById.values()) {
-    if (existingIds.has(discovered.id)) continue
-    if (nextModels.length >= PROVIDER_MAX_MODELS) break
-    nextModels.push({
-      id: discovered.id,
-      ...(discovered.name !== undefined ? { name: discovered.name } : {}),
-      contextWindow: discovered.contextWindow,
-      ...(discovered.maxOutputTokens !== undefined
-        ? { maxOutputTokens: discovered.maxOutputTokens }
-        : {}),
-      ...(discovered.reasoning !== undefined ? { reasoning: discovered.reasoning } : {}),
-      ...(discovered.reasoningLevels !== undefined
-        ? { reasoningLevels: [...discovered.reasoningLevels] }
-        : {}),
-      ...(discovered.protocols !== undefined ? { protocols: [...discovered.protocols] } : {}),
-      price: null,
-      enabled: shouldAutoEnableNew,
-      isNew: true,
-      source: 'synced',
-    })
-  }
-
-  const changed = JSON.stringify(nextModels) !== JSON.stringify(currentModels)
-  return { changed, models: changed ? nextModels : [...currentModels] }
+function cloneProvider(provider: StoredProvider): StoredProvider {
+  return structuredClone(provider)
 }
 
 export class ProviderLibrary implements ProviderLibraryService {
@@ -582,6 +558,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly manifestKeys: readonly string[]
   private readonly manifestUrl: string
   private readonly fetchFn: Fetch
+  readonly modelFacts: ModelFactsFeed
   private readonly now: () => number
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -596,21 +573,33 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly secretKeys = new Map<string, string>()
   private nextConfigGeneration = 0
   private readonly configGeneration = new Map<string, number>()
+  /** When each provider last answered with its models. */
   private readonly modelsCheckedAt = new Map<string, number>()
+  /** Providers whose key or address changed since they last answered. */
+  private readonly reconnected = new Set<string>()
+  /** When each was last asked for them, whether or not that worked. */
+  private readonly modelsAskedAt = new Map<string, number>()
+  /** The last of those times the clients were told, so that asking often does not tell often. */
+  private readonly modelsCheckTold = new Map<string, number>()
   private readonly inFlightModelRefresh = new Map<
     string,
-    { generation: number; promise: Promise<boolean> }
+    { generation: number; promise: Promise<ModelsRefreshOutcome> }
   >()
+  /** When each balance was last asked for, whether or not that worked. */
+  private readonly balanceAskedAt = new Map<string, number>()
+  private readonly inFlightBalances = new Map<string, Promise<ProviderBalance | null>>()
   private readonly inFlightRemovals = new Map<string, Promise<void>>()
   private readonly pendingRemovalNotify = new Set<string>()
   /** Ids given to providers whose key is still being saved, so another create picks its own. */
   private readonly creatingIds = new Set<string>()
   private secretKeysHydrated = false
   private readonly retestedTimeouts = new Set<string>()
+  private wholeList = false
   private keysPlainText = false
   /** Why providers.json was not read; it is never written over then. */
   private fileProblem: 'unreadable' | 'newer' | null = null
   private readonly listeners = new Set<() => void>()
+  private readonly checkedListeners = new Set<() => void>()
   private writeQueue: Promise<void> = Promise.resolve()
   private landed = true
 
@@ -651,8 +640,20 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private invalidateConnectionCache(providerId: string): void {
     this.bumpConfigGeneration(providerId)
+    this.forgetModelChecks(providerId)
+    this.forgetBalanceReads(providerId)
+  }
+
+  private forgetModelChecks(providerId: string): void {
     this.modelsCheckedAt.delete(providerId)
+    this.modelsAskedAt.delete(providerId)
+    this.modelsCheckTold.delete(providerId)
     this.inFlightModelRefresh.delete(providerId)
+  }
+
+  private noteModelsAnswer(providerId: string, at: number): void {
+    this.modelsCheckedAt.set(providerId, at)
+    this.modelsAskedAt.set(providerId, at)
   }
 
   constructor(private readonly deps: ProviderLibraryDeps) {
@@ -661,14 +662,33 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.bundledManifest = deps.bundledManifest ?? loadBundledProviderManifest()
     this.manifestKeys = deps.manifestKeys ?? PROVIDERS_MANIFEST_KEYS
     this.manifestUrl = deps.manifestUrl ?? PROVIDERS_MANIFEST_URL
-    this.fetchFn = deps.fetch ?? fetch
+    this.fetchFn = deps.fetch ?? hostFetch
     this.now = deps.now ?? (() => Date.now())
     this.log = deps.log ?? (() => {})
+    this.modelFacts = new ModelFactsFeed({
+      file: path.join(deps.userDataPath, 'state', 'model-facts.json'),
+      fetch: this.fetchFn,
+      userAgent: deps.userAgent,
+      now: this.now,
+      log: this.log,
+      wanted: () => this.entries.size > 0,
+      save: (file, kept) => writeAtomicJson(file, kept),
+      changed: () => this.takeUpModelFacts(),
+    })
   }
 
   async load(): Promise<void> {
-    await Promise.all([this.loadManifestCache(), this.loadProvidersFile()])
+    await Promise.all([this.loadManifestCache(), this.loadProvidersFile(), this.modelFacts.load()])
     await this.reconcileLoadedProviders()
+  }
+
+  /** Fills in what newer public data says, and tells the clients. */
+  private async takeUpModelFacts(): Promise<void> {
+    for (const stored of this.entries.values()) {
+      stored.models = stored.models.map((model) => withPublicContext(model))
+    }
+    await this.persist()
+    this.notify()
   }
 
   /**
@@ -696,6 +716,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   stop(): void {
     this.stopped = true
+    this.modelFacts.stop()
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer)
       this.refreshTimer = null
@@ -715,7 +736,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       const verified = verifyProviderManifest(
         { payload: parsed.payload, signature: parsed.signature },
-        this.bundledManifest.sequence,
+        0, // Kept even when the bundled list is newer: served lists must not go back behind it.
         this.manifestKeys,
       )
       if (!verified.ok) {
@@ -760,7 +781,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.heldQueries.clear()
     this.configGeneration.clear()
     this.modelsCheckedAt.clear()
+    this.modelsAskedAt.clear()
     this.inFlightModelRefresh.clear()
+    this.balanceAskedAt.clear()
+    this.inFlightBalances.clear()
     this.pendingRemovalNotify.clear()
     let dropped = listed === null
     for (const item of listed ?? []) {
@@ -771,6 +795,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.bumpConfigGeneration(sanitized.id)
       }
     }
+    this.wholeList = !dropped && isRecord(parsed) && parsed.partial !== true
     if (listed && isRecord(parsed) && parsed.checkedProviderKeys !== true && this.entries.size) {
       const hold = await legacyKeysToHold(this.deps.userDataPath, this.entries)
       for (const id of hold) {
@@ -890,8 +915,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       ...(raw.removedModels ? { removedModels: textsOf(raw.removedModels) } : {}),
+      ...(raw.foundModels ? { foundModels: textsOf(raw.foundModels) } : {}),
       models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
       ...(raw.modelsPicked === true ? { modelsPicked: true } : {}),
+      ...(raw.disabled === true ? { disabled: true } : {}),
+      ...(PROVIDER_NEW_MODELS.includes(raw.newModels as ProviderNewModels)
+        ? { newModels: raw.newModels as ProviderNewModels }
+        : {}),
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
     }
@@ -971,10 +1001,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private activeManifest(): { manifest: ProviderPresetManifest; source: 'bundled' | 'cached' } {
-    if (this.cachedManifest && this.cachedManifest.sequence >= this.bundledManifest.sequence) {
-      return { manifest: this.cachedManifest, source: 'cached' }
-    }
-    return { manifest: this.bundledManifest, source: 'bundled' }
+    const { cachedManifest: cached, bundledManifest: bundled } = this
+    return cached && cachedManifestWins(cached, bundled)
+      ? { manifest: cached, source: 'cached' }
+      : { manifest: bundled, source: 'bundled' }
   }
 
   /** yuyu: The letter the list tells of; null until it is known which providers and keys are here. */
@@ -996,10 +1026,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const secret = this.usableKey(stored)
     const keyOrigins = secret === null ? undefined : stored.held?.keyOrigins
     const preset = stored.presetId ? this.findPreset(stored.presetId) : null
-    const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
-    const headersHeld = stored.held?.headers?.some((set) =>
-      Object.keys(set.values).some((name) => !activeHeaders.has(name.toLowerCase())),
-    )
+    const headersHeld = hasHeldHeaders(stored)
     const keyHeld = secret === null && (this.secretKeys.has(stored.id) || stored.waitingForKey)
     // yuyu: upstream's name for it. Agents refuse to start then, so only where they need the key.
     const unconfirmed =
@@ -1039,8 +1066,14 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
-      models: orderProviderModels(structuredClone(stored.models)),
+      models: (stored.kind === 'plugin'
+        ? structuredClone(stored.models)
+        : orderProviderModels(structuredClone(stored.models))
+      ).map((model) => withMakerFacts(model)),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
+      ...(stored.disabled ? { disabled: true } : {}),
+      ...(stored.newModels ? { newModels: stored.newModels } : {}),
+      modelsCheckedAt: this.modelsCheckedAt.get(stored.id) ?? null,
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
@@ -1051,10 +1084,20 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
-      const { removedModels, vendorOrigins: others = [], held } = this.entries.get(provider.id)!
+      const stored = this.entries.get(provider.id)!
+      const { removedModels, vendorOrigins: others = [], held } = stored
       // Main may have the key before the host's first key-store update.
       if (!this.secretKeysHydrated && held?.keyOrigins) provider.key.held = true
-      const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
+      // yuyu: sync tells what was found here by this mark, which itself ends after a week.
+      const found = foundIn(stored)
+      const models = provider.models.map((model) =>
+        found.has(model.id) ? { ...model, isNew: true } : model,
+      )
+      const snapshot = {
+        ...provider,
+        models,
+        ...(removedModels ? { removedModels: [...removedModels] } : {}),
+      }
       if (!preset) return snapshot
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
       return { ...snapshot, presetOrigins }
@@ -1068,6 +1111,17 @@ export class ProviderLibrary implements ProviderLibraryService {
   getForHost(providerId: string): ModelProvider | null {
     const entry = this.entries.get(providerId)
     return entry ? this.toHostView(entry) : null
+  }
+
+  /** Whether the saved list was read in full, so that a provider not in it is really gone. */
+  get listComplete(): boolean {
+    return this.wholeList
+  }
+
+  /** Call when nothing refers to a provider that is not in the list. */
+  trustList(): void {
+    // yuyu: a file that was not read says nothing about what is in it.
+    if (!this.fileProblem) this.wholeList = true
   }
 
   list(): ModelProvider[] {
@@ -1091,6 +1145,52 @@ export class ProviderLibrary implements ProviderLibraryService {
     const preset = presetId ? this.findPreset(presetId) : null
     if (held?.keyOrigins && !mayGoTo(held.keyOrigins, endpoints, preset, vendorOrigins)) return null
     return this.secretKeys.get(id) ?? null
+  }
+
+  /**
+   * yuyu: Whether what signs in to the provider was given for other addresses, so that nothing is
+   * asked there until its user enters it again or confirms it.
+   */
+  private isHeld(provider: StoredProvider): boolean {
+    if (isLocalEndpoints(provider.endpoints) || this.usableKey(provider) !== null) return false
+    return (
+      (provider.authKind !== 'none' && this.secretKeys.has(provider.id)) || hasHeldHeaders(provider)
+    )
+  }
+
+  /** yuyu: Whether the balance is at an address the stored key may go to. */
+  private mayAskBalance(provider: StoredProvider): boolean {
+    const { balanceSpec, endpoints, presetId, vendorOrigins } = provider
+    const preset = presetId ? this.findPreset(presetId) : null
+    return !this.isHeld(provider) && mayReadBalance(balanceSpec, endpoints, preset, vendorOrigins)
+  }
+
+  /**
+   * yuyu: Whether the provider may be asked with nobody looking. One that came from another
+   * computer, a backup or a plugin waits until it was tested or opened here at its addresses.
+   */
+  private mayAskInBackground(provider: StoredProvider): boolean {
+    const { disabled, authKind, status } = provider
+    if (disabled || status.checkedAt === null || this.isHeld(provider)) return false
+    return authKind === 'none' || this.usableKey(provider) !== null
+  }
+
+  /** yuyu: A listing as a provider that follows its preset takes it: what the preset gives stands. */
+  private besidePreset(
+    provider: StoredProvider,
+    listed: readonly ProviderDiscoveredModel[],
+  ): readonly ProviderDiscoveredModel[] {
+    const preset =
+      provider.followPresetUpdates && provider.presetId ? this.findPreset(provider.presetId) : null
+    if (!preset) return listed
+    const byId = new Map(preset.models.map((model) => [model.id, model]))
+    const here = new Set(provider.models.map(({ id }) => id))
+    return listed.map((model) => {
+      const own = here.has(model.id) ? byId.get(model.id) : undefined
+      if (!own) return model
+      const { price, ...details } = presetModelBeside(own, model)
+      return { ...details, ...(price ? { price } : {}) }
+    })
   }
 
   getModelPrice(providerId: string, modelId: string): ModelPrice | null {
@@ -1136,16 +1236,19 @@ export class ProviderLibrary implements ProviderLibraryService {
         userAgent: this.deps.userAgent,
         fetch: this.fetchFn,
       })
-      const currentSequence = this.activeManifest().manifest.sequence
-      const verified = parseProviderManifest(body, currentSequence, this.manifestKeys)
+      const before = this.activeManifest()
+      const servedSequence = this.cachedManifest?.sequence ?? 0
+      const verified = parseProviderManifest(body, servedSequence, this.manifestKeys)
       if (!verified.ok) {
         this.log('warn', `Rejected fetched provider manifest: ${verified.reason}`)
         return false
       }
       await this.saveManifestCache(verified.signed)
       this.cachedManifest = verified.manifest
-      const entriesChanged = await this.applyPresetUpdates(verified.manifest, { notify: false })
-      if (entriesChanged || verified.manifest.sequence > currentSequence) {
+      const { manifest, source } = this.activeManifest()
+      const entriesChanged = await this.applyPresetUpdates(manifest, { notify: false })
+      const { sequence } = before.manifest
+      if (entriesChanged || source !== before.source || manifest.sequence !== sequence) {
         this.notify()
       }
       return true
@@ -1164,7 +1267,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       signature: signed.signature,
     }
     this.manifestReadAt = readAt
-    await writeAtomicJson(this.manifestCacheFile, cache)
+    await this.runSerializedWrite(() => writeAtomicJson(this.manifestCacheFile, cache))
   }
 
   private isPresetStandardEndpoints(preset: ProviderPreset, endpoints: ProviderEndpoints): boolean {
@@ -1212,9 +1315,40 @@ export class ProviderLibrary implements ProviderLibraryService {
         healed = true
       }
     }
+    for (const stored of this.entries.values()) {
+      const models = this.catchUpModels(stored)
+      if (JSON.stringify(models) === JSON.stringify(stored.models)) continue
+      stored.models = models
+      healed = true
+    }
     const updatedFromManifest = await this.applyPresetUpdates(manifest, { notify: false })
     if (healed && !updatedFromManifest) {
       await this.persist()
+    }
+  }
+
+  /** The models an earlier version saved, as this one would have saved them. */
+  private catchUpModels(stored: StoredProvider): ProviderModel[] {
+    const models = knownModels(stored.models)
+    // Models that came later were left out of the menu, which only the user's own ticks explain.
+    if (stored.modelsPicked || providerNewModels({ ...stored, models }) !== 'all') return models
+    if (!models.some((model) => model.enabled)) return models
+    return models.map((model) =>
+      model.isNew && model.newSince === undefined && !model.enabled
+        ? { ...model, enabled: true, newSince: this.now() }
+        : model,
+    )
+  }
+
+  private mergeOptions(entry: StoredProvider, now: number): MergeUpstreamOptions {
+    return {
+      isLocal: isLocalEndpoints(entry.endpoints),
+      // Being switched off says nothing about the models wanted once it is on again.
+      cleared: providerModelsCleared({ models: entry.models, modelsPicked: entry.modelsPicked }),
+      picked: entry.modelsPicked === true,
+      newModels: entry.newModels,
+      reconnected: this.reconnected.has(entry.id),
+      now,
     }
   }
 
@@ -1228,9 +1362,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (!stored.followPresetUpdates || !stored.presetId) continue
       const preset = byId.get(stored.presetId)
       if (!preset) continue
-      const view = this.toHostView(stored)
+      // The merged models are stored, so they start from the stored ones.
+      const view = { ...this.toHostView(stored), models: structuredClone(stored.models) }
       const ownEndpoints = this.hasOwnEndpoints(stored, preset)
-      const merged = mergePresetIntoProvider(view, preset, { endpointsModified: ownEndpoints })
+      const merged = mergePresetIntoProvider(view, preset, {
+        endpointsModified: ownEndpoints,
+        now: this.now(),
+      })
       const nextIsLocal = isLocalEndpoints(merged.endpoints)
       const balanceSpec = nextIsLocal
         ? stored.balanceSpec
@@ -1252,6 +1390,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         balanceSpec: cloneBalanceSpec(balanceSpec),
         ...(endpointsChanged || balanceSpecChanged || nextIsLocal ? { balance: null } : {}),
         models: merged.models,
+        foundModels: foundAfter(stored, merged.models),
         updatedAt: this.now(),
       })
       if (endpointsChanged) {
@@ -1337,7 +1476,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       id,
       name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
-      kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
+      kind: pluginProvider(id) ? 'plugin' : isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
       ...(resolvedRoute
         ? { routeId: resolvedRoute.id }
@@ -1368,8 +1507,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: input.quotaSpec !== undefined ? cloneQuotaSpec(input.quotaSpec) : null,
       budget: input.budget ?? null,
       status: defaultStatus(),
-      models,
+      models: models.map(storedModel),
       ...(input.modelsPicked === true ? { modelsPicked: true } : {}),
+      ...(input.newModels ? { newModels: input.newModels } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -1398,6 +1538,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const result = await this.runSerializedWrite(async () => {
       const current = this.entries.get(providerId)
       if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+      refuseTakenModelIds(patch, current.models)
 
       const heldQueries = this.heldQueries.get(providerId)
       const movedQueries = patch.endpoints
@@ -1467,7 +1608,13 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       const updated: StoredProvider = {
         ...(patch.models !== undefined
-          ? withProviderModels(cloneProvider(current), structuredClone([...patch.models]))
+          ? withProviderModels(
+              cloneProvider(current),
+              markEdits(
+                keepPriceCleared(structuredClone([...patch.models]), current.models),
+                current.models,
+              ),
+            )
           : cloneProvider(current)),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
@@ -1504,6 +1651,14 @@ export class ProviderLibrary implements ProviderLibraryService {
             : cloneQuotaSpec(current.quotaSpec),
         updatedAt: this.now(),
       }
+      if (patch.models !== undefined) {
+        updated.models = updated.models.map(storedModel)
+        // yuyu: a model taken out and added again is the user's.
+        const kept = new Set(patch.models.map(({ id }) => id))
+        updated.foundModels = current.foundModels?.filter((id) => kept.has(id))
+      }
+      if (patch.disabled !== undefined) updated.disabled = patch.disabled
+      if (patch.newModels !== undefined) updated.newModels = patch.newModels ?? undefined
 
       if (patch.endpoints) clearChangedProbes(updated.status, current.endpoints, nextEndpoints)
       updated.name = providerNameMask(current, updated, {
@@ -1515,6 +1670,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       await this.writeProviderUpdate(updated, movedQueries?.queries)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(providerId)
+        this.reconnected.add(providerId)
+      } else if (balanceSpecChanged) {
+        this.forgetBalanceReads(providerId)
       }
       return updated
     })
@@ -1571,6 +1729,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         this.entries.set(providerId, nextEntry)
         this.invalidateConnectionCache(providerId)
+        this.reconnected.add(providerId)
         return nextEntry
       })
     } catch (error) {
@@ -1716,8 +1875,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         throw error
       }
-      this.modelsCheckedAt.delete(providerId)
-      this.inFlightModelRefresh.delete(providerId)
+      this.forgetModelChecks(providerId)
+      this.forgetBalanceReads(providerId)
       this.configGeneration.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
     }
@@ -1838,6 +1997,7 @@ export class ProviderLibrary implements ProviderLibraryService {
                 : {}),
               ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
               price: m.price ? structuredClone(m.price) : null,
+              ...(m.priceCleared === true && !m.price ? { priceCleared: true } : {}),
               enabled: Boolean(m.enabled),
               ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
               // yuyu: versions before 0.2.2 do not say what their user edited.
@@ -1854,12 +2014,20 @@ export class ProviderLibrary implements ProviderLibraryService {
                   : 'custom',
             }))
         : []
+      const marks = {
+        replaces: item.replaces,
+        modelEdits: item.modelEdits ?? wholeModelMarks(models, item.editedModels),
+      }
       // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
-      if (!item.original) {
+      let foundModels: string[] | undefined
+      if (current && !item.original) {
         const listed = new Set(models.map(({ id }) => id))
-        const { found } = modelsHere(current?.models ?? [])
-        const own = current?.models.filter(({ id }) => found.has(id) && !listed.has(id)) ?? []
-        models.push(...structuredClone(own.slice(0, PROVIDER_MAX_MODELS - models.length)))
+        const found = foundIn(current)
+        const own = current.models
+          .filter(({ id }) => found.has(id) && !listed.has(id))
+          .slice(0, PROVIDER_MAX_MODELS - models.length)
+        models.push(...structuredClone(own))
+        foundModels = own.map(({ id }) => id)
       }
 
       const now = this.now()
@@ -1911,8 +2079,9 @@ export class ProviderLibrary implements ProviderLibraryService {
           vendorOrigins,
           currency: typeof item.currency === 'string' ? item.currency : null,
           budget: item.budget ? { ...item.budget } : null,
-          models,
+          models: syncedModels(models, marks, current.models),
           removedModels: undefined,
+          foundModels,
           ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
           balanceSpec: isLocal
             ? null
@@ -1975,7 +2144,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         balance: null,
         budget: item.budget ? { ...item.budget } : null,
         status: defaultStatus(),
-        models,
+        models: syncedModels(models, marks, []),
         ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
         createdAt: now,
         updatedAt: now,
@@ -2064,8 +2233,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (secret !== undefined) this.secretKeys.set(toId, secret)
       this.heldQueries.delete(fromId)
       if (queries) this.heldQueries.set(toId, queries)
-      this.modelsCheckedAt.delete(fromId)
-      this.inFlightModelRefresh.delete(fromId)
+      this.forgetModelChecks(fromId)
+      this.forgetBalanceReads(fromId)
       this.configGeneration.delete(fromId)
       this.bumpConfigGeneration(toId)
     })
@@ -2150,6 +2319,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       probeMode: input.probeMode,
       fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
+    const listed = result.models
+    result.models = agentModelsOf(listed).map((model) => withMakerFacts(withPublicContext(model)))
+    this.modelFacts.offered(listed, existing?.models)
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
     const balanceEndpoints: ProviderEndpoints =
@@ -2320,16 +2492,14 @@ export class ProviderLibrary implements ProviderLibraryService {
           input.endpoints === undefined &&
           input.baseUrl === undefined
         ) {
-          this.modelsCheckedAt.set(current.id, checkedAt)
-          const merged = mergeUpstreamModels(current.models, result.models, {
-            isLocal: isLocalEndpoints(current.endpoints),
-            isLocalPreset: preset?.category === 'local',
-            presetId: current.presetId,
+          this.noteModelsAnswer(current.id, checkedAt)
+          const merged = mergeUpstreamModels(current.models, this.besidePreset(current, listed), {
+            ...this.mergeOptions(current, checkedAt),
             complete: result.modelsComplete !== false,
-            ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
-            cleared: providerModelsCleared(current),
           })
+          if (result.modelsComplete !== false) this.reconnected.delete(current.id)
           if (merged.changed) {
+            current.foundModels = foundAfter(current, merged.models)
             current.models = merged.models
             current.updatedAt = checkedAt
           }
@@ -2341,15 +2511,65 @@ export class ProviderLibrary implements ProviderLibraryService {
     return clientTestResult(result)
   }
 
+  /** Reads the balance now, whenever it was read last, sharing a read that is under way. */
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    const view = this.toHostView(current)
-    const preset = current.presetId ? this.findPreset(current.presetId) : null
-    if (view.isLocal || !view.balanceSpec) return null
-    if (!mayReadBalance(view.balanceSpec, view.endpoints, preset, current.vendorOrigins))
-      return null
+    if (isLocalEndpoints(current.endpoints) || !current.balanceSpec) return null
+    if (!this.mayAskBalance(current)) return null
+    return this.startBalanceRead(current)
+  }
 
+  /**
+   * Reads the balances that are due: after a turn, or when a client opens a view that needs them.
+   * Each provider is read at most once per `BALANCE_FRESH_MS`, failures included, whichever client
+   * asks. Never rejects: a failed read is kept with the balance.
+   */
+  async refreshBalances(input?: ProviderRefreshBalancesInput): Promise<void> {
+    if (this.stopped) return
+    const ids = input?.providerIds ? new Set(input.providerIds) : this.entries.keys()
+    const reads: Promise<unknown>[] = []
+    for (const id of ids) {
+      const entry = this.entries.get(id)
+      if (entry && this.balanceDue(entry)) reads.push(this.startBalanceRead(entry))
+    }
+    for (const read of await Promise.allSettled(reads)) {
+      if (read.status === 'rejected') {
+        this.log('warn', `Could not save a balance: ${(read.reason as Error).message}`)
+      }
+    }
+  }
+
+  private balanceDue(entry: StoredProvider): boolean {
+    if (!this.mayAskInBackground(entry) || !this.mayAskBalance(entry)) return false
+    if (isLocalEndpoints(entry.endpoints) || !hasBalanceReader(entry.balanceSpec)) return false
+    const since =
+      this.now() - Math.max(this.balanceAskedAt.get(entry.id) ?? 0, entry.balance?.fetchedAt ?? 0)
+    // A time ahead of the clock, which was set back, does not hold the reads off.
+    return since < 0 || since >= BALANCE_FRESH_MS
+  }
+
+  private startBalanceRead(entry: StoredProvider): Promise<ProviderBalance | null> {
+    const underWay = this.inFlightBalances.get(entry.id)
+    if (underWay) return underWay
+    this.balanceAskedAt.set(entry.id, this.now())
+    const read = this.readBalance(entry).finally(() => {
+      if (this.inFlightBalances.get(entry.id) === read) this.inFlightBalances.delete(entry.id)
+    })
+    this.inFlightBalances.set(entry.id, read)
+    return read
+  }
+
+  /** What was read belongs to another account or query, so neither it nor its time counts. */
+  private forgetBalanceReads(providerId: string): void {
+    this.balanceAskedAt.delete(providerId)
+    this.inFlightBalances.delete(providerId)
+  }
+
+  private async readBalance(current: StoredProvider): Promise<ProviderBalance | null> {
+    const providerId = current.id
+    const view = this.toHostView(current)
+    if (!view.balanceSpec) return null
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
     const apiKey = this.getSecretKey(providerId)
@@ -2373,28 +2593,35 @@ export class ProviderLibrary implements ProviderLibraryService {
       balance = await readProviderBalance(view, apiKey, this.fetchFn, now)
     }
 
-    const latest = this.entries.get(providerId)
-    if (
-      !latest ||
-      this.stopped ||
-      this.getConfigGeneration(providerId) !== generation ||
-      !sameBalanceSpec(latest.balanceSpec, balanceSpecSnapshot)
-    ) {
-      return latest?.balance ? structuredClone(latest.balance) : null
-    }
-
-    if (detectedSpec) {
-      latest.balanceSpec = cloneBalanceSpec(detectedSpec)
-    }
-    latest.balance = balance
-    await this.persist()
-    this.notify()
-    return balance
+    // In the write queue, so a change being saved meanwhile is neither lost nor given this balance.
+    const saved = await this.runSerializedWrite(async () => {
+      const latest = this.entries.get(providerId)
+      if (
+        !latest ||
+        this.stopped ||
+        this.getConfigGeneration(providerId) !== generation ||
+        !sameBalanceSpec(latest.balanceSpec, balanceSpecSnapshot)
+      ) {
+        return { balance: latest?.balance ?? null, changed: false }
+      }
+      if (detectedSpec) latest.balanceSpec = cloneBalanceSpec(detectedSpec)
+      const last = latest.balance
+      latest.balance =
+        balance?.error && last && (last.total !== null || last.unlimited)
+          ? { ...last, error: balance.error }
+          : balance
+      const next = latest.balance
+      await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
+      return { balance: next, changed: true }
+    })
+    if (saved.changed) this.notify()
+    return saved.balance ? structuredClone(saved.balance) : null
   }
 
   async syncModels(providerId: string): Promise<ProviderSyncModelsResult> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+    if (this.isHeld(current)) throw unconfirmedKeyError(current.name)
     const generation = this.getConfigGeneration(providerId)
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
@@ -2420,13 +2647,14 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const checkedAt = this.now()
-    this.modelsCheckedAt.set(providerId, checkedAt)
+    this.noteModelsAnswer(providerId, checkedAt)
 
     const catalogComplete = probe.modelsComplete !== false
-    const upstreamIds = new Set(probe.models.map((model) => model.id))
+    const listed = agentModelsOf(probe.models).map((model) => withPublicContext(model))
+    const upstreamIds = new Set(listed.map((model) => model.id))
     const currentIds = new Set(latest.models.map((model) => model.id))
 
-    const added = probe.models.filter((model) => !currentIds.has(model.id))
+    const added = listed.filter((model) => !currentIds.has(model.id))
     const missing: string[] = []
     const unchanged: string[] = []
     for (const model of latest.models) {
@@ -2443,10 +2671,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (upstreamIds.has(model.id)) {
         if (model.missingUpstream) {
           delete model.missingUpstream
+          delete model.missingSince
           flaggedChanged = true
         }
       } else if (catalogComplete && !model.missingUpstream) {
         model.missingUpstream = true
+        model.missingSince = checkedAt
         flaggedChanged = true
       }
     }
@@ -2470,7 +2700,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     return {
       providerId,
-      upstreamCount: probe.models.length,
+      upstreamCount: listed.length,
       added,
       missing,
       unchanged,
@@ -2487,11 +2717,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       const removeSet = new Set(input.remove ?? [])
       const nextModels = current.models.filter((model) => !removeSet.has(model.id))
       const existingIds = new Set(nextModels.map((model) => model.id))
+      const foundModels = [...foundIn(current)].filter((id) => existingIds.has(id))
 
       for (const model of input.add ?? []) {
         if (!existingIds.has(model.id)) {
           // A selection made by the user syncs even when the listing marked it as new.
-          nextModels.push({ ...structuredClone(model), isNew: undefined })
+          const picked = { ...structuredClone(model), isNew: undefined, newSince: undefined }
+          nextModels.push(storedModel(picked))
           existingIds.add(model.id)
         }
       }
@@ -2503,6 +2735,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         ...cloneProvider(current),
         models: nextModels,
         removedModels: removedByUser(current, nextModels),
+        foundModels,
         ...(lastTickedRemoved ? { modelsPicked: true } : {}),
         updatedAt: this.now(),
       }
@@ -2519,28 +2752,29 @@ export class ProviderLibrary implements ProviderLibraryService {
    * cooldowns and in-flight deduplication, persisting and notifying only when models or reachability
    * actually changed.
    */
-  async refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult> {
+  async refreshModels(
+    input?: ProviderRefreshModelsInput,
+    background = false,
+  ): Promise<ProviderRefreshModelsResult> {
     if (this.stopped) return { updatedIds: [] }
     const force = input?.force === true
     const targetIds = input?.providerIds
       ? [...new Set(input.providerIds)].filter((id) => this.entries.has(id))
-      : [...this.entries.keys()]
+      : [...this.entries.values()].filter((entry) => !entry.disabled).map((entry) => entry.id)
     if (targetIds.length === 0) return { updatedIds: [] }
 
     const results = await Promise.allSettled(
-      targetIds.map(async (providerId) => {
-        const updated = await this.refreshSingleProviderModels(providerId, force)
-        return updated ? providerId : null
-      }),
+      targetIds.map((id) => this.refreshSingleProviderModels(id, force, background)),
     )
 
     const updatedIds: string[] = []
-    for (const res of results) {
-      if (res.status === 'fulfilled' && res.value !== null) {
-        updatedIds.push(res.value)
-      }
-    }
-    return { updatedIds }
+    const failedIds: string[] = []
+    results.forEach((result, index) => {
+      const id = targetIds[index]!
+      if (result.status === 'rejected' || result.value.failed) failedIds.push(id)
+      if (result.status === 'fulfilled' && result.value.changed) updatedIds.push(id)
+    })
+    return { updatedIds, failedIds }
   }
 
   /**
@@ -2557,9 +2791,13 @@ export class ProviderLibrary implements ProviderLibraryService {
     )
   }
 
-  private refreshSingleProviderModels(providerId: string, force: boolean): Promise<boolean> {
+  private refreshSingleProviderModels(
+    providerId: string,
+    force: boolean,
+    background: boolean,
+  ): Promise<ModelsRefreshOutcome> {
     const entry = this.entries.get(providerId)
-    if (!entry) return Promise.resolve(false)
+    if (!entry) return Promise.resolve(UNCHANGED)
     const generation = this.getConfigGeneration(providerId)
     const existingTask = this.inFlightModelRefresh.get(providerId)
     if (existingTask && existingTask.generation === generation) {
@@ -2568,19 +2806,20 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const isLocal = isLocalEndpoints(entry.endpoints)
     const freshMs = isLocal ? LOCAL_MODELS_FRESH_MS : REMOTE_MODELS_FRESH_MS
-    const lastChecked = this.modelsCheckedAt.get(providerId) ?? 0
-    if (!force && lastChecked > 0 && this.now() - lastChecked < freshMs) {
-      return Promise.resolve(false)
+    const lastAsked = this.modelsAskedAt.get(providerId) ?? 0
+    if (!force && lastAsked > 0 && this.now() - lastAsked < freshMs) {
+      return Promise.resolve(UNCHANGED)
     }
 
     // A listing does not ask the protocols; a local gateway is listed too often to test each time.
+    // A test may ask a model, so none runs on its own while nobody looks.
     const promise =
-      timedOutProtocol(entry) && !isLocal
-        ? this.test({ providerId }).then(() => {
+      timedOutProtocol(entry) && !isLocal && !background && !this.isHeld(entry)
+        ? this.test({ providerId }).then(({ outcome }) => {
             if (this.getConfigGeneration(providerId) === generation) {
-              this.modelsCheckedAt.set(providerId, this.now())
+              this.modelsAskedAt.set(providerId, this.now())
             }
-            return true
+            return { changed: true, ...(outcome === 'ok' ? {} : { failed: true }) }
           })
         : this.runSingleProviderModelsRefresh(providerId, generation)
     const inFlight = { generation, promise }
@@ -2595,9 +2834,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   private async runSingleProviderModelsRefresh(
     providerId: string,
     generation: number,
-  ): Promise<boolean> {
+  ): Promise<ModelsRefreshOutcome> {
     const snapshot = this.entries.get(providerId)
-    if (!snapshot || this.getConfigGeneration(providerId) !== generation) return false
+    if (!snapshot || this.getConfigGeneration(providerId) !== generation) return UNCHANGED
+    if (this.isHeld(snapshot)) return { changed: false, failed: true }
     const endpointsSnapshot = { ...snapshot.endpoints }
     const isLocal = isLocalEndpoints(endpointsSnapshot)
     const apiKey = this.getSecretKey(providerId)
@@ -2617,29 +2857,35 @@ export class ProviderLibrary implements ProviderLibraryService {
     // Skip applying stale probe results (and avoid stamping freshness) if the provider's
     // endpoints, auth configuration, or API key changed while the request was in flight.
     if (!current || this.stopped || this.getConfigGeneration(providerId) !== generation) {
-      return false
+      return UNCHANGED
     }
 
     const checkedAt = this.now()
-    this.modelsCheckedAt.set(providerId, checkedAt)
+    this.modelsAskedAt.set(providerId, checkedAt)
 
     if (probe.outcome === 'ok') {
-      const preset = current.presetId ? this.findPreset(current.presetId) : null
-      const merged = mergeUpstreamModels(current.models, probe.models, {
-        isLocal: isLocalEndpoints(current.endpoints),
-        isLocalPreset: preset?.category === 'local',
-        presetId: current.presetId,
+      this.modelsCheckedAt.set(providerId, checkedAt)
+      this.modelFacts.offered(probe.models, current.models)
+      const listed = this.besidePreset(current, probe.models)
+      const merged = mergeUpstreamModels(current.models, listed, {
+        ...this.mergeOptions(current, checkedAt),
         complete: probe.modelsComplete !== false,
-        ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
-        cleared: providerModelsCleared(current),
       })
+      if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
       const statusChanged =
         current.status.state !== 'connected' ||
         (probe.codexCatalog === true && !current.status.codexCatalog)
       if (!merged.changed && !statusChanged) {
-        return false
+        const told = this.modelsCheckTold.get(providerId)
+        if (told === undefined || checkedAt - told >= CHECK_TOLD_EVERY_MS) {
+          this.modelsCheckTold.set(providerId, checkedAt)
+          for (const listener of this.checkedListeners) listener()
+        }
+        return UNCHANGED
       }
+      this.modelsCheckTold.set(providerId, checkedAt)
       if (merged.changed) {
+        current.foundModels = foundAfter(current, merged.models)
         current.models = merged.models
         current.updatedAt = checkedAt
       }
@@ -2657,31 +2903,67 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       await this.persist()
       this.notify()
-      return true
+      return { changed: true }
     }
 
-    if (probe.outcome === 'unreachable' && isLocal && current.status.state !== 'unreachable') {
+    // A remote address that does not answer may be this computer's connection. A refused key counts
+    // only where the models were listed before, since some providers refuse everyone there. One that
+    // was not running and now answers, though not with models, runs again.
+    const runsAgain = current.status.state === 'unreachable' && probe.outcome !== 'unreachable'
+    const state =
+      probe.outcome === 'unreachable' && isLocal
+        ? 'unreachable'
+        : probe.outcome === 'auth_error' &&
+            this.secretKeysHydrated &&
+            current.models.some((m) => m.source === 'synced')
+          ? 'auth_error'
+          : runsAgain
+            ? 'unknown'
+            : null
+    if (state !== null && current.status.state !== state) {
       current.status = {
-        state: 'unreachable',
+        state,
         checkedAt,
         latencyMs: probe.latencyMs,
-        error: probe.message,
-        errorKind: probe.errorKind ?? 'not_running',
-        httpStatus: null,
+        error: state === 'unknown' ? null : probe.message,
+        errorKind:
+          state === 'unknown'
+            ? null
+            : (probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null)),
+        httpStatus: state === 'unreachable' ? null : (probe.httpStatus ?? null),
         ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }
       await this.persist()
       this.notify()
-      return true
+      return { changed: true, failed: true }
     }
+    return { changed: false, failed: true }
+  }
 
-    return false
+  /** Asks the providers that were last asked a while ago, whoever has the app open. */
+  async refreshDueModels(localMs: number, remoteMs: number): Promise<void> {
+    if (!this.secretKeysHydrated) return
+    const due = [...this.entries.values()].filter((entry) => {
+      if (!this.mayAskInBackground(entry)) return false
+      const asked = this.modelsAskedAt.get(entry.id)
+      const since = asked === undefined ? Infinity : this.now() - asked
+      return since < 0 || since >= (isLocalEndpoints(entry.endpoints) ? localMs : remoteMs)
+    })
+    if (due.length > 0) await this.refreshModels({ providerIds: due.map(({ id }) => id) }, true)
   }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
+    }
+  }
+
+  /** Hears when providers answered with the models they had, which changes only the time shown. */
+  onModelsChecked(listener: () => void): () => void {
+    this.checkedListeners.add(listener)
+    return () => {
+      this.checkedListeners.delete(listener)
     }
   }
 
@@ -2720,6 +3002,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       version: STORE_VERSION,
       checkedProviderKeys: true,
       providers,
+      ...(this.wholeList ? {} : { partial: true }),
     }
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     this.landed = false
@@ -2734,8 +3017,13 @@ export class ProviderLibrary implements ProviderLibraryService {
     })
   }
 
+  /** Waits for the writes under way, and for those asked for while it waits. */
   async flush(): Promise<void> {
-    await this.writeQueue
+    let waited: Promise<void>
+    do {
+      waited = this.writeQueue
+      await waited
+    } while (waited !== this.writeQueue)
   }
 
   /** Resolves to whether the file holds all that memory does, after another try if it did not. */

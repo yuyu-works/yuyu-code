@@ -1,4 +1,5 @@
 import type { ProfileChange, ProfilePrompt, ProfileView } from './plugin-profiles'
+import type { ThemeComponentSource } from './theme-components/files'
 import type { AccountStatus } from './account'
 import type {
   FailedSignIn,
@@ -72,7 +73,7 @@ import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
 import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
-import type { AttentionNotice } from './attention'
+import type { AttentionNotice, AttentionReminder } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
 import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
@@ -106,6 +107,7 @@ import type {
 import type { KeptPageInfo, PageToKeep, SessionPagesApi } from './session-pages'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
+import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
@@ -145,9 +147,11 @@ import type {
   ShareAccess,
   SharingConnectResult,
   SharingOpenResult,
+  SharingPageInvokes,
   SharingResult,
   SharingStatus,
   SharingTarget,
+  UnlinkedPagesApi,
 } from './sharing'
 import type {
   ManagedSshServer,
@@ -157,13 +161,15 @@ import type {
   SshBulkUpdatePatch,
   SshCredentialMeta,
   SshCredentialUpsertInput,
+  SshConfigDiscoveryResult,
   SshImportCandidate,
   SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from './ssh-vault'
-import type { ToggleWindowShortcutStatus } from './shortcuts'
+import type { AreaCaptureResult } from './area-capture'
+import type { GlobalShortcutId, GlobalShortcutStatus } from './shortcuts'
 import type {
   CleanableStorageCategoryId,
   StorageCleanResult,
@@ -178,6 +184,8 @@ import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopRemoteMethod,
 } from './remote-desktop'
+import type * as screens from './screen-window'
+import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -190,6 +198,7 @@ import type {
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
+import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -198,6 +207,8 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { CaretPart } from './caret-blink'
+import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -338,7 +349,11 @@ export type AppCommand =
       entryId?: string
       hostId?: string
       fromDeepLink?: boolean
+      /** The reminder this handles, whose notice was opened. */
+      reminderId?: string
     }
+  /** Put a due reminder off: its notice shows in the window, with the times to pick from. */
+  | { kind: 'snooze-reminder'; sessionId: string; reminder: AttentionReminder; title: string }
   /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
   | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
@@ -351,6 +366,10 @@ export type AppCommand =
   | { kind: 'open-team-server-add'; initialUrl?: string }
   | { kind: 'open-team-invite'; initialLink?: string }
   | { kind: 'open-marketplace' }
+  /** A `kettu://marketplace/...` link: shows that listing's page and installs nothing. */
+  | { kind: 'open-marketplace-listing'; address: string }
+  /** What a plugin's line outside the window leads to, by its entry and the line's id. */
+  | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
   | { kind: 'go-back' }
@@ -364,6 +383,10 @@ export type AppCommand =
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
+  /** A computer's screen comes back from the window of its own that shows it. */
+  | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** An area capture finished, which `area-capture:take` hands over. */
+  | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
   | { kind: 'window-hidden' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
@@ -470,7 +493,13 @@ export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
-export interface IpcInvokeContract extends TeamTaskInvokeContract {
+export interface IpcInvokeContract
+  extends
+    TeamTaskInvokeContract,
+    screens.ScreenWindowInvokes,
+    unread.UnreadFilesInvokes,
+    SharingPageInvokes,
+    CrashInvokes {
   'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
   'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
   'plugin-profiles:save': {
@@ -479,6 +508,8 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   }
   'plugin-profiles:check-address': { args: [address: string]; result: { restricted: boolean } }
   'app:get-info': { args: []; result: AppInfo }
+  'app:user-at-window': { args: []; result: boolean }
+  'caret:usual-blink': { args: []; result: number | null }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:dock-icon-status': { args: []; result: AppIconDockStatus }
   'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
@@ -509,6 +540,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
     result: ThemeMarketplaceInstallResult
   }
   'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-components': { args: [id: string]; result: ThemeComponentSource[] }
   'themes:read-tweak-css': { args: [id: string]; result: string }
   'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
   'themes:set-tweak': {
@@ -531,17 +563,24 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'keyring:locked': { args: []; result: boolean }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
+  'avatars:draw': { args: [source: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
   'dialog:choose-folder': { args: []; result: string | null }
   'dialog:choose-scratch-root': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-repository': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
+  'agents:use-found-binary': { args: [harnessId: HarnessId, path: string]; result: void }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:agent-install-location': { args: ['choose' | 'reset']; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
+  // A folder or file of the user's for a setting, starting at the one it holds now.
+  'dialog:choose-path': {
+    args: [kind: 'folder' | 'file', current: string | null]
+    result: string | null
+  }
   'dialog:choose-migration-folder': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-migration-package': {
     args: [mode: 'auto' | 'file' | 'folder']
@@ -575,6 +614,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  'dialog:export-file': { args: [name: string, content: ArrayBuffer]; result: string | false }
   // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
   'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
@@ -608,9 +648,6 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'report:submit': { args: [id: string]; result: ReportSubmitResult }
   'report:recording': { args: []; result: ReportRecording | null }
   'report:record': { args: [on: boolean]; result: ReportRecording | null }
-  // When the last run ended unexpectedly, until the notice of it is dismissed.
-  'report:crash-notice': { args: []; result: number | null }
-  'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
   'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
   'shell:locate-item': { args: [path: string]; result: void }
@@ -640,10 +677,14 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'island:retry': { args: []; result: void }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
-  'native-plugins:install': { args: [id: NativePluginId]; result: NativePluginRecord }
+  /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
+  'native-plugins:install': {
+    args: [id: NativePluginId, acceptRecall: string | null]
+    result: NativePluginRecord
+  }
   'native-plugins:uninstall': { args: [id: NativePluginId]; result: NativePluginRecord }
   'native-plugins:set-enabled': {
-    args: [id: NativePluginId, enabled: boolean]
+    args: [id: NativePluginId, enabled: boolean, acceptRecall: string | null]
     result: NativePluginRecord
   }
   'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
@@ -667,6 +708,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'update:restart-when-idle': { args: []; result: void }
   'update:cancel-restart-when-idle': { args: []; result: void }
   'update:dismiss': { args: []; result: void }
+  'update:skip': { args: [version: string | null]; result: UpdateStatus }
   'update:release-notes': {
     args: [version: string, options?: ReleaseNotesRequestOptions]
     result: ReleaseNotes
@@ -696,6 +738,8 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'artifact:close': { args: [url: string]; result: void }
   /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
   'genui:open-frame': { args: [html: string]; result: string }
+  /** The same for a plugin's own page, under its stricter policy. */
+  'genui:open-plugin-frame': { args: [html: string]; result: string }
   /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
   'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
@@ -954,9 +998,6 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   }
   'sharing:set-code': { args: [id: string, code: string]; result: SharingResult }
   'sharing:new-code': { args: [id: string]; result: SharingResult }
-  'sharing:open-link': { args: [id: string]; result: SharingOpenResult }
-  'sharing:visitors': { args: [id: string]; result: number | null }
-  'sharing:unpublish': { args: [id: string]; result: SharingResult }
   // Fills or clears inputs of a server the settings keep; answers which inputs are set, never values.
   'marketplace:set-keys': { args: [patch: MarketKeysPatch]; result: MarketKeyState }
   // Lets the saved keys of a server go to what it is now, which `now` repeats.
@@ -984,7 +1025,7 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'ssh-vault:delete-credential': { args: [id: string]; result: SshVaultSnapshot }
   'ssh-vault:discover-config': {
     args: []
-    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+    result: SshConfigDiscoveryResult
   }
   'ssh-vault:import-servers': {
     args: [candidates: SshImportCandidate[], options?: SshBatchImportOptions]
@@ -1024,10 +1065,14 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   // Null once done, else a code the page words in the user's language.
   'remote:rename-device': { args: [id: string, name: string]; result: 'not_renamed' | null }
   'remote:remove-device': { args: [id: string]; result: 'not_removed' | null }
+  // Ends the device's connections; it stays paired and may connect again a little later.
+  'remote:disconnect-device': { args: [id: string]; result: 'not_disconnected' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
+  // This computer's interfaces and addresses, to pick where direct connections listen.
+  'remote:listen-choices': { args: []; result: ListenChoice[] }
   // Tries every relay now, as after a conflict with another copy of Kettu or an error.
   'remote:retry-relay': { args: []; result: void }
   // Measures latency to every official relay region and refreshes host region status.
@@ -1180,6 +1225,8 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   }
   // Forgets the host here; nothing changes on it.
   'hosts:remove': { args: [id: string]; result: 'unknown_host' | null }
+  // Disconnects this computer from the host, and keeps it so until the user reconnects it.
+  'hosts:disconnect': { args: [id: string]; result: 'unknown_host' | null }
   // Tries the hosts not connected now, without waiting for the next try.
   'hosts:retry': { args: []; result: void }
   // Measures latency to all official relay regions and known hosts' own relays on demand.
@@ -1423,10 +1470,14 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
   'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
-  /** Current OS registration status of the desktop global toggle-window shortcut. */
-  'shortcuts:global-status': { args: []; result: ToggleWindowShortcutStatus }
-  /** Retries OS registration of the configured desktop global toggle-window shortcut after a failure. */
-  'shortcuts:retry-global': { args: []; result: ToggleWindowShortcutStatus }
+  /** Current OS registration status of a desktop global shortcut. */
+  'shortcuts:global-status': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
+  /** Retries OS registration of a configured desktop global shortcut after a failure. */
+  'shortcuts:retry-global': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
+  /** Starts the system's area capture; its result waits for `area-capture:take`. macOS only. */
+  'area-capture:start': { args: []; result: void }
+  /** Hands over the oldest finished capture once; null when none waits. */
+  'area-capture:take': { args: []; result: AreaCaptureResult | null }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
@@ -1436,7 +1487,8 @@ export type IpcInvokeArgs<C extends IpcInvokeChannel> = IpcInvokeContract[C]['ar
 export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['result']
 
 /** Events main sends to the renderer, keyed by channel name. */
-export interface IpcEventContract extends TeamTaskEventContract {
+export interface IpcEventContract
+  extends TeamTaskEventContract, screens.ScreenWindowEvents, unread.UnreadFilesEvents {
   'plugin-profiles:manage': ProfilePrompt
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
@@ -1518,8 +1570,8 @@ export interface IpcEventContract extends TeamTaskEventContract {
   'tray:shown': null
   /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
-  /** Desktop global toggle-window shortcut registration status changed. */
-  'shortcuts:global-status-changed': ToggleWindowShortcutStatus
+  /** A desktop global shortcut's registration status changed. */
+  'shortcuts:global-status-changed': { id: GlobalShortcutId; status: GlobalShortcutStatus }
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
   /** Server instances, per-instance account sessions, or effective policy changed. */
@@ -1543,7 +1595,7 @@ export interface RemotePairingEvent {
 }
 
 /** Messages the renderer sends to main without waiting for an answer. */
-export interface IpcSendContract {
+export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1593,6 +1645,8 @@ export interface HostResetEvent {
   failed: boolean
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
+  /** Why it stays down, for the user, when the host itself could say. */
+  reason?: string
 }
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
@@ -1636,7 +1690,7 @@ export interface WebLockApi {
 export type ResultFile =
   { kind: 'artifact'; id: string; version: number } | { kind: 'file'; botId: string; path: string }
 
-export interface YuyuApi {
+export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart {
   pluginProfiles: {
     read(pluginId: string): Promise<ProfileView>
     save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
@@ -1663,6 +1717,8 @@ export interface YuyuApi {
   systemLocale: Locale
   app: {
     getInfo(): Promise<AppInfo>
+    /** Whether the user is at the computer and this window is the one they look at. */
+    userAtWindow(): Promise<boolean>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
     /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
@@ -1765,7 +1821,6 @@ export interface YuyuApi {
       size: { width: number; height: number },
     ): Promise<string | null>
   }
-  /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
   /** Hands the files of a Bot's result on as files, which only the desktop app can. */
   results?: {
     /** Puts the files on the clipboard as the file manager does, so a chat app pastes them. */
@@ -1775,12 +1830,17 @@ export interface YuyuApi {
     /** Starts the system's drag of the file made ready last, while the button is still down. */
     drag(): Promise<void>
   }
+  /** Desktop isolated frames for GenUI micro-apps and plugins' own pages; absent in the web client. */
   genui?: {
     /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
     openFrame(html: string): Promise<string>
+    /** The same for a plugin's own page, under its stricter policy. */
+    openPluginFrame(html: string): Promise<string>
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }
+  /** The web client alone: cards may run, in a frame that reaches no address. */
+  frameShell?: boolean
   /** The Kettu account; main holds its tokens and makes every request. */
   account: {
     /** What main knows, without the network. */
@@ -1799,7 +1859,7 @@ export interface YuyuApi {
     onChanged(listener: (status: AccountStatus) => void): () => void
   }
   /** Publishing artifacts online; main holds the account's token and makes every request. */
-  sharing: {
+  sharing: UnlinkedPagesApi & {
     status(): Promise<SharingStatus>
     /** Reads the Kettu account's pages and storage from the service again. */
     refresh(): Promise<SharingStatus>
@@ -1862,9 +1922,7 @@ export interface YuyuApi {
     trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
     upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
     deleteCredential(id: string): Promise<SshVaultSnapshot>
-    discoverConfig(): Promise<
-      { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
-    >
+    discoverConfig(): Promise<SshConfigDiscoveryResult>
     importServers(
       candidates: SshImportCandidate[],
       options?: SshBatchImportOptions,
@@ -1894,8 +1952,9 @@ export interface YuyuApi {
     /** The discovery request waiting for the owner's answer, if any. */
     pendingDiscovery(): Promise<DiscoveryRequestEvent | null>
     /**
-     * Adds the device of a discovery request, under `name`, or turns it down; `gone` when it was
-     * answered elsewhere first, or ended.
+     * Adds the device of a discovery request, under `name`, or turns it down, which also takes
+     * back an earlier add until the device is stored; `gone` when it was answered elsewhere
+     * first, or ended.
      */
     answerDiscovery(requestId: number, add: boolean, name: string): Promise<'gone' | null>
     onDiscovery(listener: (event: DiscoveryRequestEvent) => void): () => void
@@ -1912,12 +1971,19 @@ export interface YuyuApi {
     renameDevice(id: string, name: string): Promise<'not_renamed' | null>
     /** Removes the device and ends its sessions at once; null once removed, else why not. */
     removeDevice(id: string): Promise<'not_removed' | null>
+    /**
+     * Ends the device's connections without unpairing it; null once asked, else why not. Only the
+     * app on the host itself may: another computer or the web client is refused.
+     */
+    disconnectDevice(id: string): Promise<'not_disconnected' | null>
     /** The device's activity of the last 30 days, newest first. */
     activity(id: string): Promise<DeviceActivity[]>
     /** Removes every device and gives this computer a new identity. */
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** This computer's interfaces with the addresses direct connections can listen on. */
+    listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */
     retryRelay(): Promise<void>
     /** Measures latency to every official relay region on the host. */
@@ -2019,6 +2085,8 @@ export interface YuyuApi {
     setRelayRoute(id: string, route: HostRelayRoute): Promise<'unknown_host' | null>
     /** Forgets the host here; nothing changes on it. Null once forgotten, else why not. */
     remove(id: string): Promise<'unknown_host' | null>
+    /** Disconnects from the host until `reconnect` or a restart; null once asked, else why not. */
+    disconnect(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */
     retry(): Promise<void>
     /** Measures latency to all official relay regions and known hosts' own relays. */
@@ -2027,7 +2095,7 @@ export interface YuyuApi {
     updateSsh(id: string): Promise<SshManageResult>
     /** Reaches a host added over SSH at another address, once it reaches the same daemon there. */
     changeSsh(id: string, address: SshAddress): Promise<SshManageResult>
-    /** Tries a host added over SSH now; settles once the try did. */
+    /** Tries a host now, one the user disconnected too; settles once the try did. */
     reconnect(id: string): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
@@ -2087,9 +2155,16 @@ export interface YuyuApi {
   }
   /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
   shortcuts: {
-    globalStatus(): Promise<ToggleWindowShortcutStatus>
-    retryGlobal(): Promise<ToggleWindowShortcutStatus>
-    onGlobalStatusChanged(listener: (status: ToggleWindowShortcutStatus) => void): () => void
+    globalStatus(id: GlobalShortcutId): Promise<GlobalShortcutStatus>
+    retryGlobal(id: GlobalShortcutId): Promise<GlobalShortcutStatus>
+    onGlobalStatusChanged(
+      listener: (change: { id: GlobalShortcutId; status: GlobalShortcutStatus }) => void,
+    ): () => void
+  }
+  /** Capturing an area of this Mac's screen for the composer; does nothing elsewhere. */
+  areaCapture: {
+    start(): Promise<void>
+    take(): Promise<AreaCaptureResult | null>
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
@@ -2113,6 +2188,8 @@ export interface YuyuApi {
     ): Promise<ThemeMarketplaceInstallResult>
     /** Validated `theme.css` text (merged base + tweak) for an active theme, or null when absent. */
     readCss(id: string): Promise<string | null>
+    /** The templates of the parts an installed theme draws itself. */
+    readComponents(id: string): Promise<ThemeComponentSource[]>
     /** User's custom CSS tweak layer for `id`, or empty string when absent. */
     readTweakCss(id: string): Promise<string>
     /** Validated package or tweak TextMate code theme JSON text for an active theme, or null. */
@@ -2146,10 +2223,12 @@ export interface YuyuApi {
     locked(): Promise<boolean>
     onChanged(listener: (locked: boolean) => void): () => void
   }
-  /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
+  /** Avatars main gets ready: pull request authors' from GitHub's avatar host, and Bots' SVGs. */
   avatars: {
     /** The picture as a data: URL, or null when it is none or did not load. */
     load(url: string): Promise<string | null>
+    /** A Bot avatar's SVG `data:` URL as a PNG one, or null when it is not drawn in time. */
+    draw(source: string): Promise<string | null>
   }
   loginItem: {
     getStatus(): Promise<LoginItemStatus>
@@ -2162,6 +2241,11 @@ export interface YuyuApi {
     chooseScratchRoot(defaultPath?: string | null): Promise<string | null>
     chooseRepository(defaultPath?: string | null): Promise<string | null>
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
+    /**
+     * Runs the program of the same name found on PATH in place of the picked one that is gone.
+     * `path` is the one the page showed; main takes it only while the agent host names it too.
+     */
+    useFoundBinary(harnessId: HarnessId, path: string): Promise<void>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     agentInstallLocation(action: 'choose' | 'reset'): Promise<string | null>
@@ -2170,6 +2254,8 @@ export interface YuyuApi {
     chooseExtensionFile(): Promise<string | null>
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
+    /** Picks a folder or file for a setting, starting at the one it holds now. */
+    choosePath(kind: 'folder' | 'file', current?: string | null): Promise<string | null>
     /** Picks an external workbench directory to scan read-only (shows hidden folders). */
     chooseMigrationFolder(defaultPath?: string | null): Promise<string | null>
     /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */
@@ -2190,6 +2276,11 @@ export interface YuyuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a file a plugin made of what the user exports. The path written, true
+     * where a browser downloaded it, or false when the user cancelled.
+     */
+    exportFile(name: string, content: ArrayBuffer): Promise<string | boolean>
     /**
      * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
      * when the user cancelled.
@@ -2221,6 +2312,7 @@ export interface YuyuApi {
     crashNotice(): Promise<number | null>
     dismissCrashNotice(): Promise<void>
   }
+  graphics: GraphicsApi
   diagnostics: {
     /** Deletes the detailed records; refused while they are on. */
     clearVerbose(): Promise<void>
@@ -2288,9 +2380,13 @@ export interface YuyuApi {
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
     list(): Promise<NativePluginRecord[]>
-    install(id: NativePluginId): Promise<NativePluginRecord>
+    install(id: NativePluginId, acceptRecall?: string): Promise<NativePluginRecord>
     uninstall(id: NativePluginId): Promise<NativePluginRecord>
-    setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
+    setEnabled(
+      id: NativePluginId,
+      enabled: boolean,
+      acceptRecall?: string,
+    ): Promise<NativePluginRecord>
     restart(id: NativePluginId): Promise<NativePluginRecord>
     checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
     update(id: NativePluginId): Promise<NativePluginRecord>
@@ -2316,6 +2412,8 @@ export interface YuyuApi {
     /** Stops waiting to restart; the update stays ready. */
     cancelRestartWhenIdle(): Promise<void>
     dismiss(): Promise<void>
+    /** Skips a version on this computer, or with null stops skipping. */
+    skip(version: string | null): Promise<UpdateStatus>
     /** Fetches or reads cached Markdown release notes for a specific version. */
     releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
     /** 聚合获取从当前版本到目标版本区间内的倒序发布说明（支持离线与单版本回退）。 */

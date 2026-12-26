@@ -1,11 +1,12 @@
 import type { AccountProfile, AccountStatus } from '@shared/account'
+import { accountBalances } from '@shared/account-balances'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import { NO_BALANCE_ENDPOINT_ERROR, type ModelProvider } from '@shared/providers'
 import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
 import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
-import type { UpdateStatus } from '@shared/updates'
+import { isUpdateSkipped, type UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import {
   formatPlanPoolTitle,
@@ -419,7 +420,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
       })
     }
     const windows = cardWindows(limits, now)
-    const balances = agent.balances ?? []
+    const balances = accountBalances(agent)
     if (windows.length === 0 && balances.length === 0) return []
     const { ringWindows, exhaustedSecondary } = ringSummaryFor(
       agent.harnessId,
@@ -436,7 +437,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
         harnessId: agent.harnessId,
         agentName: agent.name,
         name,
-        tier: planTier(agent.account),
+        tier: agent.balance ? null : planTier(agent.account),
         windows,
         ringWindows,
         exhaustedSecondary,
@@ -551,6 +552,8 @@ export interface RingCardRef {
   email: string | null
   /** The custom API of an `apiCard`, which only its own key matches. */
   providerId?: string
+  /** The vendor's own id for the account, hashed; absent when only the email tells it. */
+  accountId?: string
   /** True when the kept card originates from an external quota source (matched strictly by key). */
   external?: boolean
 }
@@ -576,6 +579,7 @@ export function ringCardRef(card: PlanCard): RingCardRef {
     agentId: card.agentId,
     email: normalizedEmail(card.account),
     ...(card.api ? { providerId: card.api.providerId } : {}),
+    ...(card.account?.id ? { accountId: card.account.id } : {}),
     ...(card.externalSourceTitle ? { external: true } : {}),
   }
 }
@@ -611,6 +615,8 @@ export function ringCard(
     if (card.agentId !== kept.agentId || !card.hostIds.includes(kept.hostId)) continue
     const email = normalizedEmail(card.account)
     if (kept.email !== null && email !== null && email !== kept.email) continue
+    const accountId = card.account?.id
+    if (kept.accountId && accountId && accountId !== kept.accountId) continue
     if (!enriched || cardRank(card) > cardRank(enriched)) enriched = card
   }
   return enriched
@@ -727,12 +733,12 @@ export function settingsAttention({
   if (!dot) return false
   const state = status?.state
   const appDismissed =
-    (state?.kind === 'ready' || state?.kind === 'available') && status?.dismissed === state.version
+    (state?.kind === 'ready' || state?.kind === 'available') &&
+    status?.dismissed === state.version &&
+    !isUpdateSkipped(status, state.version)
   return (
     appDismissed ||
     fleetPending ||
-    items.some(
-      (item) => (item.kind === 'harness' || item.kind === 'browser-extension') && item.skipped,
-    )
+    items.some((item) => item.kind === 'browser-extension' && item.skipped)
   )
 }

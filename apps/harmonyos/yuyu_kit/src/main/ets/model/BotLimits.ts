@@ -3,6 +3,7 @@ export interface BotLimits {
   maxDaily: number | null;
   timeLimitMinutes: number | null;
   maxUnattendedRounds: number | null;
+  inactivityLimitMinutes?: number | null;
 }
 
 export function standardBotLimits(): BotLimits {

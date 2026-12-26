@@ -29,6 +29,7 @@ jobs:
       lint: ${{ steps.changes.outputs.lint }}
       go: ${{ steps.changes.outputs.go }}
       relay: ${{ steps.changes.outputs.relay }}
+      old_node: ${{ steps.changes.outputs.old_node }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
       build: ${{ steps.changes.outputs.build }}
       gui: ${{ steps.changes.outputs.gui }}
@@ -57,6 +58,9 @@ jobs:
           if grep -q '^services/relay/' <<< "$changed"; then
             echo 'relay=true' >> "$GITHUB_OUTPUT"
           fi
+          if grep -qE '^(services/relay/|src/remote-host/|src/shared/remote/|tools/install/old-relay\.mjs$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            echo 'old_node=true' >> "$GITHUB_OUTPUT"
+          fi
           if [ "$GITHUB_BASE_REF" = main ] || grep -qE '^(electron\.vite\.config\.ts|vite\.[^/]*config\.mts|electron-builder[^/]*\.yml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$' <<< "$changed"; then
             echo 'build=true' >> "$GITHUB_OUTPUT"
           fi
@@ -78,6 +82,21 @@ jobs:
       # Android 8 and 9 throw on \p{Is...}, and no test here runs on them. \p{sc=Han} works on all.
       - name: Check Android's regular expressions
         run: "! git grep -nE '\\\\[pP]\\{\\^?Is' -- apps/android tools/yuyu/android-strings.mjs"
+      - name: Check for system spinners on phones
+        run: |
+          set -o pipefail
+          spinners='UIActivityIndicatorView|CircularProgressIndicator|LoadingProgress'
+          { git grep -IlzwE "$spinners" -- 'apps/ios/*.swift' 'apps/android/*.kt' 'apps/android/*.java' \
+              'apps/harmonyos/*.ets' 'apps/harmonyos/*.ts' ':!*/Tests/*' ':!*/test/*' \
+              ':!*/androidTest/*' ':!*/ohosTest/*' ':!*.test.*' ':!*.spec.*' || test $? = 1; } |
+            while IFS= read -r -d '' file; do
+              # Keep line numbers while removing comments and quoted strings.
+              if perl -0777 -pe 's{(["\x27])(?:\\.|(?!\1)[^\\\n])*\1|//[^\n]*|/\*.*?\*/}{$& =~ s/[^\n]/ /gr}gse' "$file" |
+                grep -nwE "$spinners"; then
+                echo "::error file=$file::Use loading dots instead of a system spinner"
+                exit 1
+              fi
+            done
       - name: Check what plugins rely on
         run: node tools/yuyu/plugin-contract.mjs
       # A pull request into dev that leaves the bridge alone must not fail for one that did not.
@@ -239,6 +258,33 @@ jobs:
         working-directory: services/relay
         run: go test -race ./...
 
+  old-node:
+    name: Old relay node (0.2.2)
+    needs: quick
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.old_node == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: services/relay/go.mod
+          cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Fetch 0.2.2 relay node
+        run: node tools/install/old-relay.mjs
+      - name: Test against 0.2.2 relay node
+        run: pnpm exec vitest run src/remote-host/old-node.test.ts
+        env:
+          YUYU_OLD_RELAY_BIN: ${{ github.workspace }}/out/old-relay/0.2.2/yuyu-relay
+
   # Opens the built app and clicks through every page. CI below does not wait for it yet, so a red
   # one shows on the pull request without blocking it.
   gui-smoke:
@@ -296,7 +342,7 @@ jobs:
   # runs no tests, so the push reports under another name and cannot stand in for it.
   check:
     name: ${{ github.event_name == 'pull_request' && 'CI' || 'CI (push)' }}
-    needs: [quick, typecheck, lint, test, go]
+    needs: [quick, typecheck, lint, test, go, old-node]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -318,7 +364,8 @@ jobs:
                 typecheck: ($o.typecheck == "true"),
                 lint: ($o.lint == "true"),
                 test: ($o.code == "true" and $event == "pull_request"),
-                go: ($o.go == "true" or $o.relay == "true")
+                go: ($o.go == "true" or $o.relay == "true"),
+                "old-node": ($o.old_node == "true" and $event == "pull_request")
               } as $needed
             | ($needed + . | keys[]) as $job
             | (.[$job].result // "missing") as $result

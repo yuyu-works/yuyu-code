@@ -3,7 +3,9 @@ import {
   BUILTIN_GROUPS_INITIAL_VISIBLE,
   BUILTIN_GROUP_DISPLAY_ORDER,
   countInstalledOnComputer,
+  countInstalledTabs,
   excludeLiftedItems,
+  otherInstalledTabs,
   partitionNeedsYou,
   summarizeBuiltinContext,
   type NeedsYouCandidate,
@@ -272,5 +274,97 @@ describe('summarizeBuiltinContext', () => {
       'marketplace',
       'memory',
     ])
+  })
+})
+
+describe('countInstalledTabs', () => {
+  it('keeps plugin and total counts unknown until the list is readable', () => {
+    const counts = countInstalledTabs({
+      plugins: null,
+      nativePlugins: 1,
+      mcp: 2,
+      skills: 0,
+      workflows: 0,
+      userThemes: 0,
+      avatarPacks: 0,
+    })
+    expect(counts.plugins).toBeUndefined()
+    expect(counts.total).toBeUndefined()
+    expect(otherInstalledTabs('skills', counts)).toEqual([{ id: 'mcp', count: 2 }])
+    expect(otherInstalledTabs('plugins', counts)).toEqual([])
+  })
+
+  it('counts only user-installed items and leaves the built-in theme out of the total', () => {
+    expect(
+      countInstalledTabs({
+        plugins: 0,
+        nativePlugins: 0,
+        mcp: 0,
+        skills: 0,
+        workflows: 0,
+        userThemes: 0,
+        avatarPacks: 0,
+      }),
+    ).toEqual({
+      plugins: 0,
+      mcp: 0,
+      skills: 0,
+      workflows: 0,
+      themes: 0,
+      avatars: 0,
+      total: 0,
+    })
+
+    expect(
+      countInstalledTabs({
+        plugins: 1,
+        nativePlugins: 2,
+        mcp: 3,
+        skills: 4,
+        workflows: 1,
+        userThemes: 2,
+        avatarPacks: 1,
+      }),
+    ).toEqual({
+      plugins: 3,
+      mcp: 3,
+      skills: 4,
+      workflows: 1,
+      themes: 2,
+      avatars: 1,
+      total: 14,
+    })
+  })
+  it('lists other tabs that hold installed items only when the current tab is empty', () => {
+    const counts = countInstalledTabs({
+      plugins: 0,
+      nativePlugins: 0,
+      mcp: 2,
+      skills: 0,
+      workflows: 1,
+      userThemes: 1,
+      avatarPacks: 0,
+    })
+    expect(otherInstalledTabs('plugins', counts)).toEqual([
+      { id: 'mcp', count: 2 },
+      { id: 'workflows', count: 1 },
+      { id: 'themes', count: 1 },
+    ])
+    expect(otherInstalledTabs('mcp', counts)).toEqual([])
+    expect(otherInstalledTabs('builtin', counts)).toEqual([])
+    expect(
+      otherInstalledTabs(
+        'plugins',
+        countInstalledTabs({
+          plugins: 0,
+          nativePlugins: 0,
+          mcp: 0,
+          skills: 0,
+          workflows: 0,
+          userThemes: 0,
+          avatarPacks: 0,
+        }),
+      ),
+    ).toEqual([])
   })
 })

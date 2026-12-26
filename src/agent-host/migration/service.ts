@@ -4,8 +4,9 @@
 // Memory, Routines, and ProjectScripts — without ever mutating external tool directories or
 // executing repo init scripts.
 
+import { append } from '@shared/append'
 import { randomUUID } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
@@ -50,11 +51,7 @@ import {
   type ProjectScript,
 } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
-import type {
-  ImportReplicaTurn,
-  SessionImportParams,
-  SessionImportTier,
-} from '@shared/session-import'
+import type { SessionImportTier } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { configLocations } from '../agent-details'
@@ -62,8 +59,10 @@ import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
 import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
-import { pathKey } from '../paths'
+import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
+import type { DiskReplicaTurn } from '../session-import/reader-types'
+import type { TitledImportParams } from '../sessions/imports'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
 import {
@@ -101,13 +100,13 @@ export interface MigrationServiceDeps {
     nativeSessionId: string
     remoteSessionId?: string | null
   }) => { sessionId: string; projectPath: string } | null
-  importSession: (params: SessionImportParams) => Promise<SessionSummary>
+  importSession: (params: TitledImportParams) => Promise<SessionSummary>
   /** Reads a session's turns, read-only, from the files its harness keeps in `configDir`. */
   readSessionTurns?: (source: {
     harnessId: HarnessId
     configDir: string | null
     nativeSessionId: string
-  }) => Promise<ImportReplicaTurn[]>
+  }) => Promise<DiskReplicaTurn[]>
   listBots: () => Promise<BotView[]>
   createBot: (draft: BotDraft) => Promise<BotView>
   writeBotWorkspaceFiles?: (botId: string, files: readonly BotMoveFile[]) => Promise<void>
@@ -132,14 +131,6 @@ async function dirExists(folderPath: string): Promise<boolean> {
     return (await stat(folderPath)).isDirectory()
   } catch {
     return false
-  }
-}
-
-async function canonicalPath(folderPath: string): Promise<string> {
-  try {
-    return await realpath(folderPath)
-  } catch {
-    return folderPath
   }
 }
 
@@ -295,7 +286,7 @@ export class MigrationService {
       }),
       this.deps.runner.getCacheStatus(),
     ])
-    return { sources, cache }
+    return { sources, cache, canMigrate: this.deps.runner.canMigrate() }
   }
 
   cacheStatus(): Promise<MigrationCacheStatus> {
@@ -520,23 +511,40 @@ export class MigrationService {
     )
   }
 
+  /**
+   * Tells what becomes of each project of a plan, called once for each in order. The preview and
+   * the import both ask this, so they agree. Folders are the same when their real paths are,
+   * whichever link, case or trailing separator the plan names them by.
+   */
+  private async projectStandings(): Promise<
+    (projectPath: string) => Promise<'new' | 'existing' | 'repeated'>
+  > {
+    const { platform } = this.deps
+    const keyOf = async (folder: string): Promise<string> =>
+      pathKey(await canonicalPath(normalizeLocalPath(folder, platform)), platform)
+    const existing = new Set<string>()
+    for (const project of this.deps.listProjects()) existing.add(await keyOf(project.path))
+    const seen = new Set<string>()
+    return async (projectPath) => {
+      const key = await keyOf(projectPath)
+      if (seen.has(key)) return 'repeated'
+      seen.add(key)
+      return existing.has(key) ? 'existing' : 'new'
+    }
+  }
+
   /** Computes deduplicated review summary counts against current Kettu projects and sessions. */
   async buildSummary(plan: MigrationPlanV1): Promise<MigrationPreviewSummary> {
-    // Deduplicate against existing Kettu projects (comparing both raw & realpath keys).
-    const existingProjectKeys = new Set<string>()
-    for (const p of this.deps.listProjects()) {
-      existingProjectKeys.add(pathKey(p.path, this.deps.platform))
-      existingProjectKeys.add(pathKey(await canonicalPath(p.path), this.deps.platform))
-    }
-
+    const standingOf = await this.projectStandings()
+    const projectNames: string[] = []
     let projectsAlreadyAdded = 0
+    let projectsRepeated = 0
     const worktreeSet = new Set<string>()
     for (const project of plan.projects) {
-      const rawKey = pathKey(project.path, this.deps.platform)
-      const realKey = pathKey(await canonicalPath(project.path), this.deps.platform)
-      if (existingProjectKeys.has(rawKey) || existingProjectKeys.has(realKey)) {
-        projectsAlreadyAdded += 1
-      }
+      const standing = await standingOf(project.path)
+      if (standing === 'repeated') projectsRepeated += 1
+      else projectNames.push(project.name)
+      if (standing === 'existing') projectsAlreadyAdded += 1
       for (const wt of project.worktreePaths) {
         worktreeSet.add(pathKey(wt, this.deps.platform))
       }
@@ -567,10 +575,11 @@ export class MigrationService {
     const botPausedRoutinesCount = plan.bots.reduce((sum, bot) => sum + bot.routines.length, 0)
 
     return {
-      projectsTotal: plan.projects.length,
-      projectsNew: Math.max(0, plan.projects.length - projectsAlreadyAdded),
+      projectsTotal: projectNames.length,
+      projectsNew: projectNames.length - projectsAlreadyAdded,
       projectsAlreadyAdded,
-      projectNames: plan.projects.map((p) => p.name),
+      projectsRepeated,
+      projectNames,
       externalWorktreesCount: worktreeSet.size,
       sessionsTotal: plan.sessions.length,
       sessionsNew: Math.max(0, plan.sessions.length - sessionsAlreadyImported),
@@ -639,6 +648,7 @@ export class MigrationService {
   ): Promise<MigrationApplyResult> {
     let projectsAdded = 0
     let projectsSkipped = 0
+    let projectsRepeated = 0
     let projectsFailed = 0
     let sessionsImported = 0
     let sessionsNativeImported = 0
@@ -658,18 +668,14 @@ export class MigrationService {
       errors.push(`"${warning.label}": ${warning.message}`)
     }
 
-    // 1. Projects (deduplicated against existing Kettu projects, honoring symlink realpaths)
-    const registeredKeys = new Set<string>()
-    for (const existing of this.deps.listProjects()) {
-      registeredKeys.add(pathKey(existing.path, this.deps.platform))
-      registeredKeys.add(pathKey(await canonicalPath(existing.path), this.deps.platform))
-    }
+    // 1. Projects (deduplicated by real path, against Kettu's own and within the plan)
     if (options.importProjects) {
+      const standingOf = await this.projectStandings()
       for (const project of plan.projects) {
-        const rawKey = pathKey(project.path, this.deps.platform)
-        const realKey = pathKey(await canonicalPath(project.path), this.deps.platform)
-        if (registeredKeys.has(rawKey) || registeredKeys.has(realKey)) {
-          projectsSkipped += 1
+        const standing = await standingOf(project.path)
+        if (standing !== 'new') {
+          if (standing === 'existing') projectsSkipped += 1
+          else projectsRepeated += 1
           continue
         }
         if (!(await dirExists(project.path))) {
@@ -684,10 +690,7 @@ export class MigrationService {
           continue
         }
         try {
-          const added = await this.deps.addProject(project.path)
-          registeredKeys.add(pathKey(added.path, this.deps.platform))
-          registeredKeys.add(rawKey)
-          registeredKeys.add(realKey)
+          await this.deps.addProject(project.path)
           projectsAdded += 1
         } catch (error) {
           projectsFailed += 1
@@ -736,7 +739,7 @@ export class MigrationService {
           ? 'replica'
           : mapTier(session.tier)
 
-        let turns: ImportReplicaTurn[] = (session.transcript ?? []).map((turn) => {
+        let turns: DiskReplicaTurn[] = (session.transcript ?? []).map((turn) => {
           const parsedTs = turn.timestamp ? Date.parse(turn.timestamp) : NaN
           return {
             role: turn.role,
@@ -776,6 +779,9 @@ export class MigrationService {
                   .catch(() => [])
               : undefined
           turns = (stored ?? []).filter((turn) => !scanMigrationTextForSecrets(turn.text))
+          if (stored?.[0]?.olderOmitted && turns[0]) {
+            turns = [{ ...turns[0], olderOmitted: true }, ...turns.slice(1)]
+          }
           if (turns.length === 0) {
             // An empty copy would only keep a later run from bringing the real session.
             failSession(t('migration.isolatedHistoryMissing', { path: target.sourceDir }))
@@ -783,7 +789,7 @@ export class MigrationService {
           }
         }
 
-        const importParams: SessionImportParams = {
+        const importParams: TitledImportParams = {
           agentId: target.agentId,
           acpSessionId: target.importId,
           projectPath: rootExists ? session.projectRoot : session.cwd,
@@ -791,6 +797,7 @@ export class MigrationService {
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
           ...(target.configDir !== null ? { configDir: target.configDir } : {}),
           tier: effectiveTier,
+          ...(session.title ? { title: session.title } : {}),
           autoAddProject: options.importProjects,
           ...(session.externalWorktree ? { externalWorktree: true } : {}),
           ...(effectiveTier === 'replica'
@@ -933,7 +940,7 @@ export class MigrationService {
             createdBotIds.push(created.id)
             if (workspace) {
               offlinePackage?.onRestored()
-              skippedItems.push(...workspace.skipped)
+              append(skippedItems, workspace.skipped)
             }
 
             if (workspace && workspace.files.length > 0) {
@@ -1115,6 +1122,7 @@ export class MigrationService {
     return {
       projectsAdded,
       projectsSkipped,
+      projectsRepeated,
       projectsFailed,
       sessionsImported,
       sessionsNativeImported,

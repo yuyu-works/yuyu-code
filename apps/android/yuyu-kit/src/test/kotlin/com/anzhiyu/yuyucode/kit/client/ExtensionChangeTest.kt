@@ -53,7 +53,8 @@ class ExtensionChangeTest {
         for (decision in ExtensionChangeEntry.Decision.entries) {
             client.answerExtensionChange("s", "e1", decision)
             assertEquals("market.answerExtensionChange", channel.lastRequest?.method)
-            val expected = """{"sessionId":"s","entryId":"e1","decision":"${decision.rawValue}","locale":"en"}"""
+            val shownPart = if (decision == ExtensionChangeEntry.Decision.CONFIRM) ""","shown":["allowedTools"]""" else ""
+            val expected = """{"sessionId":"s","entryId":"e1","decision":"${decision.rawValue}"$shownPart,"locale":"en"}"""
             assertEquals(Json.parseToJsonElement(expected), channel.lastRequest?.params)
         }
     }

@@ -30,7 +30,9 @@ import {
   remoteDesktopTakesClicks,
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
+  sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
+  setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
@@ -280,6 +282,8 @@ vi.mock('@renderer/lib/platform', () => ({
   isWindows: false,
   isLinux: false,
   isWeb: false,
+  multiHost: true,
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/stores/view', () => ({
@@ -1248,6 +1252,66 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it('keeps that the computer is locked apart from its other notices (#5790)', async () => {
+    const fake = createFakeBinaryHandle()
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ width: 1280, height: 720, close: vi.fn() })),
+    )
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    const session = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]!
+    const notify = (code: RemoteDesktopNoticeCode): void =>
+      fake.emit({ type: 'control', message: { type: 'notice', code, message: '' } })
+    let seq = 0
+    const picture = async (): Promise<void> => {
+      fake.emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          seq: ++seq,
+          timestampUs: fakeNow * 1000,
+          width: 1280,
+          height: 720,
+          payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        },
+      })
+      await flushMicrotasks()
+    }
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+    notify('screen_locked')
+    expect(session().locked).toBe('dark')
+    // A picture sent before the lock still arrives.
+    fakeNow += 500
+    await picture()
+    expect(session().locked).toBe('dark')
+    // The display sleeps and wakes while the computer stays locked.
+    notify('display_asleep')
+    expect(session()).toMatchObject({ locked: 'dark', notice: { code: 'display_asleep' } })
+    // One that comes later shows the lock screen itself, so it stays in view.
+    fakeNow += 5_000
+    await picture()
+    expect(session()).toMatchObject({ locked: 'pictured', notice: null })
+    notify('screen_unlocked')
+    expect(session().locked).toBeNull()
+
+    notify('screen_locked')
+    reconnectRemoteDesktopSession('host-a', 'Studio PC')
+    expect(session().locked).toBeNull()
+  })
+
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
@@ -1621,6 +1685,371 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
   })
 
+  const cursorImage = {
+    type: 'cursor.image' as const,
+    id: '1234567890abcdef',
+    width: 4,
+    height: 4,
+    hotX: 1,
+    hotY: 2,
+    png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+  }
+
+  function cursorSession(mode: 'control' | 'view' = 'control') {
+    const fake = createFakeBinaryHandle()
+    const style = { cursor: '' }
+    const open = vi.fn(() => fake.handle)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: open,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 300_000,
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    const sink = { ...noopCanvasSink, canvas: { style } }
+    attachRemoteDesktopViewer('pointer', 'Mac', sink, { initialMode: mode })
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    const frame = (seq: number, cursorIncluded = false) =>
+      fake.emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded,
+          hardwareEncoded: false,
+          seq,
+          timestampUs: seq * 8333,
+          width: 800,
+          height: 600,
+          payload: new Uint8Array([255, 216, 255, 217]),
+        },
+      })
+    const control = (
+      message: Extract<RemoteDesktopViewerInbound, { type: 'control' }>['message'],
+    ) => fake.emit({ type: 'control', message })
+    const ready = (capabilities: string[] = []) =>
+      control({
+        type: 'session.ready',
+        viewerId: 'v',
+        mode,
+        codec: 'jpeg',
+        hardware: false,
+        width: 800,
+        height: 600,
+        displays: [],
+        activeDisplayIndex: 0,
+        capabilities,
+      })
+    ready(['cursor.image'])
+    const state = {
+      type: 'cursor.state' as const,
+      x: 0.25,
+      y: 0.75,
+      visible: true,
+      shape: 'pointingHand' as const,
+    }
+    const snapshot = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('pointer')]!
+    return { fake, control, ready, state, snapshot, open, style, frame }
+  }
+
+  it('sets the native cursor for all six shapes without showing a second pointer', async () => {
+    const t = cursorSession()
+    t.frame(1)
+    await Promise.resolve()
+    const before = t.snapshot()
+    for (const [shape, css] of [
+      ['pointingHand', 'pointer'],
+      ['ibeam', 'text'],
+      ['crosshair', 'crosshair'],
+      ['resizeHorizontal', 'ew-resize'],
+      ['resizeVertical', 'ns-resize'],
+      ['arrow', 'default'],
+    ] as const) {
+      t.control({ ...t.state, shape })
+      expect(t.style.cursor).toBe(css)
+      expect(t.snapshot().cursor.visible).toBe(false)
+      expect(t.snapshot()).toBe(before)
+    }
+    t.frame(2, true)
+    expect(t.style.cursor).toBe('')
+    expect(t.open).toHaveBeenCalledWith('pointer', expect.objectContaining({ cursorImages: true }))
+  })
+
+  it('uses only negotiated PNG cursors with matching ids, sizes and point hotspots', async () => {
+    const t = cursorSession()
+    vi.stubGlobal('CSS', { supports: () => true })
+    t.frame(1)
+    await Promise.resolve()
+    const state = { ...t.state, image: cursorImage.id }
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+    for (const bad of [
+      { png: 'PHN2Zz4=' },
+      { png: cursorImage.png.slice(0, -4) },
+      { png: 'x'.repeat(49152) },
+      { png: cursorImage.png.replace('gukL', 'bbbb') },
+      { hotX: -1 },
+      { hotY: 4 },
+      { width: 129 },
+      { width: 8 },
+      { height: 0 },
+      { hotY: 1.5 },
+      { id: '1234567890abcdeF' },
+      { id: '0000000000000000' },
+    ]) {
+      t.control({ ...cursorImage, ...bad })
+      t.control(state)
+      expect(t.style.cursor).toBe('pointer')
+    }
+    t.control(cursorImage)
+    const url = `url("data:image/png;base64,${cursorImage.png}")`
+    expect(t.style.cursor).toBe(`image-set(${url} 2x) 1 2, pointer`)
+    vi.stubGlobal('CSS', { supports: () => false })
+    t.control({ ...state, shape: 'arrow' })
+    expect(t.style.cursor).toBe('default')
+    vi.stubGlobal('CSS', { supports: () => true })
+    for (let i = 1; i <= 64; i++)
+      t.control({ ...cursorImage, id: i.toString(16).padStart(16, '0') })
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+    t.ready()
+    t.control(cursorImage)
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+  })
+
+  it('uses a plain cursor URL only for 1x images without image-set support', async () => {
+    const t = cursorSession()
+    vi.stubGlobal('CSS', { supports: (_: string, value: string) => value.startsWith('url') })
+    t.frame(1)
+    await Promise.resolve()
+    const single = { ...cursorImage, id: 'fedcba9876543210', width: 8, height: 8 }
+    t.control(single)
+    t.control({ ...t.state, image: single.id })
+    expect(t.style.cursor).toBe(`url("data:image/png;base64,${single.png}") 1 2, pointer`)
+    t.control(cursorImage)
+    t.control({ ...t.state, image: cursorImage.id })
+    expect(t.style.cursor).toBe('pointer')
+  })
+
+  it('positions the hand and a custom cursor by their hotspots while watching', async () => {
+    const t = cursorSession('view')
+    t.frame(1)
+    await Promise.resolve()
+    t.control(t.state)
+    expect(t.style.cursor).toBe('')
+    expect(t.snapshot().cursor).toMatchObject({
+      shape: 'pointingHand',
+      visible: true,
+      transform: 'translate(25%, 75%) translate(-8px, -2px)',
+    })
+    t.control({ ...t.state, image: cursorImage.id })
+    t.control(cursorImage)
+    expect(t.snapshot().cursor).toMatchObject({
+      picture: cursorImage,
+      transform: 'translate(25%, 75%) translate(-1px, -2px)',
+    })
+    t.control({ ...t.state, x: 0.5, visible: false })
+    expect(t.snapshot().cursor.visible).toBe(false)
+  })
+
+  it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
+    const t = cursorSession('view')
+    t.frame(1)
+    await Promise.resolve()
+    t.control(t.state)
+    const pane = { style: { cursor: '' } }
+    const sink = { ...noopCanvasSink, canvas: pane }
+    attachRemoteDesktopViewer('pointer', 'Mac', sink)
+    expect(pane.style.cursor).toBe('')
+    const mode = (mode: 'control' | 'view') =>
+      t.control({ type: 'mode.changed', mode, viewerId: 'v', activeController: null })
+    mode('control')
+    expect(pane.style.cursor).toBe('pointer')
+    t.control({ ...t.state, shape: 'ibeam' })
+    expect(pane.style.cursor).toBe('text')
+    setRemoteDesktopCanvasInteractive('pointer', pane, false)
+    expect(pane.style.cursor).toBe('')
+    setRemoteDesktopCanvasInteractive('pointer', pane, true)
+    expect(pane.style.cursor).toBe('text')
+    mode('view')
+    expect(pane.style.cursor).toBe('')
+    mode('control')
+    const full = { style: { cursor: '' } }
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
+    expect(pane.style.cursor).toBe('')
+    expect(full.style.cursor).toBe('text')
+  })
+
+  it('sends the first and last moves, caps a burst and flushes before a button', () => {
+    const t = cursorSession()
+    const inputs = () => t.fake.sent.flatMap((msg) => (msg.type === 'input' ? [msg.event] : []))
+    const move = (x: number) =>
+      sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 1 / 3 })
+    const tick = (ms: number) => {
+      fakeNow += ms
+      vi.advanceTimersByTime(ms)
+    }
+    move(0)
+    expect(inputs()).toEqual([{ kind: 'mouseMove', x: 0, y: 0.33333 }])
+    for (let i = 1; i < 1000; i++) {
+      tick(1)
+      move(i / 1000)
+    }
+    expect(inputs().length).toBeLessThanOrEqual(63)
+    expect(inputs().length).toBeGreaterThan(60)
+    tick(16)
+    expect(inputs().at(-1)).toMatchObject({ x: 0.999 })
+    tick(500)
+    move(0.1)
+    expect(inputs().at(-1)).toMatchObject({ x: 0.1 })
+    move(0.2)
+    move(0.3)
+    sendRemoteDesktopInput('pointer', {
+      kind: 'mouseButton',
+      button: 'left',
+      action: 'down',
+      x: 1 / 3,
+      y: 0.5,
+    })
+    tick(50)
+    expect(inputs().slice(-3)).toMatchObject([
+      { x: 0.1 },
+      { x: 0.3 },
+      { kind: 'mouseButton', x: 0.33333 },
+    ])
+  })
+
+  it('keeps sending moves after RPC fallback while input replies are pending', async () => {
+    const fake = createFakeBinaryHandle()
+    const reply = createDeferred<{ ok: true }>()
+    const input = vi.fn().mockReturnValue(reply.promise)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockImplementation((_host: unknown, method: string, params: unknown) => {
+        if (method === 'remoteDesktop.input') return input(params)
+        if (method === 'remoteDesktop.open')
+          return Promise.resolve({
+            viewerId: 'v',
+            mode: 'control',
+            codec: 'jpeg',
+            displays: [],
+            activeDisplayIndex: 0,
+            activeController: null,
+            hardwareEncoder: false,
+            width: 800,
+            height: 600,
+          })
+        return Promise.resolve(makeStatus())
+      }),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      monotonicMs: () => fakeNow,
+    })
+    attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink)
+    fake.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
+    await flushMicrotasks()
+    const move = (x: number) => sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 0 })
+    move(0)
+    move(0.25)
+    move(0.5)
+    expect(input).toHaveBeenCalledTimes(1)
+    fakeNow += 16
+    vi.advanceTimersByTime(16)
+    expect(input).toHaveBeenCalledTimes(2)
+    expect(input).toHaveBeenLastCalledWith({
+      viewerId: 'v',
+      event: { kind: 'mouseMove', x: 0.5, y: 0 },
+    })
+    reply.resolve({ ok: true })
+    await flushMicrotasks()
+    expect(input).toHaveBeenCalledTimes(2)
+  })
+
+  it('captures the pointer before waiting for the mouse click count', () => {
+    const presses = new RemoteDesktopMousePresses()
+    const setPointerCapture = vi.fn()
+    const event = { pointerType: 'mouse', pointerId: 5, currentTarget: { setPointerCapture } }
+    const press = presses.pointerDown(event, true)
+    expect(setPointerCapture).toHaveBeenCalledWith(5)
+    expect(press).toBeNull()
+  })
+
+  it.each(['up', 'cancel', 'lost', 'blur'])('releases a captured drag once on %s', async (end) => {
+    const t = cursorSession()
+    const { createRemotePointer } = await import('./remote-pointer')
+    const pointer = createRemotePointer('pointer')
+    const canvas = {
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 100 }),
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      hasPointerCapture: () => true,
+    }
+    function event(clientX: number, clientY: number) {
+      return {
+        currentTarget: canvas,
+        pointerType: 'mouse',
+        pointerId: 3,
+        button: 2,
+        clientX,
+        clientY,
+        preventDefault: vi.fn(),
+        nativeEvent: {},
+      } as unknown as import('react').PointerEvent<HTMLCanvasElement>
+    }
+    const outside = event(150, -50)
+    pointer.onPointerDown(event(60, 70))
+    expect(canvas.setPointerCapture).toHaveBeenCalledWith(3)
+    pointer.onPointerMove(outside)
+    if (end === 'up') pointer.onPointerUp(outside)
+    if (end === 'cancel') pointer.onPointerCancel(event(0, 0))
+    if (end === 'lost') pointer.onLostPointerCapture(event(0, 0))
+    if (end === 'blur') pointer.blur()
+    const inputs = t.fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+    expect(inputs).toMatchObject([
+      { kind: 'mouseButton', button: 'right', action: 'down', x: 0.5, y: 0.5 },
+      { kind: 'mouseMove', x: 1, y: 0 },
+      { kind: 'mouseButton', button: 'right', action: 'up', x: 1, y: 0 },
+    ])
+    expect(t.fake.sent.filter((m) => m.type === 'input.releaseAll')).toHaveLength(
+      end === 'up' ? 0 : 1,
+    )
+
+    const sent = t.fake.sent.length
+    pointer.onLostPointerCapture(outside)
+    pointer.onPointerUp(outside)
+    expect(t.fake.sent).toHaveLength(sent)
+  })
+
+  it('renders at most ten times for 120 frames and repeated cursor reports in a second', async () => {
+    const t = cursorSession('view')
+    const window = mountHook(() =>
+      useRemoteDesktopSessionsStore((s) => s.byKey[remoteDesktopSessionKey('pointer')]),
+    )
+    const start = window.renderCount
+    let changes = 0
+    for (let i = 0; i < 120; i++) {
+      const before = t.snapshot()
+      t.frame(i)
+      t.control(t.state)
+      await vi.advanceTimersByTimeAsync(0)
+      if (before.fps !== t.snapshot().fps) changes++
+      fakeNow += 8.333
+    }
+    expect(window.renderCount - start).toBeLessThanOrEqual(10)
+    expect(changes).toBe(4)
+    expect(t.snapshot().fps).toBeGreaterThan(80)
+    expect(t.snapshot().droppedFrames).toBe(0)
+    const last = t.snapshot()
+    t.control(t.state)
+    expect(t.snapshot()).toBe(last)
+    window.unmount()
+  })
+
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
@@ -1656,12 +2085,15 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const takesClicks = remoteDesktopTakesClicks('host-clicks')
       return [
         ...[1, 2].flatMap((detail) => [
-          presses.pointerDown(pointerType, takesClicks),
+          presses.pointerDown(
+            { pointerType, pointerId: 1, currentTarget: { setPointerCapture: vi.fn() } },
+            takesClicks,
+          ),
           presses.mouseDown(detail),
           presses.pointerUp(),
         ]),
         presses.doubleClick(),
-      ].filter((press) => press !== null)
+      ].filter((press) => press != null)
     }
     const uncounted = [
       { action: 'down' },
@@ -1691,7 +2123,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it('counts no further than the host takes, and only the press that began at the pointer', () => {
     const presses = new RemoteDesktopMousePresses()
-    expect(presses.pointerDown('mouse', true)).toBeNull()
+    expect(
+      presses.pointerDown(
+        { pointerType: 'mouse', pointerId: 1, currentTarget: { setPointerCapture: vi.fn() } },
+        true,
+      ),
+    ).toBeNull()
     expect(presses.mouseDown(12)).toEqual({ action: 'down', clicks: 9 })
     // A second button pressed meanwhile has no pointerdown, and no pointerup would release it.
     expect(presses.mouseDown(1)).toBeNull()
@@ -2768,12 +3205,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 })
 
 describe('computeRemoteDesktopAvailability conditional sidebar visibility', () => {
-  it('stays hidden when neither local nor any paired host has installed the plugin', () => {
+  it('stays hidden when this computer is off and no paired one has a screen to share', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: false,
+      localAllowed: false,
       cachedStatuses: {
         self: makeStatus({ installed: false }),
-        'host-a': makeStatus({ supported: true, installed: false }),
         'linux-daemon': makeStatus({ supported: false, installed: false }),
       },
       sessions: {},
@@ -2784,32 +3220,32 @@ describe('computeRemoteDesktopAvailability conditional sidebar visibility', () =
     expect(result.agentCount).toBe(0)
   })
 
-  it('appears when only the local host has installed the plugin', () => {
+  it('appears when only this computer may be controlled', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: true,
+      localAllowed: true,
       cachedStatuses: {},
       sessions: {},
     })
     expect(result.available).toBe(true)
-    expect(result.localInstalled).toBe(true)
-    expect(result.anyRemoteInstalled).toBe(false)
+    expect(result.localAllowed).toBe(true)
+    expect(result.anyRemoteSupported).toBe(false)
   })
 
-  it('appears when local host has not installed, but a paired remote host has installed', () => {
+  it('appears when a paired computer has a screen to share, on or off', () => {
     const result = computeRemoteDesktopAvailability({
-      localInstalled: false,
+      localAllowed: false,
       cachedStatuses: {
         'host-win': makeStatus({
-          installed: true,
-          enabled: true,
+          supported: true,
+          enabled: false,
           agentOperator: { sessionId: 's-1', agentName: 'Claude Code' },
         }),
       },
       sessions: {},
     })
     expect(result.available).toBe(true)
-    expect(result.localInstalled).toBe(false)
-    expect(result.anyRemoteInstalled).toBe(true)
+    expect(result.localAllowed).toBe(false)
+    expect(result.anyRemoteSupported).toBe(true)
     expect(result.agentCount).toBe(1)
   })
 })

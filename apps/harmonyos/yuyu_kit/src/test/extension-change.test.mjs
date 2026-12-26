@@ -20,7 +20,9 @@ import {
 } from '../main/ets/index.ts';
 import { AttachmentDraft, restoredTile } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import * as botHelpers from '../../../entry/src/main/ets/state/BotHelpers.ts';
+import * as drafts from '../../../entry/src/main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
+import * as sends from '../../../entry/src/main/ets/state/PendingSend.ts';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
@@ -28,6 +30,7 @@ import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/Sessio
 import { withSessionChanges, withThread } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
+import { controls, load, open, textOn } from './ets-page.mjs';
 import {
   extensionChangeAlreadyAnsweredText,
   extensionChangeConfirmLabel,
@@ -37,7 +40,10 @@ import {
   extensionChangeHeadline,
   extensionChangeInboxKindLabel,
   extensionChangeInFlightLabel,
+  EXTENSION_DOCK_PREVIEW_LIMIT,
+  extensionChangeDockPreviewRows,
   extensionChangePreviewRows,
+  extensionDockHasHidden,
   extensionChangeRetryLabel,
   extensionChangeSettledLineText,
   extensionChangeStatusLabel,
@@ -97,9 +103,13 @@ function createAppStoreHarness() {
 
   const deps = {
     ...kit,
+    ...drafts,
+    ...sends,
     ...botHelpers,
     ...requestStore,
     ...swarmProtocol,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
     AttachmentDraft,
     restoredTile,
     normalizeLoadedDraft,
@@ -1382,4 +1392,89 @@ test('Incremental Blocking #2: dismissed extension_change stays filtered across 
     'dismissed ext-1 must stay filtered while live ext-2 remains visible',
   );
   assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredHere, false);
+});
+
+test('Item 7: ExtensionChangeDock prioritizes MCP commands, permissions, and host privilege notice, enables scrollbar, reveals hidden chars, and expands before Install', async () => {
+  const spoof = '\u202Eevil\u200B';
+  const entry = parseExtensionChangeEntry(validInstallWire({
+    kind: 'plugin',
+    title: `Lint${spoof}`,
+    version: '2.0.0',
+    sourceLabel: 'github.com/example/lint',
+    trust: 'external',
+    risk: 'high',
+    runtimeTier: 3,
+    counts: { servers: 1, skills: 2 },
+    servers: [{ name: 'linter', type: 'stdio', runs: `npx lint-mcp ${spoof}` }],
+    permissions: [{ permission: 'network', risk: 'caution' }, { permission: 'read_files', risk: 'normal' }],
+    hasScript: true,
+    hasHooks: true,
+  }));
+  assert.ok(entry);
+
+  // 1. Risk rows (MCP command, permissions, Runs with your permissions) stand before Plugin/Source/Version
+  const dockRows = extensionChangeDockPreviewRows(entry, 'zh-CN');
+  assert.equal(dockRows[0].label, 'MCP · linter');
+  assert.equal(dockRows[1].label, '权限');
+  assert.equal(dockRows[2].value, '以你的权限运行');
+  assert.ok(dockRows.length > EXTENSION_DOCK_PREVIEW_LIMIT);
+  assert.equal(extensionDockHasHidden(dockRows, false), true);
+  assert.equal(extensionDockHasHidden(dockRows, true), false);
+
+  // 2. Render ExtensionChangeDock: visibleText() reveals hidden chars, Install expands first, Decline stays available
+  const palette = {
+    card: '#fff', subtle: '#f5f5f5', ink: '#111', ink2: '#444', ink3: '#777',
+    line: '#ccc', lineSubtle: '#ddd', primaryBg: '#111', primaryInk: '#fff',
+    danger: '#c00', dangerStrong: '#a00', dangerTint: '#fee', control: '#2563eb', controlTint: '#eff6ff',
+  };
+  const dockParts = {
+    ...kit,
+    ...extText,
+    scaledFont: (sz) => sz,
+    HostCallError: class extends Error {},
+    TurnDots: () => {},
+  };
+  Object.assign(dockParts, load('theme/RequestStrings.ets', dockParts));
+  Object.assign(dockParts, load('components/RequestCardParts.ets', dockParts));
+  const { ExtensionChangeDock } = load('components/ExtensionChangeCards.ets', dockParts);
+
+  const submitted = [];
+  const dock = open(ExtensionChangeDock, {
+    entry,
+    answerState: createExtensionChangeAnswerState(),
+    online: true,
+    dockBusy: false,
+    palette,
+    lang: 'zh-CN',
+    onSubmit: (dec) => submitted.push(dec),
+  });
+  const before = textOn(dock);
+  assert.match(before, /MCP · linter/);
+  assert.match(before, /以你的权限运行/);
+  assert.match(before, /\[U\+202E\]/, 'must reveal U+202E via visibleText()');
+  assert.match(before, /\[U\+200B\]/, 'must reveal U+200B via visibleText()');
+  assert.doesNotMatch(before, /\u202E|\u200B/, 'must not leak raw hidden chars');
+  assert.ok(!controls(dock).some((c) => c.label.includes('安装')), 'Install blocked until folded rows are expanded');
+  assert.ok(controls(dock).some((c) => c.label.includes('拒绝')), 'Decline stays available while folded');
+
+  // Tap Open to read all of it -> expands without submitting
+  const openBtn = controls(dock).find((c) => c.label.includes('打开看全文'));
+  assert.ok(openBtn);
+  openBtn.press();
+  await new Promise(setImmediate);
+  assert.deepEqual(submitted, [], 'first tap expands instead of installing');
+  assert.match(textOn(dock), /2\.0\.0/, 'remaining rows visible after expanding');
+
+  // Now Install submits confirm
+  const installBtn = controls(dock).find((c) => c.label.includes('安装'));
+  assert.ok(installBtn);
+  installBtn.press();
+  await new Promise(setImmediate);
+  assert.deepEqual(submitted, ['confirm']);
+
+  // Source guard: ExtensionChangeDock scrollbar must be BarState.On (not BarState.Off)
+  const cardsSource = readEntryFile('components/ExtensionChangeCards.ets');
+  const dockSection = cardsSource.slice(cardsSource.indexOf('export struct ExtensionChangeDock'));
+  assert.match(dockSection, /\.scrollBar\(BarState\.On\)/);
+  assert.doesNotMatch(dockSection, /\.scrollBar\(BarState\.Off\)/);
 });

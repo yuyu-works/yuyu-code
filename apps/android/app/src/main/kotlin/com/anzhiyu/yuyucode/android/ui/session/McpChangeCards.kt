@@ -46,9 +46,19 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.requests.ExpandableRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RegisterRequestFold
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
+import com.anzhiyu.yuyucode.android.ui.requests.SelectableAsSent
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
 
 // ============================================================================
@@ -74,15 +84,16 @@ internal fun mcpChangeConfirmLabel(entry: McpChangeEntry): String = when {
 internal fun mcpChangeHeadline(entry: McpChangeEntry, computerName: String? = null): String {
     val server = entry.server
     if (server != null) {
+        val name = visibleRequestSingleLine(server.name)
         return if (!computerName.isNullOrBlank()) {
-            YuyuStrings.tf("Add %@ on %@", server.name, computerName)
+            YuyuStrings.tf("Add %@ on %@", name, visibleRequestSingleLine(computerName))
         } else {
-            YuyuStrings.tf("Add %@", server.name)
+            YuyuStrings.tf("Add %@", name)
         }
     }
     val titles = entry.items.map { it.title }.toSet()
     val what = if (titles.size == 1) {
-        titles.first()
+        visibleRequestSingleLine(titles.first())
     } else {
         YuyuStrings.tf("%lld MCP server switches", entry.items.size)
     }
@@ -364,7 +375,7 @@ fun McpChangeCard(
             }
 
             if (answersInDock) {
-                val summary = entry.server?.let { "${it.name} · ${it.target}" }
+                val summary = entry.server?.let { visibleRequestLine("${it.name} · ${it.target}") }
                     ?: entry.items.firstOrNull()?.let { item ->
                         val scope = mcpChangeTargetText(item.target) { resolveAgentName(hostState, it) }
                         if (entry.items.size == 1) {
@@ -375,7 +386,7 @@ fun McpChangeCard(
                     }
                 if (!summary.isNullOrBlank()) {
                     Text(
-                        text = summary,
+                        text = visibleRequestSingleLine(summary),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink2,
                         maxLines = 2,
@@ -401,18 +412,22 @@ fun McpChangeCard(
                     )
                 }
             } else {
-                McpChangeFactsContent(entry = entry, hostState = hostState, compact = false)
-                HorizontalDivider(color = colors.line, thickness = 0.5.dp)
-                McpChangeActionButtons(
-                    entry = entry,
-                    compact = false,
-                    enabled = connected && busyDecision == null,
-                    busyDecision = busyDecision,
-                    onAnswer = { decision ->
-                        busyDecision = decision
-                        onAnswer?.invoke(decision)
-                    },
-                )
+                val folds = LocalRequestFolds.current ?: remember(entry.id) { RequestFolds() }
+                RequestFoldsScope(folds) {
+                    McpChangeFactsContent(entry = entry, hostState = hostState, compact = false)
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    McpChangeActionButtons(
+                        entry = entry,
+                        compact = false,
+                        enabled = connected && busyDecision == null,
+                        busyDecision = busyDecision,
+                        onAnswer = { decision ->
+                            if (folds.interceptAllow(decision != "decline")) return@McpChangeActionButtons
+                            busyDecision = decision
+                            onAnswer?.invoke(decision)
+                        },
+                    )
+                }
             }
         }
     }
@@ -431,22 +446,27 @@ fun McpChangeDock(
     onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        McpChangeFactsContent(
-            entry = entry,
-            hostState = hostState,
-            compact = compact,
-        )
-        McpChangeActionButtons(
-            entry = entry,
-            compact = compact,
-            enabled = true,
-            busyDecision = null,
-            onAnswer = { decision -> onAnswer(decision, emptyMap()) },
-        )
+    val folds = LocalRequestFolds.current ?: remember(entry.id) { RequestFolds() }
+    RequestFoldsScope(folds) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            McpChangeFactsContent(
+                entry = entry,
+                hostState = hostState,
+                compact = compact,
+            )
+            McpChangeActionButtons(
+                entry = entry,
+                compact = compact,
+                enabled = true,
+                busyDecision = null,
+                onAnswer = { decision ->
+                    if (!folds.interceptAllow(decision != "decline")) onAnswer(decision, emptyMap())
+                },
+            )
+        }
     }
 }
 
@@ -458,6 +478,11 @@ private fun McpChangeFactsContent(
 ) {
     val colors = Palette.colors
     val server = entry.server
+    var switchExpanded by remember(entry.id) { mutableStateOf(false) }
+    var switchCut by remember(entry.id) { mutableStateOf(false) }
+    RegisterRequestFold(folded = server == null && switchCut && !switchExpanded) {
+        switchExpanded = true
+    }
 
     if (compact) {
         Column(
@@ -468,28 +493,23 @@ private fun McpChangeFactsContent(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
             if (server != null) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 38.dp)
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = server.title,
+                        text = visibleRequestSingleLine(server.title),
                         style = YuyuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                         color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.weight(1f))
-                    Text(
+                    // This is what the server runs, next to the button that adds it.
+                    ExpandableRequestText(
                         text = server.target,
+                        maxLines = 3,
                         style = YuyuType.code.copy(fontSize = 12.5.sp),
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        color = colors.ink2,
                     )
                 }
             } else {
@@ -501,24 +521,28 @@ private fun McpChangeFactsContent(
                             .fillMaxWidth()
                             .heightIn(min = 38.dp)
                             .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = item.title,
+                            text = visibleRequestSingleLine(item.title),
                             style = YuyuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                             color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = if (switchExpanded) Int.MAX_VALUE else 1,
+                            overflow = if (switchExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            onTextLayout = { if (!switchExpanded && it.hasVisualOverflow) switchCut = true },
+                            softWrap = true,
+                            modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.weight(1f))
                         Text(
-                            text = scope,
+                            text = visibleRequestText(scope),
                             style = YuyuType.facts,
                             color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (switchExpanded) Int.MAX_VALUE else 1,
+                            overflow = if (switchExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            onTextLayout = { if (!switchExpanded && it.hasVisualOverflow) switchCut = true },
+                            softWrap = true,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         YuyuIconView(icon = YuyuIcon.ArrowRight, size = 12.dp, tint = colors.ink3)
                         Text(
@@ -554,28 +578,24 @@ private fun McpChangeFactsContent(
                         .padding(horizontal = 12.dp, vertical = 3.dp),
                 ) {
                     McpDockFactRow(label = YuyuStrings.t("Name"), first = true) {
-                        SelectionContainer {
+                        SelectableAsSent(server.name) {
                             Text(
-                                text = server.name,
+                                text = visibleRequestSingleLine(server.name),
                                 style = YuyuType.code.copy(fontSize = 13.sp),
                                 color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                     McpDockFactRow(
                         label = if (server.remote) YuyuStrings.t("Address") else YuyuStrings.t("Command"),
                     ) {
-                        SelectionContainer {
-                            Text(
-                                text = server.target,
-                                style = YuyuType.code.copy(fontSize = 13.sp),
-                                color = colors.ink,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        ExpandableRequestText(
+                            text = server.target,
+                            maxLines = 4,
+                            style = YuyuType.code.copy(fontSize = 13.sp),
+                            color = colors.ink,
+                            charsPerLine = 24,
+                        )
                     }
                     McpDockFactRow(label = YuyuStrings.t("Runs (mode)")) {
                         val runsText = when {
@@ -596,7 +616,7 @@ private fun McpChangeFactsContent(
                                 true -> YuyuStrings.t("Kettu signs in with OAuth")
                                 null -> YuyuStrings.t("Not known until it is checked")
                                 false -> if (server.values.isEmpty()) {
-                                    YuyuStrings.t("None")
+                                    YuyuStrings.t("None (value)")
                                 } else {
                                     YuyuStrings.t("With the headers below")
                                 }
@@ -612,11 +632,9 @@ private fun McpChangeFactsContent(
                         McpDockFactRow(label = value.name) {
                             when (value.state) {
                                 McpChangeEntry.Value.State.REFERENCE -> Text(
-                                    text = value.reference.orEmpty(),
+                                    text = visibleRequestText(value.reference.orEmpty()),
                                     style = YuyuType.code.copy(fontSize = 13.sp),
                                     color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 McpChangeEntry.Value.State.UNSET -> Text(
                                     text = YuyuStrings.t("Not set"),
@@ -696,18 +714,26 @@ private fun McpChangeFactsContent(
                         .padding(horizontal = 12.dp, vertical = 3.dp),
                 ) {
                     entry.items.forEachIndexed { idx, item ->
-                        McpDockFactRow(label = item.title, first = idx == 0, labelWidthDp = 86) {
+                        McpDockFactRow(
+                            label = item.title,
+                            first = idx == 0,
+                            labelWidthDp = 86,
+                            expanded = switchExpanded,
+                            onLabelCut = { switchCut = true },
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Text(
-                                    text = mcpChangeTargetText(item.target) { resolveAgentName(hostState, it) },
+                                    text = visibleRequestText(mcpChangeTargetText(item.target) { resolveAgentName(hostState, it) }),
                                     style = YuyuType.facts.copy(fontSize = 13.5.sp),
                                     color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    maxLines = if (switchExpanded) Int.MAX_VALUE else 1,
+                                    overflow = if (switchExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                    onTextLayout = { if (!switchExpanded && it.hasVisualOverflow) switchCut = true },
+                                    softWrap = true,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
@@ -733,11 +759,15 @@ private fun McpChangeFactsContent(
     }
 }
 
+internal fun visibleMcpFactLabel(label: String): String = visibleRequestSingleLine(label)
+
 @Composable
 private fun McpDockFactRow(
     label: String,
     first: Boolean = false,
     labelWidthDp: Int = 74,
+    expanded: Boolean = false,
+    onLabelCut: (() -> Unit)? = null,
     value: @Composable () -> Unit,
 ) {
     val colors = Palette.colors
@@ -752,11 +782,13 @@ private fun McpDockFactRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = label,
+            text = visibleMcpFactLabel(label),
             style = YuyuType.facts.copy(fontSize = 13.sp),
             color = colors.ink3,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = if (expanded) Int.MAX_VALUE else 2,
+            overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+            onTextLayout = { if (!expanded && it.hasVisualOverflow) onLabelCut?.invoke() },
+            softWrap = true,
             modifier = Modifier.width(labelWidthDp.dp),
         )
         Box(modifier = Modifier.weight(1f)) {
@@ -774,11 +806,7 @@ private fun McpChangeActionButtons(
     onAnswer: (String) -> Unit,
 ) {
     val colors = Palette.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    AnswerRow {
         if (busyDecision == "decline") {
             Box(
                 modifier = Modifier
@@ -814,12 +842,13 @@ private fun McpChangeActionButtons(
                 DotMatrix(size = 13.dp, color = colors.primaryInk, animated = true)
             }
         } else {
+            val showingAll = LocalRequestFolds.current?.any == true
             YuyuButton(
-                text = mcpChangeConfirmLabel(entry),
+                text = if (showingAll) YuyuStrings.t("Show all") else mcpChangeConfirmLabel(entry),
                 onClick = { onAnswer("confirm") },
                 style = YuyuButtonStyle.Primary,
-                icon = YuyuIcon.Check,
-                enabled = enabled,
+                icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
+                enabled = showingAll || enabled,
                 compact = compact,
                 modifier = Modifier.weight(1.4f),
             )
@@ -865,7 +894,7 @@ fun McpChangeLine(
         else -> colors.threadFaint
     }
 
-    val phrase = mcpChangeSettledText(entry) { resolveAgentName(hostState, it) }
+    val phrase = visibleRequestSingleLine(mcpChangeSettledText(entry) { resolveAgentName(hostState, it) })
     val outcomeNote = mcpChangeOutcomeNote(outcome)
     val deviceNote = entry.device?.name?.takeIf { it.isNotBlank() }?.let {
         YuyuStrings.tf("Answered on %@", it)
@@ -1005,7 +1034,9 @@ fun McpChangeLine(
             ) {
                 entry.items.forEach { item ->
                     Text(
-                        text = mcpChangeSwitchRowText(item, undone = isUndone) { resolveAgentName(hostState, it) },
+                        text = visibleRequestSingleLine(
+                            mcpChangeSwitchRowText(item, undone = isUndone) { resolveAgentName(hostState, it) },
+                        ),
                         style = YuyuType.facts.copy(fontSize = 13.sp),
                         color = colors.threadText,
                     )

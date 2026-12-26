@@ -1,4 +1,5 @@
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 // 桌面端主进程与 Headless Daemon 共用的 Bot 跨主机调度与远端桥接分发器：
 // 统一路由全部 BotRemoteCall 变体，透传权限范围与归属元数据，对旧版远端主机安全降级，
 // 并借助 TypeScript 穷尽检查防止桌面端与 Daemon 再次出现分支漂移。
@@ -29,6 +30,7 @@ import {
   type BotDeliverableArtifactType,
   type BotGrantLevel,
   type BotHostTarget,
+  type BotList,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -44,7 +46,10 @@ import {
   requestedModeGrantLevel,
   scopeLevelOf,
 } from '@shared/bot-grants'
+import { workerOfSummary } from '@shared/bot-worker'
+import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
 import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
+import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -56,6 +61,9 @@ import {
 } from '@shared/remote/protocol'
 import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
+import { pathKey } from '../agent-host/paths'
+import { sameWorktreeState } from '../agent-host/worktrees/held-work'
+import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -224,6 +232,7 @@ export async function listRemoteBotTargets(params: {
         hostId: h.id,
         name: hostDisplayName(h),
         platform: h.platform,
+        ...(h.version ? { version: h.version } : {}),
         online: true,
         self: false,
         projects,
@@ -264,6 +273,7 @@ function remoteDispatchResult(created: SessionSummary): {
   worktree?: boolean
   error?: string
   baseBranch?: string | null
+  missingTools?: string[]
 } {
   const wt = created.worktree
   const worktree =
@@ -280,6 +290,7 @@ function remoteDispatchResult(created: SessionSummary): {
     ...(worktree !== undefined ? { worktree } : {}),
     ...(error ? { error } : {}),
     ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),
+    ...(created.missingBotTools?.length ? { missingTools: created.missingBotTools } : {}),
   }
 }
 
@@ -384,6 +395,8 @@ export async function dispatchRemoteBotSession(params: {
     // Hosts before it ignore it, and their work just has no delivery card.
     ...(useWorktree && call.context ? { botContext: call.context } : {}),
     ...(useWorktree && call.currentBranch ? { currentBranch: true } : {}),
+    // Hosts before it ignore it, and give the session everything they have for all sessions.
+    ...(call.tools ? { botTools: call.tools } : {}),
     ...(call.extraFolder ? { registerProject: false } : {}),
     ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
     ...(Object.keys(options).length > 0 ? { options } : {}),
@@ -408,6 +421,8 @@ export async function dispatchRemoteBotSession(params: {
   } catch (error) {
     if (
       call.from &&
+      // Someone else's text must not start work that no longer says so.
+      !call.from.outside &&
       isPortError(error) &&
       error.code === 'invalid_params' &&
       /from|session origin/i.test(error.message)
@@ -490,6 +505,12 @@ export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
   const message = remoteErrorMessage(error)
   if (isPortError(error) && error.code === 'timeout') {
     return { ok: false, code: 'timeout', message, ...data }
+  }
+  if (isPortError(error) && error.code === 'conflict') {
+    return { ok: false, code: 'conflict', message, ...data }
+  }
+  if (isPortError(error) && error.code === 'forbidden') {
+    return { ok: false, code: 'forbidden', message, ...data }
   }
   return {
     ok: false,
@@ -639,39 +660,159 @@ export type BotWorkDeliveryRemoteCall = Extract<BotRemoteCall, { kind: 'work_del
 export type BotMoveRemoteCall = Extract<BotRemoteCall, { kind: 'move_bot' }>
 export type BotReadSessionReplyRemoteCall = Extract<BotRemoteCall, { kind: 'read_session_reply' }>
 
+function sameInspectionReachability(
+  now: WorktreeInspection,
+  shown: WorktreeInspection,
+  keyOf: (value: string) => string,
+): boolean {
+  if (
+    Boolean(now.outOfReach) !== Boolean(shown.outOfReach) ||
+    Boolean(now.unreachable) !== Boolean(shown.unreachable) ||
+    Boolean(now.unlisted) !== Boolean(shown.unlisted)
+  ) {
+    return false
+  }
+  if (!shown.repositories) return true
+  const byPath = new Map(shown.repositories.map((entry) => [keyOf(entry.path), entry]))
+  const current = now.repositories ?? []
+  return (
+    current.length === byPath.size &&
+    current.every((entry) => {
+      const before = byPath.get(keyOf(entry.path))
+      return (
+        before !== undefined &&
+        Boolean(entry.outOfReach) === Boolean(before.outOfReach) &&
+        Boolean(entry.unreachable) === Boolean(before.unreachable) &&
+        Boolean(entry.unlisted) === Boolean(before.unlisted)
+      )
+    })
+  )
+}
+
 /** Reads, answers or cleans up the delivery of a Bot's work session on another computer. */
 export async function remoteBotWorkDelivery(params: {
   call: BotWorkDeliveryRemoteCall
+  host?: HostStatus
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
-  const { call, callHost } = params
+  const { call, host, callHost } = params
+  // Older hosts ignore `expected` on `sessions.botWorkDelivery({ op: 'clean', why: 'discarded' })`
+  // and force-remove uncommitted changes without an atomic check. Never send that discard call to
+  // them: keep without `expected`, and with `expected` use `worktrees.remove`, which re-verifies
+  // `expected` atomically under the host's removal lock.
+  if (
+    call.op === 'clean' &&
+    call.why === 'discarded' &&
+    !hostKnownSince(host?.version, SINCE_KETTU_0_1_107)
+  ) {
+    if (!call.expected) return { ok: true, data: { result: 'kept' } }
+    let state: WorktreeInspection & { others?: string[] }
+    try {
+      state = (await callHost(call.hostId, 'worktrees.inspect', {
+        sessionId: call.sessionId,
+      })) as WorktreeInspection & { others?: string[] }
+    } catch (error) {
+      if (isUnknownRemoteMethod(error)) return { ok: true, data: { result: 'kept' } }
+      throw error
+    }
+    const isGone =
+      !state.exists &&
+      !state.branchExists &&
+      !state.unlisted &&
+      !state.outOfReach &&
+      !state.unreachable
+    if (isGone) return { ok: true, data: { result: 'gone' } }
+    const keyOf = (value: string): string => pathKey(value, host?.platform ?? 'linux')
+    if (
+      !sameInspectionReachability(state, call.expected, keyOf) ||
+      !sameWorktreeState(state, call.expected, keyOf)
+    ) {
+      return {
+        ok: false,
+        code: 'conflict',
+        message: 'The worktree changed since it was inspected.',
+      }
+    }
+    if (state.outOfReach || state.unreachable || (state.others?.length ?? 0) > 0) {
+      return { ok: true, data: { result: 'kept' } }
+    }
+    try {
+      const removed = (await callHost(call.hostId, 'worktrees.remove', {
+        sessionId: call.sessionId,
+        branch: 'delete',
+        expected: call.expected,
+      })) as SessionSummary | null | undefined
+      const wt = removed?.worktree
+      const stillPresent =
+        wt !== undefined &&
+        ((wt.kept?.length ?? 0) > 0 ||
+          (wt.path !== '' && wt.state !== 'removed' && wt.state !== 'gone'))
+      return { ok: true, data: { result: stillPresent ? 'kept' : 'removed' } }
+    } catch (error) {
+      if (isUnknownRemoteMethod(error)) return { ok: true, data: { result: 'kept' } }
+      if (isPortError(error) && error.code === 'restricted') {
+        return { ok: true, data: { result: 'kept' } }
+      }
+      if (isPortError(error) && error.code === 'conflict') {
+        return botRemoteErrorAnswer(error)
+      }
+      throw error
+    }
+  }
   const payload: Partial<BotWorkDeliveryRemoteCall> = { ...call }
   delete payload.kind
   delete payload.hostId
-  return { ok: true, data: await callHost(call.hostId, 'sessions.botWorkDelivery', payload) }
+  try {
+    return { ok: true, data: await callHost(call.hostId, 'sessions.botWorkDelivery', payload) }
+  } catch (error) {
+    if (isPortError(error) && error.code === 'conflict') {
+      return botRemoteErrorAnswer(error)
+    }
+    throw error
+  }
 }
 
-/** Sends a follow-up message from a Bot to its remote work session, falling back on older hosts. */
+/**
+ * Sends a follow-up message from a Bot to its remote work session. A host that cannot take who it
+ * comes from and its level gets nothing: its plain queue would run the text as the user's own.
+ */
 export async function sendRemoteBotSession(params: {
   call: BotSendRemoteCall
+  hosts: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
-  const { call, callHost } = params
+  const { call, hosts, callHost } = params
+  const { requestId } = call
+  if (call.again && requestId !== undefined) {
+    const unsure = (): BotRemoteAnswer => ({
+      ok: false,
+      code: 'unsure',
+      message: resumeUnsure(hosts, call.hostId),
+    })
+    if (!tellsRepeats(hosts, call.hostId)) return unsure()
+    try {
+      const { sent } = (await callHost(call.hostId, 'sessions.checkSend', {
+        scope: call.sessionId,
+        requestId,
+      })) as { sent: boolean }
+      if (sent) return { ok: true, data: { delivered: 'queued', arrived: true } }
+    } catch (error) {
+      if (!isUnknownRemoteMethod(error)) throw error
+      return unsure()
+    }
+  }
   try {
     const delivery = await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
       ...(call.from ? { from: call.from } : {}),
       now: call.now === true,
+      ...(requestId !== undefined ? { requestId } : {}),
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
-    await callHost(call.hostId, 'sessions.queue', {
-      sessionId: call.sessionId,
-      content: [{ type: 'text', text: call.text }],
-    })
-    return { ok: true, data: null }
+    return { ok: false, code: 'outdated', message: messageNeedsUpdate(hosts, call.hostId) }
   }
 }
 
@@ -817,6 +958,10 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
+    ...workerOfSummary(summary),
+    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    ...(summary.botOutsideTurns ? { outsideTurns: true as const } : {}),
+    ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -1043,7 +1188,9 @@ export async function moveRemoteBot(params: {
   return { ok: true, data: null }
 }
 
-/** 读取远端 Bot 工作会话快照中的最后一条非空 Agent 回复文本。 */
+const opensTurn = (entry: ThreadEntry): boolean => entry.kind === 'user' && !entry.steered
+
+/** 读取远端 Bot 工作会话快照中最近一轮的最后一条非空 Agent 回复文本。 */
 export async function readRemoteBotSessionReply(params: {
   call: BotReadSessionReplyRemoteCall
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1052,13 +1199,16 @@ export async function readRemoteBotSessionReply(params: {
   const snap = (await callHost(call.hostId, 'sessions.snapshot', {
     sessionId: call.sessionId,
   })) as SessionSnapshot
-  const lastAgent = [...(snap.entries ?? [])]
-    .reverse()
-    .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
-  return {
-    ok: true,
-    data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
-  }
+  const entries = snap.entries ?? []
+  if (endedEmpty(entries)) return { ok: true, data: EMPTY_TURN }
+  // Only of the latest turn that ended, since an earlier one's reply was sent back before.
+  const end = entries.findLastIndex((entry) => entry.kind === 'turn_end')
+  const next = end < 0 ? -1 : entries.findIndex((entry, at) => at > end && opensTurn(entry))
+  const turn = next < 0 ? entries : entries.slice(0, next)
+  const reply = turn
+    .slice(Math.max(0, turn.findLastIndex(opensTurn)))
+    .findLast((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+  return { ok: true, data: reply?.kind === 'agent' ? reply.markdown : null }
 }
 
 /** Maximum older pages walked when collecting remote work session artifact deliverables. */
@@ -1228,10 +1378,13 @@ export function botRemoteSessionUpdateEvent(
     workPending: summary.workPending === true,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...receivedOf(summary.botReceived),
+    ...(summary.botSeen ? { seen: true as const } : {}),
+    ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),
@@ -1277,7 +1430,12 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: targets }
     }
     if (!openHostIds.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host ${call.hostId} is offline.`,
+        ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+      }
     }
     switch (call.kind) {
       case 'work_retry':
@@ -1298,9 +1456,20 @@ export async function handleBotRemoteCall(params: {
         return await checkRemoteBotFolder({ call, host: targetHost, callHost })
       }
       case 'send_session':
-        return await sendRemoteBotSession({ call, callHost })
+        return await sendRemoteBotSession({ call, hosts, callHost })
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
+      case 'count_bot_requests': {
+        // Older hosts return the work of all Bots together. Only the total needs to cross the bridge.
+        const list = (await callHost(
+          call.hostId,
+          'bots.list',
+          undefined,
+        )) as Partial<BotList> | null
+        return Array.isArray(list?.requests)
+          ? { ok: true, data: list.requests.length }
+          : { ok: false, code: 'failed', message: 'Work history is unavailable.' }
+      }
       case 'move_bot':
         return await moveRemoteBot({ call, callHost })
       case 'session_state': {
@@ -1315,8 +1484,10 @@ export async function handleBotRemoteCall(params: {
         return await readRemoteBotWorkRequests({ call, callHost })
       case 'respond_permission':
         return await respondRemoteBotPermission({ call, callHost })
-      case 'work_delivery':
-        return await remoteBotWorkDelivery({ call, callHost })
+      case 'work_delivery': {
+        const targetHost = hosts.find((host) => host.id === call.hostId)
+        return await remoteBotWorkDelivery({ call, host: targetHost, callHost })
+      }
       case 'copy_work_session':
         return await copyRemoteBotWorkSession({ call, callHost })
       case 'archive_session':

@@ -11,7 +11,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotChat, BotList, BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
-import type { FileDiff } from '@shared/git'
+import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
@@ -107,6 +107,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
+  forgetSessionHost: (id: string) => sessionHosts.delete(id),
   routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
@@ -114,6 +115,7 @@ vi.mock('@renderer/lib/host', () => ({
   artifactRefOf: (id: string) => id,
   hintArtifactHost: (id: string, hostId: string | null) => hintArtifactHostMock(id, hostId),
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
+  rawBotId: (id: string) => mockRawBotId(id),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
   relinkBotWork: () => [],
   learnBotRequestHost: (id: string, hostId: string | null) => {
@@ -179,6 +181,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isLinux: false,
   isMod: () => false,
   isWeb: false,
+  multiHost: true,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
   hasCaptionButtons: false,
@@ -553,6 +556,108 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('diff lines attached to the preview chat (#10112)', () => {
+    const numbered = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`)
+    const edited = numbered.flatMap((line, i) =>
+      i === 24 ? ['new 25'] : i === 44 ? ['new 45', 'extra'] : [line],
+    )
+    const text = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
+
+    async function setup() {
+      const { parseDiffFromFile, parsePatchFiles } = await import('@pierre/diffs')
+      const { extractDiffSelectionContext } =
+        await import('@renderer/features/files/diff-selection')
+      const full = parseDiffFromFile(
+        { name: 'a.txt', contents: text(numbered) },
+        { name: 'a.txt', contents: text(edited) },
+      )
+      const patch = [
+        'diff --git a/a.txt b/a.txt',
+        '--- a/a.txt',
+        '+++ b/a.txt',
+        '@@ -24,3 +24,3 @@',
+        ' line 24',
+        '-line 25',
+        '+new 25',
+        ' line 26',
+        '@@ -44,3 +44,4 @@',
+        ' line 44',
+        '-line 45',
+        '+new 45',
+        '+extra',
+        ' line 46',
+        '',
+      ].join('\n')
+      const partial = parsePatchFiles(patch)[0]!.files[0]!
+      type Range = NonNullable<Parameters<typeof extractDiffSelectionContext>[1]>
+      const pick = (range: Range, diff = full) => extractDiffSelectionContext(diff, range, 'a.txt')
+      return { pick, partial }
+    }
+    const marked = (lines: string[]) =>
+      lines.map((line) => (/^(new|extra)/.test(line) ? `+${line}` : ` ${line}`)).join('\n')
+
+    it('takes every line of a selection over the edge of a hunk, dragged either way', async () => {
+      const { pick } = await setup()
+      for (const [start, end] of [
+        [19, 25],
+        [25, 34],
+        [2, 58],
+      ] as const) {
+        const context = pick({ start, end, side: 'additions' })
+        expect(context).toMatchObject({ lines: [start, end], diffSide: 'additions' })
+        expect(context!.text).toBe(marked(edited.slice(start - 1, end)))
+        expect(pick({ start: end, end: start, side: 'additions' })).toEqual(context)
+      }
+      expect(pick({ start: 5, end: 7, side: 'additions' })!.text).toBe('line 5\nline 6\nline 7')
+      expect(pick({ start: 58, end: 61, side: 'additions' })!.text).toBe(
+        'line 57\nline 58\nline 59\nline 60',
+      )
+    })
+
+    it('does the same on the old side and from one side to the other', async () => {
+      const { pick } = await setup()
+      const old = (from: number, to: number) =>
+        numbered
+          .slice(from - 1, to)
+          .map((line) => (/ (25|45)$/.test(line) ? `-${line}` : ` ${line}`))
+          .join('\n')
+      const context = pick({ start: 19, end: 52, side: 'deletions' })
+      expect(context).toMatchObject({ lines: [19, 52], diffSide: 'deletions', text: old(19, 52) })
+      expect(pick({ start: 52, end: 19, side: 'deletions' })).toEqual(context)
+
+      const mixed = pick({ start: 23, side: 'deletions', end: 48, endSide: 'additions' })
+      const rows = marked(edited.slice(22, 48)).split('\n')
+      rows.splice(2, 0, '-line 25')
+      rows.splice(rows.indexOf('+new 45'), 0, '-line 45')
+      expect(mixed).toMatchObject({ lines: [23, 48], diffSide: 'mixed', text: rows.join('\n') })
+      expect(pick({ start: 48, side: 'additions', end: 23, endSide: 'deletions' })).toEqual(mixed)
+      expect(pick({ start: 19, side: 'deletions', end: 21, endSide: 'additions' })!.text).toBe(
+        'line 19\nline 20\nline 21',
+      )
+    })
+
+    it('says which lines are missing without the full file', async () => {
+      const { pick, partial } = await setup()
+      expect(partial.isPartial).toBe(true)
+      expect(pick({ start: 22, end: 47, side: 'additions' }, partial)!.text).toBe(
+        [
+          '[Lines 22-23 are missing: the full file could not be read]',
+          ' line 24',
+          '+new 25',
+          ' line 26',
+          '[Lines 27-43 are missing: the full file could not be read]',
+          ' line 44',
+          '+new 45',
+          '+extra',
+          ' line 46',
+        ].join('\n'),
+      )
+      expect(pick({ start: 46, end: 47, side: 'deletions' }, partial)!.text).toBe(
+        'line 46\n[Line 47 of the old version is missing: the full file could not be read]',
+      )
+    })
+  })
+
   describe('mixed line endings in CodeMirror editor buffer and save (#7248)', () => {
     async function createTrackedEditor(raw: string) {
       const { Text } = await import('@codemirror/state')
@@ -708,6 +813,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.doc.eq(baseDoc)).toBe(true)
       expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\r\nthree\r\nfour')
       expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(true)
+    })
+
+    it('keeps the line Enter adds next to every pair of line ends (#9817)', async () => {
+      const { insertNewlineAndIndent, undo } = await import('@codemirror/commands')
+      const { splitEditorText } = await import('@renderer/features/files/editor-text')
+      const kinds = ['\r', '\n', '\r\n']
+      for (const first of kinds) {
+        for (const second of kinds) {
+          for (const rest of kinds) {
+            const raw = `one${first}two${second}three${rest}four${rest}five`
+            const { state: start, lineBreaksMod } = await createTrackedEditor(raw)
+            for (let at = 0; at <= start.doc.length; at++) {
+              let state = start.update({ selection: { anchor: at } }).state
+              const dispatch = (tr: import('@codemirror/state').Transaction) => {
+                state = tr.state
+              }
+              expect(insertNewlineAndIndent({ state, dispatch })).toBe(true)
+              const saved = lineBreaksMod.serializeEditorState(state)
+              expect(splitEditorText(saved).lines).toEqual(state.doc.toJSON())
+              expect(undo({ state, dispatch })).toBe(true)
+              expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+            }
+            // Emptying the line between two untouched ends keeps the empty line too.
+            const two = start.doc.line(2)
+            const emptied = start.update({ changes: { from: two.from, to: two.to } }).state
+            const saved = lineBreaksMod.serializeEditorState(emptied)
+            expect(splitEditorText(saved).lines).toEqual(['one', '', 'three', 'four', 'five'])
+          }
+        }
+      }
+      const { state, lineBreaksMod } = await createTrackedEditor('one\rtwo\nthree\nfour')
+      const added = state.update({ changes: { from: 3, insert: '\n' } }).state
+      expect(lineBreaksMod.serializeEditorState(added)).toBe('one\r\r\ntwo\nthree\nfour')
     })
 
     it('splits pasted CRLF text cleanly inside an LF file and updates breaks on disk reload', async () => {
@@ -4201,10 +4339,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
           { workflowMode: true },
         ),
-      ).toEqual({ left: [secondaryProvider], right: [] })
+      ).toEqual({ left: [secondaryProvider], right: [], all: [secondaryProvider] })
       expect(composerOptionsMod.composerExtraSelectOptions(null, {})).toEqual({
         left: [],
         right: [],
+        all: [],
       })
 
       const setOptionCalls: Array<{ sessionId: string; optionId: string; value: unknown }> = []
@@ -6196,6 +6335,623 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('long-session auto-fold pagination budget, replica trimming, and estimate caching (#6358)', () => {
+    it('keeps the line at the top in place when the zoom or the text size changes (#9450)', async () => {
+      const { shiftToSpot } = await import('@renderer/features/session/reading-position')
+      // Text above the line wrapped anew and pushed it down.
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 60, height: 20 })).toBe(48)
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 12, height: 20 })).toBe(0)
+      // A line cut off by half stays cut off by half once it is taller.
+      expect(shiftToSpot({ offset: -10, height: 20 }, { top: -10, height: 30 })).toBe(5)
+      // In view, its top edge stays, however much it grew.
+      expect(shiftToSpot({ offset: 8, height: 20 }, { top: 8, height: 40 })).toBe(0)
+      expect(shiftToSpot({ offset: -10, height: 0 }, { top: -4, height: 30 })).toBe(6)
+    })
+
+    it('comes back to the same block of a long reply, whatever loads above it (#9570)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      let resized = (): void => {}
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+      type Row = { tag: string; text: string; height: number }
+      // One reply of a single chunk, laid out as its blocks one below another.
+      const thread = (rows: Row[]) => {
+        const view = Object.assign(new HTMLElement(), {
+          scrollTop: 0,
+          clientHeight: 600,
+          scrollHeight: 100_000,
+          getAttribute: () => 'start end',
+          getBoundingClientRect: () => ({ top: 0, bottom: 600, left: 0, width: 800 }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        const box = (from: number, to: number) => () => {
+          const sum = (end: number): number => rows.slice(0, end).reduce((n, r) => n + r.height, 0)
+          const top = sum(from) - view.scrollTop
+          const height = sum(to) - sum(from)
+          return { top, height, bottom: top + height }
+        }
+        const blocks = rows.map((row, i) =>
+          Object.assign(new HTMLElement(), {
+            tagName: row.tag,
+            textContent: row.text,
+            querySelector: () => null,
+            getBoundingClientRect: box(i, i + 1),
+          }),
+        )
+        const whole = box(0, rows.length)
+        const chunk = {
+          getBoundingClientRect: whole,
+          querySelectorAll: () => blocks,
+          contains: () => true,
+          hasAttribute: () => false,
+        }
+        const item = Object.assign(new HTMLElement(), {
+          dataset: { messageId: 'a1' },
+          clientWidth: 700,
+          style: { setProperty: () => {}, removeProperty: () => {} },
+          contains: (node: unknown) => blocks.includes(node as (typeof blocks)[number]),
+          getBoundingClientRect: whole,
+          querySelectorAll: (selector: string) =>
+            selector === '.markdown-chunk' ? [chunk] : blocks,
+        })
+        const content = Object.assign(new HTMLElement(), { children: [item] })
+        return { view: view as HTMLElement, content: content as HTMLElement, rows, box }
+      }
+      const sections = (picture: number): Row[] =>
+        Array.from({ length: 8 }, (_, i) => [
+          { tag: 'H2', text: `Section ${i}`, height: 20 },
+          { tag: 'SPAN', text: '', height: picture },
+          { tag: 'P', text: 'The same words in each', height: 60 },
+        ]).flat()
+      const back = (to: ReturnType<typeof thread>, place: ReturnType<typeof rp.placeAtTop>) =>
+        rp.attachReturnAnchor({
+          viewport: to.view,
+          content: to.content,
+          itemKey: place!.item,
+          offset: place!.offset,
+          block: place!.block,
+          onPositioned: () => {},
+          onFallbackEnd: () => {},
+          onDone: () => {},
+        })
+
+      // Left 15 px into the paragraph of the sixth section, with every picture loaded.
+      const left = thread(sections(300))
+      left.view.scrollTop = 5 * 380 + 320 + 15
+      const place = rp.placeAtTop(left.view, left.content)
+      const topOf = (at: ReturnType<typeof thread>, row: number): number =>
+        at.box(row, row + 1)().top
+      expect(topOf(left, 17)).toBe(-15)
+
+      // Rendered anew no picture has loaded; the ones above the line then do.
+      const anew = thread(sections(24))
+      const stop = back(anew, place)
+      expect(topOf(anew, 17)).toBe(-15)
+      anew.rows[1]!.height = 300
+      anew.rows[13]!.height = 300
+      resized()
+      expect(topOf(anew, 17)).toBe(-15)
+      stop()
+
+      // A picture at the top is found by the heading above it.
+      left.view.scrollTop = 5 * 380 + 20 + 100
+      const onPicture = rp.placeAtTop(left.view, left.content)
+      const pictures = thread(sections(24))
+      back(pictures, onPicture)()
+      expect(topOf(pictures, 16)).toBe(-100)
+
+      // Without the block, or a place saved without one, the reply's own offset counts.
+      const other = thread([{ tag: 'P', text: 'Another reply', height: 9000 }])
+      back(other, place)()
+      expect(other.view.scrollTop).toBe(2235)
+      const old = thread(sections(300))
+      back(old, { ...place!, block: null })()
+      expect(old.view.scrollTop).toBe(2235)
+    })
+
+    it('keeps the line at the top while text streams in during a change of scale (#9627)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      class FakeText {
+        parentElement: unknown = null
+        constructor(public data: string) {}
+        get length(): number {
+          return this.data.length
+        }
+      }
+      const dataset = { textSize: '15' }
+      let resized = (): void => {}
+      const ranges: FakeRange[] = []
+      type Row = { text: FakeText | null; tag: string; height: number }
+      let rows: Row[] = []
+      let scrollTop = 0
+      const LINE = 10
+      const scale = (): number => Number(dataset.textSize) / 15
+      const lineHeight = (): number => 20 * scale()
+      // Text is laid out ten characters to a line; a picture keeps its height at every size.
+      const heightOf = (row: Row): number =>
+        row.text ? Math.ceil(row.text.length / LINE) * lineHeight() : row.height
+      const topOf = (at: number): number =>
+        rows.slice(0, at).reduce((sum, row) => sum + heightOf(row), 0) - scrollTop
+      const rect = (top: number, height: number) => ({ top, height, bottom: top + height, left: 0 })
+      const lineTop = (at: number, char: number): number =>
+        topOf(at) + Math.floor(char / LINE) * lineHeight()
+      class FakeRange {
+        startContainer: unknown = null
+        startOffset = 0
+        endContainer: unknown = null
+        endOffset = 0
+        constructor() {
+          ranges.push(this)
+        }
+        get collapsed(): boolean {
+          return this.startContainer === this.endContainer && this.startOffset === this.endOffset
+        }
+        setStart(node: unknown, offset: number): void {
+          this.startContainer = node
+          this.startOffset = offset
+        }
+        setEnd(node: unknown, offset: number): void {
+          this.endContainer = node
+          this.endOffset = offset
+        }
+        toString(): string {
+          return (this.endContainer as FakeText).data.slice(0, this.endOffset)
+        }
+        getClientRects() {
+          const at = rows.findIndex((row) => row.text === this.startContainer)
+          return [rect(lineTop(at, this.startOffset), lineHeight())]
+        }
+      }
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('Text', FakeText)
+      vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 })
+      vi.stubGlobal('getComputedStyle', () => ({ position: 'static' }))
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', {
+        documentElement: { dataset },
+        createRange: () => new FakeRange(),
+        createTreeWalker: (block: { row: Row }) => {
+          const nodes = [block.row.text]
+          return { nextNode: () => nodes.shift() ?? null }
+        },
+        caretRangeFromPoint: (_x: number, y: number) => {
+          const at = rows.findIndex((row, i) => topOf(i) <= y && topOf(i) + heightOf(row) > y)
+          const text = rows[at]?.text
+          if (!text) return null
+          const range = new FakeRange()
+          range.setStart(text, Math.floor((y - topOf(at)) / lineHeight()) * LINE)
+          return range
+        },
+      })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+      const heightOfAll = (): number => topOf(rows.length) + scrollTop
+      const blocks = new Map<Row, HTMLElement>()
+      const content = new HTMLElement()
+      const item = new HTMLElement()
+      const blockOf = (row: Row): HTMLElement => {
+        const known = blocks.get(row)
+        if (known) return known
+        const block = Object.assign(new HTMLElement(), {
+          row,
+          tagName: row.tag,
+          parentElement: content,
+          querySelector: () => null,
+          closest: (selector: string) => (selector === '[data-message-id]' ? item : block),
+          getBoundingClientRect: () => rect(topOf(rows.indexOf(row)), heightOf(row)),
+        }) as unknown as HTMLElement
+        Object.defineProperty(block, 'textContent', { get: () => row.text?.data ?? '' })
+        if (row.text) row.text.parentElement = block
+        blocks.set(row, block)
+        return block
+      }
+      const whole = () => rect(-scrollTop, heightOfAll())
+      Object.assign(item, {
+        dataset: { messageId: 'a1' },
+        clientWidth: 700,
+        contains: (node: unknown) => [...blocks.values()].includes(node as HTMLElement),
+        getBoundingClientRect: whole,
+        querySelectorAll: (selector: string) =>
+          selector === '.markdown-chunk'
+            ? [
+                {
+                  getBoundingClientRect: whole,
+                  querySelectorAll: () => rows.map(blockOf),
+                  contains: () => true,
+                  hasAttribute: () => false,
+                },
+              ]
+            : rows.map(blockOf),
+      })
+      Object.assign(content, {
+        children: [item],
+        lastElementChild: null,
+        contains: () => true,
+        getBoundingClientRect: () => ({ ...whole(), width: 700 }),
+      })
+      const view = Object.assign(new HTMLElement(), {
+        clientHeight: 600,
+        getAttribute: () => 'start end',
+        getBoundingClientRect: () => ({ ...rect(0, 600), width: 800 }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+      Object.defineProperty(view, 'scrollHeight', { get: heightOfAll })
+      Object.defineProperty(view, 'scrollTop', {
+        get: () => scrollTop,
+        set: (top: number) => (scrollTop = top),
+      })
+      let toEnd = 0
+      const open = (shown: Row[], top: number, following = false) => {
+        rows = shown
+        scrollTop = top
+        dataset.textSize = '15'
+        shown.forEach(blockOf)
+        const hold = rp.attachScaleHold({
+          viewport: view,
+          content,
+          following: () => following,
+          toEnd: () => toEnd++,
+        })
+        vi.advanceTimersByTime(200)
+        return hold
+      }
+      const text = (tag: string, words: string): Row => ({
+        tag,
+        text: new FakeText(words),
+        height: 0,
+      })
+      const stream = (count: number): void => {
+        for (let i = 0; i < count; i++) rows.push(text('P', `Streamed ${rows.length}`.repeat(9)))
+        rows.forEach(blockOf)
+      }
+      // React writes a grown text into its node anew, which collapses the ranges in it.
+      const grow = (row: Row, by: string): void => {
+        row.text!.data += by
+        for (const range of ranges) {
+          if (range.startContainer === row.text) range.startOffset = 0
+          if (range.endContainer === row.text) range.endOffset = 0
+        }
+      }
+      const sections = (): Row[] =>
+        Array.from({ length: 8 }, (_, i) => [
+          text('H2', `Section ${i}`),
+          { tag: 'SPAN', text: null, height: 300 },
+          text('P', 'The same words in each section. '.repeat(4)),
+        ]).flat()
+
+      // A picture at the top, with no text near it, while the reply below it grows.
+      let hold = open(sections(), 0)
+      scrollTop = topOf(16) + 100
+      hold.scrolled()
+      vi.advanceTimersByTime(200)
+      expect(topOf(16)).toBe(-100)
+      dataset.textSize = '18'
+      stream(40)
+      resized()
+      expect(topOf(16)).toBe(-100)
+      stream(40)
+      resized()
+      expect(topOf(16)).toBe(-100)
+      hold.dispose()
+
+      // A paragraph that itself streams, read at its fortieth line.
+      const long = text('P', 'word '.repeat(400))
+      hold = open([text('H2', 'Title'), long], 20 + 39 * 20 + 4)
+      expect(lineTop(1, 390)).toBe(-4)
+      dataset.textSize = '30'
+      grow(long, 'more '.repeat(40))
+      resized()
+      expect(lineTop(1, 390)).toBe(-8)
+      grow(long, 'more '.repeat(40))
+      dataset.textSize = '15'
+      resized()
+      expect(lineTop(1, 390)).toBe(-4)
+      hold.dispose()
+
+      // Scroll anchoring makes up for a change above, and the size changes right after it.
+      const shrinking: Row = { tag: 'SPAN', text: null, height: 300 }
+      hold = open([shrinking, ...sections()], 0)
+      scrollTop = topOf(17) + 100
+      hold.scrolled()
+      vi.advanceTimersByTime(200)
+      shrinking.height -= 40
+      scrollTop -= 40
+      hold.scrolled()
+      dataset.textSize = '18'
+      resized()
+      expect(topOf(17)).toBe(-100)
+      hold.dispose()
+
+      // A reader at the end stays there.
+      hold = open(sections(), 0, true)
+      expect(toEnd).toBe(0)
+      dataset.textSize = '18'
+      stream(5)
+      resized()
+      expect(toEnd).toBe(1)
+      hold.dispose()
+    })
+
+    it('falls back to caretPositionFromPoint and degrades cleanly without caret point APIs', async () => {
+      vi.useFakeTimers()
+      const rp = await import('@renderer/features/session/reading-position')
+      const LINE = 10
+      const dataset: Record<string, string> = { textSize: '15' }
+      const lineHeight = (): number => (Number(dataset.textSize) * 4) / 3
+      let scrollTop = 0
+      let resized = (): void => {}
+      const rect = (top: number, height: number): DOMRect =>
+        ({ top, bottom: top + height, height, left: 0, right: 700, width: 700 }) as DOMRect
+
+      class FakeText {
+        parentElement: HTMLElement | null = null
+        constructor(public data: string) {}
+        get length(): number {
+          return this.data.length
+        }
+      }
+      class FakeRange {
+        startContainer: unknown = null
+        startOffset = 0
+        endContainer: unknown = null
+        endOffset = 0
+        setStart(node: unknown, offset: number): void {
+          this.startContainer = node
+          this.startOffset = offset
+        }
+        setEnd(node: unknown, offset: number): void {
+          this.endContainer = node
+          this.endOffset = offset
+        }
+        selectNodeContents(node: { textContent: string }): void {
+          this.startContainer = node
+          this.startOffset = 0
+          this.endContainer = node
+          this.endOffset = node.textContent.length
+        }
+        toString(): string {
+          return (this.endContainer as FakeText).data.slice(0, this.endOffset)
+        }
+        getClientRects() {
+          return [rect(lineTop(this.startOffset), lineHeight())]
+        }
+      }
+
+      const paragraphText = new FakeText('word '.repeat(400))
+      const lineCount = (): number => Math.ceil(paragraphText.length / LINE)
+      const paragraphHeight = (): number => lineCount() * lineHeight()
+      const lineTop = (offset: number): number =>
+        -scrollTop + Math.floor(offset / LINE) * lineHeight()
+
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('Text', FakeText)
+      vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 })
+      vi.stubGlobal('getComputedStyle', () => ({ position: 'static' }))
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      const content = new HTMLElement()
+      const item = new HTMLElement()
+      const block = Object.assign(new HTMLElement(), {
+        tagName: 'P',
+        parentElement: content,
+        querySelector: () => null,
+        closest: (selector: string) => (selector === '[data-message-id]' ? item : block),
+        getBoundingClientRect: () => rect(-scrollTop, paragraphHeight()),
+      }) as unknown as HTMLElement
+      Object.defineProperty(block, 'textContent', { get: () => paragraphText.data })
+      paragraphText.parentElement = block
+      Object.assign(item, {
+        dataset: { messageId: 'a1' },
+        clientWidth: 700,
+        contains: (node: unknown) => node === block,
+        getBoundingClientRect: () => rect(-scrollTop, paragraphHeight()),
+        querySelectorAll: (selector: string) =>
+          selector === '.markdown-chunk'
+            ? [
+                {
+                  getBoundingClientRect: () => rect(-scrollTop, paragraphHeight()),
+                  querySelectorAll: () => [block],
+                  contains: () => true,
+                  hasAttribute: () => false,
+                },
+              ]
+            : [block],
+      })
+      Object.assign(content, {
+        children: [item],
+        lastElementChild: null,
+        contains: () => true,
+        getBoundingClientRect: () => ({ ...rect(-scrollTop, paragraphHeight()), width: 700 }),
+      })
+      const view = Object.assign(new HTMLElement(), {
+        clientHeight: 600,
+        getAttribute: () => 'start end',
+        getBoundingClientRect: () => ({ ...rect(0, 600), width: 800 }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+      Object.defineProperty(view, 'scrollHeight', { get: paragraphHeight })
+      Object.defineProperty(view, 'scrollTop', {
+        get: () => scrollTop,
+        set: (top: number) => (scrollTop = top),
+      })
+
+      // 1. Only caretPositionFromPoint exists (Firefox / standard CSSOM View): scale hold works.
+      let positionCalls = 0
+      vi.stubGlobal('document', {
+        documentElement: { dataset },
+        createRange: () => new FakeRange(),
+        createTreeWalker: () => {
+          const nodes = [paragraphText]
+          return { nextNode: () => nodes.shift() ?? null }
+        },
+        caretPositionFromPoint: (_x: number, y: number) => {
+          positionCalls += 1
+          const localY = y + scrollTop
+          if (localY < 0 || localY >= paragraphHeight()) return null
+          return {
+            offsetNode: paragraphText,
+            offset: Math.floor(localY / lineHeight()) * LINE,
+          }
+        },
+      })
+      scrollTop = 39 * 20 + 4
+      dataset.textSize = '15'
+      let hold = rp.attachScaleHold({
+        viewport: view,
+        content,
+        following: () => false,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(positionCalls).toBeGreaterThan(0)
+      expect(lineTop(390)).toBe(-4)
+      dataset.textSize = '30'
+      resized()
+      expect(lineTop(390)).toBe(-8)
+      hold.dispose()
+
+      // 2. Neither caretRangeFromPoint nor caretPositionFromPoint exists: never throws and falls
+      // back to block-level anchoring (300 * 18 / 15 = 360).
+      vi.stubGlobal('document', {
+        documentElement: { dataset },
+        createRange: () => new FakeRange(),
+        createTreeWalker: () => ({ nextNode: () => null }),
+      })
+      scrollTop = 300
+      dataset.textSize = '15'
+      hold = rp.attachScaleHold({
+        viewport: view,
+        content,
+        following: () => false,
+        toEnd: () => {},
+      })
+      expect(() => {
+        vi.advanceTimersByTime(200)
+        dataset.textSize = '18'
+        resized()
+      }).not.toThrow()
+      expect(scrollTop).toBe(360)
+      hold.dispose()
+    })
+
+    it('treats a downward turn inside a still-scrollable nested block as not turning the thread', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      class FakeElement {
+        parentElement: FakeElement | null = null
+        scrollTop = 0
+        clientHeight = 0
+        scrollHeight = 0
+        overflowY = 'visible'
+      }
+      vi.stubGlobal('Element', FakeElement)
+      vi.stubGlobal('getComputedStyle', (el: FakeElement) => ({ overflowY: el.overflowY }))
+
+      const viewport = new FakeElement()
+      const code = new FakeElement()
+      code.parentElement = viewport
+      code.overflowY = 'auto'
+      code.clientHeight = 200
+      code.scrollHeight = 500
+      code.scrollTop = 100
+      const span = new FakeElement()
+      span.parentElement = code
+
+      expect(
+        rp.turnsThreadDown(span as unknown as EventTarget, viewport as unknown as HTMLElement),
+      ).toBe(false)
+      // Once the nested block is at its bottom, a downward turn acts on the thread.
+      code.scrollTop = 300
+      expect(
+        rp.turnsThreadDown(span as unknown as EventTarget, viewport as unknown as HTMLElement),
+      ).toBe(true)
+      // Non-scrollable overflow never blocks the thread.
+      code.scrollTop = 0
+      code.overflowY = 'hidden'
+      expect(
+        rp.turnsThreadDown(span as unknown as EventTarget, viewport as unknown as HTMLElement),
+      ).toBe(true)
+    })
+
+    it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.stubGlobal('HTMLElement', class {})
+      const content = { lastElementChild: null } as unknown as HTMLElement
+      const view = { scrollTop: 0, scrollHeight: 5000, clientHeight: 600 }
+      const at = (scrollTop: number, scrollHeight = 5000): HTMLElement =>
+        Object.assign(view, { scrollTop, scrollHeight }) as unknown as HTMLElement
+      // Left by a small turn of the wheel at 1000 ms, with the end at 4400 still near.
+      const left = (): Parameters<typeof rp.syncViewportScrollFollow>[2] => ({
+        followBottom: false,
+        detached: true,
+        userScrolled: true,
+        returnPending: false,
+        gapOpen: false,
+        readerDownUntil: 0,
+        lastTop: 4400,
+        endTop: 0,
+        endUntil: 0,
+        held: null,
+        behind: false,
+      })
+      let state = left()
+      expect(rp.syncViewportScrollFollow(at(4380), content, state, 1000)).toBe(false)
+      // Scroll anchoring moves it down, and content that shrinks brings the end to it.
+      expect(rp.syncViewportScrollFollow(at(4390), content, state, 1016)).toBe(false)
+      expect(rp.syncViewportScrollFollow(at(4390, 4990), content, state, 1032)).toBe(false)
+      expect(state.followBottom).toBe(false)
+
+      // The reader's own turn down to the end follows again.
+      state.readerDownUntil = 2000 + rp.READER_SCROLL_MS
+      expect(rp.syncViewportScrollFollow(at(4395), content, state, 2010)).toBe(true)
+      expect(state).toMatchObject({ followBottom: true, detached: false, behind: false })
+
+      // So does reaching the end a fast reply has outgrown since, but not one seen long ago.
+      state = { ...left(), readerDownUntil: 3500, lastTop: 4000, endTop: 4400, endUntil: 3100 }
+      expect(rp.syncViewportScrollFollow(at(4400, 5900), content, state, 3016)).toBe(true)
+      expect(state.behind).toBe(true)
+      state = { ...left(), readerDownUntil: 3500, lastTop: 4000, endTop: 4400, endUntil: 3000 }
+      expect(rp.syncViewportScrollFollow(at(4400, 5900), content, state, 3016)).toBe(false)
+
+      // A held scrollbar only notes the end, for when it is let go.
+      state = { ...left(), readerDownUntil: 4500, held: { from: 4000, atEnd: false } }
+      expect(rp.syncViewportScrollFollow(at(4400), content, state, 4000)).toBe(false)
+      expect(state.held?.atEnd).toBe(true)
+      expect(rp.syncViewportScrollFollow(at(3000), content, state, 4200)).toBe(false)
+      expect(state.held?.atEnd).toBe(false)
+    })
+
     it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
@@ -7712,21 +8468,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const view = await shown('S', 1)
       sessionHosts.set('S', 'mac')
       host.asked.length = 0
+      host.most.snapshots = 0
       const asked = () => host.asked.splice(0).map(({ sessionId }) => sessionId)
 
       host.line.bytesPerSecond = 1
       view.threads.rewatchHost('mac')
       view.threads.rewatchHost('mac', { failed: true })
-      await vi.advanceTimersByTimeAsync(31_000)
-      expect([asked(), view.replica().status]).toEqual([['S'], 'error'])
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect([asked(), host.most.snapshots]).toEqual([['S'], 1])
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(view.replica().status).toBe('error')
+      expect(asked()).toEqual(['S'])
+      expect(host.most.snapshots).toBe(1)
 
       host.line.bytesPerSecond = Infinity
       host.line.freeAt = 0
       host.add('S', texts('new', 0, 1))
       view.threads.rewatchHost('mac', { failed: true })
       view.threads.rewatchHost('mac')
-      await vi.advanceTimersByTimeAsync(100)
-      expect([asked(), view.replica().status]).toEqual([['S'], 'ready'])
+      await vi.advanceTimersByTimeAsync(33_000)
+      expect([asked(), view.replica().status, host.most.snapshots]).toEqual([['S'], 'ready', 1])
       expect(view.order().at(-1)).toBe('new0')
 
       view.threads.rewatchHost('mac', { failed: true })
@@ -8084,6 +8846,550 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await view.run(view.threads.reloadSession('S'))
         expect(view.held()).toEqual(host.entries('S'))
         say(host, view, 'later')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+    })
+
+    describe('pending batches across a slow reconnect snapshot (#1213)', () => {
+      it('keeps the reply tail when batches arriving during a snapshot span its seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // Host advances one step right before the slow snapshot is taken.
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // While the snapshot is in flight, seq=snapSeq and seq=snapSeq+1 arrive in the same frame.
+        reply.markdown += 'tail-end'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: 'mid-' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [
+            { op: 'entry.appendText', id: 'reply', text: 'tail-end' },
+            { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+          ],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('refetches once when a host-merged batch straddles the returning snapshot seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Host itself sends one pre-merged batch that starts before and ends after snapSeq.
+        reply.markdown += 'final-sentence'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeq - 1, snapSeq + 1, [
+          { op: 'entry.appendText', id: 'reply', text: 'mid-final-sentence' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+
+      it('fetches at most once on a slow line while a reply keeps streaming across frames', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'head:',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 30, 300), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // First chunk lands at snapSeq; snapshot takes ~1s on the slow link.
+        reply.markdown += '0,'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 10 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Deliver snapSeq and snapSeq+1 together in the first frame while the snapshot is in flight,
+        // then continue streaming chunks across subsequent frames past when the snapshot lands.
+        reply.markdown += '1,'
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '0,' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '1,' }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        for (let step = 2; step <= 30; step++) {
+          await vi.advanceTimersByTimeAsync(100)
+          const chunk = `${step},`
+          reply.markdown += chunk
+          if (step === 30) reply.streaming = false
+          host.set('S', { ...reply })
+          const seq = host.seq('S')
+          view.threads.receiveBatch({
+            sessionId: 'S',
+            seq,
+            patches:
+              step === 30
+                ? [
+                    { op: 'entry.appendText', id: 'reply', text: chunk },
+                    { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+                  ]
+                : [{ op: 'entry.appendText', id: 'reply', text: chunk }],
+          })
+          for (const frame of frames.splice(0)) frame(16)
+        }
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        for (const frame of frames.splice(0)) frame(16)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('skips batches at or before the snapshot without refetching and refetches once on a true gap', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'v0',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        // Part A: batches entirely at or before snapSeq are skipped without another snapshot.
+        reply.markdown += '-a'
+        host.set('S', { ...reply })
+        const seqA = host.seq('S')
+        reply.markdown += '-b'
+        host.set('S', { ...reply })
+        const snapSeqA = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        view.receive(seqA, seqA, [{ op: 'entry.appendText', id: 'reply', text: '-a' }])
+        view.receive(snapSeqA, snapSeqA, [{ op: 'entry.appendText', id: 'reply', text: '-b' }])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+
+        // Part B: a true missing sequence after snapSeq triggers exactly one refetch.
+        const snapSeqB = host.seq('S')
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        reply.markdown += '-missed'
+        host.set('S', { ...reply })
+        reply.markdown += '-after-gap'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeqB + 2, snapSeqB + 2, [
+          { op: 'entry.appendText', id: 'reply', text: '-after-gap' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+    })
+
+    describe('rare long-thread refresh and jump races (#1214)', () => {
+      it('refetches the page whole when the latest page boundary is truncated during rereadKept', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 150))
+        const view = await shown('S', 3)
+
+        // While offline, host rewinds e100..e149 and adds exactly one full page so snapshot.older === from (gap is null).
+        host.rewind('S', 'e100')
+        host.add('S', texts('new', 0, PAGE))
+        host.line.bytesPerSecond = 2 * KB
+        view.threads.rewatchAll()
+        while (!view.order().includes('new0')) await vi.advanceTimersByTimeAsync(1)
+
+        // While rereadKept's sessions.entry('e149') is still in flight (10ms reject), live truncate removes 'new0'.
+        const known = host.seq('S')
+        host.rewind('S', 'new0')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: 'new0' },
+          { op: 'entry.add', entry: after[0]! },
+        ])
+        expect(view.order()).toContain('e149')
+        expect(view.order()).not.toContain('new0')
+
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it.each(['after', 'before'] as const)(
+        'keeps the gap mark when a same-frame truncate removes the gap anchor during loadGap (%s)',
+        async (direction) => {
+          const host = farHost()
+          host.add('S', texts('e', 0, 160))
+          const view = await shown('S', 1)
+          await view.run(view.threads.loadForJump('S', { pos: 0, entryId: 'e0' }))
+          expect(view.replica().gap).toMatchObject({
+            from: PAGE,
+            before: 100,
+            beforeEntryId: 'e100',
+          })
+
+          const frames: FrameRequestCallback[] = []
+          vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) =>
+            frames.push(frame),
+          )
+          vi.stubGlobal('cancelAnimationFrame', () => {})
+
+          const targetMethod = direction === 'after' ? 'sessions.pageWindow' : 'sessions.page'
+          const baseImpl = hostMock.getMockImplementation()!
+          let releaseGap!: () => void
+          let intercepted = false
+          hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+            if (!intercepted && method === targetMethod) {
+              intercepted = true
+              const pendingResult = baseImpl(method, params)
+              return new Promise((resolve, reject) => {
+                releaseGap = () => void pendingResult.then(resolve, reject)
+              })
+            }
+            return baseImpl(method, params)
+          })
+
+          host.line.bytesPerSecond = 2 * KB
+          const loading = view.threads.loadGap('S', direction, true)
+          expect(intercepted).toBe(true)
+          await vi.advanceTimersByTimeAsync(5_000)
+
+          // Same frame: host truncates the gap's anchor entry and appends more than a page of new entries.
+          const known = host.seq('S')
+          host.rewind('S', 'e100')
+          const after = texts('after', 0, 70)
+          host.add('S', after)
+          view.threads.receiveBatch({
+            sessionId: 'S',
+            from: known + 1,
+            seq: host.seq('S'),
+            patches: [
+              { op: 'thread.truncate', id: 'e100' },
+              ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+            ],
+          })
+
+          releaseGap()
+          const applied = await loading
+          expect(applied).toBe(false)
+          expect(view.replica().gap).not.toBeNull()
+
+          // Refetch triggered by the lost gap settles and reading the gap recovers e60..e99.
+          await vi.advanceTimersByTimeAsync(10_000)
+          for (const frame of frames.splice(0)) frame(16)
+          await view.readAll('after')
+          expect(view.held()).toEqual(host.entries('S'))
+        },
+      )
+
+      it('does not overwrite a >64 KB card with stale state when a live patch overtakes sessions.entry', async () => {
+        const makeDecision = (
+          status: 'waiting' | 'answered',
+          context: string,
+        ): Extract<ThreadEntry, { kind: 'decision' }> => ({
+          kind: 'decision',
+          id: 'big-card',
+          format: 1,
+          version: 1,
+          title: 'Large decision',
+          context,
+          options: [],
+          compare: 'side',
+          blocking: false,
+          status,
+          answer: status === 'answered' ? { kind: 'pick', optionId: 'a', answeredAt: 2 } : null,
+          fallbackMarkdown: 'd'.repeat(70 * KB),
+          after: null,
+          at: 1,
+        })
+        const makeGenUi = (
+          status: 'waiting' | 'submitted',
+        ): Extract<ThreadEntry, { kind: 'genui' }> => ({
+          kind: 'genui',
+          id: 'big-form',
+          format: 1,
+          mode: 'html',
+          title: 'Large form',
+          interaction: 'blocking',
+          status,
+          html: `<div>${'g'.repeat(70 * KB)}</div>`,
+          state: {},
+          after: null,
+        })
+
+        const host = farHost()
+        host.add('S', [
+          ...texts('e', 0, 5),
+          makeDecision('waiting', 'before-offline'),
+          makeGenUi('waiting'),
+          ...texts('f', 0, 60),
+        ])
+        const view = await shown('S', 2)
+
+        // While offline, the decision card's context changed and new entries pushed both cards before the latest page.
+        host.set('S', makeDecision('waiting', 'updated-offline'))
+        host.add('S', texts('new', 0, 20))
+        host.line.bytesPerSecond = 20 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+
+        // Wait until snapshot lands and rereadKept asks for 'big-form' (which takes ~3.5s on the slow link).
+        while (
+          !host.asked.some((req) => req.method === 'sessions.entry' && req.entryId === 'big-form')
+        ) {
+          await vi.advanceTimersByTimeAsync(1)
+        }
+        await vi.advanceTimersByTimeAsync(500)
+
+        // Live patch overtakes the >64 KB sessions.entry response on the front lane.
+        const seqForm = host.seq('S')
+        host.set('S', makeGenUi('submitted'))
+        view.receive(seqForm + 1, host.seq('S'), [
+          { op: 'entry.update', id: 'big-form', changes: { status: 'submitted' } },
+        ])
+
+        // Wait until rereadKept advances to 'big-card', then answer it while its >64 KB read is in flight.
+        while (
+          !host.asked.some((req) => req.method === 'sessions.entry' && req.entryId === 'big-card')
+        ) {
+          await vi.advanceTimersByTimeAsync(10)
+        }
+        await vi.advanceTimersByTimeAsync(500)
+        const seqCard = host.seq('S')
+        const answeredCard = makeDecision('answered', 'updated-offline')
+        host.set('S', answeredCard)
+        view.receive(seqCard + 1, host.seq('S'), [
+          {
+            op: 'entry.update',
+            id: 'big-card',
+            changes: { status: 'answered', answer: answeredCard.answer },
+          },
+        ])
+
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(view.replica().state!.byId['big-form']).toMatchObject({ status: 'submitted' })
+        expect(view.replica().state!.byId['big-card']).toMatchObject({
+          status: 'answered',
+          context: 'updated-offline',
+        })
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('retries loadForJump when the first loaded entry is truncated while the jump is in flight', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 600))
+        const view = await shown('S', 1)
+        expect(view.replica().older).toBe(540)
+
+        host.line.bytesPerSecond = 2 * KB
+        const jumping = view.threads.loadForJump('S', { pos: 100, entryId: 'e100' })
+        await vi.advanceTimersByTimeAsync(0)
+
+        // While the jump window is in flight, the first loaded entry ('e540') is truncated and replaced.
+        const known = host.seq('S')
+        host.rewind('S', 'e540')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: 'e540' },
+          { op: 'entry.add', entry: after[0]! },
+        ])
+
+        await view.run(jumping)
+        expect(await jumping).toEqual({ ok: true })
+        expect(view.replica().gap).toMatchObject({
+          from: 100 + PAGE,
+          before: 540,
+          beforeEntryId: 'after0',
+        })
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('retries loadForJump when a concurrent refresh introduces a gap while the jump is in flight', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 600))
+        const view = await shown('S', 1)
+
+        const baseImpl = hostMock.getMockImplementation()!
+        let releaseJump!: () => void
+        let intercepted = false
+        hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+          if (!intercepted && method === 'sessions.pageWindow') {
+            intercepted = true
+            const pendingResult = baseImpl(method, params)
+            return new Promise((resolve, reject) => {
+              releaseJump = () => void pendingResult.then(resolve, reject)
+            })
+          }
+          return baseImpl(method, params)
+        })
+
+        const jumping = view.threads.loadForJump('S', { pos: 100, entryId: 'e100' })
+        expect(intercepted).toBe(true)
+
+        // Another pane triggers a refresh after >1 page of new entries arrived, leaving a gap while 'e540' stays held.
+        host.add('S', texts('new', 0, 200))
+        await view.run(view.threads.reloadSession('S'))
+        expect(view.replica().gap).toMatchObject({
+          from: 600,
+          before: 740,
+          beforeEntryId: 'new140',
+        })
+        expect(view.order()).toContain('e540')
+
+        releaseJump()
+        await view.run(jumping)
+        expect(await jumping).toEqual({ ok: true })
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('records the ended epoch when a whole-page reload replaces the replica after a host restart', async () => {
+        const host = farHost()
+        let epoch = 'epoch-1'
+        const baseImpl = hostMock.getMockImplementation()!
+        hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+          const res = baseImpl(method, params) as Promise<unknown>
+          if (method === 'sessions.open' || method === 'sessions.snapshot') {
+            const snapEpoch = epoch
+            return res.then((snap) => ({ ...(snap as SessionSnapshot), epoch: snapEpoch }))
+          }
+          return res
+        })
+
+        host.add('S', texts('e', 0, 150))
+        const view = await shown('S', 3)
+        expect(view.replica().epoch).toBe('epoch-1')
+
+        // Offline rewind + exact 1-page addition so snapshot.older === from (gap is null).
+        host.rewind('S', 'e100')
+        host.add('S', texts('new', 0, PAGE))
+        host.line.bytesPerSecond = 2 * KB
+        view.threads.rewatchAll()
+        while (!view.order().includes('new0')) await vi.advanceTimersByTimeAsync(1)
+
+        // While rereadKept's sessions.entry('e149') is in flight, truncate 'new0' on epoch-1.
+        const known = host.seq('S')
+        host.rewind('S', 'new0')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        const { flushFrame } = await import('./frame-batch')
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          from: known + 1,
+          seq: host.seq('S'),
+          epoch: 'epoch-1',
+          patches: [
+            { op: 'thread.truncate', id: 'new0' },
+            { op: 'entry.add', entry: after[0]! },
+          ],
+        })
+        flushFrame()
+        const oldSeq = host.seq('S')
+
+        // Host restarts with a new epoch before the whole-page replacement snapshot arrives.
+        epoch = 'epoch-2'
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null, epoch: 'epoch-2' })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        const snap2Seq = view.replica().seq
+
+        // In one frame after the replacement snapshot lands, a late patch from epoch-1 arrives
+        // right before a live patch from epoch-2: the old patch must be ignored without crowding
+        // out the new one or triggering another snapshot.
+        host.asked.length = 0
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        const [stale] = texts('stale', 0, 1)
+        const [fresh] = texts('fresh', 0, 1)
+        host.add('S', [fresh!])
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: oldSeq + 1,
+          epoch: 'epoch-1',
+          patches: [{ op: 'entry.add', entry: stale! }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snap2Seq + 1,
+          epoch: 'epoch-2',
+          patches: [{ op: 'entry.add', entry: fresh! }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        expect(view.order()).toContain('fresh0')
+        expect(view.order()).not.toContain('stale0')
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(0)
+        await view.readAll('after')
         expect(view.held()).toEqual(host.entries('S'))
       })
     })
@@ -16020,6 +17326,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps a new chat when a later list overtakes older updates (#1173)', async () => {
+        const page = await openBotPage()
+        const made = botAt(5_000, [MAIN, SIDE, BLANK])
+        hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+        await page.bots().newChat(BOT_KEY)
+        hostAtMock.mockResolvedValueOnce(listOf(made))
+        expect(await page.bots().load(HOST_B)).toEqual({ ok: true })
+
+        for (const at of [3_500, 4_000, 5_000]) {
+          page.push(botAt(at, [MAIN, SIDE]))
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+        }
+        page.push(botAt(6_000, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(MAIN.id)
+        expect(page.openIds()).toEqual(['main', 'side'])
+        // The stream has caught up, even if the host's clock now goes back.
+        page.push(botAt(1_500, [MAIN]))
+        expect(page.openIds()).toEqual(['main'])
+      })
+
       it('stays on the blank chat its computer reuses for the click', async () => {
         const page = await openBotPage()
         // Made on another device, so its update still waits behind the older ones.
@@ -16194,6 +17521,63 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(page.openIds()).toEqual(['main', 'later'])
       })
 
+      it.each(['session', 'split', 'project', 'overview'] as const)(
+        'keeps the %s opened while New session waits for a Bot chat (#1153)',
+        async (away) => {
+          const page = await openBotPage()
+          const view = await import('./view')
+          const drafts = await import('@renderer/features/session/composer/drafts')
+          const { startNewSessionBotChat } =
+            await import('@renderer/features/session/new-session/send-bot-chat')
+          view.openNewSession('/repo', 'codex')
+          view.chooseNewSessionBot(BOT_KEY)
+          const paneId = away === 'session' ? null : view.newSessionAt()
+          const draftKey = drafts.newSessionDraftId({ botId: BOT_KEY })
+          const text = 'Check the build'
+          drafts.writeDraft(draftKey, text)
+          drafts.flushDraft(draftKey)
+          const made = deferred<{ chatId: string; bot: BotView }>()
+          hostAtMock.mockReturnValueOnce(made.promise)
+          const sending = startNewSessionBotChat({ botId: BOT_KEY, draftKey, paneId })
+
+          if (away === 'session') view.openSession('other', '/repo')
+          if (away === 'split') {
+            view.openInSplit(
+              { kind: 'session', sessionId: 'other', projectPath: '/repo' },
+              'right',
+              { width: 1200, height: 800 },
+            )
+          }
+          if (away === 'project') view.chooseNewSessionProject('/other')
+          if (away === 'overview') view.openOverview()
+          const { main, projectPath } = view.useViewStore.getState()
+          made.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+          if (away === 'overview') {
+            hostAtMock.mockRejectedValueOnce(new Error('Not connected'))
+            await expect(sending).rejects.toThrow('Not connected')
+            expect(page.typed()).toBe(text)
+            expect(toastMock).toHaveBeenCalledWith('Not connected', undefined, { tone: 'warning' })
+          } else {
+            const sent = { ...BLANK, sessionId: 'sess-new', title: text, updatedAt: 6_000 }
+            hostAtMock.mockResolvedValueOnce({
+              sessionId: sent.sessionId,
+              bot: botAt(6_000, [MAIN, SIDE, sent]),
+            })
+            await sending
+            expect(page.shown().sessionId).toBe(sent.sessionId)
+          }
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK.id, text }),
+          )
+          expect(drafts.readDraft(draftKey)).toBe('')
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(view.useViewStore.getState().main).toEqual(main)
+          expect(view.useViewStore.getState().projectPath).toBe(projectPath)
+        },
+      )
+
       describe('while a new chat is on its way', () => {
         const OVERVIEW = { kind: 'overview' }
         const BOT_PAGE = { kind: 'bot', botId: BOT_KEY }
@@ -16321,7 +17705,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ref: { kind: 'attachment', attachment },
     })
 
-    it('learns remote hostId in restoreAttachments, routes overflow/remove to remote host, and survives restart', async () => {
+    it('learns remote hostId in restoreAttachments, keeps what is over the limit, routes remove to remote host, and survives restart', async () => {
       const attachmentsMod = await import('@renderer/features/session/composer/attachments')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
       const storeMod = await import('./attachments')
@@ -16349,8 +17733,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       await attachmentsMod.restoreDraftAttachments()
 
-      // Fill the draft near the attachment limit, then restore two remote attachments so one fits
-      // and the second overflows and must be removed on the remote host.
+      // Fill the draft near the attachment limit, then restore two remote attachments so the second
+      // is over it: both stay, with their records, and the draft is not sent until one is removed.
       const existing = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
         makeAttachment(`pre-${i}`, `pre-${i}.png`),
       )
@@ -16360,28 +17744,32 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       const keptRemote = makeAttachment('remote-keep-1', 'keep.png')
       const overflowRemote = makeAttachment('remote-overflow-1', 'overflow.png')
-      const dropped = attachmentsMod.restoreAttachments(
+      const over = attachmentsMod.restoreAttachments(
         draft,
         [attachmentRef(keptRemote), attachmentRef(overflowRemote)],
         REMOTE_HOST,
       )
-      expect(dropped).toBe(1)
+      expect(over).toBe(1)
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toMatchObject(
+        { adding: false },
+      )
       expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
       expect(attachmentHosts.get(overflowRemote.id)).toBe(REMOTE_HOST)
-      expect(removedRemote).toEqual([overflowRemote.id])
+      expect(removedRemote).toEqual([])
       expect(removedLocal).toEqual([])
 
       // Persisted draft entries must carry hostId so a restart queries the remote host.
       draftsMod.flushDraft(draft)
       const persisted = draftsMod.readDraftAttachments(draft)
-      expect(persisted).toHaveLength(ATTACHMENT_LIMIT)
+      expect(persisted).toHaveLength(ATTACHMENT_LIMIT + 1)
       expect(persisted.every((item) => item.hostId === REMOTE_HOST)).toBe(true)
 
       // Removing a restored attachment from the composer routes attachments.remove to the remote host.
       const firstTile = storeMod.draftAttachments(draft)[0]!
       attachmentsMod.removeAttachment(draft, firstTile.key)
-      expect(removedRemote).toEqual([overflowRemote.id, firstTile.attachment!.id])
+      expect(removedRemote).toEqual([firstTile.attachment!.id])
       expect(removedLocal).toEqual([])
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toBeNull()
       draftsMod.flushDraft(draft)
 
       // Simulate a window restart: wipe in-memory attachment host tracking and reload modules.
@@ -17685,6 +19073,104 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    describe('a session its host no longer has (#10565)', () => {
+      const notFound = (data?: unknown) =>
+        Object.assign(new Error('Session not found.'), { code: 'not_found', data })
+      const REMOTE = 'b'.repeat(32)
+
+      async function setup(...sessions: SessionSummary[]) {
+        const actions = await import('../app/actions')
+        const { useSessionsStore } = await import('./sessions')
+        const { isGoneSession } = await import('../app/gone-sessions')
+        const drafts = await import('../features/session/composer/drafts')
+        useSessionsStore.getState().setAll(sessions.filter((s) => s.projectPath === '/project'))
+        useSessionsStore.getState().upsertMany(sessions)
+        await flushMicrotasks()
+        for (const { id } of sessions) drafts.writeDraft(id, `draft of ${id}`)
+        const listed = () => Object.keys(useSessionsStore.getState().byId).sort()
+        const byId = () => useSessionsStore.getState().byId
+        return { actions, drafts, listed, byId, isGoneSession }
+      }
+
+      it.each(['archiveSession', 'deleteSession'] as const)(
+        'leaves the list with its draft on %s, without an error',
+        async (how) => {
+          const app = await setup(makeSession('dead'), makeSession('child', { parentId: 'dead' }))
+          hostMock.mockRejectedValue(notFound())
+          await app.actions[how]('dead')
+          // Nothing was said of its sub-session, which stays with its draft.
+          expect(app.listed()).toEqual(['child'])
+          expect(app.byId()['child']?.archivedAt).toBeNull()
+          expect(app.drafts.readDraft('dead')).toBe('')
+          expect(app.drafts.readDraft('child')).toBe('draft of child')
+          expect(app.isGoneSession('dead')).toBe(true)
+        },
+      )
+
+      it('leaves the list on archiveMany, beside one that archives and one that fails', async () => {
+        const app = await setup(makeSession('dead'), makeSession('fine'), makeSession('fails'))
+        hostMock.mockImplementation((_method: string, params?: { sessionId?: string }) => {
+          if (params?.sessionId === 'dead') return Promise.reject(notFound())
+          if (params?.sessionId === 'fails') return Promise.reject(new Error('failed'))
+          return Promise.resolve(undefined)
+        })
+        const results = await app.actions.archiveMany(['dead', 'fine', 'fails'])
+        expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected'])
+        expect(app.byId()['dead']).toBeUndefined()
+        expect(app.byId()['fails']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('dead')).toBe('')
+        expect(app.isGoneSession('fine')).toBe(false)
+      })
+
+      it.each([
+        ['an offline host', Object.assign(new Error('Offline'), { code: 'host_offline' })],
+        ['a timeout', Object.assign(new Error('Timed out'), { code: 'timeout' })],
+        ['something of the session not found', notFound({ reason: 'already_answered' })],
+      ])('comes back after %s', async (_name, error) => {
+        const app = await setup(makeSession('kept'))
+        hostMock.mockRejectedValue(error)
+        await expect(app.actions.archiveSession('kept')).rejects.toBe(error)
+        await expect(app.actions.deleteSession('kept')).rejects.toBe(error)
+        const [result] = await app.actions.archiveMany(['kept'])
+        expect(result?.status).toBe('rejected')
+        expect(app.byId()['kept']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('kept')).toBe('draft of kept')
+      })
+
+      it("counts only the answer of a paired computer's own session", async () => {
+        const { onHost } = await import('../lib/host-paths')
+        const projectPath = onHost(REMOTE, '/project')
+        const app = await setup(makeSession('remote', { projectPath }))
+        hostMock.mockRejectedValue(notFound())
+        // Asked of this computer, which never had it.
+        await expect(app.actions.deleteSession('remote')).rejects.toThrow()
+        expect(app.listed()).toEqual(['remote'])
+        sessionHosts.set('remote', REMOTE)
+        await app.actions.deleteSession('remote')
+        expect(app.listed()).toEqual([])
+        expect(sessionHosts.has('remote')).toBe(false)
+      })
+
+      it('leaves the list when opening it fails and the host confirms it has none', async () => {
+        const app = await setup(makeSession('dead'), makeSession('kept'))
+        const { openFailed } = await import('../app/open-failed')
+        const threads = await import('./threads')
+        const heard: Promise<void>[] = []
+        threads.registerOpenFailed((id, error) => heard.push(openFailed(id, error)))
+        hostMock.mockImplementation((method: string) =>
+          method === 'sessions.open' ? Promise.reject(notFound()) : Promise.resolve(undefined),
+        )
+        hostAtMock.mockImplementation((_host: unknown, _m: string, p: { sessionId: string }) =>
+          Promise.resolve({ summary: p.sessionId === 'kept' ? makeSession('kept') : null }),
+        )
+        await threads.focusSession('dead')
+        await threads.focusSession('kept')
+        await Promise.all(heard)
+        expect(heard).toHaveLength(2)
+        expect(app.listed()).toEqual(['kept'])
+      })
+    })
+
     it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
       const prepareCalls = new Map<
         string,
@@ -18534,6 +20020,594 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('a send without an answer once a message goes back into its draft (#10300)', () => {
+    const TIMEOUT = Object.assign(new Error('No answer in time'), { code: 'timeout' })
+    const SENT: UserContent[] = [{ type: 'text', text: 'Ship it' }]
+
+    /** A draft whose send of "Ship it" got no answer; the host can say that it arrived. */
+    async function setUp() {
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const sends = await import('@renderer/features/session/composer/draft-send')
+      const actions = await import('@renderer/app/actions')
+      const host = { arrived: false }
+      hostMock.mockResolvedValue(undefined)
+      hostAtMock.mockImplementation((_host: string | null, method: string) =>
+        Promise.resolve(method === 'sessions.checkSend' ? { sent: host.arrived } : undefined),
+      )
+      const send = (prompt: string) =>
+        sends.draftSend(
+          's1',
+          's1',
+          {
+            prompt,
+            held: [],
+            artifacts: [],
+            browserAnnotations: [],
+            delegateTarget: null,
+            pending: drafts.readPendingSend('s1'),
+          },
+          ['opus'],
+        )
+      const first = send('Ship it')
+      drafts.writeDraft('s1', 'Ship it')
+      sends.keepDraftSend('s1', null, first, TIMEOUT)
+      await vi.advanceTimersByTimeAsync(1_000)
+      return { actions, drafts, host, send, requestId: first.pending.requestId }
+    }
+    type SetUp = Awaited<ReturnType<typeof setUp>>
+
+    const editQueued = ({ actions }: SetUp) =>
+      actions.editQueuedMessage('s1', { id: 'q1', content: SENT }, null)
+    const takeReturned = ({ actions }: SetUp) => {
+      hostMock.mockResolvedValue([{ sessionId: 's1', content: SENT }])
+      return actions.takeReturnedMessages('s1')
+    }
+
+    it.each([
+      ['a queued message is edited', editQueued],
+      ['the host gives a message back', takeReturned],
+    ])('sends the same words under a new id after %s', async (_name, bringBack) => {
+      const app = await setUp()
+      await bringBack(app)
+      expect(app.drafts.readDraft('s1')).toBe('Ship it\n\nShip it')
+      // The user takes one of the two out.
+      app.drafts.writeDraft('s1', 'Ship it')
+      const again = app.send('Ship it')
+      expect(again.again).toBe(false)
+      expect(again.pending.requestId).not.toBe(app.requestId)
+    })
+
+    it.each([
+      ['a queued message is edited', editQueued],
+      ['the host gives a message back', takeReturned],
+    ])('keeps the draft when the send turns out to have arrived after %s', async (_name, back) => {
+      const app = await setUp()
+      await back(app)
+      app.drafts.writeDraft('s1', 'Ship it')
+      app.host.arrived = true
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(app.drafts.readDraft('s1')).toBe('Ship it')
+    })
+
+    it('strips only the sent block when the user added another paragraph beside it', async () => {
+      const app = await setUp()
+      app.drafts.writeDraft('s1', 'Ship it\n\nAlso check the logs')
+      app.host.arrived = true
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(app.drafts.readDraft('s1')).toBe('Also check the logs')
+      expect(app.drafts.readPendingSend('s1')).toBeNull()
+    })
+
+    it('keeps inline edits untouched when the sent block arrives', async () => {
+      const app = await setUp()
+      app.drafts.writeDraft('s1', 'Ship it, then rest')
+      app.host.arrived = true
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(app.drafts.readDraft('s1')).toBe('Ship it, then rest')
+      expect(app.drafts.readPendingSend('s1')).toBeNull()
+    })
+
+    it('stops polling and preserves the draft when an older host rejects sessions.checkSend', async () => {
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const sends = await import('@renderer/features/session/composer/draft-send')
+      let checks = 0
+      hostAtMock.mockImplementation((_host: string | null, method: string) => {
+        if (method === 'sessions.checkSend') {
+          checks += 1
+          return Promise.reject(
+            Object.assign(new Error('Unknown method'), { code: 'unknown_method' }),
+          )
+        }
+        return Promise.resolve(undefined)
+      })
+      const made = sends.draftSend(
+        's1',
+        's1',
+        {
+          prompt: 'Ship it',
+          held: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget: null,
+          pending: drafts.readPendingSend('s1'),
+        },
+        ['opus'],
+      )
+      drafts.writeDraft('s1', 'Ship it')
+      sends.keepDraftSend('s1', 'old-host', made, TIMEOUT)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(checks).toBe(1)
+      expect(drafts.readDraft('s1')).toBe('Ship it')
+      expect(drafts.readPendingSend('s1')?.requestId).toBe(made.pending.requestId)
+    })
+
+    it('is a send of its own when a cancelled turn puts its message back', async () => {
+      const app = await setUp()
+      const cancel = await import('@renderer/features/session/composer/cancel-restore')
+      const { useThreadsStore } = await import('./threads')
+      const { useSettingsStore } = await import('./settings')
+      useSettingsStore.setState((s) => ({
+        settings: { ...s.settings, thread: { ...s.settings.thread, restorePromptOnCancel: true } },
+      }))
+      useThreadsStore.setState({
+        replicas: {
+          s1: {
+            state: {
+              order: ['u1'],
+              byId: { u1: { id: 'u1', kind: 'user', content: SENT } },
+              session: { status: 'running', turnStartedAt: 1 },
+            },
+          },
+        } as never,
+      })
+      app.drafts.writeDraft('s1', ' ')
+      cancel.cancelTurnWithRestore({
+        sessionId: 's1',
+        hostId: null,
+        projectPath: '/repo',
+        sessionActive: true,
+        onError: (error) => {
+          throw error
+        },
+      })
+      await flushMicrotasks()
+      expect(app.drafts.readDraft('s1')).toBe('Ship it')
+      expect(app.send('Ship it').again).toBe(false)
+    })
+
+    it('stays a retry when the queued message does not come back', async () => {
+      const app = await setUp()
+      hostMock.mockRejectedValueOnce(new Error('offline'))
+      await expect(editQueued(app)).rejects.toThrow('offline')
+      expect(app.send('Ship it')).toMatchObject({
+        again: true,
+        pending: { requestId: app.requestId },
+      })
+    })
+  })
+
+  describe('attachments of a message edited from the thread (#10296)', () => {
+    const attachmentRef = (id: string): UserContent => ({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          id,
+          type: 'folder',
+          name: id,
+          uri: `file:///fake/${id}`,
+          mimeType: null,
+          size: null,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+      },
+    })
+    const refs = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => attachmentRef(`${prefix}-${i}`))
+
+    /** A session whose message `u1` has two folders, and a draft with `held` attachments. */
+    async function setUp(sessionId: string, held: number) {
+      const attachments = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const actions = await import('@renderer/app/actions')
+      const { useThreadsStore } = await import('./threads')
+      const { draftAttachments } = await import('./attachments')
+      const content: UserContent[] = [{ type: 'text', text: 'Compare them' }, ...refs('sent', 2)]
+      useThreadsStore.setState({
+        replicas: {
+          [sessionId]: {
+            state: {
+              order: ['u1'],
+              byId: { u1: { id: 'u1', kind: 'user', content } },
+              session: { status: 'ready' },
+            },
+          },
+        } as never,
+      })
+      attachments.restoreAttachments(sessionId, refs('own', held))
+      drafts.writeDraft(sessionId, 'my draft')
+      const calls: string[] = []
+      const whileRewinding: { run: () => void } = { run: () => {} }
+      hostMock.mockImplementation((method: string) => {
+        calls.push(method)
+        if (method !== 'sessions.rewind') return Promise.resolve(undefined)
+        whileRewinding.run()
+        return Promise.resolve({
+          content: [{ type: 'text', text: 'Compare them' }, ...refs('copy', 2)],
+        })
+      })
+      return {
+        attachments,
+        calls,
+        whileRewinding,
+        edit: () => actions.editFromMessage(sessionId, 'u1'),
+        text: () => drafts.readDraft(sessionId),
+        ids: () => draftAttachments(sessionId).map((item) => item.attachment?.id),
+        tiles: () => draftAttachments(sessionId),
+      }
+    }
+
+    it('goes back when both fit, and otherwise touches nothing and says how many are over', async () => {
+      const fits = await setUp('edit-fits', ATTACHMENT_LIMIT - 2)
+      await expect(fits.edit()).resolves.toEqual({ edited: true, over: 0 })
+      expect(fits.ids()).toHaveLength(ATTACHMENT_LIMIT)
+      expect(fits.ids().slice(0, 2)).toEqual(['copy-0', 'copy-1'])
+
+      for (const over of [1, 2]) {
+        const full = await setUp(`edit-full-${over}`, ATTACHMENT_LIMIT - 2 + over)
+        const before = full.ids()
+        await expect(full.edit()).resolves.toEqual({ edited: false, over })
+        expect(full.calls).toEqual([])
+        expect(full.ids()).toEqual(before)
+        expect(full.text()).toBe('my draft')
+      }
+    })
+
+    it('keeps every attachment and record when the draft fills up while the host works', async () => {
+      const h = await setUp('edit-race', ATTACHMENT_LIMIT - 2)
+      h.whileRewinding.run = () => h.attachments.restoreAttachments('edit-race', refs('late', 1))
+      await expect(h.edit()).resolves.toEqual({ edited: true, over: 1 })
+      expect(h.ids()).toHaveLength(ATTACHMENT_LIMIT + 1)
+      expect(h.ids()).toEqual(expect.arrayContaining(['copy-0', 'copy-1', 'own-0', 'late-0']))
+      expect(h.calls).not.toContain('attachments.remove')
+      expect(h.text()).toBe('Compare them\n\nmy draft')
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toMatchObject({ adding: false })
+
+      h.attachments.removeAttachment('edit-race', h.tiles().at(-1)!.key)
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toBeNull()
+    })
+
+    it('counts the room a queued message on its way back takes', async () => {
+      const h = await setUp('edit-both', ATTACHMENT_LIMIT - 3)
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const queued = editQueuedMessage('edit-both', { id: 'q1', content: refs('queued', 2) }, null)
+      await expect(h.edit()).resolves.toEqual({ edited: false, over: 1 })
+      await expect(queued).resolves.toBe(0)
+      expect(h.calls).not.toContain('sessions.rewind')
+    })
+  })
+
+  describe('model chips of a message that comes back (#10629)', () => {
+    type Ref = import('@shared/model-mentions').ModelMentionRef
+    const ref = (id: string, modelId: string): Ref => ({
+      kind: 'model',
+      id,
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      harnessId: 'claude-code',
+      modelId,
+      modelName: modelId.toUpperCase(),
+      effort: 'high',
+      effortLabel: 'High',
+      mode: 'default',
+      modeLabel: 'Ask',
+    })
+
+    const setUp = async (sessionId: string) => {
+      const actions = await import('@renderer/app/actions')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      const shared = await import('@shared/model-mentions')
+      const message = (modelId: string): UserContent[] => [
+        {
+          type: 'text',
+          text: shared.serializeModelMentionsPrompt(`请让 [[model:x]] 检查 ${modelId}`, [
+            ref('x', modelId),
+          ]),
+        },
+      ]
+      /** The draft with each chip as the model it stands for. */
+      const read = (draft = sessionId) =>
+        drafts
+          .readDraft(draft)
+          .replace(
+            /\[\[model:([^\]]+)\]\]/g,
+            (_, id) =>
+              `<${chips.draftModelMentions(draft).find((item) => item.id === id)?.modelId}>`,
+          )
+      return { actions, drafts, chips, message, read }
+    }
+
+    it('come back from the queue, each with its own model', async () => {
+      const h = await setUp('chips-queue')
+      hostMock.mockResolvedValue(undefined)
+      for (const model of ['one', 'two']) {
+        const content = h.message(model)
+        await h.actions.editQueuedMessage('chips-queue', { id: model, content }, null)
+      }
+      expect(h.read()).toBe('请让 <one> 检查 one\n\n请让 <two> 检查 two')
+      expect(h.chips.draftModelMentions('chips-queue')).toHaveLength(2)
+      expect(h.chips.draftModelMentions('chips-queue')).toContainEqual(
+        expect.objectContaining({ ...ref('x', 'two'), id: expect.any(String) }),
+      )
+      expect(h.drafts.readDraftModelMentions('chips-queue')).toHaveLength(2)
+    })
+
+    it('come back when a sent message is edited, beside those of the draft', async () => {
+      const h = await setUp('chips-edit')
+      h.chips.setDraftModelMentions('chips-edit', [ref('m1', 'own')])
+      h.drafts.writeDraft('chips-edit', 'and [[model:m1]]')
+      hostMock.mockResolvedValue({ content: h.message('sent') })
+      await h.actions.editFromMessage('chips-edit', 'u1')
+      expect(h.read()).toBe('请让 <sent> 检查 sent\n\nand <own>')
+    })
+
+    it('come back when the host returns a message, which a retry still clears', async () => {
+      const h = await setUp('chips-returned')
+      const content = h.message('back')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.takeReturned'
+            ? [{ sessionId: 'chips-returned', content }]
+            : undefined,
+        ),
+      )
+      await h.actions.takeReturnedMessages('chips-returned')
+      expect(h.read()).toBe('请让 <back> 检查 back')
+
+      const [part] = content
+      h.actions.clearReturnedDraft('chips-returned', part?.type === 'text' ? part.text : '', [])
+      expect(h.drafts.readDraft('chips-returned')).toBe('')
+      expect(h.chips.draftModelMentions('chips-returned')).toEqual([])
+    })
+
+    it('come back when a new session does not start', async () => {
+      const h = await setUp('unused')
+      hostMock.mockImplementation((method: string) =>
+        method === 'sessions.create'
+          ? Promise.reject(new Error('start failed'))
+          : Promise.resolve(undefined),
+      )
+      await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
+      const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
+      expect(h.read(draft)).toBe('请让 <new> 检查 new')
+    })
+  })
+
+  describe('a returned draft edited while its message is retried (#10791)', () => {
+    const ARTIFACT = {
+      id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1',
+      title: 'Drawing notes',
+      kind: 'document' as const,
+    }
+    const file = (name: string): Attachment => ({
+      id: `file-${name}`,
+      type: 'file',
+      name,
+      uri: null,
+      mimeType: 'text/plain',
+      size: 8,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    const annotation = (selector: string): import('@shared/browser').BrowserElementAnnotation => ({
+      id: `pick-${selector}`,
+      url: 'http://localhost:3000/page',
+      pageTitle: 'Page',
+      selector,
+      tag: 'button',
+      domId: null,
+      role: null,
+      accessibleName: null,
+      text: null,
+      attributes: {},
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      viewport: { width: 1280, height: 720 },
+    })
+
+    /** The failed message is back in the draft of a session of its own, and its retry is held. */
+    const setUp = async (sessionId: string) => {
+      const app = {
+        actions: await import('@renderer/app/actions'),
+        annotations: await import('@renderer/features/session/composer/browser-annotations'),
+        artifacts: await import('@renderer/features/session/composer/artifact-attachments'),
+        attachments: await import('@renderer/features/session/composer/attachments'),
+        comments: await import('@renderer/stores/reply-comments'),
+        delegation: await import('@renderer/features/session/composer/delegation'),
+        drafts: await import('@renderer/features/session/composer/drafts'),
+        quotes: await import('@renderer/features/session/composer/draft-quotes'),
+        tiles: await import('@renderer/stores/attachments'),
+      }
+      const text = app.artifacts.formatAttachedArtifactsPrompt(
+        app.annotations.formatBrowserAnnotationsPrompt('Please review the attached drawings', [
+          annotation('#save'),
+        ]),
+        [ARTIFACT],
+      )
+      const content: UserContent[] = [
+        { type: 'text', text },
+        ...['front.txt', 'side.txt'].map((name): UserContent => ({
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: file(name) },
+        })),
+      ]
+      let finish = (): void => {}
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.takeReturned') return Promise.resolve([{ sessionId, content }])
+        if (method === 'sessions.retry') return new Promise<void>((resolve) => (finish = resolve))
+        return Promise.resolve(undefined)
+      })
+      await app.actions.takeReturnedMessages(sessionId)
+      const retried = app.actions.retryTurn(sessionId, content)
+      const names = () => app.tiles.draftAttachments(sessionId).map((item) => item.name)
+      const keep = (...kept: string[]) =>
+        app.tiles.setDraftAttachments(
+          sessionId,
+          app.tiles.draftAttachments(sessionId).filter((item) => kept.includes(item.name)),
+        )
+      const add = (name: string) =>
+        app.attachments.restoreAttachments(sessionId, [
+          { type: 'ref', ref: { kind: 'attachment', attachment: file(name) } },
+        ])
+      const snapshot = () => ({
+        text: app.drafts.readDraft(sessionId),
+        attachments: names(),
+        artifacts: app.artifacts.draftArtifactAttachments(sessionId).map((item) => item.id),
+        annotations: app.annotations
+          .draftBrowserAnnotations(sessionId)
+          .map((item) => item.selector),
+        quotes: app.quotes.draftQuotes(sessionId).map((item) => item.text),
+        comments: app.drafts.readDraftComments(sessionId).map((item) => item.comment),
+        delegate: app.delegation.draftDelegateTarget(sessionId)?.agentId ?? null,
+      })
+      const finishRetry = async () => {
+        finish()
+        await retried
+      }
+      return { ...app, sessionId, content, keep, add, snapshot, finishRetry }
+    }
+    type SetUp = Awaited<ReturnType<typeof setUp>>
+
+    const EMPTY = {
+      text: '',
+      attachments: [],
+      artifacts: [],
+      annotations: [],
+      quotes: [],
+      comments: [],
+      delegate: null,
+    }
+
+    it('goes when nothing was changed', async () => {
+      const app = await setUp('retry-untouched')
+      expect(app.snapshot()).toMatchObject({
+        text: 'Please review the attached drawings',
+        attachments: ['front.txt', 'side.txt'],
+        artifacts: [ARTIFACT.id],
+        annotations: ['#save'],
+      })
+      await app.finishRetry()
+      expect(app.snapshot()).toEqual(EMPTY)
+    })
+
+    it.each<[string, (app: SetUp) => void]>([
+      ['the text is edited', (a) => a.drafts.writeDraft(a.sessionId, 'Please review these')],
+      ['one attachment is removed', (a) => a.keep('front.txt')],
+      ['every attachment is removed', (a) => a.keep()],
+      [
+        'an attachment is replaced',
+        (a) => {
+          a.keep('front.txt')
+          a.add('top.txt')
+        },
+      ],
+      ['an attachment is added', (a) => void a.add('top.txt')],
+      [
+        'a quote is added',
+        (a) => {
+          a.quotes.setDraftQuotes(a.sessionId, [{ id: 'q1', text: 'A passage' }])
+          a.drafts.writeDraft(
+            a.sessionId,
+            `${a.drafts.readDraft(a.sessionId)} ${a.quotes.quoteToken('q1')}`,
+          )
+        },
+      ],
+      [
+        'an annotation is removed',
+        (a) => a.annotations.setDraftBrowserAnnotations(a.sessionId, []),
+      ],
+      [
+        'an annotation is added',
+        (a) => void a.annotations.addDraftBrowserAnnotation(a.sessionId, annotation('#open')),
+      ],
+      ['an artifact is removed', (a) => a.artifacts.setDraftArtifactAttachments(a.sessionId, [])],
+      [
+        'an artifact is added',
+        (a) =>
+          a.artifacts.setDraftArtifactAttachments(a.sessionId, [
+            ARTIFACT,
+            { ...ARTIFACT, id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E2' },
+          ]),
+      ],
+      [
+        'a comment on a reply is added',
+        (a) =>
+          a.comments.addComment(a.sessionId, {
+            id: 'c1',
+            entryId: 'e1',
+            start: 0,
+            end: 4,
+            passage: 'Done',
+            comment: 'Not yet',
+          }),
+      ],
+      [
+        'a recipient is chosen',
+        (a) =>
+          a.delegation.setDraftDelegateTarget(a.sessionId, {
+            agentId: 'codex',
+            name: 'Codex',
+          }),
+      ],
+    ])('stays when %s', async (name, edit) => {
+      const app = await setUp(`retry-${name.replaceAll(' ', '-')}`)
+      edit(app)
+      const edited = app.snapshot()
+      await app.finishRetry()
+      expect(app.snapshot()).toEqual(edited)
+      // The host tells every client of the retry, this one too.
+      const [part] = app.content
+      app.actions.clearReturnedDraft(
+        app.sessionId,
+        part?.type === 'text' ? part.text : '',
+        app.attachments.contentAttachments(app.content).map((item) => item.id),
+      )
+      expect(app.snapshot()).toEqual(edited)
+    })
+
+    /** A draft as a restart leaves it: saved, with its composer not opened yet. */
+    const savedDraft = async (sessionId: string, names: string[]) => {
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      const actions = await import('@renderer/app/actions')
+      drafts.writeDraft(sessionId, 'Look')
+      drafts.writeDraftAttachments(
+        sessionId,
+        names.map((name) => ({ attachment: file(name), pixels: null, scaled: null })),
+      )
+      actions.clearReturnedDraft(sessionId, 'Look', ['file-front.txt', 'file-side.txt'])
+      return {
+        text: drafts.readDraft(sessionId),
+        attachments: tiles.draftAttachments(sessionId).map((item) => item.name),
+      }
+    }
+
+    it('is compared as it was saved when its composer has not been opened', async () => {
+      hostMock.mockResolvedValue(undefined)
+      expect(await savedDraft('retry-saved', ['front.txt', 'side.txt'])).toEqual({
+        text: '',
+        attachments: [],
+      })
+      expect(await savedDraft('retry-saved-edited', ['front.txt'])).toEqual({
+        text: 'Look',
+        attachments: ['front.txt'],
+      })
+    })
+  })
+
   describe('editFromMessage and putBackRewound draft quote & metadata restore (#7143)', () => {
     const ART_SPEC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D8'
     const ART_OLD = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'
@@ -19325,10 +21399,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const saveADeferred = deferred<void>()
-      const saveBDeferred = deferred<void>()
+      const saveADeferred = deferred<ProjectWorktreeSettings>()
+      const saveBDeferred = deferred<ProjectWorktreeSettings>()
       hostMock.mockImplementation((method: string, params?: { path?: string }) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           if (params?.path === projectA.path) return saveADeferred.promise
           if (params?.path === projectB.path) return saveBDeferred.promise
         }
@@ -19359,7 +21433,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
 
       // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
-      saveADeferred.resolve(undefined)
+      saveADeferred.resolve(settingsA)
       await expect(saveAPromise).resolves.toEqual({ closed: false })
 
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
@@ -19385,7 +21459,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         projectB.path,
         settingsB,
       )
-      saveBDeferred.resolve(undefined)
+      saveBDeferred.resolve(settingsB)
       await expect(saveBPromise).resolves.toEqual({ closed: true })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
@@ -19416,11 +21490,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const firstSave = deferred<void>()
-      const failingSave = deferred<void>()
+      const firstSave = deferred<ProjectWorktreeSettings>()
+      const failingSave = deferred<ProjectWorktreeSettings>()
       let calls = 0
       hostMock.mockImplementation((method: string) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           calls += 1
           return calls === 1 ? firstSave.promise : failingSave.promise
         }
@@ -19444,7 +21518,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const reopened = worktreeSettings.openWorktreeSettings(projectA)
       expect(reopened.id).not.toBe(firstOpen.id)
 
-      firstSave.resolve(undefined)
+      firstSave.resolve(firstSettings)
       await expect(firstPromise).resolves.toEqual({ closed: false })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
@@ -19465,6 +21539,208 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
         firstSettings,
       )
+    })
+  })
+
+  describe('branch prefix saves (#9377, #9378, #9379)', () => {
+    const projectPath = '/repo/prefix'
+    const stored: ProjectWorktreeSettings = {
+      branchTemplate: 'kettu/{slug}',
+      copy: ['.env'],
+      setup: null,
+      waitForSetup: false,
+      defaultWorkspace: 'worktree',
+      botsOnCurrentBranch: true,
+    }
+
+    /** A host whose saves the test answers one by one, and the name page's editor over it. */
+    async function openNamePage() {
+      const [choice, settings, { createPrefixEditor }] = await Promise.all([
+        import('./worktree-choice'),
+        import('./worktree-settings'),
+        import('@renderer/features/session/new-session/prefix-editor'),
+      ])
+      let onHost = { ...stored }
+      const sent: string[] = []
+      const answers: ((ok: boolean) => void)[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...onHost })
+        if (method !== 'projects.updateWorktreeSettings') return Promise.resolve(undefined)
+        const { changes } = params as HostParams<'projects.updateWorktreeSettings'>
+        expect(Object.keys(changes)).toEqual(['branchTemplate'])
+        sent.push(changes.branchTemplate!)
+        return new Promise((resolve, reject) => {
+          answers.push((ok) => {
+            if (!ok) return reject(new Error('save failed'))
+            onHost = { ...onHost, ...changes }
+            resolve({ ...onHost })
+          })
+        })
+      })
+      choice.useWorktreeChoice.setState({
+        slug: 'demo',
+        base: {},
+        template: { [projectPath]: 'kettu/{slug}' },
+        templateEdit: {},
+        templateError: {},
+        settings: {},
+      })
+
+      let draft: string | null = null
+      const editor = createPrefixEditor((next) => {
+        draft = next
+      })
+      editor.open()
+      const results: string[] = []
+      const target = () => ({
+        template: choice.shownTemplate(choice.useWorktreeChoice.getState(), projectPath),
+        save: async (template: string) => {
+          const { kind } = await settings.saveBranchTemplate({
+            settingsPath: projectPath,
+            projectPath,
+            template,
+            isEditing: editor.isEditing,
+          })
+          results.push(kind)
+          return kind
+        },
+      })
+      const answer = async (ok: boolean) => {
+        await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0))
+        answers.shift()!(ok)
+        await flushMicrotasks()
+      }
+      return {
+        editor,
+        target,
+        sent,
+        results,
+        answer,
+        settled: () => settings.worktreeSettingsSettled(projectPath),
+        draft: () => draft,
+        shown: () => choice.namedBranch(choice.useWorktreeChoice.getState(), projectPath),
+        requested: () => choice.worktreeRequest(projectPath, 'worktree', 'main')?.branch,
+        submit: (prefix: string) => {
+          editor.write(prefix)
+          editor.commit(target())
+        },
+      }
+    }
+
+    it('ignores a stale failure and saves nothing more on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      await page.answer(false)
+      expect(page.draft()).toBeNull()
+      await page.answer(true)
+      expect(page.results).toEqual(['stale', 'saved'])
+      expect(page.shown()).toBe('beta/demo')
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('keeps what is being typed when an earlier save fails, and submits it on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.editor.write('beta')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale'])
+      expect(page.draft()).toBe('beta')
+      page.editor.close(page.target())
+      await page.answer(true)
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('goes back to the confirmed prefix when every save fails, then retries', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      expect(page.shown()).toBe('beta/demo')
+      // A session started now never takes a prefix the host has not confirmed.
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale', 'failed'])
+      await vi.waitFor(() => expect(page.draft()).toBe('beta'))
+      expect(page.shown()).toBe('kettu/demo')
+      expect(page.requested()).toBe('kettu/demo')
+
+      page.editor.commit(page.target())
+      await page.settled()
+      expect(page.sent).toHaveLength(2)
+      page.editor.commit(page.target(), { retry: true })
+      await page.answer(true)
+      expect(page.draft()).toBeNull()
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('waits for the save under way before a session starts', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      let settled = false
+      const waiting = page.settled().then(() => {
+        settled = true
+      })
+      await flushMicrotasks()
+      expect(settled).toBe(false)
+      await page.answer(true)
+      await waiting
+      expect(page.requested()).toBe('alpha/demo')
+    })
+
+    it('saves nothing when closed untouched or after a failed save', async () => {
+      const page = await openNamePage()
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual([])
+      page.editor.open()
+      page.submit('alpha')
+      await page.answer(false)
+      await vi.waitFor(() => expect(page.draft()).toBe('alpha'))
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}'])
+    })
+
+    it("merges into an older host's latest settings, leaving its Bots answer alone", async () => {
+      const settings = await import('./worktree-settings')
+      const saved: unknown[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.updateWorktreeSettings') {
+          return Promise.reject(Object.assign(new Error('Unknown'), { code: 'unknown_method' }))
+        }
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...stored })
+        if (method === 'projects.setWorktreeSettings') saved.push(params)
+        return Promise.resolve(undefined)
+      })
+      await settings.changeWorktreeSettings(projectPath, { branchTemplate: 'alpha/{slug}' })
+      const expected: Partial<ProjectWorktreeSettings> = {
+        ...stored,
+        branchTemplate: 'alpha/{slug}',
+      }
+      delete expected.botsOnCurrentBranch
+      expect(saved).toEqual([{ path: projectPath, settings: expected }])
+    })
+
+    it('sends only the settings and project fields that were changed in their dialogs', async () => {
+      const [{ changedWorktreeSettings }, { buildProjectUpdatePatch }] = await Promise.all([
+        import('@renderer/features/worktrees/worktree-settings-model'),
+        import('@renderer/features/sidebar/edit-project-model'),
+      ])
+      expect(changedWorktreeSettings(stored, { ...stored, copy: [], setup: 'make' })).toEqual({
+        copy: [],
+        setup: 'make',
+      })
+      expect(changedWorktreeSettings(stored, { ...stored })).toEqual({})
+      const opened = { path: projectPath, name: 'Prefix' } as Project
+      const draft = { name: 'Prefix', folders: [projectPath], icon: null, ignoreRepositories: [] }
+      expect(buildProjectUpdatePatch(opened, draft)).toEqual({})
+      expect(buildProjectUpdatePatch(opened, { ...draft, name: ' New ' })).toEqual({ name: 'New' })
     })
   })
 
@@ -19521,6 +21797,86 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (predicate()) return
       }
     }
+
+    it('starts New session with the agent last used on its own computer (#8054, #6874)', async () => {
+      const { resolveHostDefaultAgent } =
+        await import('@renderer/features/session/new-session/default-agent')
+      const { startingAgent } = await import('@shared/agent-availability')
+      const { newSession } = await import('@renderer/app/actions')
+      const { useAgentsStore } = await import('./agents')
+      const { useSettingsStore } = await import('./settings')
+      const { useViewStore, resetLayout } = await import('./view')
+      const { focusedPane } = await import('@renderer/features/split/layout')
+
+      const status = (id: string, changes: object = {}) =>
+        ({
+          id,
+          harnessId: id.split('~')[0],
+          name: id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          disabled: false,
+          hidden: false,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          release: null,
+          cli: null,
+          ...changes,
+        }) as unknown as AgentStatus
+      const agents = (...list: AgentStatus[]) => ({
+        order: list.map((item) => item.id),
+        byId: Object.fromEntries(list.map((item) => [item.id, item])),
+      })
+      const before = { agents: useAgentsStore.getState(), settings: useSettingsStore.getState() }
+      const general = (changes: object) =>
+        useSettingsStore.setState((s) => ({
+          loaded: true,
+          settings: { ...s.settings, general: { ...s.settings.general, ...changes } },
+        }))
+      const opened = (): AgentId | null => {
+        newSession('/repo/last-used')
+        const { view } = focusedPane(useViewStore.getState().layout)
+        return view.kind === 'new' ? view.agentId : null
+      }
+      try {
+        const work = status('codex~work')
+        useAgentsStore.setState({ loaded: true, ...agents(status('claude-code'), work) })
+        general({ defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: null })
+        resetLayout('/repo/last-used', null)
+        expect(opened()).toBeNull()
+        general({ lastUsedAgent: 'codex~work' })
+        expect(opened()).toBe('codex~work')
+        general({ defaultAgent: 'claude-code' })
+        expect(opened()).toBe('claude-code')
+        general({ defaultAgent: null, defaultAgentUnset: 'ask' })
+        expect(opened()).toBeNull()
+
+        // Removed or turned off: the first agent that can start, as for a default agent that is.
+        general({ defaultAgentUnset: 'last' })
+        useAgentsStore.setState(agents(status('claude-code'), status('pi')))
+        expect(opened()).toBe('claude-code')
+        useAgentsStore.setState(
+          agents(status('claude-code'), status('codex~work', { disabled: true })),
+        )
+        expect(opened()).toBe('claude-code')
+
+        // Another computer goes by its own record.
+        const state = { ...useAgentsStore.getState(), hosts: { h1: agents(status('pi'), work) } }
+        const there = { defaultAgent: null, defaultAgentUnset: 'last' as const }
+        expect(
+          resolveHostDefaultAgent('h1', state as never, {
+            defaultAgent: startingAgent({ ...there, lastUsedAgent: 'pi' }),
+            chosen: false,
+            loaded: true,
+            disabled: false,
+          }),
+        ).toBe('pi')
+      } finally {
+        useAgentsStore.setState(before.agents, true)
+        useSettingsStore.setState(before.settings, true)
+      }
+    })
 
     it('preserves full worktree (base, branch, repositories) and createSession options across retry, isolated from caller mutation', async () => {
       const actionsMod = await import('@renderer/app/actions')
@@ -19885,6 +22241,349 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       retryDone.resolve(makeCreatedSummary('sess-base-only', projectPath))
       await settlePendingRetry(() => !pendingMod.hasPendingSessions())
       expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    describe('first messages that failed to start leave the draft once sent (#9517)', () => {
+      const PROJECT = '/repo/failed-first'
+      const wide = { width: 1600, height: 900 }
+
+      const image = (id: string): Attachment => ({
+        id,
+        type: 'image',
+        name: `${id}.png`,
+        uri: null,
+        mimeType: 'image/png',
+        size: 256,
+        sent: null,
+        thumb: null,
+        blob: null,
+      })
+
+      /** Two New session panes of one project, and the creates the host was asked for, unanswered. */
+      const setup = async () => {
+        const actions = await import('@renderer/app/actions')
+        const pending = await import('./pending-sessions')
+        const view = await import('./view')
+        const layout = await import('@renderer/features/split/layout')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const quotes = await import('@renderer/features/session/composer/draft-quotes')
+        const attachments = await import('./attachments')
+        const { NO_SURFACES } = await import('@renderer/features/session/composer/chips')
+        const { buildNewSessionFirstPrompt } =
+          await import('@renderer/features/session/new-session/first-prompt')
+
+        const creates: Array<{
+          params: HostParams<'sessions.create'>
+          answer: ReturnType<typeof deferred<SessionSummary>>
+        }> = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'sessions.create') {
+            const answer = deferred<SessionSummary>()
+            creates.push({ params: params as HostParams<'sessions.create'>, answer })
+            return answer.promise
+          }
+          if (method === 'sessions.snapshot') {
+            const { sessionId } = params as { sessionId: string }
+            return Promise.resolve(makeCreatedSnapshot(sessionId, PROJECT))
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const pane = {
+          kind: 'new' as const,
+          projectPath: PROJECT,
+          agentId: 'claude-code' as AgentId,
+          noProject: false,
+          hostId: null,
+        }
+        const split = layout.openBeside(layout.createLayout(pane), pane, 'right', wide)!
+        view.restoreLayout(split)
+        view.useViewStore.setState({ projectPath: PROJECT })
+        const panes = layout.allPanes(split).map((item) => item.id)
+        const draft = drafts.newSessionDraftId({ projectPath: PROJECT })
+
+        /** Sends what the composer of pane `at` holds, after `text` and `ids` are put in it. */
+        const send = (at: number, text: string, ids: readonly string[] = []) => {
+          drafts.writeDraft(draft, text)
+          attachments.setDraftAttachments(
+            draft,
+            ids.map((id) => ({
+              key: `tile-${id}`,
+              name: `${id}.png`,
+              kind: 'image' as const,
+              status: 'ready' as const,
+              attachment: image(id),
+              thumb: null,
+              size: 256,
+              pixels: null,
+              scaled: null,
+              error: null,
+            })),
+          )
+          const { baseText, content } = buildNewSessionFirstPrompt({
+            rawText: text,
+            quotes: quotes.draftQuotes(draft),
+            modelMentions: [],
+            browserAnnotations: [],
+            artifacts: [],
+            attachments: attachments.draftAttachments(draft),
+            surfaces: NO_SURFACES,
+            pluginMentions: [],
+          })
+          void actions.startNewSession(
+            'claude-code',
+            PROJECT,
+            content,
+            null,
+            null,
+            null,
+            null,
+            null,
+            panes[at],
+            { draft, text: baseText },
+          )
+          expect(drafts.readDraft(draft)).toBe('')
+        }
+        const shown = (at: number) =>
+          pending.pendingForPane(pending.usePendingSession.getState(), panes[at]!)
+        const fail = async (index: number, message = 'could not start') => {
+          creates[index]!.answer.reject(new Error(message))
+          await flushMicrotasks()
+        }
+        const start = async (index: number) => {
+          creates[index]!.answer.resolve(makeCreatedSummary(`sess-${index}`, PROJECT))
+          const before = Object.keys(pending.usePendingSession.getState().byId).length
+          await settlePendingRetry(
+            () => Object.keys(pending.usePendingSession.getState().byId).length < before,
+          )
+        }
+        const retry = (at: number) => actions.retryPendingSession(shown(at)!.id)
+        const text = () => drafts.readDraft(draft)
+        const files = () => attachments.draftAttachments(draft).map((item) => item.attachment?.id)
+        const type = (next: string) => drafts.writeDraft(draft, next)
+        return {
+          actions,
+          attachments,
+          creates,
+          draft,
+          drafts,
+          fail,
+          files,
+          panes,
+          quotes,
+          retry,
+          send,
+          shown,
+          start,
+          text,
+          type,
+        }
+      }
+
+      it.each(['desktop', 'web'] as const)(
+        'takes out each of two failed messages as its own retry goes (%s)',
+        async (client) => {
+          kettuClient = client
+          const s = await setup()
+          s.send(0, 'First')
+          s.send(1, 'Second')
+          await s.fail(0)
+          await s.fail(1)
+          expect(s.text()).toBe('Second\n\nFirst')
+
+          s.retry(0)
+          await s.start(2)
+          expect(s.creates[2]!.params.prompt).toEqual([{ type: 'text', text: 'First' }])
+          expect(s.text()).toBe('Second')
+
+          s.retry(1)
+          await s.start(3)
+          expect(s.text()).toBe('')
+          expect(localStorage.getItem(`draft:${s.draft}`)).toBeNull()
+        },
+      )
+
+      it('keeps the message that is not retried, and the model picked since', async () => {
+        const s = await setup()
+        const pending = await import('./pending-sessions')
+        const { pickOption, picksOf, useAgentOptionsStore } = await import('./agent-options')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        // The first goes on in the background, where its failure leaves nothing to press Retry on.
+        pending.detachPendingPane(s.panes[0])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.shown(0)).toBeNull()
+        pickOption(null, 'claude-code', 'model', 'opus')
+        s.retry(1)
+        await s.start(2)
+        expect(s.text()).toBe('First')
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'claude-code')).toEqual({
+          model: 'opus',
+        })
+      })
+
+      it('takes a message out after its retries failed more than once', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+        expect(s.text()).toBe('Second')
+        await s.fail(2)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(1)
+        await s.fail(3)
+        s.retry(0)
+        await s.fail(4)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(0)
+        await s.start(5)
+        expect(s.text()).toBe('Second')
+        s.retry(1)
+        await s.start(6)
+        expect(s.text()).toBe('')
+      })
+
+      it('tells two messages with the same text apart', async () => {
+        const s = await setup()
+        s.send(0, 'Same', ['one'])
+        s.send(1, 'Same', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.text()).toBe('Same\n\nSame')
+        expect(s.files()).toEqual(['two', 'one'])
+
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual(['two'])
+
+        // The user writes the same words once more: those are not the message's.
+        s.type('Same\n\nSame')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual([])
+      })
+
+      it('keeps what the user writes around and into the messages, before and during a retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Fix it')
+        await s.fail(0)
+        await s.fail(1)
+        // Shares its first letter with the message under it, so where it went in is ambiguous.
+        s.type('For later\n\nFix it\n\nFirst')
+        s.type('For later\n\nFix it\n\nFirst\n\nAnd more')
+        s.retry(1)
+        expect(s.text()).toBe('For later\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFirst\n\nAnd more')
+        await s.start(2)
+        expect(s.text()).toBe('For later!\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFi(note)rst\n\nAnd more')
+        s.retry(0)
+        await s.start(3)
+        expect(s.text()).toBe('For later!\n\n(note)\n\nAnd more')
+      })
+
+      it('leaves a message the user rewrote, which is theirs now', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.type('Second\n\nFire them all')
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Second\n\nFire them all')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Fire them all')
+      })
+
+      it('keeps the attachments and quotes of the other message', async () => {
+        const s = await setup()
+        s.send(0, 'First', ['one'])
+        const quote = s.quotes.addDraftQuote(s.draft, '', { text: 'Quoted' })!
+        const quoted = `See ${s.quotes.quoteToken(quote.id)}`
+        s.send(1, quoted, ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        const added = { ...s.attachments.draftAttachments(s.draft)[0]!, key: 'tile-own' }
+        s.attachments.setDraftAttachments(s.draft, [
+          ...s.attachments.draftAttachments(s.draft),
+          { ...added, attachment: image('own') },
+        ])
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe(quoted)
+        expect(s.files()).toEqual(['two', 'own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([quote])
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('')
+        expect(s.files()).toEqual(['own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([])
+      })
+
+      it('sends once for a second press, and names one request over every retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'First')
+        await s.fail(0)
+        await s.fail(1)
+        const failed = s.shown(0)!.id
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(s.shown(0)!.id)
+        expect(s.creates).toHaveLength(3)
+        const ids = s.creates.map(({ params }) => params.requestId)
+        expect(ids[0]).toBeTruthy()
+        expect(ids[2]).toBe(ids[0])
+        expect(ids[1]).not.toBe(ids[0])
+      })
+
+      it('takes the message out of the project its draft was moved to', async () => {
+        const s = await setup()
+        const { transferNewSessionDraft } =
+          await import('@renderer/features/session/new-session/draft-transfer')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        const toDraftKey = s.drafts.newSessionDraftId({ projectPath: '/repo/other' })
+        transferNewSessionDraft({
+          fromDraftKey: s.draft,
+          fromHostId: null,
+          toDraftKey,
+          toHostId: null,
+        })
+        s.retry(0)
+        await s.start(2)
+        expect(s.drafts.readDraft(toDraftKey)).toBe('Second')
+        expect(s.text()).toBe('')
+      })
+
+      it('offers after a reload only what was not on its way', async () => {
+        const s = await setup()
+        const { restoreDraftAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        await restoreDraftAttachments()
+        s.send(0, 'First', ['one'])
+        s.send(1, 'Second', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+
+        vi.resetModules()
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        expect(drafts.readDraft(s.draft)).toBe('Second')
+        expect(drafts.readDraftAttachments(s.draft).map((item) => item.attachment.id)).toEqual([
+          'two',
+        ])
+      })
     })
   })
 
@@ -20834,6 +23533,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(requestMock).toHaveBeenCalledWith('remote-stable', 'updates.check', undefined)
       expect(requestMock).not.toHaveBeenCalledWith('remote-stable', 'updates.download', undefined)
       expect(toastMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('checks a stable remote host by itself once a day, and again only when this computer is ahead', async () => {
+      const NEVER_CHECKED = { kind: 'idle' as const, checkedAt: null }
+      let version = '0.1.85'
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'host.info') return makeHostInfo('Ubuntu Stable', version, true)
+        if (method === 'updates.status') {
+          return makeUpdateStatus({ current: version, state: NEVER_CHECKED })
+        }
+        if (method === 'updates.check') return makeUpdateStatus({ current: version })
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+      const checks = (): number =>
+        requestMock.mock.calls.filter(([, method]) => method === 'updates.check').length
+
+      const { useUpdatesStore } = await import('./updates')
+      const { resetSshAutoUpdateState, syncRemoteHostUpdates } = await import('./fleet-updates')
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.86' }) })
+
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      // It restarted into the version of this computer: anything newer waits for tomorrow.
+      version = '0.1.86'
+      resetSshAutoUpdateState()
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.87' }) })
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(2)
     })
 
     it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
@@ -22026,6 +24758,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const thirdPartyState = (
           marketVersion = '1.0.0',
           manifestVersion = '1.0.0',
+          edits = 0,
         ): import('@shared/themes').ThemesState => ({
           installed: [
             {
@@ -22041,6 +24774,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
                 dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
               },
               ignored: [],
+              edits,
               hasCss: true,
               assets: ['assets/aurora.woff2'],
               marketplace: {
@@ -22063,7 +24797,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const themesGet = vi.fn(async () => nextGetState)
         const installMarketplace = vi.fn(async () => {
           activeCss = '.surface { opacity: 0.99; }'
-          nextGetState = thirdPartyState('1.1.0', '1.0.0')
+          nextGetState = thirdPartyState('1.1.0', '1.0.0', 1)
           listenerRef.current?.(nextGetState)
           return { status: 'installed' as const, id: 'aurora-pack', ignored: [] }
         })
@@ -22093,6 +24827,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(fontLoads).toHaveLength(1)
         fontLoads[0]!.gate.resolve(fontLoads[0]!.face)
         await flushMicrotasks()
+        // The theme's CSS parser loads with the first theme that has CSS.
+        await vi.dynamicImportSettled()
+        await flushMicrotasks()
 
         const customEl = fakeHead.children.find(
           (el) => el.attrs.get('data-kettu-theme-style') === 'custom',
@@ -22120,7 +24857,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(customEl.textWrites).toEqual(['.surface { opacity: 0.96; }'])
         expect(fontEl.textWrites).toHaveLength(1)
 
-        // 3. Updating the active third-party theme (even when only marketplace.version & CSS changed)
+        // 3. Updating the active third-party theme (even when only its CSS changed)
         // keeps the old bundled FontFace and font CSS active while the replacement font loads,
         // and skips redundant themes.get() because themes:changed already delivered the update.
         const getCallsBeforeUpdate = themesGet.mock.calls.length
@@ -22141,6 +24878,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         fontLoads[1]!.gate.resolve(fontLoads[1]!.face)
         await flushMicrotasks()
+        await vi.dynamicImportSettled()
+        await flushMicrotasks()
         expect(fakeDoc.fonts.faces.has(fontLoads[1]!.face)).toBe(true)
         expect(fakeDoc.fonts.deleted).toEqual([fontLoads[0]!.face])
         expect(customEl.textContent).toContain('opacity: 0.99')
@@ -22151,7 +24890,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const staleRead = deferred<import('@shared/themes').ThemesState>()
         themesGet.mockImplementationOnce(() => staleRead.promise)
         const refreshInFlight = themesMod.loadLocalThemes({ force: true })
-        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0'))
+        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0', 2))
         staleRead.resolve({
           installed: [],
           chosen: 'aurora-pack',
@@ -23617,6 +26356,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           taskId: 'task-1',
           stepId: 'step-2',
           text: 'wide draft edited while open',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -23651,6 +26391,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           sessionId: 'sess-live-1',
           content: [{ type: 'text', text: 'draft owned by step-1' }],
           language: 'en',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -24200,6 +26941,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             sessionId: 'sess-working-2',
             content: [{ type: 'text', text: 'please check failing tests' }],
             language: 'en',
+            requestId: expect.any(String),
           },
         ])
         // After text clears (keeping step-2's residual attachment), Send immediately disables again.
@@ -24260,6 +27002,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             taskId: 'task-7079',
             stepId: 'step-1',
             attachments: [sampleDraft.attachment, delayedDraft.attachment],
+            requestId: expect.any(String),
           },
         ])
       } finally {
@@ -26413,7 +29156,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findStopButtonFor = (jobId: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+          (el) => el.props.place === 'live' && el.key === jobId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(
@@ -26662,7 +29405,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findLiveActionButton = (jobId: string, label: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+          (el) => el.props.place === 'live' && el.key === jobId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(rows[0]!, (el) => el.props.children === label)
@@ -26673,8 +29416,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findRunNowButton = (routineId: string): ReactEl => {
         const rows = collectElements(
           view.current,
-          (el) =>
-            el.type === 'div' && el.props.className === 'k-ov-routine-row' && el.key === routineId,
+          (el) => el.props.place === 'routines' && el.key === routineId,
         )
         expect(rows).toHaveLength(1)
         const buttons = collectElements(
@@ -26997,10 +29739,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const findWorkflowRow = (taskId: string): ReactEl => {
         const rows = collectElements(
           mounted.current.tree,
-          (el) =>
-            el.type === 'div' &&
-            el.props.className === 'k-ov-live-row' &&
-            el.key === `task:${taskId}`,
+          (el) => el.props.place === 'live' && el.key === `task:${taskId}`,
         )
         expect(rows).toHaveLength(1)
         return rows[0]!
@@ -36093,5 +38832,112 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(focusing()).toBe('a')
       },
     )
+  })
+
+  describe('Bot group changes and reads out of turn (#10310)', () => {
+    const HOST = 'wsl'
+    const group = (id: string, name: string, order: number) => ({ id, name, order })
+    const S0 = { groups: [group('a', 'A', 0), group('b', 'B', 1)], members: { bot1: 'a' } }
+    const S2 = { ...S0, groups: [group('a', 'A two', 0), group('b', 'B', 1)] }
+    const offline = Object.assign(new Error('offline'), { code: 'host_offline' })
+
+    async function setup() {
+      const store = await import('./bot-groups')
+      const reads: ReturnType<typeof deferred<unknown>>[] = []
+      const answers: ReturnType<typeof deferred<unknown>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        const answer = deferred<unknown>()
+        ;(method === 'bots.groups' ? reads : answers).push(answer)
+        return answer.promise
+      })
+      store.receiveBotGroups(HOST, S0)
+      const move = (botId: string, id: string) =>
+        store.moveBotToGroup(HOST, botId, {
+          ...group(id, id, 0),
+          parts: [{ hostId: HOST, groupId: id }],
+        })
+      const shown = () => store.botGroupsOf(HOST)
+      const kept = () =>
+        (JSON.parse(localStorage.getItem('kettu.botGroups') ?? '{}') as Record<string, unknown>)[
+          HOST
+        ]
+      return { store, reads, answers, move, shown, kept }
+    }
+
+    it('takes back only the change that failed, and keeps what the host told', async () => {
+      const { store, reads, answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      expect(shown()?.members).toEqual({ bot1: 'b', bot2: 'b' })
+
+      const told = { ...S2, members: { bot1: 'a', bot2: 'b' } }
+      store.receiveBotGroups(HOST, told)
+      expect(shown()).toEqual({ ...told, members: { bot1: 'b', bot2: 'b' } })
+      answers[1]!.resolve(undefined)
+      await second
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()).toEqual(told)
+
+      reads[0]!.reject(offline)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(shown()).toEqual(told)
+      expect(kept()).toEqual(told)
+    })
+
+    it('keeps a change that is still on its way when another one fails', async () => {
+      const { answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+      // Only what the host told or answered is remembered.
+      expect(kept()).toEqual(S0)
+      answers[1]!.resolve(undefined)
+      await second
+      expect(kept()).toEqual({ ...S0, members: { bot1: 'a', bot2: 'b' } })
+    })
+
+    it('does not let an early read that ends late undo what came meanwhile', async () => {
+      const { store, reads, answers, move, shown } = await setup()
+      const read = store.loadBotGroups(HOST)
+      const moved = move('bot2', 'b')
+      answers[0]!.resolve(undefined)
+      await moved
+      reads[0]!.resolve(S0)
+      await read
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+
+      const older = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, S2)
+      reads[1]!.resolve(S0)
+      await older
+      expect(shown()).toEqual(S2)
+
+      const before = store.loadBotGroups(HOST)
+      const after = store.loadBotGroups(HOST)
+      reads[3]!.resolve(S2)
+      await after
+      reads[2]!.resolve(S0)
+      await before
+      expect(shown()).toEqual(S2)
+    })
+
+    it('offers no groups on a host from before them, and forgets a host that left', async () => {
+      const { store, reads, shown, kept } = await setup()
+      const read = store.loadBotGroups(HOST)
+      reads[0]!.reject(Object.assign(new Error('unknown'), { code: 'unknown_method' }))
+      await read
+      expect(shown()).toBeUndefined()
+      expect(kept()).toBeUndefined()
+
+      store.receiveBotGroups(HOST, S0)
+      const late = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, undefined)
+      reads[1]!.resolve(S0)
+      await late
+      expect(shown()).toBeUndefined()
+    })
   })
 })

@@ -48,6 +48,7 @@ const TABLES = [
   'entry/src/main/ets/theme/ArtifactStrings.ets',
   'entry/src/main/ets/theme/BotStrings.ets',
   'entry/src/main/ets/theme/BotV2Strings.ets',
+  'entry/src/main/ets/theme/DamagedPairingsStrings.ets',
   'entry/src/main/ets/theme/GitFilesStrings.ets',
   'entry/src/main/ets/theme/HomeNewSessionStrings.ets',
   'entry/src/main/ets/theme/HostAdminStrings.ets',
@@ -64,9 +65,11 @@ const TABLES = [
   'entry/src/main/ets/theme/Strings.ets',
   'entry/src/main/ets/theme/SystemTabletStrings.ets',
   'entry/src/main/ets/theme/TerminalDevicesStrings.ets',
+  'entry/src/main/ets/theme/ThreadRefStrings.ets',
   'entry/src/main/ets/theme/UsageFilterStrings.ets',
   'entry/src/main/ets/theme/WorkbenchSwarmStrings.ets',
   'entry/src/main/ets/theme/WorkflowStrings.ets',
+  'entry/src/main/ets/theme/WorktreeStrings.ets',
 ]
 
 /** The files of upstream's text, under apps/harmonyos. */
@@ -246,6 +249,33 @@ for (const [key, en, zh] of [
 }
 
 for (const [table, key, en, zh] of [
+  ['RoutineStrings', 'runNow', 'Run now', '现在跑'],
+  ['RoutineStrings', 'sectionOff', 'Off', '关着'],
+  [
+    'RoutineStrings',
+    'runsEmptyHint',
+    'No runs yet. Tap “Run now” to try it.',
+    '还没跑过。点「现在跑」可以先试一次。',
+  ],
+  ['RoutineStrings', 'runBannerManual', 'By hand', '手动'],
+  ['RoutineStrings', 'runTriggerManual', 'By hand', '手动'],
+  ['RoutineStrings', 'runStatusFailed', 'Failed', '没跑成'],
+  ['RoutineStrings', 'rcRunHeading', 'Run routine now', '现在跑定时任务'],
+  ['RoutineStrings', 'rcConfirmRun', 'Run now', '现在跑'],
+  [
+    'RoutineStrings',
+    'pausedUsageNote',
+    'On hold until the agent’s plan limit resets.',
+    '先停着，智能体的套餐额度恢复后接着跑。',
+  ],
+  ['OverviewStrings', 'toastRoutineStarted', 'Started "{name}"', '「{name}」开始跑了'],
+  ['OverviewStrings', 'routinesRunNow', 'Run now', '现在跑'],
+  [
+    'SystemTabletStrings',
+    'onbNotifRowErrorsSub',
+    'A turn or a routine failed',
+    '一轮对话失败或定时任务没跑成时提醒',
+  ],
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
   [
@@ -273,19 +303,13 @@ for (const [key, zh] of [
   ['providersEmptyTitle', '尚未添加模型服务商'],
   ['providersEmptyBody', '先在这台电脑上添加模型服务商，再前往各智能体设置中选择要使用的服务商。'],
   ['providersImported', '已导入模型服务商'],
-  [
-    'providersCodexResponsesHint',
-    'Codex 使用自定义模型服务商时需要配置 OpenAI Responses 接口地址。',
-  ],
-  [
-    'providersUsedInFooter',
-    '模型服务商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的服务商。',
-  ],
+  ['providersSaveUnread', '没有保存：没能从电脑上读到这个服务商（{error}）'],
+  ['providersSaveModelGone', '没有保存：这个服务商里已经没有 {model}。'],
+  ['providersSaveModelExists', '没有添加：这个服务商里已经有 {model}。'],
   ['providersRemoveConfirmTitle', '移除模型服务商？'],
   ['providersWizardTitle', '添加模型服务商'],
   ['providersAdd', '添加服务商'],
   ['providersUsedInSection', '正在使用此服务商的智能体'],
-  ['providersUsedInNone', '当前没有智能体选择此服务商。'],
   ['providersFinish', '创建服务商'],
   ['providersNamePlaceholder', '服务商名称'],
 ]) {
@@ -363,8 +387,8 @@ function escapeJsString(value, quote) {
 const DECL = /^(?:export\s+)?const\s+(\w+)\b[^=]*=\s*([{[ ])/gm
 
 function tableMode(name) {
-  if (/^(?:EN|OVERVIEW_EN)(?:_|$)/.test(name)) return 'en'
-  if (/^(?:ZH|OVERVIEW_ZH)(?:_|$)/.test(name)) return 'zh'
+  if (name === 'en' || /^(?:EN|OVERVIEW_EN)(?:_|$)/.test(name)) return 'en'
+  if (name === 'zh' || /^(?:ZH|OVERVIEW_ZH)(?:_|$)/.test(name)) return 'zh'
   if (name === 'HELP_FAQ_ITEMS' || name === 'APP_ICON_CATALOG') return 'bilingual'
   return null
 }
@@ -512,6 +536,28 @@ const PROVIDERS_LABEL = [
 ]
 
 function patchCode(source, path) {
+  if (path.endsWith('/RoutineStrings.ets')) {
+    let text = source
+    for (const [from, to] of [
+      ['额度暂停 · ', '先停着 · '],
+      ['Paused · resets ', 'On hold until '],
+      ['因额度暂停', '先停着'],
+      ['Paused on usage limit', 'On hold'],
+      ["? '已关闭' : 'Off'", "? '关着' : 'Off'"],
+      ['上次失败', '上次没跑成'],
+      ['接近套餐限额而暂停', '额度快用完了，先停着'],
+      ['Paused near plan limit', 'On hold near the plan limit'],
+    ]) {
+      text = text.replaceAll(from, to)
+    }
+    // Only a run can fail to run. Keep the action error for create, update and delete.
+    text = text.replace(
+      'return msg.length > 0 ? `${c.rcSettledFailed}: ${msg}` : c.rcSettledFailed;',
+      "const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;\n" +
+        '  return msg.length > 0 ? `${failed}: ${msg}` : failed;',
+    )
+    return { text, changed: Number(text !== source) }
+  }
   if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)
   const [theirs, ours] = PROVIDERS_LABEL
   if (source.includes(ours)) return { text: source, changed: 0 }

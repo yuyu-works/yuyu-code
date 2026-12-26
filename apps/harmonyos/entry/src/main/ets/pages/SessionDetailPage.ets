@@ -33,9 +33,12 @@ import type {
   SwitchAgentStartOptions,
   ThreadEntry,
   WorktreeGoneBarState,
+  ThreadRefTarget,
 } from '@yuyu/kit';
 import {
   botChatForSessionId,
+  allocTargetSightViewportOwner,
+  setTargetSightViewportHeight,
   botJobEntryId,
   botJobResultEntryId,
   buildMediaViewerList,
@@ -79,6 +82,8 @@ import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
 import { ThreadPlace } from '../state/ThreadPlace';
+import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
+import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
@@ -98,6 +103,7 @@ import {
   noticeRetryWithBackupText,
   noticeSwitchAgentText,
 } from '../yuyu/YuyuSessionRecoveryText';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -109,6 +115,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
+import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { ComposerBar } from '../components/ComposerBar';
@@ -130,12 +137,12 @@ import { RoutineRunBanner } from './RoutinePage';
 import { ComposerMenuLayer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
 import { PlanStrip, planStripVisible } from '../components/PlanStrip';
-import { RemoveWorktreeSheet } from '../components/RemoveWorktreeSheet';
+import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
-import { SessionHeader } from '../components/SessionHeader';
+import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
@@ -150,6 +157,7 @@ import { SideChatSheet } from '../components/SideChatSheet';
 import { SubagentBar } from '../components/SubagentViews';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
+import { ThreadRefDetailsSheet } from '../components/ThreadRefViews';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
 import {
   AlsoOpenOnCapsule,
@@ -172,7 +180,6 @@ type ActiveSheetKind =
   | 'none'
   | 'info'
   | 'sideChat'
-  | 'removeWorktree'
   | 'panel'
   | 'pr'
   | 'editFromHere'
@@ -185,18 +192,19 @@ type ActiveSheetKind =
   | 'export'
   | 'delegate'
   | 'codexSignIn'
-  | 'switchAgent';
+  | 'switchAgent'
+  | 'threadRef';
 
 @Component
 export struct SessionDetailPage {
   private editor: TextAreaController = new TextAreaController();
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncThreadRefs') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
   @Prop @Watch('searchChanged') searchEntryId: string = '';
   /** The finished request whose result the chat was opened for, as from its notification. */
   @Prop @Watch('revealJob') revealRequestId: string = '';
   @Prop palette: ThemePalette;
-  @Prop strings: YuyuStrings;
+  @Prop @Watch('syncThreadRefs') strings: YuyuStrings;
   @Prop splitDetail: boolean = false;
   @Prop showBackButton: boolean = true;
   @Prop showPanelButton: boolean = true;
@@ -268,6 +276,9 @@ export struct SessionDetailPage {
   @State switchAgentSource: 'notice_card' | 'limit_card' | 'startup_card' = 'limit_card';
   @State noticeActionBusy: boolean = false;
   @State private pendingRev: number = 0;
+  @State threadRefTarget: ThreadRefTarget | null = null;
+  private threadRefs: ThreadRefDirectory = new ThreadRefDirectory();
+  private sightViewportOwner: number = allocTargetSightViewportOwner();
 
   private pending: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingRev++;
@@ -303,7 +314,7 @@ export struct SessionDetailPage {
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
   onOpenBotMemory: () => void = () => {};
-  onOpenBotTasks: (hostId: string, botId: string) => void = () => {};
+  onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenRoutine?: (hostId: string, routineId: string) => void;
   onOpenTask?: (hostId: string, taskId: string) => void;
@@ -345,13 +356,55 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
+    this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
+      if (this.threadRefs.find(target) === null) return;
+      this.threadRefTarget = target;
+      this.openSheet('threadRef');
+    };
     this.resetScroll();
     this.revealJob();
     this.store.ensureSessionLimits?.(this.sessionId);
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
 
+  private syncThreadRefs(): void {
+    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language);
+    // The message that switched it arrived though its answer did not.
+    const pendingSwitch = this.store.activeDraft.switchAgentId;
+    if (pendingSwitch.length > 0 &&
+      pendingSwitch === this.store.findSession(this.sessionId)?.agentId) {
+      this.store.cancelSessionSwitch(this.sessionId);
+    }
+  }
+
+  private unsureWords(): string {
+    return sessionStrings(this.strings.language).sendUnsure.replace('{host}', this.store.activeHost?.name ?? '');
+  }
+
+  /**
+   * Opens the session a reply names, or the job in its Bot's tasks while it has no session listed.
+   * The link is an agent's: it can lead to a page of a listed record and do nothing else.
+   */
+  private openThreadRef(target: ThreadRefTarget): void {
+    const record = this.threadRefs.find(target);
+    if (record === null) return;
+    this.sheetOpen = false;
+    const session = record.session;
+    if (session !== undefined) {
+      const targetChat = resolveThreadRefBotChat(this.store, session);
+      if (targetChat !== undefined) {
+        this.onOpenBotChat(targetChat.hostId, targetChat.botId, targetChat.chatId);
+        return;
+      }
+      this.onOpenSession(session.id);
+    } else if (record.request !== undefined) {
+      this.onOpenBotTasks(record.request.hostId, record.request.botId, record.request.id);
+    }
+  }
+
   resetScroll(): void {
+    this.syncThreadRefs();
     this.expandedKeys = [];
     this.barMenu = 'none';
     this.renaming = false;
@@ -403,6 +456,8 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    setTargetSightViewportHeight(0, this.sightViewportOwner);
+    this.threadRefs.dispose();
     this.cancelSearch();
     this.stopRevealing();
     clearTimeout(this.findTimer);
@@ -1285,6 +1340,18 @@ export struct SessionDetailPage {
     });
   }
 
+  private openRemoveWorktree(): void {
+    const summary = this.store.activeSummary;
+    if (summary === undefined) return;
+    const question = sessionWorktreeQuestion(this.store, this.sessionId, summary, this.strings.language);
+    question.onRemoved = (text: string): void => {
+      if (text.length > 0) this.showToast(text);
+    };
+    this.getUIContext().getFocusController().clearFocus();
+    this.barMenu = 'none';
+    askWorktreeRemoval(question);
+  }
+
   private openSheet(kind: ActiveSheetKind): void {
     this.getUIContext().getFocusController().clearFocus();
     this.barMenu = 'none';
@@ -1457,12 +1524,20 @@ export struct SessionDetailPage {
       this.otherViewers().length > 0;
   }
 
+  private activeBotHomeHostId(): string {
+    return this.store.resolveBotHomeHost(this.resolvedHostId(), this.store.activeSummary?.bot);
+  }
+
+  private canOpenActiveBot(): boolean {
+    const botRef = this.store.activeSummary?.bot;
+    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+  }
+
   private activeBotName(): string {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return '';
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
-    return this.store.botById(homeHostId, botRef.botId)?.name ?? '';
+    if (!this.canOpenActiveBot()) return botRef.botName ?? '';
+    return this.store.botById(this.activeBotHomeHostId(), botRef.botId)?.name ?? botRef.botName ?? '';
   }
 
   private hasAnotherOnlineHost(): boolean {
@@ -1695,8 +1770,8 @@ export struct SessionDetailPage {
   private openBotWorkFallbackChat(): void {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return;
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
     let chatId = 'main';
     if (bot !== undefined) {
@@ -2209,12 +2284,30 @@ export struct SessionDetailPage {
             onCloseFind: (): void => this.closeFinding(),
             onBarHeightChange: (h: number): void => { this.headerBarHeight = h; },
           });
+        } else if (this.finding) {
+          Column() {
+            SessionFindBar({
+              findQuery: this.findQuery,
+              findIndex: this.findIndex,
+              findTotal: this.findMatches.length,
+              palette: this.palette,
+              strings: this.strings,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+              onFindStep: (delta: number): void => this.stepFind(delta),
+              onCloseFind: (): void => this.closeFinding(),
+            });
+          }
+          .width('100%')
+          .padding({ top: 4 });
         }
         if (!this.hideHeader && (this.showsBotWorkHeaderPill() || this.showsAlsoOpenCapsule())) {
           Row({ space: 8 }) {
             if (this.showsBotWorkHeaderPill()) {
               BotWorkHeaderPill({
                 botName: this.activeBotName(),
+                canTap: this.canOpenActiveBot(),
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
@@ -2368,6 +2461,15 @@ export struct SessionDetailPage {
                     },
                   });
                 } else {
+                  if (row.entries[0]?.kind === 'turn_end') {
+                    EmptyReplyNotice({
+                      store: this.store,
+                      sessionId: this.sessionId,
+                      endId: row.entries[0].id,
+                      palette: this.palette,
+                      strings: this.strings,
+                    });
+                  }
                   ThreadEntryView({
                     row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
                     isDark: this.isDark,
@@ -2386,6 +2488,9 @@ export struct SessionDetailPage {
                     noticeActionBusy: this.noticeActionBusy,
                     noticeCanSwitchAgent: this.switchAgentChoices().targets.length > 0,
                     noticeBackupName: this.switchAgentChoices().backup?.name ?? '',
+                    agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
+                    providers: this.store.providersForHost(this.resolvedHostId()),
+                    hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
                     onRetryNotice: (): void => { void this.handleRetryNotice(); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
                     onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
@@ -2401,6 +2506,7 @@ export struct SessionDetailPage {
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+                    threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenPullRequestUrl: (url: string): void => {
                       this.activePrUrl = url;
@@ -2478,7 +2584,7 @@ export struct SessionDetailPage {
             .onTouch((event: TouchEvent): void => {
               if (event.type === TouchType.Down) this.cancelSearch();
             })
-            .onAreaChange((_old: Area, _next: Area): void => this.listLaidOut())
+            .onAreaChange((_old: Area, next: Area): void => { setTargetSightViewportHeight(Number(next.height), this.sightViewportOwner); this.listLaidOut(); })
             .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
@@ -2566,8 +2672,9 @@ export struct SessionDetailPage {
                 this.strings.language,
                 this.store.activeSummary?.hostName || this.store.activeHost?.name || '',
               )
-              : this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
-            .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
+              : this.store.sessionIssue === 'unsure' ? this.unsureWords() :
+              this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
+            .fontColor(this.store.sessionIssue === 'unsure' ? this.palette.warning : this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
         if (!this.hideComposer && this.isSubAgentSession()) {
@@ -2707,9 +2814,11 @@ export struct SessionDetailPage {
               textSizeIndex: this.store.textSizeIndex,
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
+              inBotWorkSession: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
               onAnswered: (): void => { this.suppressedDockSignature = ''; },
               onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+              onOpenRequest: (entryId: string): void => this.jumpToOutlineEntry(entryId),
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
                 this.compareDecision = decEntry;
                 this.compareInitialOptionId = selectedOptionId;
@@ -2723,18 +2832,13 @@ export struct SessionDetailPage {
             if (this.hasBotWorkRestrictedPending()) {
               Column() {
                 Row({ space: 9 }) {
-                  Column()
-                    .width(7)
-                    .height(7)
-                    .borderRadius(3.5)
-                    .backgroundColor(this.palette.attDot);
                   Text(botV2Strings(this.strings.language).botWorkRestrictedBanner)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.att)
                     .layoutWeight(1)
                     .maxLines(2);
-                  if (this.store.activeSummary?.bot?.botId !== undefined &&
-                    this.store.activeSummary.bot.botId.length > 0) {
+                  if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
                       .height(32)
                       .padding({ left: 10, right: 10 })
@@ -2811,15 +2915,11 @@ export struct SessionDetailPage {
             .padding({ left: 12, right: 12, top: 4, bottom: 4 });
           }
           if (this.isReplyingInstead()) {
-            Row({ space: 6 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(3.5)
-                .backgroundColor(this.palette.attDot);
+            Row({ space: 8 }) {
               Text(requestStrings(this.strings.language).waitingForYou)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.att)
                 .layoutWeight(1);
               Text(requestStrings(this.strings.language).backToRequest)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -2845,6 +2945,7 @@ export struct SessionDetailPage {
             activeProvider: this.activeSessionProvider(),
             activeProviderName: this.activeProviderName(),
             activeProviderModelName: this.activeProviderModelName(),
+            providers: this.store.providersForHost(this.resolvedHostId()),
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
             items: this.store.activeTiles,
@@ -2878,6 +2979,8 @@ export struct SessionDetailPage {
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
+            onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
+            onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
             onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
               this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
@@ -2903,6 +3006,9 @@ export struct SessionDetailPage {
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
+            onCancelModeSwitch: (optionId: string): void => {
+              void this.store.cancelPendingConfig(this.sessionId, optionId);
+            },
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
@@ -2934,6 +3040,8 @@ export struct SessionDetailPage {
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
           hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
+          agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
+          providers: this.store.providersForHost(this.resolvedHostId()),
           viewers: this.store.viewersForSession(this.sessionId),
           gitStatus: this.currentGitStatus(),
           sessionArtifactsCount: this.sessionArtifactsCount(),
@@ -2943,8 +3051,8 @@ export struct SessionDetailPage {
           canFork: this.canForkSession(),
           canMute: this.store.canMuteHost(this.resolvedHostId()),
           isMuted: this.store.isSessionMuted(this.sessionId),
-          hasBot: this.store.activeSummary?.bot?.botId !== undefined &&
-            this.store.botById(this.resolvedHostId(), this.store.activeSummary.bot.botId) !== undefined,
+          hasBot: this.canOpenActiveBot() &&
+            this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary!.bot!.botId) !== undefined,
           outlineCount: this.outlineEntries.length,
           supportsBranches: this.supportsNativeBranches(),
           palette: this.palette,
@@ -2987,13 +3095,18 @@ export struct SessionDetailPage {
           onCopySessionId: (rawId: string): void => {
             this.copyToClipboard(rawId, sessionStrings(this.strings.language).copiedSessionId);
           },
-          onRemoveWorktree: (): void => this.openSheet('removeWorktree'),
+          onRemoveWorktree: (): void => this.openRemoveWorktree(),
           onArchive: (): void => {
             void this.store.archiveSession(this.sessionId);
             this.onBack();
           },
           onDelete: (): void => this.confirmDeleteSession(),
-          onOpenBotChat: (botId: string): void => this.onOpenBot(this.resolvedHostId(), botId),
+          onOpenBotChat: (botId: string): void => {
+            const homeHostId = this.activeBotHomeHostId();
+            if (this.store.hasPairedHost(homeHostId)) {
+              this.onOpenBot(homeHostId, botId);
+            }
+          },
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {
@@ -3077,7 +3190,7 @@ export struct SessionDetailPage {
           entry: this.compareDecision,
           initialOptionId: this.compareInitialOptionId,
           online: this.store.isLive(this.sessionId),
-          palette: this.palette,
+          palette: this.compareDecision.status === 'waiting' ? resolveProtectedPalette(this.isDark) : this.palette,
           lang: this.strings.language,
           textSizeIndex: this.store.textSizeIndex,
           isDark: this.isDark,
@@ -3135,7 +3248,7 @@ export struct SessionDetailPage {
     .width('100%')
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
-      height: SheetSize.LARGE,
+      height: this.activeSheetKind === 'threadRef' ? SheetSize.FIT_CONTENT : SheetSize.LARGE,
       preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
@@ -3192,16 +3305,6 @@ export struct SessionDetailPage {
         onQuoteToComposer: (answer: string): void => this.quoteIntoComposer(answer),
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
-    } else if (this.activeSheetKind === 'removeWorktree') {
-      RemoveWorktreeSheet({
-        store: this.store,
-        sessionId: this.sessionId,
-        summary: this.store.activeSummary,
-        palette: this.palette,
-        strings: this.strings,
-        onClose: (): void => { this.sheetOpen = false; },
-        onRemoved: (message: string): void => this.showToast(message),
-      });
     } else if (this.activeSheetKind === 'panel') {
       SessionPanelSheet({
         store: this.store,
@@ -3256,6 +3359,19 @@ export struct SessionDetailPage {
           this.activePanel = 'files';
           this.activeSheetKind = 'panel';
         },
+      });
+    } else if (this.activeSheetKind === 'threadRef' && this.threadRefTarget !== null) {
+      ThreadRefDetailsSheet({
+        store: this.store,
+        target: this.threadRefTarget,
+        directory: this.threadRefs,
+        palette: this.palette,
+        language: this.strings.language,
+        isDark: this.isDark,
+        onOpen: (): void => {
+          if (this.threadRefTarget !== null) this.openThreadRef(this.threadRefTarget);
+        },
+        onClose: (): void => { this.sheetOpen = false; },
       });
     } else if (this.activeSheetKind === 'audio') {
       Column({ space: 14 }) {

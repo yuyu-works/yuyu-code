@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -12,14 +12,24 @@ import {
   NO_BALANCE_ENDPOINT_ERROR,
   needsHeldKey,
   testSavedProvider,
+  type ProviderCreateInput,
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderPresetManifest,
 } from '@shared/providers'
+import { applyProviderModelToggle, applyProviderModelUpsert } from '@shared/provider-mutation-queue'
+import { withEditedPrice } from '@shared/provider-price'
 import { heldByEdit } from '@shared/yuyu/key-origins'
+import { modelsHere } from '@shared/yuyu/provider-choices'
+import { sanitizeModelProviderStructure } from '../../main/sync/provider'
 import { matchExistingProvider } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
-import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
+import {
+  LOCAL_MODELS_FRESH_MS,
+  ProviderLibrary as HostProviderLibrary,
+  BALANCE_FRESH_MS,
+  REMOTE_MODELS_FRESH_MS,
+} from './library'
 import {
   loadBundledProviderManifest,
   mergePresetIntoProvider,
@@ -38,6 +48,7 @@ import {
 } from './probe'
 import {
   validateProviderCreate,
+  validateProviderRefreshBalances,
   validateProviderRefreshModels,
   validateProviderTest,
   validateProviderUpdate,
@@ -51,9 +62,25 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
-afterEach(async () => {
+const libraries: HostProviderLibrary[] = []
+
+/** Remembered, since some of its writes are ones no test waits for. */
+class ProviderLibrary extends HostProviderLibrary {
+  constructor(...args: ConstructorParameters<typeof HostProviderLibrary>) {
+    super(...args)
+    libraries.push(this)
+  }
+}
+
+/** Deletes the test's folders once the libraries that write in them are done. */
+async function removeTempDirs(): Promise<void> {
+  const used = libraries.splice(0)
+  for (const library of used) library.stop()
+  await Promise.all(used.map((library) => library.flush()))
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
-})
+}
+
+afterEach(removeTempDirs)
 
 function makeSigningPair(): {
   publicKeyBase64: string
@@ -202,7 +229,8 @@ describe('provider preset manifest signing and merging', () => {
     expect(chat.enabled).toBe(false)
 
     const added = merged.models.find((m) => m.id === 'deepseek-v4')!
-    expect(added.enabled).toBe(false)
+    // A small catalog goes into the menu as a whole.
+    expect(added).toMatchObject({ enabled: true, isNew: true })
     expect(added.contextWindow).toBe(262144)
 
     // An address the preset gains later must not send the key of a user's own relay to the vendor.
@@ -1429,6 +1457,34 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(balance?.error).toBe('Invalid: *')
   })
 
+  it('knows whether the saved list was read in full, also after a later write', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'state', 'providers.json')
+    const open = async () => {
+      const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+      await library.load()
+      return library
+    }
+    const input = { name: 'One', endpoints: { chat: 'https://one.example.com/v1' } }
+    const missing = await open()
+    expect(missing.listComplete).toBe(false)
+    missing.trustList()
+    await missing.create(input)
+    expect((await open()).listComplete).toBe(true)
+
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { providers: unknown[] }
+    await writeFile(file, JSON.stringify({ ...saved, providers: [...saved.providers, {}] }))
+    expect((await open()).listComplete).toBe(false)
+
+    await writeFile(file, '{')
+    const broken = await open()
+    expect(broken.listComplete).toBe(false)
+    await broken.create(input)
+    const later = await open()
+    expect(later.list()).toHaveLength(1)
+    expect(later.listComplete).toBe(false)
+  })
+
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
     const dir = await makeTempDir()
     const secret = 'sk-live-very-secret-provider-key-7f3a'
@@ -1912,6 +1968,34 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(library.get(local.id)?.status.state).toBe('unreachable')
   })
 
+  it('no longer calls a local gateway unreachable once it answers, even without models (#10582)', async () => {
+    let status = 0
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => {
+        if (status === 0) throw new Error('connect ECONNREFUSED 127.0.0.1:4000')
+        return new Response('{}', { status })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Local Gateway',
+      endpoints: { chat: 'http://127.0.0.1:4000/v1' },
+    })
+    const check = () => library.refreshModels({ providerIds: [id], force: true })
+
+    for (const answered of [401, 404, 500]) {
+      status = 0
+      await check()
+      expect(library.get(id)?.status.state).toBe('unreachable')
+      expect(await check()).toEqual({ updatedIds: [], failedIds: [id] })
+      status = answered
+      expect((await check()).updatedIds).toEqual([id])
+      expect(library.get(id)?.status).toMatchObject({ state: 'unknown', error: null })
+    }
+  })
+
   it('preserves API key and authKind on loopback proxies (e.g. Magpie / CLIProxy)', async () => {
     const dir = await makeTempDir()
     const seenHeaders: Record<string, string>[] = []
@@ -1962,7 +2046,13 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       if (url.endsWith('/models')) {
         return new Response(
           JSON.stringify({
-            data: [{ id: 'deepseek-chat', context_length: 131072 }, { id: 'deepseek-v4-preview' }],
+            data: [
+              { id: 'deepseek-chat', context_length: 131072 },
+              {
+                id: 'deepseek-v4-preview',
+                pricing: { prompt: '0.0000003', completion: '0.0000012', request: '0' },
+              },
+            ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
@@ -2019,6 +2109,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const sync = await library.syncModels(ds.id)
     expect(sync.upstreamCount).toBe(2)
     expect(sync.added.map((m) => m.id)).toEqual(['deepseek-v4-preview'])
+    expect(sync.added[0]?.price).toEqual({ currency: 'USD', input: 0.3, output: 1.2 })
     expect(sync.missing).toEqual(['deepseek-coder'])
     expect(sync.unchanged).toEqual(['deepseek-chat'])
     expect(library.get(ds.id)?.models.find((m) => m.id === 'deepseek-coder')?.missingUpstream).toBe(
@@ -2075,9 +2166,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   it('refreshes and caches signed remote preset manifests and reloads them on restart', async () => {
     const dir = await makeTempDir()
     const signer = makeSigningPair()
-    // Newer than the bundled catalog, so the remote one takes over.
-    const sequence = loadBundledProviderManifest().sequence + 1
-    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence })
+    // As new as the bundled catalog, so the remote one takes over.
+    const { sequence: bundledSequence, updatedAt } = loadBundledProviderManifest()
+    const sequence = bundledSequence + 1
+    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence, updatedAt })
 
     const library = new ProviderLibrary({
       userDataPath: dir,
@@ -2102,6 +2194,291 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const offline = await reloaded.presets()
     expect(offline.source).toBe('cached')
     expect(offline.sequence).toBe(sequence)
+  })
+})
+
+describe('the cached provider list and the bundled one (#9872)', () => {
+  // Served lists are numbered by the second they were published, bundled ones count up by one.
+  const SERVED = 1_797_000_000
+  const signer = makeSigningPair()
+
+  function list(sequence: number, updatedAt: unknown, name = 'DeepSeek') {
+    const presets = SAMPLE_MANIFEST.presets.map((preset) => ({ ...preset, name }))
+    return { ...SAMPLE_MANIFEST, sequence, updatedAt, presets } as ProviderPresetManifest
+  }
+
+  /** Kettu as started with `bundled` inside it; `served` is what the service answers, if it does. */
+  async function start(
+    dir: string,
+    bundled: ProviderPresetManifest,
+    options: { served?: ProviderPresetManifest; githubOnly?: boolean } = {},
+  ) {
+    const service = { served: options.served, requests: 0 }
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      bundledManifest: bundled,
+      manifestKeys: [signer.publicKeyBase64],
+      manifestUrl: 'https://example.test/providers.json',
+      canUseDownloadService: () => !options.githubOnly,
+      fetch: async () => {
+        service.requests++
+        if (!service.served) throw new Error('offline')
+        return new Response(JSON.stringify(signer.signDocument(service.served)))
+      },
+    })
+    await library.load()
+    return { library, service }
+  }
+
+  /** A data folder whose cache holds `cached`, as an earlier run left it. */
+  async function cacheOf(cached: ProviderPresetManifest): Promise<string> {
+    const dir = await makeTempDir()
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'state', 'providers-manifest.json'),
+      JSON.stringify({ version: 1, readAt: 1, ...signer.signDocument(cached) }),
+    )
+    return dir
+  }
+
+  it.each([
+    ['with GitHub only', true],
+    ['with Automatic while offline', false],
+  ])('an update brings its newer list over an older cached one %s', async (_name, githubOnly) => {
+    const dir = await makeTempDir()
+    const old = await start(dir, list(12, '2026-12-14T00:00:00Z'), {
+      served: list(SERVED, '2026-12-18T09:00:00Z', 'Cached'),
+    })
+    expect(await old.library.refreshManifest()).toBe(true)
+    expect(await old.library.presets()).toMatchObject({ source: 'cached', sequence: SERVED })
+
+    const updated = await start(dir, list(13, '2026-12-23T00:00:00Z', 'Bundled'), { githubOnly })
+    for (const refresh of [false, true]) {
+      const presets = await updated.library.presets({ refresh })
+      expect(presets).toMatchObject({ source: 'bundled', sequence: 13 })
+      expect(presets.presets[0]?.name).toBe('Bundled')
+    }
+    expect(updated.service.requests).toBe(githubOnly ? 0 : 1)
+  })
+
+  it.each([
+    ['newer', SERVED, '2026-12-23T00:00:01Z'],
+    ['newer, whatever its sequence', 3, '2026-12-24'],
+    ['of the same date', SERVED, '2026-12-23T00:00:00Z'],
+    ['of the same moment in another form', SERVED, '2026-12-23T08:00:00.000+08:00'],
+  ])('a cached list that is %s wins', async (_name, sequence, updatedAt) => {
+    const dir = await cacheOf(list(sequence, updatedAt))
+    const { library } = await start(dir, list(13, '2026-12-23T00:00:00Z'), { githubOnly: true })
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence })
+  })
+
+  it.each([undefined, null, 1_900_000_000, '', 'tomorrow', '2099', '12/24/2099', '2099-13-45'])(
+    'a cached list dated %j gives way to the bundled one',
+    async (updatedAt) => {
+      const dir = await cacheOf(list(SERVED, updatedAt))
+      for (const bundledAt of ['2026-12-23T00:00:00Z', '']) {
+        const { library } = await start(dir, list(13, bundledAt), { githubOnly: true })
+        expect(await library.presets()).toMatchObject({ source: 'bundled', sequence: 13 })
+      }
+    },
+  )
+
+  it('a dated cached list wins over a bundled one without a date', async () => {
+    const dir = await cacheOf(list(SERVED, '2026-12-18T09:00:00Z'))
+    const { library } = await start(dir, list(13, ''), { githubOnly: true })
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED })
+  })
+
+  it('refuses a served list older than the last served one, also while the bundled is used', async () => {
+    const dir = await cacheOf(list(SERVED, '2026-12-18T09:00:00Z'))
+    const { library, service } = await start(dir, list(13, '2026-12-23T00:00:00Z'), {
+      served: list(SERVED - 1, '2026-12-30T00:00:00Z'),
+    })
+    expect(await library.refreshManifest()).toBe(false)
+    expect(await library.presets()).toMatchObject({ source: 'bundled', sequence: 13 })
+
+    service.served = list(SERVED + 2, '2026-12-24T00:00:00Z')
+    expect(await library.refreshManifest()).toBe(true)
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED + 2 })
+    service.served = list(SERVED + 1, '2026-12-30T00:00:00Z')
+    expect(await library.refreshManifest()).toBe(false)
+    expect(await library.presets()).toMatchObject({ source: 'cached', sequence: SERVED + 2 })
+  })
+
+  it('applies the list in use, not a served one that is older than the bundled', async () => {
+    const dir = await makeTempDir()
+    const at = (host: string, manifest: ProviderPresetManifest) => ({
+      ...manifest,
+      presets: manifest.presets.map((preset) => ({
+        ...preset,
+        endpoints: { chat: `https://${host}.example.com/v1` },
+      })),
+    })
+    const { library, service } = await start(dir, at('new', list(13, '2026-12-23T00:00:00Z')), {
+      served: at('old', list(SERVED, '2026-12-18T09:00:00Z')),
+    })
+    const { id } = await library.create({
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://new.example.com/v1' },
+    })
+    let changes = 0
+    library.onChange(() => changes++)
+    expect(await library.refreshManifest()).toBe(true)
+    expect(library.get(id)?.endpoints.chat).toBe('https://new.example.com/v1')
+    expect(changes).toBe(0)
+
+    service.served = at('newest', list(SERVED + 1, '2026-12-24T00:00:00Z'))
+    expect(await library.refreshManifest()).toBe(true)
+    expect(library.get(id)?.endpoints.chat).toBe('https://newest.example.com/v1')
+    expect(changes).toBe(1)
+  })
+})
+
+describe('a model whose details the user edited (#10042)', () => {
+  it('outlasts a listing without it, a restart and another key when both list it', async () => {
+    const DAY = 24 * 60 * 60_000
+    let now = 100 * DAY
+    let upstream = ['kept', 'edited', 'ticked']
+    const dir = await makeTempDir()
+    const open = async () => {
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        now: () => now,
+        fetch: async () =>
+          new Response(
+            JSON.stringify({ data: upstream.map((id) => ({ id, context_window: 1000 })) }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      })
+      await library.load()
+      return library
+    }
+    const library = await open()
+    const { id } = await library.create({
+      name: 'Proxy',
+      endpoints: { chat: 'http://127.0.0.1:3425/v1' },
+    })
+    const refresh = (on: ProviderLibrary) => on.refreshModels({ providerIds: [id], force: true })
+    const model = (on: ProviderLibrary, modelId: string) =>
+      on.get(id)!.models.find((m) => m.id === modelId)
+    const save = (on: ProviderLibrary, models: readonly ProviderModel[]) =>
+      on.update(id, validateProviderUpdate({ providerId: id, patch: { models } }).patch)
+    await refresh(library)
+
+    const edited = { ...model(library, 'edited')!, name: 'Mine', contextWindow: 9 }
+    await save(
+      library,
+      applyProviderModelUpsert(library.get(id)!.models, { ...edited, userModified: true }),
+    )
+    for (const enabled of [false, true]) {
+      await save(library, applyProviderModelToggle(library.get(id)!.models, 'ticked', enabled))
+    }
+
+    upstream = ['kept']
+    await refresh(library)
+    now += 60 * DAY
+    const restarted = await open()
+    await refresh(restarted)
+    expect(model(restarted, 'edited')).toMatchObject({
+      name: 'Mine',
+      contextWindow: 9,
+      missingUpstream: true,
+    })
+    expect(model(restarted, 'ticked')).toBeUndefined()
+
+    upstream = ['edited', 'other']
+    await restarted.setKey(id, 'sk-other')
+    await refresh(restarted)
+    expect(restarted.get(id)!.models.map((m) => m.id)).toEqual(['edited', 'other'])
+    expect(model(restarted, 'edited')).toMatchObject({ name: 'Mine', contextWindow: 9 })
+    expect(model(restarted, 'edited')?.missingUpstream).toBeUndefined()
+
+    upstream = ['other']
+    await restarted.setKey(id, 'sk-third')
+    await refresh(restarted)
+    expect(restarted.get(id)!.models.map((m) => m.id)).toEqual(['other'])
+  })
+})
+
+describe('a price the user took out (#9904)', () => {
+  it('stays out over listings, preset updates, restarts, phones and sync until one is set', async () => {
+    const upstream = {
+      data: ['deepseek-chat', 'extra'].map((id) => ({
+        id,
+        pricing: { prompt: '0.000003', completion: '0.000015' },
+      })),
+    }
+    const open = async (dir: string) => {
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        bundledManifest: SAMPLE_MANIFEST,
+        fetch: async () =>
+          new Response(JSON.stringify(upstream), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      await library.load()
+      return library
+    }
+    const dir = await makeTempDir()
+    const library = await open(dir)
+    const { id } = await library.create({
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+    })
+    const refresh = (on: ProviderLibrary) => on.refreshModels({ providerIds: [id], force: true })
+    const chat = (on: ProviderLibrary) => on.get(id)!.models.find((m) => m.id === 'deepseek-chat')!
+    const save = (on: ProviderLibrary, model: ProviderModel) =>
+      on.update(
+        id,
+        validateProviderUpdate({
+          providerId: id,
+          patch: { models: applyProviderModelUpsert(on.get(id)!.models, model) },
+        }).patch,
+      )
+    await refresh(library)
+    expect(library.get(id)!.models.find((m) => m.id === 'extra')?.price).toMatchObject({ input: 3 })
+
+    await save(library, { ...withEditedPrice(chat(library), null), userModified: true })
+    await refresh(library)
+    expect(chat(library)).toMatchObject({ price: null, priceCleared: true })
+
+    // A phone sends the models it knows the fields of, so without this one.
+    const fromPhone = { ...chat(library), enabled: false }
+    delete fromPhone.priceCleared
+    await save(library, fromPhone)
+    const restarted = await open(dir)
+    await refresh(restarted)
+    expect(chat(restarted)).toMatchObject({ price: null, priceCleared: true, enabled: false })
+
+    // Another computer gets it by sync, without the mark of an edited model.
+    const synced = sanitizeModelProviderStructure(restarted.get(id)!)
+    const other = await open(await makeTempDir())
+    await other.syncUpsertStructure(synced)
+    await refresh(other)
+    expect(chat(other)).toMatchObject({ price: null, priceCleared: true })
+    const merged = mergePresetIntoProvider(other.get(id)!, SAMPLE_MANIFEST.presets[0]!)
+    expect(merged.models.find((m) => m.id === 'deepseek-chat')).toMatchObject({
+      price: null,
+      priceCleared: true,
+    })
+
+    // A price set again ends it, also from a client that leaves the mark on.
+    await save(other, { ...chat(other), price: { currency: 'USD', input: 1, output: 2 } })
+    expect(chat(other).priceCleared).toBeUndefined()
+    // Restoring the provider's data does too.
+    const { id: modelId, enabled, source } = chat(restarted)
+    await save(restarted, { id: modelId, enabled, source, contextWindow: null, price: null })
+    await refresh(restarted)
+    expect(chat(restarted).priceCleared).toBeUndefined()
+    // The preset's price stands over the listing's, as it does at the next start.
+    expect(chat(restarted).price).toMatchObject({ currency: 'CNY', input: 2, output: 8 })
   })
 })
 
@@ -2205,6 +2582,64 @@ describe('a synced provider with a key here (#9003, #9080)', () => {
     expect(library.getForHost('relay-moved')?.endpoints).toEqual(keyed)
   })
 
+  /** A provider at OLD that is asked for its models and balance, and what is sent for it. */
+  const watched = async (given: Partial<ProviderCreateInput>) => {
+    const requests: string[] = []
+    const clock = { now: 5_000_000 }
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      now: () => clock.now,
+      fetch: async (url, init) => {
+        requests.push(`${String(url)} ${JSON.stringify(init?.headers ?? {})}`)
+        return Response.json({ data: [{ id: 'listed' }] })
+      },
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    library.setSecretKeys({})
+    const balanceSpec = { reader: 'sub2api' }
+    const { id } = await library.create({ name: 'Relay', endpoints: OLD, balanceSpec, ...given })
+    const askOnItsOwn = async () => {
+      clock.now += Math.max(REMOTE_MODELS_FRESH_MS, BALANCE_FRESH_MS)
+      await library.refreshDueModels(0, 0)
+      await library.refreshBalances()
+      return requests.splice(0)
+    }
+    return { library, id, requests, askOnItsOwn }
+  }
+
+  it.each<[string, Partial<ProviderCreateInput>]>([
+    ['key', { apiKey: SECRET }],
+    ['header', { authKind: 'none', headers: { 'X-Api-Key': SECRET } }],
+  ])('sends no held %s, and asks nothing but the test its user runs', async (_what, given) => {
+    const { library, id, requests, askOnItsOwn } = await watched(given)
+    await library.update(id, { endpoints: NEW })
+    expect((await library.test({ providerId: id })).outcome).toBe('ok')
+    expect(requests.splice(0).join()).not.toContain(SECRET)
+
+    expect(await askOnItsOwn()).toEqual([])
+    expect(await library.refreshBalance(id)).toBeNull()
+    const forced = await library.refreshModels({ providerIds: [id], force: true })
+    expect(forced).toEqual({ updatedIds: [], failedIds: [id] })
+    await expect(library.syncModels(id)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(requests).toEqual([])
+  })
+
+  it('is asked on its own only once it was tested or opened here at its address', async () => {
+    const { library, id, requests, askOnItsOwn } = await watched({ apiKey: SECRET })
+    expect(await askOnItsOwn()).toEqual([])
+    await library.refreshModels({ providerIds: [id] })
+    expect(requests.splice(0)).toHaveLength(1)
+    const both = [`${OLD.chat}/models`, `${OLD.chat}/usage`].map((url) =>
+      expect.stringContaining(url),
+    )
+    expect(await askOnItsOwn()).toEqual(both)
+
+    await library.update(id, { endpoints: NEW })
+    await library.confirmKey(id, NEW)
+    expect(await askOnItsOwn()).toEqual([])
+  })
+
   it("keeps an address that is not the preset's, with the mark or from before it", async () => {
     const dir = await makeTempDir()
     const library = await open(dir, new Map())
@@ -2238,6 +2673,83 @@ describe('a synced provider with a key here (#9003, #9080)', () => {
       endpoints: { chat: second!.endpoints.chat },
     })
     expect(library.get('routed')?.endpointsModified).toBeUndefined()
+  })
+})
+
+describe('what a listing found and what a user edited, in config sync', () => {
+  const chat = 'https://relay.example.com/v1'
+  const model = (id: string, extra: Partial<ProviderModel> = {}): ProviderModel => ({
+    id,
+    contextWindow: null,
+    price: null,
+    enabled: true,
+    source: 'synced',
+    ...extra,
+  })
+
+  async function open(dir: string, now = () => 1) {
+    const listed = ['chosen', 'found'].map((id) => ({ id, name: 'Listed', context_window: 1000 }))
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      now,
+      fetch: async () => Response.json({ data: listed }),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    return library
+  }
+
+  it('leaves out what a listing found, also once it is no longer new, until it is chosen', async () => {
+    let now = 1
+    const dir = await makeTempDir()
+    const library = await open(dir, () => now)
+    const models = [model('chosen')]
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat }, models })
+    const found = async (on: ProviderLibrary) => [
+      ...modelsHere((await on.listForSync())![0]!.models).found,
+    ]
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(await found(library)).toEqual(['found'])
+
+    now += 30 * 24 * 60 * 60_000
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(library.get(id)!.models.some((m) => m.isNew)).toBe(false)
+    expect(await found(library)).toEqual(['found'])
+    const restarted = await open(dir, () => now)
+    expect(await found(restarted)).toEqual(['found'])
+
+    const picked = applyProviderModelToggle(restarted.get(id)!.models, 'found', false)
+    await restarted.update(id, { models: picked })
+    expect(await found(restarted)).toEqual([])
+  })
+
+  it('takes a model that a version without marks calls edited as edited in full', async () => {
+    const library = await open(await makeTempDir())
+    const mine = { name: 'Mine', contextWindow: 9 }
+    await library.syncUpsertStructure({
+      kind: 'model_provider',
+      id: 'relay',
+      name: 'Relay',
+      icon: 'custom',
+      providerKind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      endpoints: { chat },
+      authKind: 'none',
+      headers: {},
+      currency: null,
+      budget: null,
+      models: [model('chosen', mine), model('found', mine)],
+      editedModels: ['chosen'],
+      needsCredentials: false,
+    })
+    await library.refreshModels({ providerIds: ['relay'], force: true })
+    const { models } = library.get('relay')!
+    expect(models.find((m) => m.id === 'chosen')).toMatchObject(mine)
+    expect(models.find((m) => m.id === 'found')).toMatchObject({
+      name: 'Listed',
+      contextWindow: 1000,
+    })
   })
 })
 
@@ -2629,11 +3141,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     })
     expect(partialRes.outcome).toBe('ok')
     expect(partialRes.errorKind).toBeNull()
-    expect(partialRes.models.map((m) => m.id)).toEqual([
-      'text-embedding-3-small',
-      'claude-sonnet-4-6',
-      'gpt-5.4',
-    ])
+    // No agent runs on the embedding model, so it is left out.
+    expect(partialRes.models.map((m) => m.id)).toEqual(['claude-sonnet-4-6', 'gpt-5.4'])
     expect(seenBodies['https://relay.example.com/v1/messages']).toEqual({
       model: 'claude-sonnet-4-6',
     })
@@ -2799,7 +3308,6 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     const remoteManifest = {
       ...loadBundledProviderManifest(),
       sequence: nextSequence,
-      updatedAt: '2026-12-14T00:00:00Z',
     }
     const signedRemote = signer.signDocument(remoteManifest)
 
@@ -3174,14 +3682,14 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       ],
     })
 
-    // Curated preset (only 1 of 2 enabled): newly discovered model is added as `isNew` without flooding enabled list.
+    // A model the provider adds to a small catalog goes into the menu, marked as new.
     const first = await library.refreshModels({ providerIds: [presetProvider.id] })
     expect(first.updatedIds).toEqual([presetProvider.id])
     expect(fetches).toBe(1)
     expect(
       library.get(presetProvider.id)?.models.find((m) => m.id === 'deepseek-v4'),
     ).toMatchObject({
-      enabled: false,
+      enabled: true,
       isNew: true,
       source: 'synced',
     })
@@ -3270,6 +3778,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(sub2Window?.currency).toBe('USD')
 
     // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
+    const billingPaths: string[] = []
     const newApiBilling = await readProviderBalance(
       {
         isLocal: false,
@@ -3282,6 +3791,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       'sk-newapi-key',
       async (input) => {
         const url = String(input)
+        billingPaths.push(new URL(url).pathname)
         if (url === 'https://oneapi.example.com/v1/dashboard/billing/subscription') {
           return new Response(JSON.stringify({ hard_limit_usd: 50 }), { status: 200 })
         }
@@ -3292,6 +3802,10 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
       1002,
     )
+    expect(billingPaths).toEqual([
+      '/v1/dashboard/billing/subscription',
+      '/v1/dashboard/billing/usage',
+    ])
     expect(newApiBilling).toEqual({
       total: 37.66,
       limit: 50,
@@ -3322,7 +3836,12 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
           return new Response(
             JSON.stringify({
               code: true,
-              data: { total_granted: 5_000_000, total_used: 1_250_000, total_available: 3_750_000 },
+              data: {
+                total_granted: 5_000_000,
+                total_used: 1_250_000,
+                total_available: 3_750_000,
+                user_quota: { total_available: 500_000 },
+              },
             }),
             { status: 200 },
           )
@@ -3484,6 +4003,12 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
         },
       }),
     ).toThrow(/scale/)
+
+    const switches = { disabled: true, newModels: 'series' }
+    expect(validateProviderUpdate({ providerId: 'relay', patch: switches }).patch).toEqual(switches)
+    for (const patch of [{ disabled: 'yes' }, { newModels: 'some' }]) {
+      expect(() => validateProviderUpdate({ providerId: 'relay', patch })).toThrow()
+    }
 
     const validPatch = validateProviderUpdate({
       providerId: 'relay',
@@ -3925,6 +4450,117 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     ).toBeNull()
   })
 
+  describe('an unlimited New-API key', () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://billing.example.com/v1' },
+      headers: {},
+      currency: null,
+      balanceSpec: { reader: 'new-api' as const },
+    }
+    const subscription = '/v1/dashboard/billing/subscription'
+    const token = '/api/usage/token'
+    const usage = (available: unknown) =>
+      Response.json({
+        code: true,
+        data: {
+          unlimited_quota: true,
+          total_available: 0,
+          user_quota: { total_available: available, total_used: 250_000 },
+        },
+      })
+
+    it('reads the account balance after the unlimited billing mark', async () => {
+      const balance = await readProviderBalance(
+        provider,
+        'sk-billing',
+        async (input) => {
+          const path = new URL(String(input)).pathname
+          if (path === subscription) return Response.json({ hard_limit_usd: 100_000_000 })
+          if (path === token) return usage(1_250_000)
+          return new Response(null, { status: 404 })
+        },
+        2300,
+      )
+      expect(balance).toEqual({
+        total: 2.5,
+        currency: 'USD',
+        scope: 'account',
+        fetchedAt: 2300,
+        error: null,
+      })
+    })
+
+    it('shares the detection deadline with the account lookup', async () => {
+      const signals: (AbortSignal | null | undefined)[] = []
+      const result = await detectProviderBalance(provider, 'sk-billing', async (input, init) => {
+        const path = new URL(String(input)).pathname
+        if (path !== subscription && path !== token) return new Response(null, { status: 404 })
+        signals.push(init?.signal)
+        return path === subscription ? Response.json({ hard_limit_usd: 100_000_000 }) : usage(0)
+      })
+      expect(result).toMatchObject({
+        spec: { reader: 'new-api' },
+        balance: { total: 0, scope: 'account', error: null },
+      })
+      expect(signals).toHaveLength(2)
+      expect(signals[0]).toBeInstanceOf(AbortSignal)
+      expect(signals[1]).toBe(signals[0])
+    })
+
+    it.each(['missing', 'empty', 'invalid', 'key only', 404, 500, 'timeout'])(
+      'keeps the unlimited billing result when account quota is unavailable (%s)',
+      async (failure) => {
+        const paths: string[] = []
+        const balance = await readProviderBalance(provider, 'sk-billing', async (input) => {
+          const path = new URL(String(input)).pathname
+          paths.push(path)
+          if (path === subscription) return Response.json({ hard_limit_usd: 100_000_000 })
+          if (failure === 'timeout') throw new DOMException('Timed out', 'TimeoutError')
+          if (typeof failure === 'number') return new Response(null, { status: failure })
+          if (failure === 'key only') return Response.json({ data: { total_available: 123 } })
+          if (failure === 'missing') return Response.json({ data: { unlimited_quota: true } })
+          return usage(failure === 'empty' ? '' : 'unknown')
+        })
+        expect(paths).toEqual([subscription, token])
+        expect(balance).toMatchObject({ total: null, unlimited: true, scope: 'key', error: null })
+      },
+    )
+
+    it.each([
+      { available: 1_250_000, scale: undefined, total: 2.5 },
+      { available: 1_250_000, scale: 100_000, total: 12.5 },
+      { available: -500_000, scale: undefined, total: 0 },
+    ])('reads $available at scale $scale from a token URL', async ({ available, scale, total }) => {
+      const url = `https://billing.example.com${token}`
+      const balanceSpec = { ...provider.balanceSpec, url, scale }
+      const balance = await readProviderBalance(
+        { ...provider, balanceSpec },
+        'sk-billing',
+        async () => usage(available),
+      )
+      expect(balance).toMatchObject({ total, scope: 'account', error: null })
+      expect(balance?.limit).toBeUndefined()
+      expect(balance?.unlimited).toBeUndefined()
+    })
+
+    it('leaves other configured URLs alone', async () => {
+      const url = 'https://billing.example.com/custom'
+      const balanceSpec = { ...provider.balanceSpec, url }
+      const paths: string[] = []
+      const balance = await readProviderBalance(
+        { ...provider, balanceSpec },
+        'sk-billing',
+        async (input) => {
+          paths.push(String(input))
+          return usage(1_250_000)
+        },
+      )
+      expect(paths).toEqual([url])
+      expect(balance).toMatchObject({ total: null, unlimited: true, scope: 'key', error: null })
+    })
+  })
+
   it('takes only the unlimited mark of New-API billing as no limit', async () => {
     const read = (hardLimit: number) =>
       readProviderBalance(
@@ -4183,7 +4819,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       fetch: async (input) => {
         const url = String(input)
         if (url === 'https://chat.example.com/v1/models') return chatResponse()
-        if (url === 'https://messages.example.com/v1/models') return anthropicResponse()
+        if (url === 'https://messages.example.com/v1/models?limit=1000') return anthropicResponse()
         return new Response('not found', { status: 404 })
       },
     })
@@ -4338,7 +4974,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     ).toBeUndefined()
 
     // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
-    //    complete catalog prunes model-b and flags manual-only as missingUpstream.
+    //    complete catalog flags model-b, which was in the menu, and manual-only.
     anthropicResponse = async () =>
       new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
         status: 200,
@@ -4348,7 +4984,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     const recovered = await library.refreshModels({ providerIds: [custom.id], force: true })
     expect(recovered.updatedIds).toEqual([custom.id])
     const afterRecovery = library.get(custom.id)!
-    expect(afterRecovery.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterRecovery.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
     expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
     expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
   })
@@ -4363,7 +4999,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       // yuyu: Codex's own catalog is asked for beside the list.
       if (String(input).includes('client_version=')) return new Response(null, { status: 404 })
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models')
+      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -4471,14 +5107,19 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     ])
 
     // Second check: gemini returns 404 (noModelsEndpoint) and anthropic returns non-JSON
-    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is pruned!
+    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is flagged!
     geminiReturns404 = true
     const completeWithAdjacent = await adjacentLib.refreshModels({
       providerIds: [adjacent.id],
       force: true,
     })
     expect(completeWithAdjacent.updatedIds).toEqual([adjacent.id])
-    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual(['deepseek-chat'])
+    expect(
+      adjacentLib
+        .get(adjacent.id)
+        ?.models.filter((m) => m.missingUpstream)
+        .map((m) => m.id),
+    ).toEqual(['deepseek-obsolete'])
 
     // Case 4: Local gateway with no /v1/models endpoint succeeds on inference probe ->
     //         modelsComplete is false so existing local models are not marked missingUpstream.
@@ -4776,6 +5417,163 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-scope-b'])
   })
 
+  describe('balances refreshed when needed (#6346)', () => {
+    async function balanceLibrary() {
+      const dir = await makeTempDir()
+      const clock = { now: 5_000_000 }
+      const asked: string[] = []
+      const answer: { status: number; remaining: number; gate: Promise<void> | null } = {
+        status: 200,
+        remaining: 10,
+        gate: null,
+      }
+      const options = {
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        now: () => clock.now,
+        fetch: (async (input, init) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>
+          asked.push(`${String(input)} ${headers['Authorization'] ?? ''}`)
+          const { status, remaining, gate } = answer
+          if (gate) await gate
+          return new Response(JSON.stringify({ remaining, unit: 'USD' }), { status })
+        }) as typeof fetch,
+      }
+      const library = new ProviderLibrary(options)
+      await library.load()
+      const add = async (
+        name: string,
+        balanceSpec: { reader: string } | null = { reader: 'sub2api' },
+      ) => {
+        const added = await library.create({
+          name,
+          endpoints: { chat: `https://${name}.example.com/v1` },
+          apiKey: `sk-fake-balance-${name}`,
+          balanceSpec,
+        })
+        // Only a provider that was tested here is asked on its own. This test reads no balance.
+        answer.status = 401
+        await library.test({ providerId: added.id })
+        answer.status = 200
+        asked.length = 0
+        return added
+      }
+      return { library, options, clock, asked, answer, add }
+    }
+
+    it('asks each provider at most once in two minutes, unless the user asks', async () => {
+      const { library, clock, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      const two = await add('two')
+
+      // A turn on one provider, then a menu and the usage page, from any number of clients.
+      await library.refreshBalances({ providerIds: [one.id] })
+      await library.refreshBalances({ providerIds: [one.id, two.id] })
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      clock.now += BALANCE_FRESH_MS - 1
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      answer.remaining = 7
+      expect((await library.refreshBalance(one.id))?.total).toBe(7)
+      expect(asked).toHaveLength(3)
+
+      clock.now += 1
+      await library.refreshBalances()
+      expect(asked).toHaveLength(4)
+      expect(library.get(two.id)?.balance).toMatchObject({ total: 7, fetchedAt: clock.now })
+    })
+
+    it('shares one read between requests made at the same time', async () => {
+      const { library, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      let open = (): void => {}
+      answer.gate = new Promise((resolve) => (open = resolve))
+      const reads = [
+        library.refreshBalances(),
+        library.refreshBalances({ providerIds: [one.id] }),
+        library.refreshBalance(one.id),
+        library.refreshBalance(one.id),
+      ]
+      open()
+      const results = await Promise.all(reads)
+      expect(asked).toHaveLength(1)
+      expect(results[2]).toMatchObject({ total: 10 })
+    })
+
+    it('keeps the last amount and its time when a read fails, and waits before the next', async () => {
+      const { library, options, clock, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      await library.refreshBalances()
+      const readAt = clock.now
+
+      answer.status = 500
+      clock.now += BALANCE_FRESH_MS
+      await library.refreshBalances()
+      const kept = library.get(one.id)?.balance
+      expect(kept).toMatchObject({ total: 10, fetchedAt: readAt })
+      expect(kept?.error).toContain('500')
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      const reloaded = new ProviderLibrary(options)
+      await reloaded.load()
+      expect(reloaded.get(one.id)?.balance).toEqual(kept)
+
+      answer.status = 200
+      clock.now += BALANCE_FRESH_MS
+      await library.refreshBalances()
+      expect(library.get(one.id)?.balance).toMatchObject({
+        total: 10,
+        fetchedAt: clock.now,
+        error: null,
+      })
+    })
+
+    it('asks nothing for a provider without a balance query, a key, or that is local', async () => {
+      const { library, asked, add } = await balanceLibrary()
+      await add('off', null)
+      const keyless = await add('keyless')
+      await library.clearKey(keyless.id)
+      await library.create({ name: 'local', endpoints: { chat: 'http://127.0.0.1:4100/v1' } })
+      await library.refreshBalances()
+      await library.refreshBalances({ providerIds: ['gone'] })
+      expect(asked).toEqual([])
+    })
+
+    it('drops the balance of another key or address, a late one included, and reads at once', async () => {
+      const { library, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      await library.refreshBalances()
+
+      await library.setKey(one.id, 'sk-fake-balance-other')
+      expect(library.get(one.id)?.balance).toBeNull()
+      answer.status = 500
+      await library.refreshBalances()
+      expect(asked.at(-1)).toContain('Bearer sk-fake-balance-other')
+      expect(library.get(one.id)?.balance?.total).toBeNull()
+
+      let open = (): void => {}
+      Object.assign(answer, { status: 200, gate: new Promise<void>((resolve) => (open = resolve)) })
+      const late = library.refreshBalance(one.id)
+      await library.update(one.id, { endpoints: { chat: 'https://moved.example.com/v1' } })
+      open()
+      expect(await late).toBeNull()
+      expect(library.get(one.id)?.balance).toBeNull()
+    })
+
+    it('validates the providers a client names', () => {
+      expect(validateProviderRefreshBalances(undefined)).toBeUndefined()
+      expect(validateProviderRefreshBalances({ providerIds: ['one', 'one'] })).toEqual({
+        providerIds: ['one'],
+      })
+      expect(() => validateProviderRefreshBalances({ providerIds: ['../bad'] })).toThrow()
+      expect(() => validateProviderRefreshBalances({ providerIds: 'one' })).toThrow()
+    })
+  })
+
   it('drops stale in-flight test(), refreshBalance(), and syncModels() writes after key change (#6664)', async () => {
     const dir = await makeTempDir()
     const keyA = 'sk-fake-race-key-a-2001'
@@ -4899,7 +5697,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
           headers: { 'content-type': 'application/json' },
         })
       }
-      if (url === 'https://messages.example.com/v1/models') {
+      if (url === 'https://messages.example.com/v1/models?limit=1000') {
         return new Response(JSON.stringify(anthropicBody), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -5055,7 +5853,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     anthropicBody = { data: [] }
     await library.refreshModels({ providerIds: [custom.id], force: true })
     const afterCompleteEmpty = library.get(custom.id)!
-    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
+    // The user took it out of the menu, which holds when the provider lists it again.
     expect(afterCompleteEmpty.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
       enabled: false,
       userModified: true,
@@ -6351,5 +7150,22 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       ['b', false],
       ['c', false],
     ])
+  })
+
+  it('writes nothing more once flushed, not even what was asked for meanwhile', async () => {
+    const dir = await makeTempDir()
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+    const slowWrite = (name: string) =>
+      library['runSerializedWrite'](async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        await mkdir(path.join(dir, 'state'), { recursive: true })
+        await writeFile(path.join(dir, 'state', name), '')
+      })
+
+    const first = slowWrite('first')
+    const removed = removeTempDirs()
+    const second = slowWrite('second')
+    await Promise.all([first, second, removed])
+    await expect(access(dir)).rejects.toThrow('ENOENT')
   })
 })

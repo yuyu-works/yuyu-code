@@ -9,8 +9,12 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
-import { NotificationButtons } from '../main/ets/state/NotificationActions.ts';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
+import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
+import * as noticeAnswers from '../main/ets/state/NotificationAnswers.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -106,9 +110,10 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
 
 const parts = {
   ...kit, ...botHelpers, personalAgentCopy, botActionErrorWords, scaledFont: (size) => size,
+  BackStep: () => {},
   ListScroller: class { scrollToIndex() {} }, Scroller: class {}, setTimeout() {}, clearTimeout() {},
 };
-for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets']) Object.assign(parts, load(path, parts));
+for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'components/Scrim.ets']) Object.assign(parts, load(path, parts));
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 
 const labels = (page) => controls(page).map(({ label }) => label);
@@ -241,7 +246,7 @@ function phone(mac) {
   const published = [];
   const muted = [];
   const system = {
-    ...parts, NotificationButtons, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -250,7 +255,7 @@ function phone(mac) {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
       publish: async (request) => published.push(request),
     },
-    themeSoundPlayer: { hasSound: () => false }, resolveNotificationPermission: async () => false,
+    themeSoundPlayer: { hasSound: () => false },
     systemTabletStrings: () => ({ notifActionOpen: 'Open', notifActionMute: 'Mute' }),
   };
   const { NotificationController } = load('state/NotificationController.ets', system);
@@ -258,6 +263,7 @@ function phone(mac) {
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
     ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
+    backSteps: new BackSteps(), SettingsScroll, settingsBack,
     resolveLanguage: () => 'en', deviceCache: () => undefined, artifactTitles: undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },
     themeStore: { attachUIContext() {}, initialize() {}, refresh: async () => {} },
@@ -275,9 +281,12 @@ function phone(mac) {
   index.getUIContext = () => ({ setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
   index.aboutToAppear();
   const tap = async (want) => {
-    const link = controller.buttons.receive(want.uri, want.parameters);
-    if (link.kind === 'notification_action') await index.handleNotificationActionLink(link);
-    else index.routeExternalDeepLink(link);
+    const press = controller.takePress(want.parameters ?? {});
+    if (press !== null) await index.handleNoticePress(press);
+    else {
+      const link = kit.parseExternalDeepLink(want.uri ?? '');
+      if (link !== null) index.routeExternalDeepLink(link);
+    }
     await settled();
     return index.navStack.at(-1);
   };
@@ -345,6 +354,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+  securityLock: { mayChooseFullAccess: async () => true }, fullAccessVerifyPrompt: () => 'Verify',
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
@@ -454,4 +464,103 @@ test('a Bot\'s settings say why the computer refused a change', async () => {
   const refused = results.filter(({ asked }) => asked.length > 0);
   assert.ok(refused.length > 30);
   assert.deepEqual(refused.filter(({ told }) => !/disk is full/.test(told.join())).map(({ label }) => label), []);
+});
+
+
+test('BotSettingsPage labels cancelled and expired handoffs distinctly instead of Failed', () => {
+  const palette = {
+    ink: '#111', ink2: '#444', ink3: '#777', subtle: '#eee',
+    success: '#0a0', successTint: '#efe', dangerStrong: '#c00', dangerTint: '#fee',
+    att: '#b50', attTint: '#ffe', warning: '#b60', warningTint: '#ffd',
+    card: '#fff', line: '#ddd', lineSubtle: '#eee', desk: '#fafafa',
+    control: '#06c', primaryBg: '#111', primaryInk: '#fff',
+  };
+  const handoffs = [
+    {
+      id: 'ho-cancelled',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Cancelled task',
+      status: 'failed',
+      summary: 'Task "Cancelled task" was cancelled.',
+      createdAt: 100,
+      endedAt: 200,
+    },
+    {
+      id: 'ho-expired',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Expired task',
+      status: 'failed',
+      summary: 'Task "Expired task" expired.',
+      createdAt: 101,
+      endedAt: 201,
+    },
+    {
+      id: 'ho-expired-by-req',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Expired via request',
+      status: 'failed',
+      createdAt: 102,
+      endedAt: 202,
+    },
+    {
+      id: 'ho-failed',
+      fromBotId: 'bot-assist',
+      toBotId: 'bot-writer',
+      title: 'Broken task',
+      status: 'failed',
+      summary: 'Task "Broken task" failed.',
+      createdAt: 103,
+      endedAt: 203,
+    },
+  ];
+  const requests = [
+    {
+      id: 'req-exp',
+      hostId: 'h1',
+      botId: 'bot-writer',
+      status: 'expired',
+      updatedAt: 202,
+      endedAt: 202,
+      source: { kind: 'handoff', handoffId: 'ho-expired-by-req' },
+    },
+  ];
+
+  for (const [lang, expectedCancelled, expectedExpired, expectedFailed] of [
+    ['zh-CN', '已取消', '已过期', '失败'],
+    ['en', 'Cancelled', 'Expired', 'Failed'],
+  ]) {
+    const mac = paired({
+      bots: [{ ...ASSISTANT, handoffs }, WRITER],
+      requests,
+    });
+    const { store } = mac;
+    store.botRequests = requests;
+    const page = open(BotSettingsPage, {
+      store,
+      hostId: 'h1',
+      botId: 'bot-assist',
+      palette,
+      strings: { language: lang },
+    });
+    page.activeSection = 'collab';
+    const shown = textOn(page);
+    assert.ok(shown.includes(expectedCancelled), `${lang}: expected "${expectedCancelled}" in handoffs, got: ${shown}`);
+    assert.ok(shown.includes(expectedExpired), `${lang}: expected "${expectedExpired}" in handoffs, got: ${shown}`);
+    assert.ok(shown.includes(expectedFailed), `${lang}: expected "${expectedFailed}" in handoffs, got: ${shown}`);
+    assert.equal(page.handoffStatusText(handoffs[0]), expectedCancelled);
+    assert.equal(page.handoffStatusText(handoffs[1]), expectedExpired);
+    assert.equal(page.handoffStatusText(handoffs[2]), expectedExpired);
+    assert.equal(page.handoffStatusText(handoffs[3]), expectedFailed);
+    // Cancelled & expired use neutral muted ink/tint, not failure danger red.
+    assert.equal(page.handoffStatusInk(handoffs[0]), palette.ink3);
+    assert.equal(page.handoffStatusTint(handoffs[0]), palette.subtle);
+    assert.equal(page.handoffStatusInk(handoffs[1]), palette.ink3);
+    assert.equal(page.handoffStatusTint(handoffs[1]), palette.subtle);
+    assert.equal(page.handoffStatusInk(handoffs[3]), palette.dangerStrong);
+    assert.equal(page.handoffStatusTint(handoffs[3]), palette.dangerTint);
+    page.aboutToDisappear?.();
+  }
 });

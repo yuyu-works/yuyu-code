@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowDown02Icon,
@@ -22,8 +22,10 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -43,11 +45,13 @@ import { lastLine } from './board-model'
 import {
   classifyLogLine,
   formatByteSize,
+  runWithoutLog,
   scheduleModeLabel,
   type LogLineLevel,
   type SessionCommandRun,
 } from './command-runs-model'
 import { Clock } from './row-parts'
+import { useFullRun } from './use-full-run'
 import { useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -263,6 +267,7 @@ export function CommandLogsDialog({
   const [followLive, setFollowLive] = useState(true)
   const [pausedAt, setPausedAt] = useState<PausedLogPosition | null>(null)
   const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
+  const shownRunId = useRef<string | null>(null)
   const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
   const [searchIme] = useState(createImeCompositionGuard)
 
@@ -284,6 +289,8 @@ export function CommandLogsDialog({
   }, [openRunId, runs, filteredRuns])
 
   const log = useCommandLog(sessionId, selectedRun, open)
+  const full = useFullRun(sessionId, selectedRun, open)
+  const noLog = selectedRun !== null && runWithoutLog(selectedRun)
   const {
     stop,
     stopping,
@@ -301,7 +308,12 @@ export function CommandLogsDialog({
     setOnlyIssues(false)
     setFollowLive(true)
     setPausedAt(null)
+    setCopiedKey(null)
   }
+
+  useLayoutEffect(() => {
+    shownRunId.current = selectedId
+  }, [selectedId])
 
   useEffect(() => {
     searchIme.reset()
@@ -414,7 +426,7 @@ export function CommandLogsDialog({
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        if (selectedRun?.isSchedule) return
+        if (noLog) return
         event.preventDefault()
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
@@ -438,7 +450,7 @@ export function CommandLogsDialog({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, filteredRuns, selectedRun, onSelectRun])
+  }, [open, filteredRuns, selectedRun, noLog, onSelectRun])
 
   const handleLocateInChat = () => {
     if (!selectedRun?.entryId) return
@@ -448,12 +460,16 @@ export function CommandLogsDialog({
 
   const handleCopyText = (key: 'cmd' | 'log' | 'path', value: string | null) => {
     if (!value) return
-    void navigator.clipboard.writeText(value).then(() => setCopiedKey(key))
+    const runId = selectedId
+    void copyOrTell(value, () => {
+      // Another run may be shown by the time the copy ends.
+      if (shownRunId.current === runId) setCopiedKey(key)
+    })
   }
 
   const handleDownloadLog = () => {
-    if (!selectedRun || !log.text) return
-    const blob = new Blob([log.text], { type: 'text/plain;charset=utf-8' })
+    if (!selectedRun || !log.copyText) return
+    const blob = new Blob([log.copyText], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -519,6 +535,8 @@ export function CommandLogsDialog({
     selectedRun.stopCapability !== 'none'
   const isAskAgent = selectedRun?.stopCapability === 'ask_agent'
   const hasLogContent = parsedLines.length > 0
+  const readingFull = !hasLogContent && full.loading
+  const readError = log.error ?? full.error
   const earlierBar = deriveEarlierBarState(log)
 
   return (
@@ -546,28 +564,21 @@ export function CommandLogsDialog({
               </Button>
             </div>
             <div className="kl-seg-wrap">
-              <div className="kl-seg" role="tablist" aria-label={t('logs.title')}>
-                {(
-                  [
-                    ['all', t('logs.filterAll'), runs.length],
-                    ['live', t('logs.filterLive'), liveCount],
-                    ['failed', t('logs.filterFailed'), failedCount],
-                  ] as const
-                ).map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="tab"
-                    aria-selected={listFilter === key}
-                    className="kl-seg-btn"
-                    data-active={listFilter === key || undefined}
-                    onClick={() => setListFilter(key)}
-                  >
-                    <span>{label}</span>
-                    <span className="kl-seg-num tabular">{count}</span>
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                kind="tabs"
+                variant="tray"
+                size="sm"
+                fullWidth
+                className="ui-segc--row"
+                aria-label={t('logs.title')}
+                value={listFilter}
+                onChange={setListFilter}
+                options={[
+                  { value: 'all', label: t('logs.filterAll'), count: runs.length },
+                  { value: 'live', label: t('logs.filterLive'), count: liveCount },
+                  { value: 'failed', label: t('logs.filterFailed'), count: failedCount },
+                ]}
+              />
             </div>
             <div ref={RUNS_GLIDE} className="kl-list">
               {filteredRuns.length === 0 ? (
@@ -650,25 +661,29 @@ export function CommandLogsDialog({
                   </div>
 
                   {/* 命令条 */}
-                  <div className="kl-cmd-strip">
-                    <button
-                      type="button"
-                      className={cmdExpanded ? 'kl-cmd-code kl-cmd-code--expanded' : 'kl-cmd-code'}
-                      title={t(cmdExpanded ? 'actions.collapseCommand' : 'actions.expandCommand')}
-                      onClick={() => setCmdExpanded((prev) => !prev)}
-                    >
-                      {selectedRun.command}
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="kl-cmd-copy"
-                      onClick={() => handleCopyText('cmd', selectedRun.command)}
-                    >
-                      <PaneIcon icon={copiedKey === 'cmd' ? Tick02Icon : Copy01Icon} size={12} />
-                      {t(copiedKey === 'cmd' ? 'actions.copied' : 'actions.copyCommand')}
-                    </Button>
-                  </div>
+                  {!(noLog && selectedRun.kind === 'workflow') && (
+                    <div className="kl-cmd-strip">
+                      <button
+                        type="button"
+                        className={
+                          cmdExpanded ? 'kl-cmd-code kl-cmd-code--expanded' : 'kl-cmd-code'
+                        }
+                        title={t(cmdExpanded ? 'actions.collapseCommand' : 'actions.expandCommand')}
+                        onClick={() => setCmdExpanded((prev) => !prev)}
+                      >
+                        {selectedRun.command}
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="kl-cmd-copy"
+                        onClick={() => handleCopyText('cmd', selectedRun.command)}
+                      >
+                        <PaneIcon icon={copiedKey === 'cmd' ? Tick02Icon : Copy01Icon} size={12} />
+                        {t(copiedKey === 'cmd' ? 'actions.copied' : 'actions.copyCommand')}
+                      </Button>
+                    </div>
+                  )}
 
                   {/* 元信息条 */}
                   <div className="kl-meta-strip">
@@ -695,11 +710,13 @@ export function CommandLogsDialog({
                         </code>
                       </span>
                     ) : null}
-                    {!selectedRun.isSchedule && (
+                    {!noLog && (hasLogContent || (!readingFull && !readError)) && (
                       <span className="kl-meta-kv">
                         <span>{t('logs.metaSize')}</span>
                         <code className="tabular">
-                          {t('detail.linesCount', { count: parsedLines.length })} ·{' '}
+                          {/* Lines not loaded yet cannot be counted beside the whole size. */}
+                          {!log.hasEarlier &&
+                            `${t('detail.linesCount', { count: parsedLines.length })} · `}
                           {formatByteSize(log.totalBytes)}
                         </code>
                       </span>
@@ -713,7 +730,7 @@ export function CommandLogsDialog({
                 </div>
 
                 {/* 日志工具栏（调度类无日志任务隐藏） */}
-                {!selectedRun.isSchedule && (
+                {!noLog && (
                   <div className="kl-toolbar">
                     <div className="kl-search">
                       <PaneIcon icon={Search01Icon} size={13} className="kl-search__icon" />
@@ -843,7 +860,7 @@ export function CommandLogsDialog({
                         type="button"
                         className="kl-tool-btn"
                         disabled={!hasLogContent}
-                        onClick={() => handleCopyText('log', log.text)}
+                        onClick={() => handleCopyText('log', log.copyText)}
                       >
                         <PaneIcon icon={copiedKey === 'log' ? Tick02Icon : Copy01Icon} size={13} />
                         <span>{t(copiedKey === 'log' ? 'actions.copied' : 'logs.copyLog')}</span>
@@ -929,16 +946,32 @@ export function CommandLogsDialog({
                           )}
                         </div>
                       </div>
-                    ) : log.loading ? (
+                    ) : noLog ? (
+                      <div className="kl-empty">
+                        <div className="kl-empty-icon">
+                          <PaneIcon icon={WorkflowSquare01Icon} size={20} />
+                        </div>
+                        <div className="kl-empty-title">{t('logs.noLogTitle')}</div>
+                        <p className="kl-empty-desc">{t('logs.noLogWorkflowDesc')}</p>
+                      </div>
+                    ) : log.loading || readingFull ? (
                       <div className="kl-empty">
                         <TurnDots phase="working" />
-                        <p className="kl-empty-desc">{t('detail.refreshed')}</p>
+                        <p className="kl-empty-desc">
+                          {t(readingFull ? 'logs.loadingOutput' : 'detail.refreshed')}
+                        </p>
                       </div>
-                    ) : log.error && !hasLogContent ? (
+                    ) : readError && !hasLogContent ? (
                       <div className="kl-empty">
                         <p role="alert" className="kl-inline-err">
-                          {t('detail.readFailed', { error: log.error })}
+                          {t('detail.readFailed', { error: readError })}
                         </p>
+                        {full.error && (
+                          <Button variant="outline" size="xs" onClick={full.retry}>
+                            <PaneIcon icon={RefreshIcon} size={11} />
+                            {t('logs.retryLoadEarlier')}
+                          </Button>
+                        )}
                       </div>
                     ) : !hasLogContent ? (
                       <div className="kl-empty">

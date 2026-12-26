@@ -1,4 +1,5 @@
 // Rules shared by the script format and the independently negotiated platform entry.
+import { entryNameProblem } from '@shared/plugin-pages'
 import {
   PLUGIN_TOOL_LIMITS,
   type PluginRefusalCode,
@@ -50,6 +51,20 @@ export function unknownValue(field: string, value: unknown): HostError {
 
 export function badField(field: string): HostError {
   return refusal(t('plugins.field', { field }))
+}
+
+export function checkEntryName(
+  label: string,
+  field: string,
+  kind: 'page' | 'plugin' = 'page',
+): void {
+  const problem = entryNameProblem(label)
+  if (problem === null) return
+  if (problem === 'system') {
+    const key = kind === 'plugin' ? 'plugins.reservedPluginName' : 'plugins.slotReservedName'
+    throw refusal(t(key, { name: label.trim() }))
+  }
+  throw badField(field)
 }
 
 export function optionalText(o: Record<string, unknown>, key: string, where = key): string | null {

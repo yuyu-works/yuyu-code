@@ -663,17 +663,37 @@ class InstanceManagerTest {
         val manager = DeviceContext(root).let { startApp(it, Vaults(it)) }
         val removed = manager.createScope(manager.save(company(InstancePolicyDocument())))
         removed.drafts.save("h1", "s1", SessionDraft(text = "Before"))
+        removed.newSessionDrafts.store.edit("d1") { it.copy(text = "Before") }
         removed.deviceCache.save(CachedLists(savedAt = 1L), "h1")
 
         manager.registry.remove(removed.instance.key)
         manager.destroyCompanyInstanceStorage(removed.instance.key)
         // A page that is still closing saves once more.
         removed.drafts.save("h1", "s2", SessionDraft(text = "After"))
+        removed.newSessionDrafts.store.edit("d2") { it.copy(text = "After") }
         removed.deviceCache.save(CachedLists(savedAt = 2L), "h2")
         removed.drafts.flushNow()
+        removed.newSessionDrafts.store.flushNow()
         removed.deviceCache.flushNow()
 
         assertEquals(emptyList<File>(), foldersOf(removed.layout).filter { it.exists() })
+    }
+
+    @Test
+    fun `each server keeps its own new session drafts`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val manager = startApp(context, Vaults(context))
+        val company = company(InstancePolicyDocument())
+        val official = manager.createScope(ServerInstance.official()).newSessionDrafts
+        val atWork = manager.createScope(company).newSessionDrafts
+        official.store.edit("draft-1") { it.copy(text = "personal note") }
+        atWork.store.edit("draft-1") { it.copy(text = "company note") }
+        official.store.flushNow()
+        atWork.store.flushNow()
+
+        val restarted = startApp(context, Vaults(context))
+        assertEquals("personal note", restarted.createScope(ServerInstance.official()).newSessionDrafts.store.read("draft-1")?.text)
+        assertEquals("company note", restarted.createScope(company).newSessionDrafts.store.read("draft-1")?.text)
     }
 
     @Test

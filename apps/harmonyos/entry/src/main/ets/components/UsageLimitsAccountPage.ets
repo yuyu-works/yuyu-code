@@ -218,11 +218,11 @@ export struct UsageLimitsAccountPage {
               "The plan usage couldn't be read. The figures above are the last ones read.", '无法读取计划用量。上方显示的是上次读取的结果。') :
               this.displayMode === 'left' ?
                 usageLimitsText(this.language,
-                  'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
-                  '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会提前暂停，并在重置后运行。') :
+                  'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+                  '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。') :
                 usageLimitsText(this.language,
-                  'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
-                  '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会提前暂停，并在重置后运行。'))
+                  'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+                  '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。'))
               .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
             Text(usageLimitsText(this.language, 'Used on', '用在'))
               .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
@@ -240,7 +240,16 @@ export struct UsageLimitsAccountPage {
                       .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                  Circle().width(8).height(8).fill(place.connected ? this.palette.online : this.palette.disabled);
+                  Text(place.connected
+                    ? usageLimitsText(this.language, 'Connected', '已连接')
+                    : usageLimitsText(this.language, 'Offline', '离线'))
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(place.connected ? this.palette.success : this.palette.ink3)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .backgroundColor(place.connected ? this.palette.successTint : this.palette.subtle)
+                    .borderRadius(999)
+                    .maxLines(1);
                   if (!this.card!.provider) {
                     Text('›').fontSize(22).fontColor(this.palette.faint);
                   }
@@ -275,7 +284,7 @@ export struct UsageLimitsAccountPage {
             }.width('100%').backgroundColor(this.palette.card).borderRadius(16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
-        }.width('100%').layoutWeight(1);
+        }.align(Alignment.Top).width('100%').layoutWeight(1);
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);
   }

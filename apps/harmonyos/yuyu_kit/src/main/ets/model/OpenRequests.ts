@@ -6,6 +6,7 @@ import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, 
 import { extensionChangeWaits } from './ExtensionChangeModels';
 import { isBotWorkHostRestrictedRequest } from './BotWorkApproval';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
+import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget } from './PermissionTarget';
 import {
   decisionByEntryId,
   isFileAccessWaiting,
@@ -158,6 +159,10 @@ export function permissionRiskOf(permission: PermissionRequest): PermissionRisk 
   if (isRiskyPermission(permission.toolKind, permission.command ?? permission.rawInput)) {
     return 'risky';
   }
+  // Nobody can judge a command that did not arrive.
+  if (permission.toolKind === 'execute' && permissionTarget(permission).missing) {
+    return 'risky';
+  }
   return 'safe';
 }
 
@@ -181,12 +186,46 @@ export function batchDenyOption(permission: PermissionRequest): PermissionOption
   );
 }
 
-export function isBatchSafePermission(request: OpenRequest): boolean {
+/**
+ * True when a request from Bot work asks to edit or move files without sending either a diff or
+ * raw input details, or to delete files without a path, so one-tap approval surfaces must refuse
+ * to allow it directly.
+ */
+export function botWorkEditMissing(request: OpenRequest | undefined, isBotWork: boolean = false): boolean {
+  if (request === undefined) return false;
+  const fromBotWork = isBotWork || request.kind === 'bot_work_request' || request.entry?.botWorkRequest !== undefined;
+  if (!fromBotWork) return false;
+  const askPerm = request.asks?.entry?.permission;
+  const wrPerm = request.entry?.botWorkRequest?.permission;
+  if (askPerm !== undefined && wrPerm !== undefined) {
+    return permissionEditContentMissing(askPerm) && permissionEditContentMissing(wrPerm);
+  }
+  return permissionEditContentMissing(askPerm ?? wrPerm ?? request.entry?.permission);
+}
+
+/**
+ * True when inside a Bot's work session a file-edit permission request carries no diff or
+ * raw input details: the dock still allows answering here (nowhere else on the phone can),
+ * but must state that the edit content cannot be seen.
+ */
+export function botWorkSessionEditContentMissing(
+  request: OpenRequest | undefined,
+  inBotWorkSession: boolean,
+): boolean {
+  if (!inBotWorkSession || request === undefined || request.kind !== 'permission') return false;
+  const perm = request.entry?.permission;
+  if (perm === undefined || permissionLacksTarget(perm)) return false;
+  return permissionEditContentMissing(perm);
+}
+
+export function isBatchSafePermission(request: OpenRequest, isBotWork: boolean = false): boolean {
+  if (botWorkEditMissing(request, isBotWork)) return false;
   const req = request.asks ?? request;
   if (req.kind !== 'permission') return false;
   const perm = req.entry?.permission;
   if (perm === undefined || perm.plan !== undefined || perm.elicitation !== undefined) return false;
-  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm)) return false;
+  // A row of the list shows one line, so only a request that fits it whole is answered from there.
+  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm) || !permissionFitsLine(perm)) return false;
   return batchAllowOnceOption(perm) !== undefined && batchDenyOption(perm) !== undefined;
 }
 
@@ -206,30 +245,21 @@ export function permissionTitle(permission: PermissionRequest, shown: string): s
   return wordedText(permission.titleMessage, permission.title, shown);
 }
 
-/** What it acts on; undefined where only its title says that. */
-export function permissionTarget(permission: PermissionRequest, folder: string): string | undefined {
-  if (permission.command !== undefined && permission.command.trim().length > 0) {
-    return permission.command.trim();
-  }
-  if (permission.filePath !== undefined && permission.filePath.trim().length > 0) {
-    return relativeDisplayPath(permission.filePath, folder);
-  }
-  if (permission.diff !== undefined && permission.diff.path.trim().length > 0) {
-    return relativeDisplayPath(permission.diff.path, folder);
-  }
-  if (permission.rawInput !== undefined && permission.rawInput.trim().length > 0) {
-    return permission.rawInput.trim();
-  }
-  return undefined;
-}
-
 export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {
-  return permissionTarget(permission, folder) ?? permissionTitle(permission, shown);
+  const target = permissionTarget(permission, folder);
+  if (!target.missing) {
+    if (target.kind === 'tool' && permission.titleMessage !== undefined && target.text === permission.title.trim()) {
+      return permissionTitle(permission, shown);
+    }
+    return target.text;
+  }
+  return permissionTitle(permission, shown);
 }
 
 /** Why it is asked, as the computer and then the agent put it, unless its subject says that already. */
 export function permissionReasons(permission: PermissionRequest, folder: string): string[] {
-  const subject = permissionTarget(permission, folder) ?? permission.title;
+  const target = permissionTarget(permission, folder);
+  const subject = target.missing ? permission.title : target.text;
   const reasons: string[] = [];
   for (const reason of [permission.reason ?? '', permission.description ?? '']) {
     if (reason.length > 0 && reason !== subject && !reasons.includes(reason)) reasons.push(reason);
@@ -269,6 +299,24 @@ export function permissionWasAllowed(request: PermissionRequest): boolean {
   }
   const option = request.options.find((o: PermissionOption): boolean => o.optionId === request.resolvedOptionId);
   return permissionAllows(option?.kind);
+}
+
+/** How a request ended. An answer of a kind this app does not know is `unknown`, never `allowed`. */
+export type RequestVerdict = 'allowed' | 'denied' | 'cancelled' | 'withdrawn' | 'unknown';
+
+/**
+ * How an answered request ended, by the kind the computer sends with the answer. It sends no options any
+ * more by then; one that is still here is asked only when the answer came without its kind.
+ */
+export function requestVerdict(request: PermissionRequest): RequestVerdict {
+  const kind = (request.resultKind !== undefined && request.resultKind !== 'answered')
+    ? request.resultKind
+    : request.options.find((opt: PermissionOption): boolean => opt.optionId === request.resolvedOptionId)?.kind;
+  if (permissionAllows(kind)) return 'allowed';
+  if (isPermissionCancelled(request.resolvedOptionId, kind)) return 'cancelled';
+  if (kind === 'reject_once' || kind === 'reject_always') return 'denied';
+  if (kind === 'withdrawn') return 'withdrawn';
+  return 'unknown';
 }
 
 export function isBypassModeOption(option: PermissionOption): boolean {
@@ -771,4 +819,65 @@ export function threadHasGrantedSshLease(entries: ThreadEntry[]): boolean {
     }
   }
   return false;
+}
+
+/** Whether `sentTo`, the id an answer is sent with, belongs to this request. */
+export function requestTakes(request: OpenRequest, sentTo: string): boolean {
+  if (sentTo.length === 0) return false;
+  const entry = request.entry;
+  return [
+    request.id, request.entryId, entry?.permission?.requestId, entry?.question?.requestId,
+    entry?.botChannelReply?.replyId, entry?.botWorkRequest?.permission?.requestId, entry?.botDelivery?.requestId,
+  ].includes(sentTo);
+}
+
+/**
+ * Whether a thread entry (or its attached workflow suggestion) is awaiting user action or approval,
+ * so its UI must render with the built-in protected palette instead of a third-party theme.
+ */
+export function threadEntryAwaitsApproval(
+  entry: ThreadEntry,
+  suggestion?: WorkflowSuggestionItem,
+): boolean {
+  if (suggestion !== undefined && isWorkflowSuggestionWaiting(suggestion)) {
+    return true;
+  }
+  if (openRequestFromEntry(entry) !== undefined) {
+    return true;
+  }
+  if (entry.kind === 'bot_work_request' && entry.botWorkRequest?.step !== undefined &&
+    openRequestFromEntry(entry.botWorkRequest.step) !== undefined) {
+    return true;
+  }
+  if (entry.kind === 'file_access' && entry.fileAccess !== undefined &&
+    entry.fileAccess.outcome === undefined && entry.fileAccess.dismissed !== true) {
+    return true;
+  }
+  if (entry.kind === 'genui' && entry.genUi !== undefined &&
+    entry.genUi.status !== 'submitted' && entry.genUi.status !== 'dismissed' &&
+    entry.genUi.status !== 'expired' && entry.genUi.status !== 'error') {
+    return true;
+  }
+  const decision = decisionEntryOf(entry);
+  if (decision !== undefined && decision.status === 'waiting') {
+    return true;
+  }
+  return false;
+}
+
+/** Names what an answer to `request` goes to; changes when another ask takes the same entry id. */
+export function requestAnswerId(request: OpenRequest | undefined): string {
+  if (request === undefined) return '';
+  const entry = request.entry;
+  const inner = request.asks?.entry;
+  return [
+    request.id,
+    entry?.permission?.requestId ?? '',
+    entry?.question?.requestId ?? '',
+    entry?.botChannelReply?.replyId ?? '',
+    entry?.botWorkRequest?.permission?.requestId ?? '',
+    entry?.botDelivery?.requestId ?? '',
+    inner?.permission?.requestId ?? '',
+    inner?.question?.requestId ?? '',
+  ].join('\u0001');
 }

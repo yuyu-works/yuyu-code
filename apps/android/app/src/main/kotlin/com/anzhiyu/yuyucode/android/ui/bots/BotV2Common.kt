@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,6 +55,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotWebhookAuthMode
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import java.time.Instant
 import java.time.ZoneId
@@ -245,6 +245,7 @@ data class NewBotPrefill(
     val grants: List<BotGrant> = emptyList(),
     val changeRequestId: String? = null,
     val changeSessionId: String? = null,
+    val changeHostId: String? = null,
 )
 
 /** Shared Bot v2 localized copy, status labels, timestamps, and formatting helpers. */
@@ -276,7 +277,9 @@ object BotV2Labels {
 
     /** What [status] reads as; [request] tells work a restart interrupted from work that asks something. */
     fun requestStatusLabel(status: BotRequestStatus, request: BotRequest?): String =
-        if (status == BotRequestStatus.WaitingUser && request?.isInterruptedWaiting == true) {
+        if (status == BotRequestStatus.WaitingUser && request?.isInterruptedWaiting == true ||
+            status == BotRequestStatus.Failed && request?.interruptedRoutineId != null
+        ) {
             YuyuStrings.t("Interrupted")
         } else {
             requestStatusLabel(status)
@@ -303,6 +306,7 @@ object BotV2Labels {
         BotNotDoneCategory.API -> YuyuStrings.t("API error")
         BotNotDoneCategory.TIMEOUT -> YuyuStrings.t("Timed out")
         BotNotDoneCategory.EXPIRED -> YuyuStrings.t("Expired")
+        BotNotDoneCategory.INTERRUPTED -> YuyuStrings.t("Interrupted")
         BotNotDoneCategory.FAILED -> YuyuStrings.t("Failed")
     }
 
@@ -337,6 +341,7 @@ object BotV2Labels {
 
     fun deliveryHeadline(delivery: BotDelivery): String = when {
         delivery.empty == true -> YuyuStrings.t("No code changes")
+        delivery.isPassed -> YuyuStrings.t("Continued in chat")
         delivery.isUnfinished -> YuyuStrings.t("Stopped with changes")
         delivery.awaitsChoice -> YuyuStrings.t("Ready to deliver")
         delivery.held == true -> YuyuStrings.t("Held")
@@ -389,22 +394,6 @@ object BotV2Labels {
             - Report clear impact and verification steps.
         """.trimIndent()
         else -> ""
-    }
-
-    fun grantTitle(grant: BotGrant): String = when (grant) {
-        is BotGrant.Project -> grant.displayName
-        is BotGrant.Folder -> grant.displayName
-        is BotGrant.Computer -> YuyuStrings.t("Whole computer")
-        is BotGrant.Ssh -> grant.displayName
-        is BotGrant.McpTool -> if (grant.server == McpCall.KETTU) McpCall.builtinTitle(grant.tool) else grant.displayName
-    }
-
-    fun grantSubtitle(grant: BotGrant, fallbackHostName: String? = null): String = when (grant) {
-        is BotGrant.Project -> listOfNotNull(grant.hostName ?: fallbackHostName, shortenGrantPath(grant.path)).joinToString(" · ")
-        is BotGrant.Folder -> listOfNotNull(grant.hostName ?: fallbackHostName, shortenGrantPath(grant.path)).joinToString(" · ")
-        is BotGrant.Computer -> grant.hostName ?: fallbackHostName ?: grant.hostId.orEmpty()
-        is BotGrant.Ssh -> YuyuStrings.t("Managed SSH server")
-        is BotGrant.McpTool -> YuyuStrings.t("Always allowed for this Bot")
     }
 
     fun grantKindIcon(grant: BotGrant): YuyuIcon = when (grant) {

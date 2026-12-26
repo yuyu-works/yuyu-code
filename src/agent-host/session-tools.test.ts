@@ -19,35 +19,47 @@ import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, ConfigOption, FromSession, SessionUsage, ThreadEntry } from '@shared/thread'
+import type { CachedAgentUsageSnapshot } from './agent-manager/deps'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
+import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
+import { SessionTools as HostSessionTools, summarizeReportPendingWork } from './session-tools'
+import { botReach, canStop, startLimit } from './session-tools/status'
+import { crossHostReportText, reportText } from './session-tools/reports'
 import {
-  botReach,
-  canStop,
-  crossHostReportText,
-  reportText,
   SESSION_TOOLS,
-  SessionTools,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  sliceReply,
-  startLimit,
-  summarizeReportPendingWork,
-  type BotDispatchBridgeResult,
-  type SessionToolsDeps,
-  type ToolDelivery,
-  type ToolMode,
-  type ToolSession,
-  type ToolSessionOrigin,
-  type ToolStopResult,
-  type ToolSwitchAgentParams,
-  type ToolSwitchAgentResult,
-} from './session-tools'
+} from './session-tools/schema'
+import { sliceReply } from './session-tools/reply'
+import type {
+  BotDispatchBridgeResult,
+  SessionToolsDeps,
+  ToolDelivery,
+  ToolMode,
+  ToolSession,
+  ToolSessionOrigin,
+  ToolStopResult,
+  ToolSwitchAgentParams,
+  ToolSwitchAgentResult,
+} from './session-tools/types'
 import type { ModeRank, StartedScope } from './started-mode'
-import type { TurnOrigin } from './turn-origin'
+import { cameThroughChannel, type SessionStart, type TurnOrigin } from './turn-origin'
+
+/** Stub dispatchers give whole targets, which answer the lookup of one host as well. */
+class SessionTools extends HostSessionTools {
+  constructor(deps: SessionToolsDeps) {
+    const stub = deps.dispatcher as Partial<SessionDispatcher> | undefined
+    if (stub && !stub.localTarget) {
+      stub.localTarget = async () => (await stub.listTargets!())[0]!
+      stub.resolveTarget = stub.resolveHost as SessionDispatcher['resolveTarget']
+    }
+    super(deps)
+  }
+}
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
@@ -1690,17 +1702,40 @@ describe('start_session mode', () => {
     expect(text(out)).toContain('narrower than asked: your own mode allows no wider.')
   })
 
-  // Its declaration keeps to a byte budget and leaves these limits out.
+  // Its declaration keeps to a byte budget without minLength, and #10230 treats blank optional text as omitted.
   it.each(['title', 'model', 'effort', 'service_tier', 'mode', 'role'])(
-    'refuses an empty %s',
+    'treats an empty %s as omitted (#10230)',
     async (key) => {
       const { tools: t, start } = starting({})
-      const out = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
-      expect(out.isError).toBe(true)
-      expect(out.structuredContent).toMatchObject({ code: 'invalid' })
-      expect(start).not.toHaveBeenCalled()
+      const plain = await t.call(caller, 'start_session', { prompt: 'x' })
+      const withEmpty = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
+      expect(plain.isError).toBeUndefined()
+      expect(withEmpty.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledTimes(2)
+      expect(start.mock.calls[1]).toEqual(start.mock.calls[0])
     },
   )
+
+  it('starts at the exact same mode and never widens when mode is blank (#10230)', async () => {
+    for (const setup of [
+      { starterRank: 1 as const, mode: { id: 'read-only', name: 'Read-only' } },
+      { starterRank: 2 as const, mode: { id: 'workspace-write', name: 'Workspace write' } },
+      { starterRank: 3 as const, mode: { id: 'agent', name: 'Agent' } },
+    ]) {
+      const { tools: t, start } = starting(setup)
+      const omitted = await t.call(caller, 'start_session', { prompt: 'x' })
+      const empty = await t.call(caller, 'start_session', { prompt: 'x', mode: '' })
+      const spaces = await t.call(caller, 'start_session', { prompt: 'x', mode: '   ' })
+      expect(omitted.isError).toBeUndefined()
+      expect(empty.isError).toBeUndefined()
+      expect(spaces.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledTimes(3)
+      expect(start.mock.calls[1]![1].mode).toBe(start.mock.calls[0]![1].mode)
+      expect(start.mock.calls[2]![1].mode).toBe(start.mock.calls[0]![1].mode)
+      expect(empty.structuredContent).toEqual(omitted.structuredContent)
+      expect(spaces.structuredContent).toEqual(omitted.structuredContent)
+    }
+  })
 
   it('lists Full access in list_agents and accepts Full access in start_session for a same-scope Full access parent', async () => {
     const { tools: t, start } = starting({
@@ -2935,6 +2970,7 @@ describe('stop_session', () => {
     })
     const finishStop = vi.fn(async () => {
       order.push('finishStop')
+      return { stopped: [], failed: [] }
     })
     const cancelStop = vi.fn(() => {
       order.push('cancelStop')
@@ -4369,7 +4405,7 @@ describe("a Bot's reach into the user's sessions", () => {
     expect(stop).not.toHaveBeenCalled()
     const own = await t.call(botCaller, 'stop_session', { id: 'sub' })
     expect(own.isError).toBeUndefined()
-    expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean))
+    expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean), expect.any(Function))
     const ownRead = await t.call(botCaller, 'mark_session_read', { id: 'sub' })
     expect(ownRead.isError).toBeUndefined()
     expect(ownRead.structuredContent).toMatchObject({
@@ -4537,6 +4573,174 @@ describe("who set off a Bot's turn, for the work it sends out and writes to", ()
       const { bot: sender, turnOrigin } = mock.lastCall![0]
       expect([sender?.id, turnOrigin]).toEqual(['bot-a', origin])
     }
+  })
+})
+
+describe('list_agents limits', () => {
+  const agentStatus = (id: string) =>
+    ({
+      id,
+      name: id,
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      state: 'ready',
+      signIn: 'signed-in',
+    }) as unknown as AgentStatus
+  const snapshot = {
+    agentId: 'codex',
+    account: { kind: 'account', email: 'owner@example.com', label: 'ChatGPT Plus', tier: 'plus' },
+    accountIdentity: 'owner@example.com',
+    limits: [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 35,
+        resetsAt: 3_600_000,
+        state: 'ok',
+        observedAt: 60_000,
+      },
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: null,
+        resetsAt: null,
+        state: 'reached',
+        observedAt: 60_000,
+      },
+    ],
+    limitsReadAt: 60_000,
+  } as unknown as CachedAgentUsageSnapshot
+  const shared = [
+    {
+      window: '5-hour',
+      remaining_percent: 65,
+      resets_at: '1970-01-01T01:00:00.000Z',
+      read_at: '1970-01-01T00:01:00.000Z',
+    },
+    {
+      window: 'Weekly',
+      remaining_percent: 0,
+      resets_at: null,
+      read_at: '1970-01-01T00:01:00.000Z',
+    },
+  ]
+  const windows = agentLimitWindows([snapshot])
+  const remoteHost: HostBridgeTarget = {
+    hostId: 'box',
+    name: 'Box',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [],
+    agents: [],
+    load: { cpuPct: 1, memPct: 1, workingSessions: 0 },
+  }
+
+  function limitTools(options: { channel?: boolean; oldRemote?: boolean } = {}) {
+    const planLimits = vi.fn(() => windows)
+    const listRemoteAgents = vi.fn(async (_host: string, _agent?: AgentId, limits?: boolean) => ({
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          status: 'ready',
+          offersFullAccess: true,
+          models: null,
+          efforts: null,
+        },
+      ],
+      roles: [],
+      ...(limits && !options.oldRemote ? { limits: windows } : {}),
+    }))
+    const t = new SessionTools({
+      info: () => session('starter', null),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      agents: () => [agentStatus('codex'), agentStatus('codex~work')],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      roles: async () => [],
+      planLimits,
+      cameThroughChannel: () => options.channel === true,
+      dispatcher: { resolveHost: async () => remoteHost, listRemoteAgents },
+    } as unknown as SessionToolsDeps)
+    return { t, planLimits, listRemoteAgents }
+  }
+
+  type Listed = { agents: { id: string; limits?: unknown }[]; limits_note?: string }
+  const validate = new AjvJsonSchemaValidator().getValidator(
+    SESSION_TOOLS.find((tool) => tool.name === 'list_agents')!.outputSchema as Record<
+      string,
+      unknown
+    >,
+  )
+  async function listed(t: SessionTools, input: object, from: Caller = caller) {
+    const out = await t.call(from, 'list_agents', input)
+    expect(out.isError).toBeUndefined()
+    expect(validate(out.structuredContent).errorMessage).toBeUndefined()
+    return { content: out.structuredContent as unknown as Listed, raw: JSON.stringify(out) }
+  }
+
+  it('adds the cached windows only when asked, without the account or its plan', async () => {
+    const { t, planLimits } = limitTools()
+    for (const input of [{}, { limits: false }]) {
+      const { raw } = await listed(t, input)
+      expect(raw).not.toContain('limits')
+    }
+    expect(planLimits).not.toHaveBeenCalled()
+
+    const { content, raw } = await listed(t, { limits: true })
+    expect(content.agents.map((item) => item.limits)).toEqual([shared, undefined])
+    expect(raw).toContain('5-hour 65% left')
+    expect(raw).not.toMatch(/owner@example|plus/i)
+
+    const odd = await t.call(caller, 'list_agents', { limits: 'yes' })
+    expect(odd.isError).toBe(true)
+  })
+
+  it('keeps them from a session that came through a channel and from clients outside', async () => {
+    const external = { ...caller, external: { starterId: 'external:mcp', label: 'CLI' } } as Caller
+    for (const [channel, from] of [
+      [true, caller],
+      [false, external],
+    ] as const) {
+      const { t, planLimits, listRemoteAgents } = limitTools({ channel })
+      for (const input of [{ limits: true }, { limits: true, host: 'box' }]) {
+        const { content } = await listed(t, input, from)
+        expect(content.agents.every((item) => !('limits' in item))).toBe(true)
+        expect(content.limits_note).toBe('Plan limits are not available to this session.')
+      }
+      expect(planLimits).not.toHaveBeenCalled()
+      expect(listRemoteAgents.mock.calls[0]?.[2]).not.toBe(true)
+    }
+  })
+
+  it('reads them from a paired computer, and says when its Kettu is too old', async () => {
+    const current = await listed(limitTools().t, { limits: true, host: 'box' })
+    expect(current.content.agents[0]?.limits).toEqual(shared)
+    expect(current.content.limits_note).toBeUndefined()
+
+    const old = await listed(limitTools({ oldRemote: true }).t, { limits: true, host: 'box' })
+    expect(old.content.agents[0]).not.toHaveProperty('limits')
+    expect(old.content.limits_note).toContain('older Kettu')
+  })
+
+  it('follows the sessions a session was started from back to a channel', () => {
+    const starts: Record<string, SessionStart> = {
+      owner: { channel: false, from: [] },
+      child: { channel: false, from: ['owner'] },
+      group: { channel: true, from: [] },
+      work: { channel: false, from: ['group'] },
+      nested: { channel: false, from: ['owner', 'work'] },
+      orphan: { channel: false, from: ['external:mcp'] },
+      loop: { channel: false, from: ['loop', 'owner'] },
+    }
+    const came = (id: string) => cameThroughChannel(id, (at) => starts[at] ?? null)
+    expect(Object.keys(starts).filter(came)).toEqual(['group', 'work', 'nested', 'orphan'])
   })
 })
 
@@ -6016,18 +6220,7 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     })
 
     // 4. Rejects unsafe/malformed refs, non-string values, and invalid combinations.
-    for (const bad of [
-      '',
-      '   ',
-      ' dev ',
-      '--all',
-      '-b',
-      'main..dev',
-      'dev@{0}',
-      'HEAD~1',
-      'dev:file',
-      123,
-    ]) {
+    for (const bad of [' dev ', '--all', '-b', 'main..dev', 'dev@{0}', 'HEAD~1', 'dev:file', 123]) {
       const res = await tools.call(caller, 'start_session', {
         prompt: 'Bad ref',
         baseBranch: bad,
@@ -7939,7 +8132,7 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(
       (await h.tools.call(botCaller, 'stop_session', { id: 'user-rw' })).isError,
     ).toBeUndefined()
-    expect(h.stop).toHaveBeenCalledWith('user-rw', true)
+    expect(h.stop).toHaveBeenCalledWith('user-rw', true, expect.any(Function))
 
     expect(
       (await h.tools.call(botCaller, 'rename_session', { id: 'user-rw', title: 'Renamed By Bot' }))
@@ -8213,13 +8406,14 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 
-    // 2. Bridge timeout preserves cached paired hosts marked offline with preserved projects.
+    // 2. A bridge that does not answer keeps what was known of the paired hosts, marked stale.
     bridgeMode = 'timeout'
     const degraded = await dispatcher.listTargets()
     expect(degraded.find((t) => t.hostId === 'host-linux')).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
       load: null,
     })
@@ -8229,7 +8423,8 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(resolvedByName).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 
@@ -13404,6 +13599,63 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
     expect(limitPayload.idle_children.map((c) => c.id)).toEqual(['child-idle'])
   })
 
+  it('says which local and remote sessions are pinned, and leaves it out when a host does not', async () => {
+    const local: ToolSession[] = [
+      { ...session('starter', null), pinned: false },
+      { ...session('kept', null), pinned: true },
+      { ...session('stored', null), pinned: false, archived: true },
+    ]
+    const summaries = [
+      { ...session('r-pinned', null), pinnedAt: 5, archivedAt: null },
+      { ...session('r-plain', null), pinnedAt: null, archivedAt: null },
+      { ...session('r-stored', null), pinnedAt: null, archivedAt: 9 },
+      { ...session('r-old', null), archivedAt: null },
+    ].map((item) => ({ ...item, origin: 'user', permissionCount: 0 }) as unknown as SessionSummary)
+    const t = new SessionTools({
+      info: (id: string) => local.find((item) => item.id === id) ?? null,
+      list: () => local,
+      lastReply: async () => null,
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      work: () => [],
+      dispatcher: {
+        resolveHost: async () => ({ hostId: 'peer-1', name: 'Build Box', online: true }),
+        isRemoteStartedBy: () => false,
+        listRemoteSessions: async () => summaries,
+        inspectRemoteSession: async (_host: string, id: string) => ({
+          summary: summaries.find((item) => item.id === id)!,
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }),
+      },
+    } as unknown as SessionToolsDeps)
+
+    for (const [host, expected] of [
+      [undefined, { starter: false, kept: true, stored: false }],
+      ['peer-1', { 'r-pinned': true, 'r-plain': false, 'r-stored': false, 'r-old': undefined }],
+    ] as const) {
+      const where = host ? { host } : {}
+      const listed = await t.call(caller, 'list_sessions', { ...where, include_archived: true })
+      expect(listValidate!(listed.structuredContent).valid).toBe(true)
+      const rows = (listed.structuredContent as { sessions: { id: string; pinned?: boolean }[] })
+        .sessions
+      expect(Object.fromEntries(rows.map((row) => [row.id, row.pinned]))).toEqual(expected)
+      for (const [id, pinned] of Object.entries(expected)) {
+        const got = await t.call(caller, 'get_session', { ...where, id })
+        expect(getValidate!(got.structuredContent).valid).toBe(true)
+        const row = rows.find((item) => item.id === id)!
+        for (const data of [row, got.structuredContent!]) {
+          expect('pinned' in data).toBe(pinned !== undefined)
+          expect((data as { pinned?: boolean }).pinned).toBe(pinned)
+        }
+        expect(text(got).includes(', pinned')).toBe(pinned === true)
+      }
+      expect(text(listed).match(/, pinned/g)).toHaveLength(1)
+    }
+  })
+
   it('surfaces remote pending requests from inspectRemoteSession runningWork or SessionSummary fallback', async () => {
     const remoteHost: HostBridgeTarget = {
       hostId: 'peer-1',
@@ -14067,7 +14319,9 @@ describe('the turn that what a Bot sends goes by', () => {
     async (sessionId, id, _which, before) => {
       const h = harness(theirs, theirs)
       const seen = await h.inspectRemoteSession('devbox', id)
-      h.listRemoteSessions.mockResolvedValue([{ ...seen.summary, acpSessionId: 'acp-far' }])
+      h.listRemoteSessions.mockResolvedValue([
+        { ...seen.summary, pinnedAt: seen.summary.pinnedAt ?? null, acpSessionId: 'acp-far' },
+      ])
       const own = { ...seen.summary, ...h.far['far-user'], id: 'acp-far' }
       const answer = h.inspectRemoteSession.getMockImplementation()!
       const gone = new HostError('not_found', 'No session acp-far')
@@ -14277,6 +14531,133 @@ describe('the turn that what a Bot sends goes by', () => {
       expect(held.structuredContent).toMatchObject({ code: 'not_allowed' })
       const free = await h.call('start_session', build, { sessionId: 'own', turn: mine })
       expect(free.isError, text(free)).toBeUndefined()
+    }
+  })
+})
+
+describe('get_session plan and last_activity_at formatting (#1419)', () => {
+  const schemaValidator = new AjvJsonSchemaValidator()
+  const getTool = SESSION_TOOLS.find((tool) => tool.name === 'get_session')
+  const listTool = SESSION_TOOLS.find((tool) => tool.name === 'list_sessions')
+  if (!getTool?.outputSchema || !listTool?.outputSchema) {
+    throw new Error('Missing session tool outputSchema')
+  }
+  const getValidate = schemaValidator.getValidator(getTool.outputSchema as Record<string, unknown>)
+  const listValidate = schemaValidator.getValidator(
+    listTool.outputSchema as Record<string, unknown>,
+  )
+
+  it('omits current when no step is in progress, truncates long lines, ignores invalid values, and leaves list_sessions unchanged', async () => {
+    const updatedAt = Date.parse('2026-12-26T01:00:00.000Z')
+    const lastActivityAt = Date.parse('2026-12-26T01:12:34.000Z')
+    const parent: ToolSession = { ...session('parent', null), status: 'running' }
+    const doneChild: ToolSession = {
+      ...session('child-done', 'parent'),
+      title: 'Finished Plan',
+      status: 'ready',
+      updatedAt,
+      plan: { done: 3, total: 3, current: null, lastCompleted: { index: 2, text: 'Ship' } },
+    }
+    const activeChild: ToolSession = {
+      ...session('child-active', 'parent'),
+      title: 'Active Plan',
+      status: 'running',
+      updatedAt,
+      lastActivityAt,
+      plan: {
+        done: 1,
+        total: 4,
+        current: { index: 1, text: `  ${'B'.repeat(150)}\nignored detail` },
+      },
+    }
+    const emptyChild: ToolSession = {
+      ...session('child-empty', 'parent'),
+      title: 'Invalid Values',
+      status: 'running',
+      updatedAt,
+      lastActivityAt: Number.NaN,
+      plan: { done: 0, total: 0, current: { index: 0, text: '   ' } },
+    }
+    const all = [parent, doneChild, activeChild, emptyChild]
+    const t = new SessionTools({
+      info: (id) => all.find((item) => item.id === id) ?? null,
+      list: () => all,
+      lastReply: async () => null,
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'x',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [doneChild, activeChild, emptyChild],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Parent',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+    })
+    const parentCaller: Caller = { sessionId: 'parent', project: '/repo' }
+
+    const doneRes = await t.call(parentCaller, 'get_session', { id: 'child-done' })
+    expect(doneRes.isError).toBeUndefined()
+    expect(getValidate(doneRes.structuredContent).valid).toBe(true)
+    expect(doneRes.structuredContent).toMatchObject({ plan: { done: 3, total: 3 } })
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.current,
+    ).toBeUndefined()
+    expect(
+      (doneRes.structuredContent as { plan?: Record<string, unknown> }).plan?.lastCompleted,
+    ).toBeUndefined()
+    expect((doneRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+    expect(text(doneRes)).toContain('Plan: 3/3 done.')
+    expect(text(doneRes)).not.toContain('Last activity:')
+
+    const activeRes = await t.call(parentCaller, 'get_session', { id: 'child-active' })
+    expect(activeRes.isError).toBeUndefined()
+    expect(getValidate(activeRes.structuredContent).valid).toBe(true)
+    const truncated = 'B'.repeat(120)
+    expect(activeRes.structuredContent).toMatchObject({
+      plan: { done: 1, total: 4, current: truncated },
+      last_activity_at: new Date(lastActivityAt).toISOString(),
+    })
+    expect(text(activeRes)).toContain(`Plan: 1/4 done (current: ${truncated}).`)
+    expect(text(activeRes)).toContain(`Last activity: ${new Date(lastActivityAt).toISOString()}.`)
+    expect(text(activeRes)).not.toContain('ignored detail')
+
+    const emptyRes = await t.call(parentCaller, 'get_session', { id: 'child-empty' })
+    expect(emptyRes.isError).toBeUndefined()
+    expect(getValidate(emptyRes.structuredContent).valid).toBe(true)
+    expect((emptyRes.structuredContent as Record<string, unknown>).plan).toBeUndefined()
+    expect((emptyRes.structuredContent as Record<string, unknown>).last_activity_at).toBeUndefined()
+
+    const listRes = await t.call(parentCaller, 'list_sessions', {})
+    expect(listRes.isError).toBeUndefined()
+    expect(listValidate(listRes.structuredContent).valid).toBe(true)
+    for (const item of (listRes.structuredContent as { sessions: Record<string, unknown>[] })
+      .sessions) {
+      expect(item.plan).toBeUndefined()
+      expect(item.last_activity_at).toBeUndefined()
     }
   })
 })

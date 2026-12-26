@@ -15,11 +15,13 @@ import {
 } from '@shared/log/process-log'
 import { createLogger } from './log'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { takePageLoad } from './page-load'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
   clearUpdateHandoff,
   evaluatePriorVersionRelaunchGuard,
   isHandoffWithinWindow,
+  macAppBundle,
   parseRunningMarkerVersion,
   readUpdateHandoff,
   shouldSuppressStaleRunningMarker,
@@ -83,13 +85,13 @@ export function isStaleUpdateMarker(
   }).suppress
 }
 
-/**
- * On Windows, guards against relaunching the prior binary while an NSIS silent update to a newer
- * version is actively installing. Returns `'defer-exit'` only when the installer process is
- * positively confirmed alive so a cancelled or failed update never blocks reopening Kettu.
- */
-export async function checkWindowsUpdateRelaunchGuard(): Promise<PriorVersionRelaunchDecision> {
-  if (process.platform !== 'win32') {
+/** Runs under the single-instance lock, before marking the run or creating any windows. */
+export async function checkUpdateRelaunchGuard(): Promise<PriorVersionRelaunchDecision> {
+  const mac =
+    process.platform === 'darwin' &&
+    app.isPackaged &&
+    import.meta.env.MAIN_VITE_UPDATE_MODE === 'install'
+  if (process.platform !== 'win32' && !mac) {
     return { action: 'continue', clearHandoff: false }
   }
   const userDataDir = app.getPath('userData')
@@ -98,6 +100,8 @@ export async function checkWindowsUpdateRelaunchGuard(): Promise<PriorVersionRel
     platform: process.platform,
     currentVersion: app.getVersion(),
     handoff,
+    userDataDir,
+    macBundle: mac ? macAppBundle(app.getPath('exe')) : null,
   })
   if (decision.action === 'continue' && decision.clearHandoff) {
     await clearUpdateHandoff(userDataDir)
@@ -284,6 +288,8 @@ export function watchProcesses(): void {
     log.error(
       `The page ${safeUrl(webContents)} lost its process: ${details.reason} (exit code ${details.exitCode})`,
     )
+    const load = takePageLoad(webContents)
+    if (load) log.warn('What the page held before', { ...load })
   })
   app.on('child-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return

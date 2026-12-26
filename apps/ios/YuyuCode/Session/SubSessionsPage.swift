@@ -8,6 +8,58 @@ import SwiftUI
 struct SubSessionsPage: View {
   let session: SessionModel
   @Environment(AppModel.self) private var app
+
+  var body: some View {
+    SubSessionsList(session: session)
+      .panelPage(
+        Text("Sub-sessions"), subtitle: SubSessionsList.summary(session.host.subSessionList(of: session.id))
+      )
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            app.open(.newSubSession(SessionRef(hostId: session.host.id, sessionId: session.id)))
+          } label: {
+            Image(icon: .plus)
+          }
+          .accessibilityLabel("New sub-session")
+        }
+      }
+  }
+}
+
+/// The Sub-sessions over a session on a phone.
+struct SubSessionsDrawer: View {
+  let session: SessionModel
+  @Environment(AppModel.self) private var app
+  @Environment(\.putAway) private var putAway
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerHead(
+        title: Text("Sub-sessions"),
+        note: SubSessionsList.summary(session.host.subSessionList(of: session.id)).map { Text(verbatim: $0) }
+      ) {
+        Button {
+          putAway()
+          app.open(.newSubSession(SessionRef(hostId: session.host.id, sessionId: session.id)))
+        } label: {
+          RoundIcon(icon: .plus, size: 32).frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New sub-session")
+      }
+      SubSessionsList(session: session)
+    }
+    .drawerHeight(.half(440, tall: 760))
+  }
+}
+
+/// What the Sub-sessions list, in their panel or their drawer.
+struct SubSessionsList: View {
+  let session: SessionModel
+  @Environment(AppModel.self) private var app
+  @Environment(\.putAway) private var putAway
+  @Environment(\.drawerPulledUp) private var pulledUp
   @State private var details = SubSessionDetails()
   @State private var asks = PendingAsks()
 
@@ -27,7 +79,10 @@ struct SubSessionsPage: View {
             icon: .subsession, title: Text("No sub-sessions"),
             detail: Text("Sessions its agent starts, the ones you start from it and its sub-agents show here.")
           ) {
-            Button("New sub-session") { app.open(.newSubSession(ref)) }
+            Button("New sub-session") {
+              putAway()
+              app.open(.newSubSession(ref))
+            }
           }
         }
         if !waiting.isEmpty {
@@ -52,23 +107,13 @@ struct SubSessionsPage: View {
       }
       .padding(.bottom, 24)
     }
-    .panelPage(Text("Sub-sessions"), subtitle: Self.summary(all))
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          app.open(.newSubSession(ref))
-        } label: {
-          Image(icon: .plus)
-        }
-        .accessibilityLabel("New sub-session")
-      }
-    }
+    .scrollDisabled(!pulledUp)
     .task(id: SubSessionDetails.key(host, all)) { await details.refresh(host, all) }
     .task(id: asks.key(sources)) { await asks.refresh(sources) }
   }
 
   /// "1 needs you · 2 running", under the title.
-  private static func summary(_ all: [SessionSummary]) -> String? {
+  static func summary(_ all: [SessionSummary]) -> String? {
     let waiting = all.count(where: \.needsAnswer)
     let running = all.count { !$0.needsAnswer && $0.runs }
     let parts = [
@@ -88,6 +133,7 @@ struct SubSessionsPage: View {
       SectionTitle(text: title, count: rows.count) { EmptyView() }.padding(.top, first ? -10 : 0)
       ForEach(rows) { summary in
         Button {
+          putAway()
           app.open(.session(SessionRef(hostId: host.id, sessionId: summary.id)))
         } label: {
           SubSessionRow(host: host, summary: summary, detail: details[summary.id], kind: kind(summary))
@@ -122,6 +168,7 @@ private struct SubSessionNeed: View {
   let answered: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
+  @Environment(\.putAway) private var putAway
 
   private var ask: OpenRequest? { asks.ask(host, summary.id) }
 
@@ -137,16 +184,10 @@ private struct SubSessionNeed: View {
           )
           .id(ask.id)
         } else {
-          VStack(alignment: .leading, spacing: 0) {
-            RequestLead(
-              icon: .clock, text: host.state.isConnected ? Text("Reading the request…") : Text("Waiting for you"))
-            CardAnswers {
-              Button(action: open) {
-                Label("Open session", image: .external)
-              }
-              .buttonStyle(.card(.primary))
-            }
-            .padding(.top, 4)
+          VStack(spacing: 14) {
+            AskCard(
+              icon: .clock, title: host.state.isConnected ? Text("Reading the request…") : Text("Waiting for you"))
+            OpenCapsule(title: Text("Open session"), action: open)
           }
         }
       }
@@ -187,6 +228,7 @@ private struct SubSessionNeed: View {
   }
 
   private func open() {
+    putAway()
     app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
   }
 }
@@ -240,7 +282,7 @@ struct SubSessionRow: View {
   /// How long its turn has run while it runs, else how long it took.
   private func time(at now: Date) -> Text {
     if summary.runs {
-      let start = (detail?.turnStartedAt ?? summary.turnStartedAt ?? summary.createdAt) / 1000
+      let start = host.clock.local(detail?.turnStartedAt ?? summary.turnStartedAt ?? summary.createdAt) / 1000
       return Text(verbatim: Elapsed.text(now.timeIntervalSince1970 - start))
     }
     return Text(verbatim: Elapsed.text((summary.updatedAt - summary.createdAt) / 1000))
@@ -294,34 +336,5 @@ extension HostModel {
     guard let starter, let agentId = self.summary(starter)?.agentId else { return nil }
     let by = String(localized: "Started by \(agentName(agentId))")
     return Text(verbatim: [by, mode ? detail?.mode : nil].compactMap(\.self).joined(separator: " · "))
-  }
-}
-
-/// The Sub-sessions item's value in the panel menu: the orange dot and how many need the user, else
-/// how many run or are done.
-struct SubSessionsPanelValue: View {
-  let host: HostModel
-  let sessionId: String
-
-  var body: some View {
-    let waiting = host.subSessionList(of: sessionId).count(where: \.needsAnswer)
-    HStack(spacing: 3) {
-      if waiting > 0 {
-        WaitDot(still: true).padding(.horizontal, -4)
-        Text("\(waiting) needs you").foregroundStyle(Palette.att).lineLimit(1)
-      } else if let detail = Self.detail(host, sessionId: sessionId) {
-        Text(verbatim: detail).lineLimit(1)
-      }
-    }
-    .font(Typography.scaled(13.5, relativeTo: .footnote))
-  }
-
-  static func detail(_ host: HostModel, sessionId: String) -> String? {
-    let all = host.subSessionList(of: sessionId)
-    let waiting = all.count(where: \.needsAnswer)
-    if waiting > 0 { return String(localized: "\(waiting) needs you") }
-    let running = all.count { $0.status.isRunning }
-    if running > 0 { return String(localized: "\(running) running") }
-    return all.isEmpty ? nil : String(localized: "\(all.count) done")
   }
 }

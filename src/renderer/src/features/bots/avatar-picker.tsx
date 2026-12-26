@@ -43,6 +43,7 @@ import { observeInView } from '@renderer/features/artifacts/use-in-view'
 import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
 import { Segmented, SetButton, SetInput } from '@renderer/features/settings/controls'
 import { moveGridFocus } from '@renderer/lib/grid-focus'
+import { useDrawnAvatar, useDrawnAvatars } from '@renderer/lib/use-drawn-avatar'
 import {
   currentAvatar,
   FIRST_CHARACTER,
@@ -161,24 +162,27 @@ function PickerPackTile({
     }
     return map
   }, [rigPaths, allAssets, hKey, pack.id])
+  const drawnRigAssets = useDrawnAvatars(rigAssets)
   const rigReady =
-    active && seen && Boolean(avatar.rig) && rigPaths.every((rel) => Boolean(rigAssets?.[rel]))
+    active && seen && Boolean(avatar.rig) && rigPaths.every((rel) => Boolean(drawnRigAssets?.[rel]))
 
-  const previewUrl = pack.previews?.[avatar.id]
+  const previewUrl = useDrawnAvatar(seen ? pack.previews?.[avatar.id] : null)
   const tileStyle = avatar.mode === 'tinted' ? TINTED_TILE_STYLE[palette] : TINTED_TILE_STYLE.slate
 
   return (
     <span className="kbe-preset-btn__img overflow-hidden block" style={tileStyle}>
       {rigReady && avatar.rig ? (
-        <BotRig rig={avatar.rig} state="idle" animate assets={rigAssets} />
+        <BotRig rig={avatar.rig} state="idle" animate assets={drawnRigAssets} />
       ) : previewUrl ? (
         <img
-          src={seen ? previewUrl : undefined}
+          src={previewUrl}
           alt=""
           decoding="async"
           draggable={false}
           className="h-full w-full object-cover"
         />
+      ) : previewUrl === null ? (
+        <BotPresetGlyph preset="fox" palette="fox" size={42} className="size-full" />
       ) : null}
     </span>
   )

@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.system.ApprovalGate
+import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
@@ -56,6 +59,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
 import com.anzhiyu.yuyucode.kit.model.DeviceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.FormValue
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
@@ -80,6 +84,10 @@ import com.anzhiyu.yuyucode.kit.remote.NoiseException
 import com.anzhiyu.yuyucode.kit.remote.P2pPunchException
 import com.anzhiyu.yuyucode.kit.remote.PairingException
 import com.anzhiyu.yuyucode.kit.remote.TransportException
+import java.util.concurrent.ConcurrentHashMap
+
+/** How long the computer may take to drop what [RequestAnswerer.givenHere] answered. */
+private const val GIVEN_HERE_MS = 10_000L
 
 /** What one session's requests look like after the answers given on this device. */
 data class SessionAnswers(
@@ -100,19 +108,55 @@ data class SessionAnswers(
 /**
  * Sends the answers to one computer's requests, wherever they are given: a session's dock, Home's
  * Needs you card or a notification. A request hides as soon as its answer goes and comes back,
- * with why, if the answer fails; one answered first on another device stays gone without a word.
+ * with why, if the answer fails; one that was gone already stays gone, and [gone] says so.
  * The computer never asks twice under one request id, so a request answered here stays hidden.
  */
 class RequestAnswerer(
     private val client: HostClient,
     private val scope: CoroutineScope,
-    private val mayAllow: suspend () -> Boolean,
+    private val mayAuthorize: suspend (allows: Boolean, grantsFullAccess: Boolean) -> Boolean,
     private val computerName: () -> String,
     /** Once the computer took an answer in the session. */
     private val answered: (sessionId: String) -> Unit = {},
     /** Whenever what the session's requests look like changes. */
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
+    private val now: () -> Long = System::currentTimeMillis,
+    /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
+    private val gone: (sessionId: String) -> Unit = {},
 ) {
+    constructor(
+        client: HostClient,
+        scope: CoroutineScope,
+        mayAllow: suspend () -> Boolean,
+        computerName: () -> String,
+        mayChooseFullAccess: (suspend () -> Boolean)? = null,
+        answered: (sessionId: String) -> Unit = {},
+        changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
+        now: () -> Long = System::currentTimeMillis,
+        gone: (sessionId: String) -> Unit = {},
+    ) : this(
+        client = client,
+        scope = scope,
+        mayAuthorize = { allows, grantsFullAccess ->
+            when (
+                requiredApprovalGate(
+                    allows = allows,
+                    grantsFullAccess = grantsFullAccess,
+                    confirmApprovals = true,
+                    confirmFullAccess = mayChooseFullAccess != null,
+                )
+            ) {
+                ApprovalGate.NONE -> true
+                ApprovalGate.ALLOW -> mayAllow()
+                ApprovalGate.FULL_ACCESS -> mayChooseFullAccess?.invoke() ?: true
+            }
+        },
+        computerName = computerName,
+        answered = answered,
+        changed = changed,
+        now = now,
+        gone = gone,
+    )
     private val _state = MutableStateFlow<Map<String, SessionAnswers>>(emptyMap())
 
     /** Each session's answers, by session id; a session with none is left out. */
@@ -123,6 +167,53 @@ class RequestAnswerer(
 
     /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
     fun isSending(sessionId: String, requestId: String): Boolean = (sessionId to requestId) in sending
+
+    /** Until when an answer given outside [answer] counts as given here, by what it answers. */
+    private val givenHere = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Runs [send], which answers what [key] names by its own call rather than through [answer], so
+     * that a page which sees it go knows it was not handled elsewhere. A failed one does not count.
+     */
+    suspend fun <T> givenHere(key: String, send: suspend () -> Result<T>): Result<T> {
+        givenHere[key] = Long.MAX_VALUE
+        var sent = false
+        try {
+            return send().also { sent = it.isSuccess }
+        } finally {
+            if (sent) givenHere[key] = now() + GIVEN_HERE_MS else givenHere.remove(key)
+        }
+    }
+
+    /** Verifies an allowing or Full-access action outside [answer]; non-allowing actions pass at once. */
+    suspend fun verifyAllow(allows: Boolean, grantsFullAccess: Boolean = false): Boolean {
+        if (!allows && !grantsFullAccess) return true
+        return mayAuthorize(allows, grantsFullAccess)
+    }
+
+    /**
+     * Like [givenHere], verifying first when [allows] or [grantsFullAccess] is true.
+     * Returns null when verification is cancelled so callers stay quiet instead of failing.
+     */
+    suspend fun <T> verifiedGivenHere(
+        key: String,
+        allows: Boolean,
+        grantsFullAccess: Boolean = false,
+        send: suspend () -> Result<T>,
+    ): Result<T>? {
+        if (!verifyAllow(allows = allows, grantsFullAccess = grantsFullAccess)) return null
+        return givenHere(key, send)
+    }
+
+    /** Whether what [key] names has just been answered through [givenHere]. */
+    fun wasGivenHere(key: String): Boolean = givenHere[key]?.let { now() < it } == true
+
+    /** Whether this device answered [request], now that it no longer waits. */
+    fun answeredHere(sessionId: String, request: ThreadRequest): Boolean =
+        of(sessionId).hides(request) ||
+            wasGivenHere(request.answerKey) ||
+            (request is ThreadRequest.BotDelivery && wasGivenHere(request.entry.requestId)) ||
+            (request is ThreadRequest.BotChannelReply && wasGivenHere(request.entry.replyId))
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
@@ -150,6 +241,7 @@ class RequestAnswerer(
             sessionId = sessionId,
             requestId = request.answerKey,
             allows = answerAllows(request, decision, payload),
+            grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
@@ -197,6 +289,7 @@ class RequestAnswerer(
             sessionId = trackingSessionId,
             requestId = request.answerKey,
             allows = answerAllows(request, decision, payload),
+            grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = { primaryCall(targetClient) },
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
@@ -209,12 +302,33 @@ class RequestAnswerer(
         )
     }
 
+    /** Notifications and member cards already have an option ID, without the rest of the card. */
+    internal fun answerPermissionOption(
+        sessionId: String,
+        requestId: String,
+        optionId: String,
+        allows: Boolean,
+        onAccepted: () -> Unit = {},
+        onFailed: (String) -> Unit = {},
+        onAnswered: (Any?) -> Unit = {},
+    ): Boolean = send(
+        sessionId = sessionId,
+        requestId = requestId,
+        allows = allows || grantsSessionAccess(optionId),
+        grantsFullAccess = grantsSessionAccess(optionId),
+        call = { it.respondToPermission(sessionId, requestId, optionId) },
+        onAccepted = onAccepted,
+        onFailed = onFailed,
+        onAnswered = onAnswered,
+    )
+
     /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
     fun send(
         sessionId: String,
         requestId: String,
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
+        grantsFullAccess: Boolean = false,
         skipVerification: Boolean = false,
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
@@ -229,7 +343,8 @@ class RequestAnswerer(
         onAccepted()
         scope.launch {
             try {
-                if (allows && !skipVerification && !mayAllow()) return@launch
+                val checkAllow = allows && !skipVerification
+                if ((checkAllow || grantsFullAccess) && !mayAuthorize(checkAllow, grantsFullAccess)) return@launch
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
                     call(client)
@@ -238,7 +353,10 @@ class RequestAnswerer(
                     throw e
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
-                    if (e is HostRpcException && e.code == "not_found") return@launch
+                    if (e is HostRpcException && e.code == "not_found") {
+                        gone(sessionId)
+                        return@launch
+                    }
                     if (e is HostRpcException && e.code == "restricted") {
                         if (fallbackOnRestricted != null) {
                             try {
@@ -251,7 +369,10 @@ class RequestAnswerer(
                                 edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
                                 throw fe
                             } catch (fe: Throwable) {
-                                if (fe is HostRpcException && fe.code == "not_found") return@launch
+                                if (fe is HostRpcException && fe.code == "not_found") {
+                                    gone(sessionId)
+                                    return@launch
+                                }
                                 onRestrictedFailure?.invoke()
                                 val words = failureWords(fe, computerName())
                                 edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
@@ -626,6 +747,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
                 YuyuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
             is PairingException.WrongAccount ->
                 YuyuStrings.t("This computer belongs to a different Kettu account.")
+            is PairingException.Storage ->
+                YuyuStrings.t("The pairing could not be stored on this device. Computers says more if its list can't be opened.")
             is PairingException.DeviceLimit ->
                 YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
             is PairingException.Dropped ->
@@ -738,18 +861,55 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         is ThreadRequest.SshAccess -> decision == "allow" || decision == "allow_readonly"
         is ThreadRequest.SshExec -> decision == "run"
         is ThreadRequest.SshRollout -> decision == "continue"
+        is ThreadRequest.WorkflowProposal ->
+            decision == WorkflowSuggestion.Reply.START.rawValue ||
+                decision == WorkflowSuggestion.Reply.SAVE.rawValue
+        is ThreadRequest.MarketPublish -> decision == "confirm" || decision == "publish"
+        is ThreadRequest.Decision -> DecisionAnswerKind.fromRaw(decision) == DecisionAnswerKind.PICK
         is ThreadRequest.BotDelivery,
         is ThreadRequest.Questions,
         is ThreadRequest.MemoryProposal,
         is ThreadRequest.ControlStep,
         is ThreadRequest.ProblemReport,
-        is ThreadRequest.MarketPublish,
-        is ThreadRequest.WorkflowProposal,
         is ThreadRequest.GenUi,
-        is ThreadRequest.Decision,
         is ThreadRequest.FileAccess,
         -> false
     }
+
+private fun grantsSessionAccess(optionId: String?): Boolean =
+    optionId == KETTU_ALLOW_SESSION_OPTION_ID
+
+/** Whether an allowing answer grants Full access, which also verifies through [RequestAnswerer.verifyAllow]. */
+internal fun answerGrantsFullAccess(
+    request: ThreadRequest,
+    decision: String,
+    payload: Map<String, Any?> = emptyMap(),
+): Boolean {
+    if (!answerAllows(request, decision, payload)) return false
+    val permission = when (request) {
+        is ThreadRequest.Permission -> request.permission
+        is ThreadRequest.PlanApproval -> request.permission
+        is ThreadRequest.Elicitation -> request.permission.takeIf { payload["values"] !is Map<*, *> }
+        is ThreadRequest.BotWorkRequest -> request.entry.permission?.takeIf {
+            it.questions.isNullOrEmpty() && (it.elicitation == null || payload["values"] !is Map<*, *>)
+        }
+        else -> null
+    }
+    if (permission != null) {
+        return grantsSessionAccess(permissionOptionId(permission.options, decision, payload))
+    }
+    return when (request) {
+        is ThreadRequest.BotTargetAccess ->
+            ((payload["level"] as? BotGrantLevel) ?: request.entry.requestedLevel) == BotGrantLevel.FULL
+        is ThreadRequest.RoutineChange ->
+            request.entry.action != RoutineChangeEntry.Action.DELETE &&
+                request.entry.routine.permissionMode == RoutineChangeEntry.PermissionMode.FullAccess
+        is ThreadRequest.BotChange ->
+            request.entry.action != BotChangeEntry.Action.DELETE &&
+                request.entry.bot.grants.orEmpty().any { it.isFullAccess }
+        else -> false
+    }
+}
 
 /** The option a permission answer picks: the one the card names, else the first of the decision's kind. */
 internal fun permissionOptionId(
@@ -769,7 +929,7 @@ internal fun permissionOptionId(
 
 /** An option the request does not list counts as allowing, so it never goes unverified. */
 internal fun optionAllows(options: List<PendingPermission.Option>, optionId: String?): Boolean =
-    optionId != null && (options.firstOrNull { it.id == optionId }?.kind?.allows ?: true)
+    grantsSessionAccess(optionId) || (optionId != null && (options.firstOrNull { it.id == optionId }?.kind?.allows ?: true))
 
 internal fun deviceAccessChoice(decision: String): DeviceAccessEntry.Choice = when (decision) {
     "session" -> DeviceAccessEntry.Choice.SESSION
@@ -820,11 +980,11 @@ internal fun routineChangeDecision(decision: String): RoutineChangeEntry.Decisio
 internal fun batchPermissionAnswerSpec(
     permission: PendingPermission,
     allow: Boolean,
-): Pair<String, Map<String, Any?>> {
+): Pair<String, Map<String, Any?>>? {
     val options = permission.options
     if (allow) {
         val opt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-            ?: options.firstOrNull { it.kind.allows }
+        if (grantsSessionAccess(opt?.id) || (opt == null && options.isNotEmpty())) return null
         val decision = opt?.kind?.rawValue ?: "allow_once"
         val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
         return decision to payload
@@ -872,7 +1032,10 @@ internal suspend fun executeBatchPermissionAnswers(
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
     val pending = mutableListOf<CompletableDeferred<Unit>>()
     for (target in targets) {
-        val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow)
+        if (allow && target.request.tool.rawInput != null &&
+            !buildPermissionRequestPresentation(target.request).fitsOneLine
+        ) continue
+        val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue
         val done = CompletableDeferred<Unit>()
         val started = target.answerer.answer(
             sessionId = target.sessionId,

@@ -446,3 +446,64 @@ describe('a value that an earlier version writes differently', () => {
     expect(b.settings.get().bots).toMatchObject({ maxConcurrent: 3, allowAgentHandoff: false })
   })
 })
+
+describe('whether approvals keep their own look, which each computer has for itself', () => {
+  const KEY = 'appearance.trustInKettuLook'
+  const isKept = (of: TestDevice): boolean => of.settings.get().appearance.trustInKettuLook
+
+  /** A computer that joins now, once it has synced. */
+  async function joining(gateway: FakeSyncGateway, from: TestDevice): Promise<TestDevice> {
+    const c = await device()
+    await c.keys.saveKey('acc', (await from.keys.loadKey('acc'))!.masterKey)
+    expect(await sync(c, gateway, 'dev-c').sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    return c
+  }
+
+  it('stays on elsewhere when one of them turns it off', async () => {
+    const { gateway, a, b, syncA, syncB } = await joined()
+    for (const each of [syncA, syncB, syncA]) await each.sync()
+    a.settings.update({ appearance: { trustInKettuLook: false, zoom: 1.1 } })
+    for (const each of [syncA, syncB, syncA]) {
+      expect(await each.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    }
+    expect(b.settings.get().appearance).toMatchObject({ trustInKettuLook: true, zoom: 1.1 })
+    const c = await joining(gateway, a)
+    expect(c.settings.get().appearance).toMatchObject({ trustInKettuLook: true, zoom: 1.1 })
+    // Nor does theirs turn it back on where its user turned it off.
+    expect(isKept(a)).toBe(false)
+  })
+
+  it('is not taken from a cloud that has it from an earlier build', async () => {
+    const { gateway, a, b, syncA, syncB } = await joined()
+    a.settings.update({ appearance: { zoom: 1.1 } })
+    for (const each of [syncA, syncB, syncA]) await each.sync()
+    await syncA.dispose()
+    const path = join(a.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8')) as {
+      lamport: number
+      settingsGroups: Record<string, { fields: Record<string, unknown>; pendingUpload?: boolean }>
+    }
+    const group = state.settingsGroups.appearance!
+    const sent = {
+      value: false,
+      lamport: state.lamport + 5,
+      updatedAt: Date.now(),
+      deviceId: 'dev-a',
+    }
+    group.fields[KEY] = sent
+    group.pendingUpload = true
+    await writeFile(path, JSON.stringify(state))
+    const updated = sync(a, gateway, 'dev-a')
+    expect(await updated.sync()).toMatchObject({ status: 'ok', pushed: 1 })
+
+    expect(await syncB.sync()).toMatchObject({ status: 'ok', conflicts: [], pushed: 0 })
+    const taken = await readFile(join(b.dir, 'sync', 'acc', 'state.json'), 'utf8')
+    expect(JSON.parse(taken).settingsGroups.appearance.fields[KEY]).toEqual(sent)
+    const c = await joining(gateway, a)
+    expect([a, b, c].map(isKept)).toEqual([true, true, true])
+    // Turned off here, it is not sent to the others either, nor turned on again by them.
+    b.settings.update({ appearance: { trustInKettuLook: false } })
+    expect(await syncB.sync()).toMatchObject({ status: 'ok', conflicts: [], pushed: 0 })
+    expect([a, b, c].map(isKept)).toEqual([true, false, true])
+  })
+})

@@ -108,6 +108,8 @@ export struct RemoteDesktopPanel {
   @Prop pointer: boolean;
   @Prop pointerSpeed: number;
   @Prop buttons: boolean;
+  @Prop showsLatency: boolean;
+  @Prop poor: boolean;
   @Prop quality: RemoteDesktopQuality;
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
@@ -122,6 +124,7 @@ export struct RemoteDesktopPanel {
   onPointer: (pointer: boolean) => void = () => {};
   onPointerSpeed: (speed: number) => void = () => {};
   onButtons: (shown: boolean) => void = () => {};
+  onLatency: (shown: boolean) => void = () => {};
   onQuality: (quality: RemoteDesktopQuality) => void = () => {};
   onRelease: () => void = () => {};
   onClose: () => void = () => {};
@@ -190,12 +193,16 @@ export struct RemoteDesktopPanel {
   @Builder
   private Status() {
     Row({ space: 10 }) {
-      Column().width(8).height(8).borderRadius(4)
-        .backgroundColor(this.live ? this.palette.online : this.palette.warning);
-      Column({ space: 2 }) {
+      Column({ space: 3 }) {
         Text(this.holder || this.computer).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
           .maxFontScale(1.3).maxLines(this.holder ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(this.connection).fontSize(12).fontColor(this.palette.ink2)
+        Text(this.connection)
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.live && !this.poor ? this.palette.success : this.palette.warning)
+          .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
+          .backgroundColor(this.live && !this.poor ? this.palette.successTint : this.palette.warningTint)
+          .borderRadius(999)
           .maxFontScale(1.3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (this.facts.length > 0) {
@@ -335,6 +342,15 @@ export struct RemoteDesktopPanel {
     .borderRadius(13).backgroundColor(this.palette.raised)
     .accessibilityGroup(true).accessibilityText(this.copy().buttons).accessibilityChecked(this.buttons)
     .onClick((): void => this.onButtons(!this.buttons));
+    Row() {
+      Text(this.copy().showLatency).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
+      Toggle({ type: ToggleType.Switch, isOn: this.showsLatency })
+        .selectedColor(this.palette.switchOn).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+    }
+    .width('100%').height(52).margin({ top: 8 }).padding({ left: 14, right: 10 })
+    .borderRadius(13).backgroundColor(this.palette.raised)
+    .accessibilityGroup(true).accessibilityText(this.copy().showLatency).accessibilityChecked(this.showsLatency)
+    .onClick((): void => this.onLatency(!this.showsLatency));
   }
 
   build() {

@@ -2,6 +2,7 @@
 // plugin is loaded only by an activation that names something its manifest declared.
 
 import type { LogLevel } from '@shared/log/process-log'
+import type { PluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   PLUGIN_CRASH_LIMIT,
@@ -29,8 +30,14 @@ export interface PluginManagerOptions {
   engine: Engine
   /** The host functions answered here; any other name goes to `forward`. */
   functions: HostFunctions
-  /** Asks the agent host to answer a host function. */
-  forward(pluginId: string, name: string, args: unknown[], invocation?: string): Promise<unknown>
+  /** Asks the agent host to answer a host function, called for the sessions in `asked`. */
+  forward(
+    pluginId: string,
+    name: string,
+    args: unknown[],
+    asked: readonly PluginAsked[],
+    invocation?: string,
+  ): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
   log(
@@ -105,8 +112,9 @@ export class PluginManager {
     name: string,
     args: unknown[],
     deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
   ): Promise<unknown> {
-    return this.active(pluginId).call(name, args, deadline)
+    return this.active(pluginId).call(name, args, deadline, asked)
   }
 
   async event(pluginId: string, name: string, payload: unknown): Promise<void> {
@@ -123,11 +131,12 @@ export class PluginManager {
     return this.active(pluginId).hook(name, payload, deadline, invocation)
   }
 
-  /** Unloads the plugin; it stays known, with its crashes. */
-  deactivate(pluginId: string): void {
+  /** Unloads the plugin; with `forget`, also drops its disabled state and crash history. */
+  deactivate(pluginId: string, forget = false): void {
     const entry = this.entries.get(pluginId)
     if (!entry) return
     this.unload(entry)
+    if (forget) this.entries.delete(pluginId)
     this.changed()
   }
 
@@ -243,10 +252,10 @@ export class PluginManager {
           engine: this.options.engine,
           hostCalls: entry.hostCalls,
           turns: this.turns,
-          callHost: (name, args, invocation) =>
+          callHost: (name, args, asked, invocation) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
-              : this.options.forward(id, name, args, invocation),
+              : this.options.forward(id, name, args, asked, invocation),
           log,
           onCrash: (reason) => {
             if (entry.generation === generation) this.crashed(id, entry, reason)

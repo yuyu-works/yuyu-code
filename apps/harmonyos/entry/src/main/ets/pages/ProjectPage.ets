@@ -8,14 +8,17 @@
 
 import { common } from '@kit.AbilityKit';
 import {
+  botFaceKey,
   buildHomeGroups,
   groupProjectSessions,
+  hasOpenTurn,
   homeNodeMatchesQuery,
   homeNodeTitle,
   resumeCommandOf,
   waitingPermissionCountElsewhere,
 } from '@yuyu/kit';
 import type {
+  BotHomeHostSnapshot,
   BotView,
   HomeNode,
   Project,
@@ -59,6 +62,8 @@ import { rowDustCoordinator } from '../components/RowDustOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 interface ProjectPinWireParams {
   path: string | null;
@@ -215,6 +220,14 @@ export struct ProjectPage {
     return groupProjectSessions(this.filteredNodes(), sort, order, 'pin', undefined, this.nowMs);
   }
 
+  /**
+   * Read again for the inner list: the group a header was drawn with keeps the sessions of that
+   * moment, so a new name or state would only show after leaving the page.
+   */
+  private groupNodes(key: string): HomeNode[] {
+    return this.sessionGroups().find((group: ProjectSessionGroup): boolean => group.key === key)?.nodes ?? [];
+  }
+
   private countForPath(path: string | null): number {
     const all = this.hostNodes();
     let n = 0;
@@ -279,12 +292,20 @@ export struct ProjectPage {
     const work = this.activeBotWorkSessions();
     const out: BotView[] = [];
     const seen = new Set<string>();
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.store.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     for (let i = 0; i < work.length; i++) {
-      const botId = work[i].bot?.botId;
-      if (botId === undefined || seen.has(botId)) continue;
-      seen.add(botId);
-      const found = this.store.bots.find((b: BotView): boolean => b.id === botId);
-      if (found !== undefined) out.push(found);
+      const found = this.store.resolveBotForSession(work[i].hostId, work[i].bot, getSnapshots);
+      if (found === undefined) continue;
+      const key = `${found.hostId}/${found.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(found);
     }
     return out;
   }
@@ -446,7 +467,8 @@ export struct ProjectPage {
       await this.store.updateTask(node.hostId, node.task.id, { archived: true });
     } else if (node.session !== undefined) {
       const kids = userSubSessionsOf(this.store, node.session.id);
-      const hasRunningKid = kids.some((k: SessionSummary): boolean => k.phase === 'running' || k.phase === 'needs_you');
+      const hasRunningKid = kids.some((k: SessionSummary): boolean => 
+      k.phase === 'running' || k.phase === 'background' || k.phase === 'needs_you');
       if (kids.length > 0 && hasRunningKid) {
         this.archiveChildrenAsk = { hostId: node.hostId, summary: node.session, kids };
         return;
@@ -579,7 +601,7 @@ export struct ProjectPage {
   @Builder
   private NodeContextMenu(node: HomeNode) {
     Menu() {
-      if (node.session !== undefined && node.session.phase === 'running') {
+      if (node.session !== undefined && hasOpenTurn(node.session)) {
         MenuItemGroup() {
           MenuItem({ content: homeNewSessionStrings(this.lang()).stopAction })
             .onClick((): void => {
@@ -709,11 +731,7 @@ export struct ProjectPage {
   @Builder
   private BotsWorkingSheet() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => { this.showBotsWorkingSheet = false; });
+      Scrim({ tint: '#55000000', onBack: (): void => { this.showBotsWorkingSheet = false; } });
 
       Column({ space: 10 }) {
         Column()
@@ -787,13 +805,9 @@ export struct ProjectPage {
   @Builder
   private ArchiveProjectConfirmModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.archivingProject) this.showArchiveProjectConfirm = false;
-        });
+        } });
 
       Column({ space: 12 }) {
         Text(homeNewSessionStrings(this.lang()).archiveProjectTitle.replace('{name}', this.displayTitle()))
@@ -850,13 +864,9 @@ export struct ProjectPage {
   @Builder
   private RemoveConfirmModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.removingProject) this.showRemoveConfirm = false;
-        });
+        } });
 
       Column({ space: 12 }) {
         Text(projectStrings(this.lang()).removeProjectTitle.replace('{name}', this.displayTitle()))
@@ -939,7 +949,7 @@ export struct ProjectPage {
                 colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 inactiveColor: this.palette.card,
               });
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
             if (this.waitingElsewhere() > 0) {
               Text(this.waitingElsewhere() > 99 ? '99+' : String(this.waitingElsewhere()))
                 .fontSize(10)
@@ -1019,13 +1029,13 @@ export struct ProjectPage {
                     botHostId: bot.hostId,
                     botId: bot.id,
                     botUpdatedAt: bot.updatedAt,
-                    customImageUrl: this.store.botAvatars[`${bot.hostId}/${bot.id}`] ?? '',
+                    customImageUrl: this.store.botAvatarUrl(bot.hostId, bot.id),
                     palette: this.palette,
                     isDark: this.isDark,
                     quiet: true,
                     reduceMotion: this.store.reduceMotion,
                   });
-                }, (bot: BotView): string => bot.id);
+                }, (bot: BotView): string => `${bot.hostId}/${bot.id}:${bot.status}:${botFaceKey(bot)}:${this.store.botAvatarUrl(bot.hostId, bot.id)}`);
               }
               .height(34)
               .padding({ left: 6, right: 6 })
@@ -1137,7 +1147,7 @@ export struct ProjectPage {
                 .alignItems(VerticalAlign.Center);
               }
 
-              ForEach(group.nodes, (node: HomeNode) => {
+              ForEach(this.groupNodes(group.key), (node: HomeNode) => {
                 ListItem() {
                   Column({ space: 4 }) {
                     if (node.kind === 'task') {
@@ -1166,11 +1176,6 @@ export struct ProjectPage {
                     // Immediate pending ask preview line from app-wide RequestStore
                     if (this.pendingAskPreview(node).length > 0) {
                       Row({ space: 6 }) {
-                        Column()
-                          .width(6)
-                          .height(6)
-                          .borderRadius(3)
-                          .backgroundColor(this.palette.attDot);
                         Text(this.pendingAskPreview(node))
                           .fontSize(scaledFont(12, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)

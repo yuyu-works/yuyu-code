@@ -12,6 +12,8 @@
 // - Streamlined composer with enabled `@` mentions (project files + plugins), `/` slash commands,
 //   and camera/photo/file attachments.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
@@ -30,6 +32,8 @@ import type {
 } from '@yuyu/kit';
 import {
   insertMentionSign,
+  orderPinnedProjects,
+  picksFullAccess,
   isBooleanOption,
   resolveSessionProviderModelLabel,
   resolveDraftSessionConfig,
@@ -85,6 +89,8 @@ import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
 import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 type NewSessionModeTab = 'session' | 'workflow';
 
@@ -93,6 +99,8 @@ interface RawGitStatusChanges {
   unstaged?: number;
   untracked?: number;
   conflicted?: number;
+  /** Each changed file once; absent on older computers. */
+  changed?: number;
 }
 
 interface RawGitStatusHead {
@@ -131,7 +139,7 @@ export struct NewSessionPage {
   onOpenArtifactsTab?: () => void;
   onAddComputer?: () => void;
 
-  @State modeTab: NewSessionModeTab = 'session';
+  @State @Watch('keepOptions') modeTab: NewSessionModeTab = 'session';
   @State browsingFolders: boolean = false;
   @State showComputerSheet: boolean = false;
   @State showProjectSheet: boolean = false;
@@ -139,29 +147,29 @@ export struct NewSessionPage {
   @State showImportSheet: boolean = false;
   @State showWorktreeSheet: boolean = false;
   @State worktreeSettingsOpen: boolean = false;
-  @State worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
+  @State @Watch('keepOptions') worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
   @State showWorkflowSheet: boolean = false;
-  @State selectedWorkflowId: string = '';
-  @State taskPace: WorkflowPace = 'balanced';
-  @State taskPins: Record<string, StepPick> = {};
+  @State @Watch('keepOptions') selectedWorkflowId: string = '';
+  @State @Watch('keepOptions') taskPace: WorkflowPace = 'balanced';
+  @State @Watch('keepOptions') taskPins: Record<string, StepPick> = {};
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State previewArtifact: ArtifactSummary | null = null;
   @State prompt: string = '';
   @State hostId: string = '';
   @State agents: LiveAgent[] = [];
-  @State agentId: string = '';
+  @State @Watch('keepOptions') agentId: string = '';
   @State projects: LiveProject[] = [];
-  @State projectPath: string | null = null;
-  @State noProject: boolean = false;
+  @State @Watch('keepOptions') projectPath: string | null = null;
+  @State @Watch('keepOptions') noProject: boolean = false;
   @State projectMissingOnSwitch: boolean = false;
   @State projectSwitchNote: string = '';
   @State agentSwitchNote: string = '';
   @State gitBranch: string = '';
   @State gitChangeCount: number = 0;
-  @State picks: Map<string, string | boolean> = new Map();
+  @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
-  @State draftProviderSet: boolean = false;
-  @State draftProvider: SessionProviderView | null = null;
+  @State @Watch('keepOptions') draftProviderSet: boolean = false;
+  @State @Watch('keepOptions') draftProvider: SessionProviderView | null = null;
   @State loading: boolean = false;
   @State starting: boolean = false;
   @State failed: boolean = false;
@@ -177,6 +185,8 @@ export struct NewSessionPage {
   private mentionGen: number = 0;
 
   private visible: boolean = false;
+  // False while a computer's agents and projects load: what the page shows then was not chosen.
+  private optionsReady: boolean = false;
   private hostOnline: boolean = false;
   private generation: number = 0;
 
@@ -194,9 +204,10 @@ export struct NewSessionPage {
       this.selectedWorkflowId = this.initialWorkflowId;
       this.modeTab = 'workflow';
     }
-    const owner = this.store.newSessionDraftHost();
+    const draftHost = this.store.newSessionDraftHost();
+    const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
     const selected = (this.initialHostId.length > 0 ? this.initialHostId : undefined)
-      ?? this.store.selectedHostId ?? owner ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
+      ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
   }
 
@@ -210,7 +221,8 @@ export struct NewSessionPage {
 
   aboutToDisappear(): void {
     this.visible = false;
-    this.store.flushNewDraft();
+    this.keepOptions();
+    this.store.flushDraft(NEW_SESSION_DRAFT);
     this.generation++;
     this.mentionGen++;
     this.discardCurrentPrepared(this.hostId);
@@ -218,6 +230,59 @@ export struct NewSessionPage {
 
   private lang(): AppLanguage {
     return this.strings.language;
+  }
+
+  keepOptions(): void {
+    if (!this.optionsReady) return;
+    const picks: Record<string, string | boolean> = {};
+    this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
+    this.store.setDraftOptions(NEW_SESSION_DRAFT, {
+      hostId: this.hostId,
+      agentId: this.agentId,
+      projectPath: this.project()?.path,
+      noProject: this.noProject,
+      picks,
+      provider: this.draftProviderSet ? this.draftProvider : undefined,
+      worktree: {
+        mode: this.worktreeChoice.mode, base: this.worktreeChoice.base, branch: this.worktreeChoice.branch,
+      },
+      workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
+      pace: this.taskPace,
+      pins: this.taskPins,
+    });
+  }
+
+  /** Puts back what was chosen for the draft, as far as this computer still offers it. */
+  private restoreOptions(): void {
+    const saved = this.initialPrompt.length > 0 ? undefined : this.store.draftOptions(NEW_SESSION_DRAFT);
+    if (saved === undefined || saved.hostId !== this.hostId) return;
+    if (!this.initialNoProject && this.initialProjectPath.length === 0) {
+      if (saved.noProject === true) {
+        this.noProject = true;
+        this.projectPath = null;
+      } else if (this.projects.some((p: LiveProject): boolean => p.path === saved.projectPath)) {
+        this.noProject = false;
+        this.projectPath = saved.projectPath ?? null;
+      }
+    }
+    if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
+      this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
+    }
+    if (this.initialWorkflowId.length === 0 && saved.workflowId !== undefined) {
+      this.selectedWorkflowId = saved.workflowId;
+      this.taskPace = saved.pace ?? this.taskPace;
+      this.taskPins = saved.pins ?? {};
+      this.modeTab = 'workflow';
+    }
+    if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
+    this.agentId = saved.agentId;
+    this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
+    const provider = saved.provider;
+    if (provider === null || (provider !== undefined &&
+      this.store.providerForHost(this.hostId, provider.providerId) !== undefined)) {
+      this.draftProviderSet = true;
+      this.draftProvider = provider;
+    }
   }
 
   private onlineHosts(): HostSummary[] {
@@ -260,10 +325,44 @@ export struct NewSessionPage {
     return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
   }
 
+  private syncAgentsFromStore(): void {
+    const byHost = this.store.hostAgentsByHost;
+    const latest = byHost !== undefined ? byHost[this.hostId] : undefined;
+    if (latest === undefined) return;
+    this.agents = latest;
+    if ((this.agentId.length === 0 || !latest.some((a: LiveAgent): boolean => a.id === this.agentId)) && latest.length > 0) {
+      const defaultAgentId = this.defaultAgentIdFor(this.hostId);
+      this.agentId = defaultAgentId.length > 0 && latest.some((a: LiveAgent): boolean => a.id === defaultAgentId)
+        ? defaultAgentId
+        : latest[0].id;
+      void this.prepare();
+    }
+  }
+
+  private pickerProjects(): LiveProject[] {
+    const pinned = this.projects.filter((p: LiveProject): boolean => p.pinnedAt !== undefined);
+    const recent = this.projects.filter((p: LiveProject): boolean => p.pinnedAt === undefined);
+    recent.sort((a: LiveProject, b: LiveProject): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+    return orderPinnedProjects(pinned, this.store.noProjectByHost[this.hostId]?.pinnedProjectOrder).concat(recent);
+  }
+
+  private pickerAgents<T>(agents: T[], id: (agent: T) => string): T[] {
+    const order = this.store.hostSettingsByHost[this.hostId]?.agentOrder;
+    if (order === undefined || order.length === 0) return agents;
+    const rank = new Map<string, number>();
+    for (let i = 0; i < order.length; i++) {
+      if (!rank.has(order[i])) rank.set(order[i], i);
+    }
+    return agents.slice().sort((a: T, b: T): number =>
+      (rank.get(id(a)) ?? order.length) - (rank.get(id(b)) ?? order.length));
+  }
+
   private agentDisplayRows(): AgentDisplayRow[] {
     const _rev = this.store.providersRevision;
+    const _adminRev = this.store.hostAdminRevision;
     void _rev;
-    return buildAgentDisplayRows(
+    void _adminRev;
+    const rows = buildAgentDisplayRows(
       this.agents,
       this.store.hostRichAgentsByHost[this.hostId] ?? [],
       this.store.allAgentsByHost[this.hostId] ?? [],
@@ -272,6 +371,7 @@ export struct NewSessionPage {
       this.store.providersForHost(this.hostId),
       this.store.agentProvidersByHost[this.hostId] ?? {},
     );
+    return this.pickerAgents(rows, (row: AgentDisplayRow): string => row.id);
   }
 
   private boundProviders(): BoundModelProvider[] {
@@ -341,7 +441,7 @@ export struct NewSessionPage {
       if (officialModelId !== undefined && officialModelId.length > 0) {
         const modelOpt = this.effectiveConfig().find((item: SessionConfig): boolean => item.category === 'model' && !isBooleanOption(item));
         if (modelOpt !== undefined) {
-          this.pick(modelOpt.id, officialModelId, switchingSource);
+          void this.pick(modelOpt.id, officialModelId, switchingSource);
         }
         void this.store.setAgentDefaultProvider(this.hostId, this.agentId, { kind: 'official', model: officialModelId });
       } else {
@@ -438,6 +538,7 @@ export struct NewSessionPage {
 
     this.generation++;
     const generation = this.generation;
+    this.optionsReady = false;
     this.browsingFolders = false;
     this.hostId = id;
     this.hostOnline = this.host() !== undefined;
@@ -524,9 +625,12 @@ export struct NewSessionPage {
         if (!this.noProject && this.projectPath === null && activeProjects.length > 0) {
           this.projectPath = activeProjects[0].path;
         }
+        this.restoreOptions();
       }
 
       this.loading = false;
+      this.optionsReady = true;
+      this.keepOptions();
       void this.prepare();
       void this.refreshGitSummary();
     } catch {
@@ -552,7 +656,7 @@ export struct NewSessionPage {
         this.gitBranch = data.head?.branch ?? '';
         if (data.changes !== undefined) {
           const c = data.changes;
-          this.gitChangeCount = (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
+          this.gitChangeCount = c.changed ?? (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
         }
       }
     } catch {
@@ -608,8 +712,14 @@ export struct NewSessionPage {
     }
   }
 
-  private pick(id: string, value: string | boolean, switchingSource: boolean = false): void {
+  private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
     const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    if (picksFullAccess(option, value)) {
+      const generation = this.generation;
+      const picks = this.picks;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
+        !this.visible || this.starting || this.generation !== generation || this.picks !== picks) return;
+    }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
@@ -917,7 +1027,7 @@ export struct NewSessionPage {
             colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             inactiveColor: this.palette.card,
           });
-        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
       }
       .width(38)
       .height(38)
@@ -1146,6 +1256,7 @@ export struct NewSessionPage {
                   hostId: this.hostId,
                   palette: this.palette,
                   lang: this.strings.language,
+                  onChanged: (): void => this.syncAgentsFromStore(),
                 });
               } else {
                 NewSessionAgentBlock({
@@ -1292,8 +1403,8 @@ export struct NewSessionPage {
         onlineHosts: this.onlineHosts(),
         project: this.project(),
         noProject: this.noProject,
-        projectsList: this.projects,
-        agents: this.agents,
+        projectsList: this.pickerProjects(),
+        agents: this.pickerAgents(this.agents, (agent: LiveAgent): string => agent.id),
         agentId: this.agentId,
         config: this.effectiveConfig(),
         boundProviders: this.boundProviders(),
@@ -1303,7 +1414,7 @@ export struct NewSessionPage {
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
         commands: this.availableSlashCommands(),
-        onPick: (id: string, value: string | boolean): void => this.pick(id, value),
+        onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
           this.handlePickProvider(provider, officialModelId);
         },
@@ -1340,7 +1451,7 @@ export struct NewSessionPage {
 
       if (this.showProjectSheet && this.host() !== undefined) {
         NewSessionProjectSheet({
-          projects: this.projects,
+          projects: this.pickerProjects(),
           selectedPath: this.project()?.path ?? this.projectPath,
           noProject: this.noProject,
           hostName: this.host()?.name ?? '',
@@ -1392,7 +1503,7 @@ export struct NewSessionPage {
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
           onInstallAgent: (id: string): void => toastFailure(
-            this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.store.installHostAgent(this.hostId, id).then((): void => this.syncAgentsFromStore()),
             this.lang()),
           onUpdateAgent: (id: string): void => toastFailure(
             this.store.updateHostAgentCli(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
@@ -1493,11 +1604,7 @@ export struct NewSessionPage {
       // Inline Artifact preview overlay when parent does not wire onOpenArtifact
       if (this.previewArtifact !== null) {
         Stack({ alignContent: Alignment.Bottom }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('#55000000')
-            .onClick((): void => { this.previewArtifact = null; });
+          Scrim({ tint: '#55000000', onBack: (): void => { this.previewArtifact = null; } });
           Column({ space: 10 }) {
             Row() {
               Text(this.previewArtifact.title)

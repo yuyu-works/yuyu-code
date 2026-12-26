@@ -23,7 +23,8 @@ import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
 import { AgentProviderManager } from './manager'
@@ -227,6 +228,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     seedSessions?: (repoDir: string) => SessionRecord[]
     newSessionConfig?: ConfigOption[]
     seedNativeOptions?: ConfigOption[]
+    promptError?: Error
   }) {
     const agentId = params?.agentId ?? 'claude-code'
     const dir = await makeTempDir('kettu-session-iso-')
@@ -330,7 +332,10 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         setConfigCalls.push({ optionId, value })
         return [{ ...modelOption, value: String(value) }]
       },
-      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      prompt: async () => {
+        if (params?.promptError) throw params.promptError
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
       register: () => {},
       unregister: () => {},
       reopen: () => {},
@@ -830,6 +835,57 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     expect(resumedOptions[1].officialProviderIsolation).toBeUndefined()
   })
 
+  it('keeps an unseen failure when disconnecting the last provider resets the session', async () => {
+    const failedId = 'failed-explicit-official-session'
+    const { sessions, agentProviders, store, closedSessions } = await createHarness({
+      promptError: new Error('The model refused the request'),
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'kettu-terminal-token',
+        },
+      },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [
+            {
+              providerId: 'deepseek',
+              mainModel: 'deepseek-chat',
+              terminal: { enabled: true },
+            },
+          ],
+        },
+      },
+      seedSessions: (repoDir) => [
+        {
+          id: failedId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-failed-1',
+          projectPath: repoDir,
+          title: 'Failed official session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          explicitOfficial: true,
+        },
+      ],
+    })
+    await sessions.prompt(failedId, [{ type: 'text', text: 'hello' }])
+    await vi.waitFor(() => expect(sessions.summary(failedId).attention).toBe('error'))
+
+    await agentProviders.disconnectProvider('claude-code', 'deepseek')
+    await vi.waitFor(() => expect(closedSessions).toContain('acp-failed-1'))
+    await vi.waitFor(() => expect(sessions.summary(failedId).status).toBe('closed'))
+    expect(sessions.summary(failedId).attention).toBe('error')
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === failedId)?.unseenError).toBe(true)
+  })
+
   it('旧版遗留 explicitOfficial: true 会话在原生 apiKeyHelper + 非官方端点下恢复时自动自愈', async () => {
     const wedgedId = 'wedged-apikeyhelper-session'
     const { sessions, store, resumedOptions } = await createHarness({
@@ -1126,4 +1182,66 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     ])
     expect(Object.keys(optionsStore.get('hermes')?.levels ?? {})).toEqual([])
   })
+
+  it.each(['claude-code', 'deepseek', 'hermes'] as const)(
+    'remembers the mode of %s used on a model provider alone, and none of its models (#10794)',
+    async (agentId) => {
+      const mode: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      }
+      const model: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'deepseek-chat',
+        choices: [{ value: 'deepseek-chat', name: 'DeepSeek Chat' }],
+      }
+      const level: ConfigOption = {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [{ value: 'high', name: 'High' }],
+      }
+      const provider = { providerId: 'deepseek', model: 'deepseek-chat' }
+      const { sessions, optionsStore, repoDir } = await createHarness({
+        agentId,
+        newSessionConfig: [mode, model, level],
+        providerOverrides: {
+          endpoints: {
+            anthropic: 'https://api.deepseek.com/anthropic',
+            chat: 'https://api.deepseek.com/v1',
+          },
+        },
+        agentProvidersConfig: {
+          [agentId]: { bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }] },
+        },
+      })
+      const expectModeAlone = () => {
+        const kept = optionsStore.get(agentId)
+        expect(kept?.config).toEqual([mode])
+        expect(optionsStore.known(agentId)).toBe(false)
+      }
+
+      await sessions.prepare({ agentId, projectPath: repoDir, provider }, 'win-1')
+      expectModeAlone()
+      const created = await sessions.create({ agentId, projectPath: repoDir, provider })
+      expect(created.provider?.providerId).toBe('deepseek')
+      expectModeAlone()
+
+      await sessions.setConfigOption(created.id, 'mode', 'plan')
+      expect(optionsStore.rememberedOf(agentId)).toEqual({ mode: 'plan' })
+      expectModeAlone()
+    },
+  )
 })

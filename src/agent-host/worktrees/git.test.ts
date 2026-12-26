@@ -142,11 +142,13 @@ describe('createWorktreeGit', () => {
     expect(dirty.uncommitted).toBe(2)
     git(project, 'worktree', 'lock', record.path)
     await expect(
-      worktrees.remove(project, record, { branch: 'keep', expected: dirty }),
+      worktrees.remove(project, record, { branch: 'keep', expected: dirty, confirmed: true }),
     ).rejects.toMatchObject({ code: 'git_error' })
     expect(await isThere(path.join(record.path, 'new.txt'))).toBe(true)
     git(project, 'worktree', 'unlock', record.path)
-    expect(await worktrees.remove(project, record, { branch: 'keep', expected: dirty })).toEqual({
+    expect(
+      await worktrees.remove(project, record, { branch: 'keep', expected: dirty, confirmed: true }),
+    ).toEqual({
       branchDeleted: false,
     })
     expect(await isThere(record.path)).toBe(false)
@@ -177,9 +179,13 @@ describe('createWorktreeGit', () => {
     await commit(record.path, 'd.txt', 'd\n')
     const state = await worktrees.inspect(project, record)
     expect(state).toMatchObject({ merged: false, unpushed: 1 })
-    expect(await worktrees.remove(project, record, { branch: 'discard', expected: state })).toEqual(
-      { branchDeleted: true },
-    )
+    expect(
+      await worktrees.remove(project, record, {
+        branch: 'discard',
+        expected: state,
+        confirmed: true,
+      }),
+    ).toMatchObject({ branchDeleted: true, saved: [{ count: 1 }] })
     expect(await isThere(record.path)).toBe(false)
     expect(git(project, 'branch', '--list', record.branch)).toBe('')
   })
@@ -240,7 +246,11 @@ describe('createWorktreeGit', () => {
 
     // Cleanup with branch: 'delete' must preserve the branch ref while unique merge changes remain unmerged.
     expect(
-      await worktrees.remove(project, record, { branch: 'delete', expected: unmerged }),
+      await worktrees.remove(project, record, {
+        branch: 'delete',
+        expected: unmerged,
+        confirmed: true,
+      }),
     ).toEqual({ branchDeleted: false })
     expect(git(project, 'branch', '--list', record.branch).trim()).not.toBe('')
     expect(await isThere(path.join(project, 'fix.txt'))).toBe(false)
@@ -264,7 +274,9 @@ describe('createWorktreeGit', () => {
         branchExists: true,
         head: record.baseOid,
         uncommitted: 0,
-        unpushed: 1,
+        unpushed: 0,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/switched-away', count: 1 },
         merged: false,
       })
 
@@ -294,7 +306,12 @@ describe('createWorktreeGit', () => {
 
       git(record.path, 'switch', '-q', '-c', 'fix/on-top', record.branch)
       await commit(record.path, 'on-top.txt', 'x\n')
-      expect(await worktrees.inspect(project, record)).toMatchObject({ unpushed: 2, merged: false })
+      expect(await worktrees.inspect(project, record)).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/on-top', count: 1 },
+        merged: false,
+      })
     })
 
     it('keeps commits that only a detached HEAD holds, unless they are discarded', async () => {
@@ -303,17 +320,29 @@ describe('createWorktreeGit', () => {
       await commit(record.path, 'loose.txt', 'x\n')
       const loose = git(record.path, 'rev-parse', 'HEAD').trim()
       const state = await worktrees.inspect(project, record)
-      expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+      expect(state).toMatchObject({
+        uncommitted: 0,
+        unpushed: 0,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 1 },
+        merged: false,
+      })
       for (const branch of ['keep', 'delete'] as const) {
         await expect(
-          worktrees.remove(project, record, { branch, expected: state }),
+          worktrees.remove(project, record, { branch, expected: state, confirmed: true }),
         ).rejects.toMatchObject({ code: 'restricted' })
       }
       expect(git(record.path, 'rev-parse', 'HEAD').trim()).toBe(loose)
 
       // A branch keeps them once the folder is gone.
       git(record.path, 'branch', 'fix/loose')
-      expect(await worktrees.remove(project, record, { branch: 'keep', expected: state })).toEqual({
+      expect(
+        await worktrees.remove(project, record, {
+          branch: 'keep',
+          expected: state,
+          confirmed: true,
+        }),
+      ).toEqual({
         branchDeleted: false,
       })
       expect(await isThere(record.path)).toBe(false)
@@ -325,8 +354,9 @@ describe('createWorktreeGit', () => {
         await worktrees.remove(project, thrownAway, {
           branch: 'discard',
           expected: await worktrees.inspect(project, thrownAway),
+          confirmed: true,
         }),
-      ).toEqual({ branchDeleted: true })
+      ).toMatchObject({ branchDeleted: true, saved: [{ count: 1 }] })
       expect(await isThere(thrownAway.path)).toBe(false)
     })
 
@@ -341,9 +371,14 @@ describe('createWorktreeGit', () => {
       await commit(record.path, 'loose.txt', 'y\n')
       const head = git(record.path, 'rev-parse', 'HEAD').trim()
       const state = await worktrees.inspect(project, record)
-      expect(state).toMatchObject({ unpushed: 3, loose: { count: 2, head } })
+      expect(state).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 2 },
+        loose: { count: 2, head },
+      })
       await expect(
-        worktrees.remove(project, record, { branch: 'keep', expected: state }),
+        worktrees.remove(project, record, { branch: 'keep', expected: state, confirmed: true }),
       ).rejects.toMatchObject({ code: 'restricted' })
 
       // A tag keeps them as a branch does.
@@ -353,9 +388,19 @@ describe('createWorktreeGit', () => {
 
       git(record.path, 'switch', '-q', '--create', 'fix/loose-commits')
       const kept = await worktrees.inspect(project, record)
-      expect(kept).toMatchObject({ unpushed: 3 })
+      expect(kept).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/loose-commits', count: 2 },
+      })
       expect(kept).not.toHaveProperty('loose')
-      expect(await worktrees.remove(project, record, { branch: 'keep', expected: kept })).toEqual({
+      expect(
+        await worktrees.remove(project, record, {
+          branch: 'keep',
+          expected: kept,
+          confirmed: true,
+        }),
+      ).toEqual({
         branchDeleted: false,
       })
     })
@@ -375,15 +420,20 @@ describe('createWorktreeGit', () => {
       })
     })
 
-    it('has nothing to count on a branch without a commit', async () => {
+    it('holds a worktree on a branch without a commit as unsaved', async () => {
       const record = await create('unborn one')
       git(record.path, 'switch', '-q', '--orphan', 'fresh-start')
-      expect(await worktrees.inspect(project, record)).toMatchObject({
+      const state = await worktrees.inspect(project, record)
+      expect(state).toMatchObject({
         head: record.baseOid,
         uncommitted: 0,
         unpushed: 0,
-        merged: true,
+        unsavedHead: true,
+        merged: false,
       })
+      await expect(
+        worktrees.remove(project, record, { branch: 'delete', expected: state }),
+      ).rejects.toMatchObject({ code: 'conflict' })
     })
   })
 
@@ -496,7 +546,9 @@ describe('createWorktreeGit', () => {
       // As for a workflow's branch step, whose work is merged where this base does not show it.
       const state = await trees.inspect(repo, record)
       expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
-      expect(await trees.remove(repo, record, { branch: 'delete', expected: state })).toEqual({
+      expect(
+        await trees.remove(repo, record, { branch: 'delete', expected: state, confirmed: true }),
+      ).toEqual({
         branchDeleted: false,
       })
       expect(await isThere(record.path)).toBe(false)
@@ -540,7 +592,7 @@ describe('createWorktreeGit', () => {
           trees.remove(repo, record, { ...settled, expected: state }),
         ).rejects.toMatchObject({ code: 'conflict' })
         await expect(
-          trees.remove(repo, record, { branch: 'delete', expected: state }),
+          trees.remove(repo, record, { branch: 'delete', expected: state, confirmed: true }),
         ).rejects.toMatchObject({ code: 'restricted' })
         expect(await readFile(path.join(record.path, 'b.txt'), 'utf8')).toBe('kept\n')
       })
@@ -1295,6 +1347,91 @@ describe('createWorktreeGit', () => {
       expect(entries()).toEqual([record.branch])
     })
 
+    // Git 2.30 has neither -z nor the locked and prunable lines.
+    function git230(changeList: (text: string) => string = (text) => text) {
+      const commands: string[] = []
+      const legacy = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (file !== 'git' || args[0] !== 'worktree') return exec(file, args, options)
+          commands.push(args[1]!)
+          if (args[1] !== 'list') return exec(file, args, options)
+          if (args.includes('-z')) {
+            return {
+              code: 129,
+              stderr: "error: unknown switch 'z'\n",
+              stdout: '',
+              failure: null,
+              message: '',
+            }
+          }
+          const result = await exec(file, args, options)
+          const text = result.stdout.replace(/^(?:locked|prunable)(?: .*)?\r?\n/gm, '')
+          return { ...result, stdout: changeList(text) }
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+      return { legacy, commands }
+    }
+
+    it('keeps both clean task repositories when Git 2.30 omits the second lock', async () => {
+      const record = await cutBoth('locked on old git', await makeRepo('other'))
+      const [first, second] = record.repositories!
+      git(second!.repo, 'worktree', 'lock', second!.path)
+      const { legacy, commands } = git230()
+      const expected = await legacy.inspect(dir, record)
+      expect(worktreeUnsettled(expected)).toBeNull()
+      for (const options of [settled, { branch: 'delete', confirmed: true }] as const) {
+        await expect(legacy.remove(dir, record, { ...options, expected })).rejects.toMatchObject({
+          code: 'git_error',
+          message: expect.stringContaining('locked'),
+        })
+        expect(await isThere(path.join(first!.path, 'a.txt'))).toBe(true)
+        expect(await isThere(path.join(second!.path, 'a.txt'))).toBe(true)
+        expect(commands).not.toContain('remove')
+      }
+      git(second!.repo, 'worktree', 'unlock', second!.path)
+      await legacy.remove(dir, record, { ...settled, expected })
+      expect(await isThere(record.path)).toBe(false)
+    })
+
+    it('skips repository-wide prune when Git 2.30 reports no prunable entries', async () => {
+      const record = await cut('offline on old git')
+      await rename(drive, drive + '-away')
+      const { legacy, commands } = git230()
+      await legacy.prune(repo)
+      expect(commands).not.toContain('prune')
+      expect(entries()).toEqual([record.branch])
+    })
+
+    it('keeps Git 2.30 listings readable but refuses removal when a path disagrees', async () => {
+      const record = await cut('disagreement')
+      const other = await cut('other path')
+      const reported = other.path.replaceAll('\\', '/')
+      const { legacy, commands } = git230((text) => text.replace(reported, reported + '-moved'))
+      const expected = await legacy.inspect(repo, record)
+      expect(expected.exists).toBe(true)
+      await expect(legacy.remove(repo, record, { ...settled, expected })).rejects.toMatchObject({
+        code: 'git_error',
+        message: expect.stringContaining('2.31'),
+      })
+      await expect(legacy.prune(repo)).rejects.toThrow('2.31')
+      expect(commands).not.toContain('remove')
+      expect(commands).not.toContain('prune')
+      expect(await isThere(record.path)).toBe(true)
+    })
+
+    it('rejects an extra well-formed Git 2.30 entry embedded in a worktree path', async () => {
+      if (PLATFORM === 'win32') return
+      const record = await cut('duplicate')
+      const fake = 'a\nHEAD ' + record.baseOid + '\ndetached\n\nworktree ' + record.path
+      git(repo, 'worktree', 'add', '-q', '--detach', path.join(dir, fake))
+      const { legacy, commands } = git230()
+      await expect(legacy.prune(repo)).rejects.toThrow('2.31')
+      expect(commands).not.toContain('prune')
+      expect(await isThere(record.path)).toBe(true)
+    })
+
     it.each([true, false])('keeps a task folder with a locked one (gone: %s)', async (gone) => {
       const other = await makeRepo('other')
       const record = await cutBoth('locked', other)
@@ -1777,10 +1914,12 @@ describe('createWorktreeGit', () => {
         uncommitted: 0,
         unpushed: 0,
         merged: false,
+        unreachable: true,
       })
       const removed = await worktrees.remove(ephemeral, record, {
         branch: 'discard',
         expected: state,
+        confirmed: true,
       })
       expect(removed).toEqual({ branchDeleted: true })
     })
@@ -1798,7 +1937,11 @@ describe('createWorktreeGit', () => {
     const state = await worktrees.inspect(project, record)
     expect(state).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
 
-    const removed = await worktrees.remove(project, record, { branch: 'delete', expected: state })
+    const removed = await worktrees.remove(project, record, {
+      branch: 'delete',
+      expected: state,
+      confirmed: true,
+    })
     expect(removed).toEqual({ branchDeleted: true })
     expect(await isThere(savedPath)).toBe(false)
 
@@ -2231,7 +2374,11 @@ describe('createWorktreeGit', () => {
 
       // Recreating after removing the folder (keeping branch) also copies .env into record.cwd.
       const inspected = await manager.inspect(subReal, record)
-      await manager.remove(subReal, record, { branch: 'keep', expected: inspected })
+      await manager.remove(subReal, record, {
+        branch: 'keep',
+        expected: inspected,
+        confirmed: true,
+      })
       expect(await isThere(record.path)).toBe(false)
       await manager.recreate(subReal, record)
       expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
@@ -2262,7 +2409,11 @@ describe('createWorktreeGit', () => {
       const leftoverState = await worktrees.inspect(subReal, record)
       expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
       expect(
-        await worktrees.remove(subReal, record, { branch: 'delete', expected: leftoverState }),
+        await worktrees.remove(subReal, record, {
+          branch: 'delete',
+          expected: leftoverState,
+          confirmed: true,
+        }),
       ).toEqual({ branchDeleted: true })
       expect(await isThere(record.path)).toBe(false)
 
@@ -2570,6 +2721,172 @@ describe('createWorktreeGit', () => {
       const long = 'b'.repeat(100)
       expect((await make('x', { branch: long })).branch).toBe(long)
       expect((await make('x', { branch: long })).branch).toBe(`${'b'.repeat(98)}-2`)
+    })
+  })
+
+  describe('legacy git worktree list without -z', () => {
+    it('falls back to line-based --porcelain when git rejects -z, caches per executable, and recovers after upgrade', async () => {
+      const repo = path.join(dir, 'legacy-list-repo')
+      const wtRoot = path.join(dir, 'legacy-list-root')
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+
+      let supportsZ = false
+      const listCalls: string[][] = []
+      let fakeNow = 1_000_000
+      const legacyExec: typeof exec = async (file, args, options) => {
+        if (file === 'git' && args[0] === 'worktree' && args[1] === 'list') {
+          listCalls.push([...args])
+          if (!supportsZ && args.includes('-z')) {
+            return {
+              code: 129,
+              stdout: '',
+              stderr: "error: unknown switch `z'\nusage: git worktree list [<options>]\n",
+              failure: null,
+              message: 'Command failed: git worktree list --porcelain -z',
+            }
+          }
+        }
+        return exec(file, args, options)
+      }
+
+      const legacyWorktrees = createWorktreeGit({
+        exec: legacyExec,
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        now: () => fakeNow,
+      })
+
+      const record = await legacyWorktrees.create({
+        projectPath: repo,
+        root: wtRoot,
+        base: 'main',
+        template: 'yuyu/{slug}',
+        text: 'legacy git test',
+      })
+      const inspected = await legacyWorktrees.inspect(repo, record)
+      expect(inspected).toMatchObject({ exists: true, branchExists: true, uncommitted: 0 })
+
+      const resolved = await legacyWorktrees.resolveLinkedWorktree(record.path)
+      expect(resolved).toMatchObject({
+        kind: 'linked_worktree',
+        worktreePath: record.path,
+        branch: record.branch,
+      })
+
+      // -z was probed once, then cached so subsequent list calls went straight to --porcelain.
+      const zCallsBefore = listCalls.filter((args) => args.includes('-z'))
+      const plainCallsBefore = listCalls.filter((args) => !args.includes('-z'))
+      expect(zCallsBefore).toHaveLength(1)
+      expect(plainCallsBefore.length).toBeGreaterThanOrEqual(2)
+
+      // Upgrading git in-place (or once cache TTL passes) switches back to -z.
+      supportsZ = true
+      fakeNow += 10 * 60_000
+      const afterUpgrade = await legacyWorktrees.inspect(repo, record)
+      expect(afterUpgrade).toMatchObject({ exists: true, branchExists: true })
+      expect(listCalls.filter((args) => args.includes('-z')).length).toBeGreaterThanOrEqual(2)
+
+      await legacyWorktrees.remove(repo, record, {
+        branch: 'delete',
+        expected: afterUpgrade,
+      })
+    })
+
+    it('detects an in-place upgraded git binary on PATH immediately and rejects newline worktree paths with or without -z', async () => {
+      if (PLATFORM === 'win32') return
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+      const binDir = path.join(dir, 'fake-git-bin')
+      const logFile = path.join(dir, 'fake-git-calls.log')
+      const repo = path.join(dir, 'legacy-bin-repo')
+      const wtRoot = path.join(dir, 'legacy-bin-root')
+      await mkdir(binDir)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+
+      const fakeGit = path.join(binDir, 'git')
+      const oldScript = [
+        '#!/bin/sh',
+        `if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then`,
+        `  echo "$*" >> ${JSON.stringify(logFile)}`,
+        '  for arg in "$@"; do',
+        '    if [ "$arg" = "-z" ]; then',
+        '      printf "error: unknown switch \\140z\x27\\nusage: git worktree list [<options>]\\n" >&2',
+        '      exit 129',
+        '    fi',
+        '  done',
+        'fi',
+        `exec ${JSON.stringify(realGit)} "$@"`,
+        '',
+      ].join('\n')
+      await writeFile(fakeGit, oldScript, { mode: 0o755 })
+
+      const envWithFakeGit = () => ({
+        ...process.env,
+        ...ENV,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      })
+      const runner = createExec(envWithFakeGit)
+      try {
+        const worktreesWithFake = createWorktreeGit({
+          exec: runner.exec,
+          platform: PLATFORM,
+          homeDir: path.join(dir, 'home'),
+        })
+
+        const record = await worktreesWithFake.create({
+          projectPath: repo,
+          root: wtRoot,
+          base: 'main',
+          template: 'yuyu/{slug}',
+          text: 'bin upgrade test',
+        })
+        const firstInspect = await worktreesWithFake.inspect(repo, record)
+        expect(firstInspect).toMatchObject({ exists: true, branchExists: true })
+
+        const callsBeforeUpgrade = (await readFile(logFile, 'utf8')).trim().split('\n')
+        expect(callsBeforeUpgrade.filter((line) => line.includes('-z'))).toHaveLength(1)
+        expect(
+          callsBeforeUpgrade.filter((line) => !line.includes('-z')).length,
+        ).toBeGreaterThanOrEqual(2)
+
+        // Adding a worktree whose path contains a newline must fail safely without -z rather than
+        // returning a truncated path.
+        const newlineWt = path.join(dir, 'wt\nwith-newline')
+        git(repo, 'worktree', 'add', '-q', '-b', 'feat/newline-path', newlineWt)
+        try {
+          await expect(worktreesWithFake.inspect(repo, record)).rejects.toMatchObject({
+            code: 'git_error',
+          })
+
+          // Upgrade the git binary in place (supporting -z): next call immediately returns to -z
+          // and still refuses worktree paths that contain newlines.
+          const newScript = [
+            '#!/bin/sh',
+            `if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then`,
+            `  echo "$*" >> ${JSON.stringify(logFile)}`,
+            'fi',
+            `exec ${JSON.stringify(realGit)} "$@"`,
+            '',
+          ].join('\n')
+          await writeFile(fakeGit, newScript, { mode: 0o755 })
+
+          await expect(worktreesWithFake.inspect(repo, record)).rejects.toMatchObject({
+            code: 'git_error',
+          })
+          const callsAfterUpgrade = (await readFile(logFile, 'utf8')).trim().split('\n')
+          expect(callsAfterUpgrade[callsAfterUpgrade.length - 1]).toContain('-z')
+        } finally {
+          git(repo, 'worktree', 'remove', '--force', newlineWt)
+          git(repo, 'branch', '-D', 'feat/newline-path')
+        }
+        const afterUpgrade = await worktreesWithFake.inspect(repo, record)
+        expect(afterUpgrade).toMatchObject({ exists: true, branchExists: true })
+      } finally {
+        await runner.killAll()
+      }
     })
   })
 })

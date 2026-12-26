@@ -236,7 +236,14 @@ export interface PrimaryDeliverable {
 }
 
 export interface BotCompletionNotificationInput {
+  /** Session host ID (where the session ran; used for session-fallback links). */
   hostId: string;
+  /**
+   * Owning Bot's paired home host ID for Bot/artifact deep links.
+   * `undefined` falls back to `hostId` (same-host / legacy callers); `null` explicitly marks an
+   * unpaired cross-host Bot so links fall back to opening the session on `hostId`.
+   */
+  botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
   sessionTitle: string;
@@ -790,11 +797,15 @@ export function buildPersonalAgentNotificationSpec(
     meta = `${who} · ${input.hostName}`;
   }
 
+  const botLinkHostId: string | null = input.botHomeHostId === undefined
+    ? input.hostId
+    : (input.botHomeHostId !== null && input.botHomeHostId.length > 0 ? input.botHomeHostId : null);
+  const canLinkBot = input.botId !== undefined && input.botId.length > 0 && botLinkHostId !== null;
   const primaryLink: NotificationDeepLinkParams =
-    input.botId !== undefined && input.botId.length > 0
+    canLinkBot && botLinkHostId !== null
       ? {
         kind: 'bot',
-        hostId: input.hostId,
+        hostId: botLinkHostId,
         botId: input.botId,
         chatId: input.chatId,
         requestId: input.requestId,
@@ -811,6 +822,7 @@ export function buildPersonalAgentNotificationSpec(
   if (
     input.supportsPersonalAgent &&
     !input.isError &&
+    botLinkHostId !== null &&
     primary !== undefined &&
     primary.kind === 'artifact' &&
     primary.artifactId !== undefined &&
@@ -818,14 +830,14 @@ export function buildPersonalAgentNotificationSpec(
   ) {
     artifactLink = {
       kind: 'artifact',
-      hostId: input.hostId,
+      hostId: botLinkHostId,
       artifactId: primary.artifactId,
       artifactVersion: primary.version,
       artifactType: primary.artifactType,
       artifactTitle: primary.title,
       // Undefined when the computer did not say which one the artifact is on.
       deliverableSourceHostId: primary.hostId,
-      botId: input.botId,
+      botId: canLinkBot ? input.botId : undefined,
       requestId: input.requestId,
       sessionId: input.sessionId.length > 0 ? input.sessionId : undefined,
       notificationId,

@@ -3,10 +3,15 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
-import type { HostBridgeCreateSessionParams } from '@shared/host-dispatch'
+import type {
+  HostBridgeCall,
+  HostBridgeCreateSessionParams,
+  RemoteSessionInspect,
+} from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   handleHostBridgeCall,
   listBridgeTargets,
@@ -93,6 +98,43 @@ describe('main host-bridge', () => {
       projects: [],
       agents: [],
     })
+  })
+
+  it('names the paired hosts without asking any of them', async () => {
+    const callHost = vi.fn(async () => null)
+    const answer = await handleHostBridgeCall({
+      call: { kind: 'list_targets', hostsOnly: true },
+      hosts: [
+        makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),
+        makeHost({ id: 'host-offline', name: 'Home Mac', connection: { state: 'offline' } }),
+        makeHost({ id: 'host-removed', name: 'Old PC', removed: true }),
+      ],
+      openHostIds: new Set(['host-online']),
+      callHost,
+    })
+    expect(answer).toMatchObject({
+      ok: true,
+      data: [
+        { hostId: 'host-online', name: 'Office Linux', online: true },
+        { hostId: 'host-offline', name: 'Home Mac', online: false },
+      ],
+    })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it('lists a host’s roles, and tells a host too old to answer from one without any (#8623)', async () => {
+    const ask = (callHost: () => Promise<unknown>) =>
+      handleHostBridgeCall({
+        call: { kind: 'list_roles', hostId: 'mini' },
+        hosts: [makeHost({ id: 'mini', name: 'Mini' })],
+        openHostIds: new Set(['mini']),
+        callHost,
+      })
+    expect(await ask(async () => ({ roles: [] }))).toEqual({ ok: true, data: [] })
+    const old = await ask(async () => {
+      throw new PortRequestError({ code: 'unknown_method', message: 'Unknown method' })
+    })
+    expect(old).toEqual({ ok: true, data: null })
   })
 
   it('degrades gracefully when calling an older target host that lacks the new tool RPCs', async () => {
@@ -198,6 +240,8 @@ describe('main host-bridge', () => {
         lastReply: 'All green!',
         mode: { id: 'bypassPermissions', name: 'Full access' },
       })
+      // A snapshot does not say whether the session is pinned, so neither does this.
+      expect((inspected.data as RemoteSessionInspect).summary).not.toHaveProperty('pinnedAt')
     }
 
     // 3. read_history 降级到 sessions.snapshot
@@ -244,12 +288,17 @@ describe('main host-bridge', () => {
         agentId: 'claude-code',
         projectPath: '/srv/app',
         prompt: [{ type: 'text', text: 'hello' }],
+        permissionMode: 'ask',
         from: { sessionId: 's0', title: 'Origin', hostId: 'h0', hostName: 'Mac' },
         remoteStartedBy: { hostId: 'h0', hostName: 'Mac', sessionId: 's0' },
       },
     })
     expect(created.ok).toBe(true)
     expect(calls.filter((c) => c.method === 'sessions.create')).toHaveLength(2)
+    // 重试时权限级别必须保留。
+    expect(calls.filter((c) => c.method === 'sessions.create')[1]?.payload).toMatchObject({
+      permissionMode: 'ask',
+    })
 
     // 7. 目标主机离线直接返回 offline 错误
     const offline = await handleHostBridgeCall({
@@ -274,12 +323,7 @@ describe('main host-bridge', () => {
       permissionMode: 'ask',
     }
 
-    for (const message of [
-      'unknown field remoteStartedBy',
-      'unrecognized property "from"',
-      'unexpected key: permissionMode',
-      '"permissionMode" is not supported',
-    ]) {
+    for (const message of ['unknown field remoteStartedBy', 'unrecognized property "from"']) {
       const payloads: unknown[] = []
       const answer = await handleHostBridgeCall({
         hosts,
@@ -298,10 +342,37 @@ describe('main host-bridge', () => {
       expect(payloads).toHaveLength(2)
       expect(payloads[1]).not.toHaveProperty('from')
       expect(payloads[1]).not.toHaveProperty('remoteStartedBy')
-      expect(payloads[1]).not.toHaveProperty('permissionMode')
+      expect(payloads[1]).toMatchObject({ permissionMode: 'ask' })
     }
 
     const rejectedCases: Array<[string, PortRequestError, HostBridgeCreateSessionParams]> = [
+      [
+        'never strips permissionMode even when reported unexpected',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'unexpected key: permissionMode',
+        }),
+        baseParams,
+      ],
+      [
+        'never strips permissionMode even when reported unsupported',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: '"permissionMode" is not supported',
+        }),
+        baseParams,
+      ],
+      [
+        'never strips outside origin',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'unknown field from',
+        }),
+        {
+          ...baseParams,
+          from: { ...baseParams.from!, outside: true },
+        },
+      ],
       [
         'invalid permissionMode value',
         new PortRequestError({
@@ -1103,7 +1174,12 @@ describe('main host-bridge', () => {
     expect(ownRes).toEqual({ ok: true, data: { delivered: 'sent' } })
     expect(calls[0]).toEqual({
       method: 'sessions.toolSend',
-      payload: { sessionId: 'remote-work-1', text: 'Follow up', from },
+      payload: {
+        sessionId: 'remote-work-1',
+        text: 'Follow up',
+        from,
+        requestId: expect.any(String),
+      },
     })
 
     const userRes = await handleHostBridgeCall({
@@ -1121,8 +1197,59 @@ describe('main host-bridge', () => {
     expect(userRes).toEqual({ ok: true, data: { delivered: 'sent' } })
     expect(calls[1]).toEqual({
       method: 'sessions.botSend',
-      payload: { sessionId: 'remote-user-1', text: 'Check status', from },
+      payload: {
+        sessionId: 'remote-user-1',
+        text: 'Check status',
+        from,
+        requestId: expect.any(String),
+      },
     })
+  })
+
+  it('tries one message or start under one id, and another under its own', async () => {
+    const tried: Array<{ method: string; requestId: unknown }> = []
+    const refuse =
+      (code: 'unknown_method' | 'invalid_params', message = 'Not known here') =>
+      () =>
+        Promise.reject(new PortRequestError({ code, message }))
+    let answers: Array<() => Promise<unknown>> = []
+    const run = async (call: HostBridgeCall, ...given: typeof answers) => {
+      answers = given
+      tried.length = 0
+      const answer = await handleHostBridgeCall({
+        hosts: [makeHost({ id: 'box' })],
+        openHostIds: new Set(['box']),
+        callHost: (_hostId, method, payload) => {
+          tried.push({ method, requestId: (payload as { requestId?: string }).requestId })
+          return answers.shift()!()
+        },
+        call,
+      })
+      expect(answer.ok).toBe(true)
+      expect(tried.map(({ requestId }) => requestId)).toEqual(tried.map(() => tried[0]!.requestId))
+      expect(tried[0]!.requestId).toEqual(expect.any(String))
+      return { id: tried[0]!.requestId, methods: tried.map(({ method }) => method) }
+    }
+    const ok = async () => ({ delivered: 'sent' })
+    const from = { sessionId: 'origin', title: 'Origin' }
+    const bot = {
+      id: 'bot-1',
+      name: 'Dev',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      level: 'commands' as const,
+    }
+    const send = { kind: 'send_session' as const, hostId: 'box', sessionId: 's1', text: 'hi' }
+
+    const plain = await run(send, refuse('unknown_method'), ok)
+    expect(plain.methods).toEqual(['sessions.toolSend', 'sessions.queue'])
+    const byBot = { ...send, from: { ...from, bot }, now: true }
+    const asBot = await run(byBot, refuse('invalid_params'), ok)
+    expect(asBot.methods).toEqual(['sessions.botSend', 'sessions.botSend'])
+    const params = { agentId: 'pi' as const, projectPath: null, from }
+    const create = { kind: 'create_session' as const, hostId: 'box', params }
+    const made = await run(create, refuse('invalid_params', 'unknown field from'), ok)
+    expect(made.methods).toEqual(['sessions.create', 'sessions.create'])
+    expect(new Set([plain.id, asBot.id, made.id, (await run(send, ok)).id]).size).toBe(4)
   })
 
   it('aligns remote Pi readiness with officialDisabled and hasUsableProvider flags (#6793)', async () => {
@@ -1347,6 +1474,95 @@ describe('main host-bridge', () => {
       expect(legacy.code).toBe('failed')
       expect(legacy.message).toContain('too old')
     }
+  })
+
+  describe('on a computer without the newer methods', () => {
+    const origin = { sessionId: 's0', title: 'Origin', hostId: 'h0', hostName: 'Mac' }
+    const bot = {
+      id: 'bot-1',
+      name: 'Ops',
+      avatar: { kind: 'preset' as const, preset: 'owl' as const, palette: 'indigo' as const },
+      level: 'read' as const,
+    }
+    const old = {
+      id: 'old-host',
+      name: 'Old Mac',
+      platform: 'darwin',
+      paired: true,
+    } as unknown as HostStatus
+    const run = async (
+      call: Parameters<typeof handleHostBridgeCall>[0]['call'],
+      error: { code: 'unknown_method' | 'not_found' | 'invalid_params'; message: string },
+    ) => {
+      const callHost = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'sessions.queue') return undefined
+        throw new PortRequestError(error)
+      })
+      const openHostIds = new Set(['old-host'])
+      const answer = await handleHostBridgeCall({ hosts: [old], openHostIds, callHost, call })
+      return { answer, methods: callHost.mock.calls.map(([, method]) => method) }
+    }
+    const send = { kind: 'send_session' as const, hostId: 'old-host', sessionId: 's1', text: 'hi' }
+    const unknown = { code: 'unknown_method' as const, message: 'Unknown method' }
+
+    it.each([
+      ['another session', { from: origin }, 'sessions.toolSend', '0.1.43'],
+      [
+        'a workflow',
+        { from: { ...origin, outside: true as const } },
+        'sessions.toolSend',
+        '0.1.43',
+      ],
+      [
+        "a Bot's work",
+        { from: { ...origin, bot }, ownBotWork: true },
+        'sessions.toolSend',
+        '0.1.43',
+      ],
+      ['a Bot', { from: { ...origin, bot } }, 'sessions.botSend', '0.1.45'],
+    ])('sends nothing from %s, and names it', async (_who, more, method, version) => {
+      const { answer, methods } = await run({ ...send, ...more }, unknown)
+      expect(answer).toMatchObject({
+        ok: false,
+        code: 'failed',
+        message: expect.stringContaining(`Nothing was sent: ${PRODUCT_NAME} on Old Mac is too old`),
+      })
+      expect(answer.ok ? '' : answer.message).toContain(
+        `Update ${PRODUCT_NAME} on Old Mac to ${version}`,
+      )
+      expect(methods).toEqual([method])
+    })
+
+    it.each([
+      ['another session', { from: origin }],
+      ['a Bot', { from: { ...origin, bot } }],
+    ])('tells a missing session from it for %s', async (_who, more) => {
+      const missing = { code: 'not_found' as const, message: 'Session s1 not found' }
+      const { answer } = await run({ ...send, ...more }, missing)
+      expect(answer).toMatchObject({ ok: false, code: 'not_found' })
+    })
+
+    it.each([
+      ['its level', { permissionMode: 'read-only' as const }],
+      ["someone else's text", { from: { ...origin, outside: true as const } }],
+      ["a Bot's level", { from: { ...origin, bot } }],
+    ])('starts no session without %s', async (_what, more) => {
+      const { answer, methods } = await run(
+        {
+          kind: 'create_session',
+          hostId: 'old-host',
+          params: {
+            agentId: 'codex',
+            projectPath: '/srv/app',
+            prompt: [{ type: 'text', text: 'hi' }],
+            ...more,
+          } as never,
+        },
+        { code: 'invalid_params', message: 'unknown field' },
+      )
+      expect(answer).toMatchObject({ ok: false, message: 'unknown field' })
+      expect(methods).toEqual(['sessions.create'])
+    })
   })
 
   it('forwards allowedPaths on create_session and never strips restrictions on invalid_params (#8064)', async () => {

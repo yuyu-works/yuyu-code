@@ -15,6 +15,7 @@ import {
   CLOUDFLARE_FREE_WORKERS,
   CLOUDFLARE_TOKEN,
   CLOUDFLARE_TOKENS_URL,
+  shownAccess,
   type CloudflareAccountChoice,
   type PublishedArtifact,
   type SharingResult,
@@ -42,6 +43,7 @@ import {
 } from '@renderer/components/ui/select'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { mediumAgo } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -491,7 +493,7 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
     const text = page.code
       ? t('artifacts:share.copyWithCode', { url: page.url, code: page.code })
       : page.url
-    void navigator.clipboard.writeText(text).then(() => toast(t('sharing.published.copied')))
+    void copyOrTell(text, () => toast(t('sharing.published.copied')))
   }
   const button = (
     <SetButton
@@ -518,7 +520,9 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
             {page.takenDown ? (
               <Pill tone="warning">{own('sharing.takenDown')}</Pill>
             ) : (
-              page.target === 'kettu' && <Pill>{t(`artifacts:share.access.${page.access}`)}</Pill>
+              page.target === 'kettu' && (
+                <Pill>{t(`artifacts:share.access.${shownAccess(page)}`)}</Pill>
+              )
             )}
             {page.otherAccount && owned && (
               <Pill tone="warning">{t('sharing.published.otherAccountBadge')}</Pill>

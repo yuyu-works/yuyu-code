@@ -13,7 +13,8 @@ import {
   type BotMoveBundle,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
 const BOT_ID = 'bot-held0001'
@@ -333,7 +334,7 @@ describe('authorizations on hold', () => {
     expect(botChannelCeiling(bot, CHANNEL)).toBe('full')
   })
 
-  it('runs a held webhook read-only, apart from work it opened before', async () => {
+  it('has a held webhook ask first, apart from work it opened before', async () => {
     await write({ webhooks: [hookAt('full')] })
     await open()
     const key = { 'x-kettu-key': 'run-1' }
@@ -347,7 +348,7 @@ describe('authorizations on hold', () => {
     await open()
     await manager.handleWebhookCall(signedCall(HOOK, SECRET, { run: 2 }, key))
     expect(sessions.created.map((item) => item.level)).toEqual(['full', 'read'])
-    expect(sessions.created[1]?.prompt).toContain('level="read-only"')
+    expect(sessions.created[1]?.prompt).toContain('level="asks first')
   })
 
   /** Moves the Bot out of this computer and returns what goes along, with a new computer open. */
@@ -355,13 +356,15 @@ describe('authorizations on hold', () => {
     let bundle: BotMoveBundle | null = null
     const inner = manager as unknown as {
       callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true }>
-      discoverAllTargets: () => Promise<unknown[]>
+      targets: { discoverAllTargets: () => Promise<unknown[]> }
     }
     inner.callRemote = async (call) => {
       bundle = JSON.parse(JSON.stringify(call.bundle)) as BotMoveBundle
       return { ok: true }
     }
-    inner.discoverAllTargets = async () => [{ hostId: 'other', name: 'Other', online: true }]
+    inner.targets.discoverAllTargets = async () => [
+      { hostId: 'other', name: 'Other', online: true },
+    ]
     await manager.moveHome(BOT_ID, 'other')
 
     await manager.dispose()
@@ -429,4 +432,31 @@ describe('authorizations on hold', () => {
       expect(sessions.created.map((item) => item.level)).toEqual([maxLevel])
     },
   )
+
+  it('settles a held channel with role access when lowering both owner access and maxLevel to read', async () => {
+    await write({
+      ...held(heldChannel),
+      channels: {
+        [CHANNEL]: {
+          enabled: true,
+          maxLevel: 'full',
+          access: { owner: 'act', member: 'ask' },
+        },
+      },
+    })
+    await open()
+    const stillHeld = await manager.bindChannel(BOT_ID, CHANNEL, { access: { owner: 'ask' } })
+    expect(stillHeld.grantHolds).toEqual([heldChannel])
+
+    const settled = await manager.bindChannel(BOT_ID, CHANNEL, {
+      access: { owner: 'ask' },
+      maxLevel: 'read',
+    })
+    expect(settled.grantHolds).toBeUndefined()
+    expect(settled.channels?.[CHANNEL]).toMatchObject({
+      maxLevel: 'read',
+      access: { owner: 'ask', member: 'ask' },
+    })
+    expect(botChannelCeiling(settled, CHANNEL)).toBe('read')
+  })
 })

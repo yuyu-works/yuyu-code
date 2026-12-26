@@ -11,6 +11,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import type { ThreadEntry, UserContent } from '@shared/thread'
+import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { ClaudeConnection } from '../claude/connection'
+import type { TranscriptRecord } from '../claude/rewind'
+import type { StoredMessage } from '../claude/sdk'
+import type { HostedDriver } from '../driver'
+import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 import { schemaAt } from '../threads/db'
@@ -51,8 +57,10 @@ async function start(options: TestHostOptions = {}) {
   hosts.push(host)
   const window = host.connect()
 
-  const create = async (projectPath: string | null = null): Promise<string> =>
-    (await window.request('sessions.create', { agentId: 'fake-agent', projectPath })).id
+  const create = async (
+    projectPath: string | null = null,
+    agentId: 'fake-agent' | 'claude-code' = 'fake-agent',
+  ): Promise<string> => (await window.request('sessions.create', { agentId, projectPath })).id
 
   /** A message with a file handed over as bytes, as one dropped on the page or sent by a phone. */
   const withFile = async (name: string): Promise<UserContent[]> => {
@@ -244,6 +252,7 @@ it('keeps the files of a Bot that moves to another computer', async () => {
   const target = {
     hostId: 'devbox',
     name: 'DevBox',
+    version: SINCE_KETTU_0_1_107,
     platform: process.platform,
     online: true,
     self: false,
@@ -296,21 +305,18 @@ const removals: {
   {
     what: 'deleting it, which its agent cannot do',
     options: { agentEnv: { FAKE_AGENT_WITHOUT: 'delete' } },
-    remove: ({ window }, sessionId) => window.request('sessions.delete', { sessionId }),
+    remove: async ({ window }, sessionId) => {
+      await window.request('sessions.delete', { sessionId })
+    },
   },
   {
-    what: 'the days that archived work stays',
+    what: 'deleting a Bot job, which its agent cannot do',
+    options: { agentEnv: { FAKE_AGENT_WITHOUT: 'delete' } },
     session: async ({ botWithJob }) => (await botWithJob()).work,
-    remove: async ({ host, window }, sessionId) => {
-      // One a window shows would stay.
-      await window.request('sessions.show', { sessionIds: [] })
-      await window.request('sessions.unwatch', { sessionId })
-      await window.request('sessions.archive', { sessionId })
-      vi.setSystemTime(Date.now() + 8 * DAY_MS)
-      const pass = () => host.host.sessions.pruneArchivedBotWork({ retentionDays: 7 })
-      await expect
-        .poll(async () => (await pass()).prunedSessionIds, { timeout: 10_000 })
-        .toEqual([sessionId])
+    remove: async ({ window }, sessionId) => {
+      const { requests } = await window.request('bots.list', undefined)
+      const request = requests.find((item) => item.sessionId === sessionId)!
+      await window.request('bots.deleteRequests', { requestIds: [request.id] })
     },
   },
 ]
@@ -424,4 +430,335 @@ it('keeps the files of sessions the first versions stored, which lack every late
   const next = await start()
   await next.sweep()
   expect(await sentFiles()).toEqual([...names, 'of no session'].sort())
+})
+
+/**
+ * A Claude Code SDK test double that persists transcripts and message history across host
+ * restarts, forks into a new session on rewind while leaving the original intact, and deletes only
+ * the session id requested.
+ */
+async function claudeAgent() {
+  const configDir = await tempFolder('yuyu-claude-sent-')
+  const projectsDir = path.join(configDir, 'projects', 'test-project')
+  const sdkDir = path.join(configDir, 'sdk')
+  await mkdir(projectsDir, { recursive: true })
+  await mkdir(sdkDir, { recursive: true })
+  await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+  const sdkEntry = path.join(sdkDir, 'sdk.mjs')
+
+  const sdk = new FakeClaudeSdk()
+  const transcripts = new Map<string, TranscriptRecord[]>()
+  let nextReply = 0
+  let nextFork = 0
+  let nextCopyUuid = 0
+
+  const writeTranscript = async (sessionId: string): Promise<void> => {
+    const records = transcripts.get(sessionId) ?? []
+    await writeFile(
+      path.join(projectsDir, `${sessionId}.jsonl`),
+      records.map((record) => JSON.stringify(record)).join('\n'),
+    )
+  }
+
+  const cwds = new Map<string, string>()
+
+  const syncHistory = (sessionId: string, cwd?: string): void => {
+    if (cwd) cwds.set(sessionId, cwd)
+    const records = transcripts.get(sessionId) ?? []
+    const stored: StoredMessage[] = records
+      .filter((record) => record.type === 'user' || record.type === 'assistant')
+      .map((record) => ({
+        type: record.type as 'user' | 'assistant',
+        uuid: String(record.uuid),
+        session_id: sessionId,
+        message: record.message,
+        parent_tool_use_id: null,
+      }))
+    sdk.history.set(sessionId, stored)
+    sdk.infos.set(sessionId, {
+      sessionId,
+      summary: sessionId,
+      lastModified: Date.now(),
+      cwd: cwds.get(sessionId),
+    })
+  }
+
+  const origDelete = sdk.deleteSession.bind(sdk)
+  sdk.deleteSession = async (sessionId, options) => {
+    await origDelete(sessionId, options)
+    transcripts.delete(sessionId)
+    sdk.infos.delete(sessionId)
+  }
+
+  sdk.forkSession = async (sessionId, forkOptions) => {
+    sdk.calls.push({ method: 'forkSession', args: [sessionId, forkOptions] })
+    const source = transcripts.get(sessionId) ?? []
+    const cutIndex = forkOptions.upToMessageId
+      ? source.findIndex((record) => record.uuid === forkOptions.upToMessageId)
+      : source.length - 1
+    const kept = cutIndex >= 0 ? source.slice(0, cutIndex + 1) : []
+    const forkedId = `claude-fork-${++nextFork}`
+    const uuidMap = new Map<string, string>()
+    const copied: TranscriptRecord[] = kept.map((record) => {
+      const oldUuid = String(record.uuid)
+      const newUuid = `f${nextFork}-${++nextCopyUuid}`
+      uuidMap.set(oldUuid, newUuid)
+      const oldParent = typeof record.parentUuid === 'string' ? record.parentUuid : null
+      return {
+        ...record,
+        uuid: newUuid,
+        parentUuid: oldParent ? (uuidMap.get(oldParent) ?? null) : null,
+        forkedFrom: { sessionId, messageUuid: oldUuid },
+      }
+    })
+    transcripts.set(forkedId, copied)
+    syncHistory(forkedId, forkOptions.dir)
+    await writeTranscript(forkedId)
+    return { sessionId: forkedId }
+  }
+
+  sdk.script = (query, input) => {
+    const list = transcripts.get(query.sessionId) ?? []
+    const lastUuid = (list.at(-1)?.uuid as string | undefined) ?? null
+    const replyUuid = `a-${++nextReply}`
+    const replyText = `reply-${nextReply}`
+    list.push(
+      {
+        type: 'user',
+        uuid: input.uuid,
+        parentUuid: lastUuid,
+        message: { role: 'user', content: input.message.content },
+      },
+      {
+        type: 'assistant',
+        uuid: replyUuid,
+        parentUuid: input.uuid,
+        message: { role: 'assistant', content: [{ type: 'text', text: replyText }] },
+      },
+    )
+    transcripts.set(query.sessionId, list)
+    syncHistory(query.sessionId, query.options.cwd)
+    query.running()
+    void writeTranscript(query.sessionId).then(() => {
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: `msg_${replyUuid}`,
+          model: 'claude-opus-5',
+          content: [{ type: 'text', text: replyText }],
+        },
+        parent_tool_use_id: null,
+        uuid: replyUuid,
+        session_id: query.sessionId,
+      })
+      query.finish()
+    })
+  }
+
+  const driver: HostedDriver = {
+    kind: 'hosted',
+    connect: (context) =>
+      new ClaudeConnection(
+        {
+          ...context,
+          spec: { ...context.spec, command: sdkEntry },
+          env: {
+            ...context.env,
+            CLAUDE_CONFIG_DIR: configDir,
+            CLAUDE_CODE_EXECUTABLE: process.execPath,
+          },
+          claudeSettingsDir: path.join(configDir, 'settings'),
+          spawn: () => new FakeChild() as never,
+        },
+        async () => sdk,
+      ),
+  }
+
+  const options: TestHostOptions = {
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': driver },
+  }
+
+  return { sdk, transcripts, syncHistory, writeTranscript, options }
+}
+
+it('opens the file of an earlier removed session after a restart and deleting another that sent it', async () => {
+  const claude = await claudeAgent()
+  const before = await start(claude.options)
+  await before.window.request('projects.add', { path: before.host.project })
+  const first = await before.send('shared', await before.create(before.host.project, 'claude-code'))
+  const firstAcpId = before.window.thread(first).session.acpSessionId!
+  const second = await before.send('shared', await before.create(null, 'claude-code'))
+
+  await before.window.request('projects.remove', { path: before.host.project })
+  await before.settled()
+  await before.stop()
+
+  const after = await start(claude.options)
+  await after.window.request('sessions.delete', { sessionId: second })
+  await after.settled()
+
+  await after.window.request('projects.add', { path: after.host.project })
+  const { id } = await after.window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: firstAcpId,
+    projectPath: after.host.project,
+  })
+  expect(await after.read(id)).toEqual(['shared'])
+})
+
+it('opens the file of the replaced Claude session after editing a sent message and deleting the session', async () => {
+  const claude = await claudeAgent()
+  const { host, window, create, send, settled, read } = await start(claude.options)
+  await window.request('projects.add', { path: host.project })
+  const sessionId = await send('edited', await create(host.project, 'claude-code'))
+  const oldAcpId = window.thread(sessionId).session.acpSessionId!
+
+  await window.request('sessions.queue', { sessionId, content: [{ type: 'text', text: 'second' }] })
+  await window.until(
+    () =>
+      window
+        .entries(sessionId)
+        .some(
+          (entry) =>
+            entry.kind === 'user' &&
+            entry.content[0]?.type === 'text' &&
+            entry.content[0].text === 'second',
+        ) && window.summary(sessionId)?.status === 'ready',
+  )
+
+  const secondEntry = window
+    .entries(sessionId)
+    .find(
+      (entry) =>
+        entry.kind === 'user' &&
+        entry.content[0]?.type === 'text' &&
+        entry.content[0].text === 'second',
+    )!
+  await window.request('sessions.rewind', { sessionId, entryId: secondEntry.id, draft: [] })
+  await window.until(() => window.thread(sessionId).session.rewound?.turns === 1)
+
+  await window.request('sessions.queue', {
+    sessionId,
+    content: [{ type: 'text', text: 'second edited' }],
+  })
+  await window.until(
+    () =>
+      window
+        .entries(sessionId)
+        .some(
+          (entry) =>
+            entry.kind === 'user' &&
+            entry.content[0]?.type === 'text' &&
+            entry.content[0].text === 'second edited',
+        ) && window.summary(sessionId)?.status === 'ready',
+  )
+  const newAcpId = window.thread(sessionId).session.acpSessionId!
+  expect(newAcpId).not.toBe(oldAcpId)
+
+  await window.request('sessions.delete', { sessionId })
+  await settled()
+  expect(claude.transcripts.has(newAcpId)).toBe(false)
+  expect(claude.transcripts.has(oldAcpId)).toBe(true)
+
+  const { id } = await window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: oldAcpId,
+    projectPath: host.project,
+  })
+  expect(await read(id)).toEqual(['edited'])
+})
+
+it('opens the file of the replaced session after retrying a failed first turn without models', async () => {
+  const claude = await claudeAgent()
+  const normalModels = claude.sdk.init.models
+  claude.sdk.init = { ...claude.sdk.init, models: [] }
+  const normalScript = claude.sdk.script
+  let attempts = 0
+  claude.sdk.script = (query, input) => {
+    attempts += 1
+    if (attempts === 1) {
+      const list = claude.transcripts.get(query.sessionId) ?? []
+      list.push({
+        type: 'user',
+        uuid: input.uuid,
+        parentUuid: null,
+        message: { role: 'user', content: input.message.content },
+      })
+      claude.transcripts.set(query.sessionId, list)
+      claude.syncHistory(query.sessionId, query.options.cwd)
+      query.running()
+      void claude.writeTranscript(query.sessionId).then(() => {
+        query.finish({
+          subtype: 'error_during_execution',
+          is_error: true,
+          errors: ['missing model'],
+        })
+      })
+      return
+    }
+    normalScript(query, input)
+  }
+
+  const { host, window, create, withFile, settled, read } = await start(claude.options)
+  await window.request('projects.add', { path: host.project })
+  const sessionId = await create(host.project, 'claude-code')
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+
+  await window.request('sessions.queue', { sessionId, content: await withFile('retried') })
+  await window.until(
+    () =>
+      window
+        .entries(sessionId)
+        .some((entry) => entry.kind === 'notice' && entry.severity === 'error') &&
+      window.summary(sessionId)?.status !== 'running',
+  )
+  const oldAcpId = window.thread(sessionId).session.acpSessionId!
+
+  claude.sdk.init = { ...claude.sdk.init, models: normalModels }
+  await window.request('sessions.retry', { sessionId })
+  await window.until(
+    () =>
+      window.entries(sessionId).some((entry) => entry.kind === 'agent') &&
+      window.summary(sessionId)?.status === 'ready',
+  )
+  const newAcpId = window.thread(sessionId).session.acpSessionId!
+  expect(newAcpId).not.toBe(oldAcpId)
+
+  await window.request('sessions.delete', { sessionId })
+  await settled()
+  expect(claude.transcripts.has(newAcpId)).toBe(false)
+  expect(claude.transcripts.has(oldAcpId)).toBe(true)
+
+  const { id } = await window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: oldAcpId,
+    projectPath: host.project,
+  })
+  expect(await read(id)).toEqual(['retried'])
+})
+
+it('opens the file of an unopened forked import after deleting the original session', async () => {
+  const claude = await claudeAgent()
+  const { host, window, create, send, settled, read } = await start(claude.options)
+  await window.request('projects.add', { path: host.project })
+  const original = await send('forked', await create(host.project, 'claude-code'))
+  const originalAcpId = window.thread(original).session.acpSessionId!
+
+  const { id: copyId } = await window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: originalAcpId,
+    projectPath: host.project,
+    fork: true,
+  })
+  expect(copyId).not.toBe(original)
+
+  // Delete the original before the forked copy has ever been opened.
+  await window.request('sessions.delete', { sessionId: original })
+  await settled()
+  expect(claude.transcripts.has(originalAcpId)).toBe(false)
+
+  expect(await read(copyId)).toEqual(['forked'])
 })

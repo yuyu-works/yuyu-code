@@ -298,6 +298,7 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let pending: Pending
+    let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
     /// The request itself went out, after its uploads ended.
@@ -2285,10 +2286,11 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  private func compareUnanswered(_ ping: ContinuousClock.Instant?, on connection: Int) async {
+  private func compareUnanswered(_ ping: ContinuousClock.Instant?, on connection: Int) {
     guard self.connection == connection, pingedAt == ping, isPingPending else { return }
     earlyCompareConnection = connection
-    await compareNow()
+    // Closing the desktop cancels putOffTimer even if the probe has already started.
+    compareSoon(.zero)
   }
 
   /// Something in use may have ended: a comparison put off begins, unless more is in use.
@@ -2870,6 +2872,10 @@ public actor RemoteChannel: HostChannel {
       let message: NoiseChannel.Message?
       do {
         message = try session!.channel.open(frame)
+      } catch let unreadable as NoiseChannel.Unreadable {
+        // Only what it answers fails. While the session is taken back it comes again after the welcome.
+        if !reclaiming { received(unreadable) }
+        continue
       } catch {
         Logger.remote.error("The channel ended: \(String(describing: error))")
         return .dropped
@@ -3429,7 +3435,7 @@ public actor RemoteChannel: HostChannel {
     let lost = calls.filter { $0.value.connection != nil }
     for (id, call) in lost {
       calls[id] = nil
-      call.pending.resume(throwing: Self.dropped)
+      settle(call, .failure(Self.dropped))
     }
   }
 
@@ -3549,6 +3555,21 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// A message whose text broke off after what it is: the call it answers fails alone. Anything
+  /// else is lost, so the sessions on screen read their snapshots again.
+  private func received(_ unreadable: NoiseChannel.Unreadable) {
+    counted()
+    let type = unreadable.head["type"]?.stringValue
+    if type == "response" || type == "error" {
+      if let wire = unreadable.head["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
+        finish(id, .failure(Self.broken(unreadable.failure)))
+      }
+      return
+    }
+    unreadable.failure.log("event", after: .zero)
+    continuation.yield(.resync(sessionId: nil, seq: nil))
+  }
+
   /// A call's result: it settles now, or once the streams it names have come in.
   private func received(_ result: JSONValue, for id: Int) {
     let streams = Self.streamRefs(in: result)
@@ -3572,7 +3593,7 @@ public actor RemoteChannel: HostChannel {
       downloads[stream] == nil
     else {
       if let stream = Self.streamId(message["stream"]) { sendJSON(Self.cancelling(stream)) }
-      return finish(id, .failure(Self.brokenStream))
+      return finish(id, .failure(Self.brokenStream("header")))
     }
     let deflated: Bool
     switch message["encoding"]?.stringValue {
@@ -3580,7 +3601,7 @@ public actor RemoteChannel: HostChannel {
     case "deflate": deflated = true
     default:
       sendJSON(Self.cancelling(stream))
-      return finish(id, .failure(Self.brokenStream))
+      return finish(id, .failure(Self.brokenStream("encoding")))
     }
     guard !call.cancelled else {
       sendJSON(Self.cancelling(stream))
@@ -3600,14 +3621,14 @@ public actor RemoteChannel: HostChannel {
     downloads[stream] = nil
     calls[download.call]?.waiting.remove(stream)
     sendJSON(Self.cancelling(stream))
-    finish(download.call, .failure(Self.brokenStream))
+    finish(download.call, .failure(Self.brokenStream("tooLong")))
   }
 
   private func ended(_ stream: UInt32) {
     guard let download = downloads.removeValue(forKey: stream) else { return }
     calls[download.call]?.waiting.remove(stream)
     if let expected = download.size, download.data.count != expected {
-      return finish(download.call, .failure(Self.brokenStream))
+      return finish(download.call, .failure(Self.brokenStream("size")))
     }
     switch download.kind {
     case .field:
@@ -3615,12 +3636,18 @@ public actor RemoteChannel: HostChannel {
       guard let call = calls[download.call], call.waiting.isEmpty else { return }
       finish(download.call, .success(Self.filled(call.result ?? .null, call.received)))
     case .response(let deflated):
+      let json: Data
       do {
-        let jsonData = deflated ? try RawDeflate.inflate(download.data, limit: NoiseChannel.maxMessage) : download.data
-        let result = try JSONValue(parsing: jsonData)
-        finish(download.call, .success(result))
+        json = deflated ? try RawDeflate.inflate(download.data, limit: NoiseChannel.maxMessage) : download.data
       } catch {
-        finish(download.call, .failure(Self.brokenStream))
+        let code = error as? NoiseChannel.Failure == .tooLong ? "tooLong" : "malformedDeflate"
+        return finish(download.call, .failure(Self.broken(ReplyFailure(stage: .inflate, code: code))))
+      }
+      do {
+        finish(download.call, .success(try JSONValue(parsing: json)))
+      } catch {
+        let failure = ReplyFailure(stage: .parse, code: String((error as NSError).code))
+        finish(download.call, .failure(Self.broken(failure)))
       }
     }
   }
@@ -3661,6 +3688,12 @@ public actor RemoteChannel: HostChannel {
       if !call.posted && stream != gaveUp { sendJSON(Self.cancelling(stream)) }
     }
     if !awaitsAnswer { waitingSince = nil }
+    settle(call, result)
+  }
+
+  /// Gives a call its result, with a line in the log for one that failed.
+  private func settle(_ call: Call, _ result: Result<JSONValue, any Error>) {
+    if case .failure(let error) = result { ReplyFailure(error)?.log(call.method, after: .now - call.asked) }
     call.pending.resume(with: result)
   }
 
@@ -3810,7 +3843,9 @@ public actor RemoteChannel: HostChannel {
   private func failQueued() {
     let waiting = queued
     queued = []
-    for id in waiting { calls.removeValue(forKey: id)?.pending.resume(throwing: Self.offline) }
+    for id in waiting {
+      if let call = calls.removeValue(forKey: id) { settle(call, .failure(Self.offline)) }
+    }
   }
 
   private func remember(_ welcome: Welcome, via reach: HostReach) {
@@ -4516,8 +4551,12 @@ public actor RemoteChannel: HostChannel {
     HostRequestError(code: "host_restarted", message: text("The connection to the host dropped."))
   }
 
-  private static var brokenStream: HostRequestError {
-    HostRequestError(code: "internal", message: text("The host sent bytes that do not add up."))
+  private static func brokenStream(_ code: String) -> HostRequestError {
+    broken(ReplyFailure(stage: .receive, code: code))
+  }
+
+  private static func broken(_ failure: ReplyFailure) -> HostRequestError {
+    HostRequestError(code: "internal", message: text("The host sent bytes that do not add up."), reply: failure)
   }
 
   /// Also what the app says before it tries.

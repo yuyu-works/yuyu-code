@@ -25,6 +25,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { i18n } from '@renderer/lib/i18n'
+import { useRequestAgent } from './request-worker'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
@@ -36,6 +38,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import { sessionRemoved } from '@renderer/app/actions'
 import { popupOpen } from '@renderer/app/shortcuts'
 import {
@@ -68,6 +71,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask, setBotRecord } from '@renderer/stores/bot-panel'
+import { loadOlderBotRequests } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -84,6 +88,7 @@ import {
 } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
+import { LoadOlder } from './load-older'
 import { useBotRequestSource } from './use-bot-request-source'
 
 type T = TFunction<'bots'>
@@ -118,6 +123,8 @@ export function BotWorkRecord({
 }) {
   const { t } = useTranslation('bots')
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const hasOlder = useBotsStore((s) => Boolean(s.olderRequests[bot.id]))
+  const loadOlder = useCallback(() => loadOlderBotRequests(bot.id), [bot.id])
   const deleteRequests = useBotsStore((s) => s.deleteRequests)
   const hasHandoff = useMemo(
     () => requests.some((req) => req.source.kind === 'handoff'),
@@ -403,6 +410,7 @@ export function BotWorkRecord({
               <SetButton
                 size="sm"
                 variant={selecting ? 'secondary' : 'ghost'}
+                className="shrink-0"
                 onClick={() => {
                   if (selecting) clearSelection()
                   else setSelectMode(true)
@@ -495,6 +503,7 @@ export function BotWorkRecord({
               })}
             </div>
           )}
+          {hasOlder && !offline && <LoadOlder load={loadOlder} scroller=".kbs-scroll" />}
 
           {activeSelected.size > 0 && (
             <div className="k-ar-selbar" role="region" aria-label={t('record.selectionBar')}>
@@ -561,10 +570,13 @@ function FilterMenu<V extends string>({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
+      <DropdownMenuTrigger className="ui-ss-select k-select shrink-0" aria-label={label}>
         <SelectFace value={label} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[160px] max-w-[240px]">
+      <DropdownMenuContent
+        align="end"
+        className="min-w-[calc(160px*var(--ui-scale))] max-w-[calc(240px*var(--ui-scale))]"
+      >
         <DropdownMenuRadioGroup value={value} onValueChange={(next: V) => onChange(next)}>
           {options.map((option) => (
             <DropdownMenuRadioItem key={option.value} value={option.value}>
@@ -609,10 +621,11 @@ const RecordRow = memo(function RecordRow({
   onDelete: (request: BotRequest) => void
 }) {
   const { t } = useTranslation('bots')
+  const agentId = useRequestAgent(request)
   const minutes = Math.round(botWorkedMs(request) / 60_000)
   const where = [
     request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName,
-    agentName(request.agentId, request.targetHostId),
+    agentName(agentId, request.targetHostId),
     minutes > 0 ? t('tasks.minutes', { count: minutes }) : null,
   ]
     .filter(Boolean)
@@ -792,12 +805,7 @@ function SourceLabel({ bot, request }: { bot: BotView; request: BotRequest }): R
 
 function ResultPill({ request }: { request: BotRequest }) {
   const { t } = useTranslation('bots')
-  const quietDone = (text: string) => (
-    <span className="kbr-result-done">
-      <span className="kbr-result-done__dot" aria-hidden />
-      {text}
-    </span>
-  )
+  const quietDone = (text: string) => <span className="kbr-result-done">{text}</span>
   switch (request.status) {
     case 'delivered': {
       const outcome = botDeliveryOutcome(request.delivery)
@@ -845,6 +853,9 @@ function ResultPill({ request }: { request: BotRequest }) {
     case 'approval_timeout':
       return <Badge variant="warning">{t('tasks.timeout')}</Badge>
     case 'failed':
+      if (interruptedRoutineId(request)) {
+        return <Badge variant="neutral">{i18n.t('routines:run.interrupted')}</Badge>
+      }
       return <Badge variant="error">{t('tasks.failed')}</Badge>
     case 'expired':
       return <Badge variant="neutral">{t('tasks.expired')}</Badge>

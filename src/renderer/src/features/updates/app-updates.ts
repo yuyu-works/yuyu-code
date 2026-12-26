@@ -1,10 +1,15 @@
-import type { UpdateStatus } from '@shared/updates'
+import {
+  isMissedUpdate,
+  isUpdateSilenced,
+  isUpdateSkipped,
+  type UpdateStatus,
+} from '@shared/updates'
 import { i18n } from '@renderer/lib/i18n'
 
 /** The app's update notice, shown only when there is something to do. */
 export type AppUpdateNotice =
   // waiting: the restart waits for this many working sessions to finish.
-  | { kind: 'ready'; version: string; waiting: number | null; beta?: boolean }
+  | { kind: 'ready'; version: string; waiting: number | null; beta?: boolean; missed?: boolean }
   // moves: Update moves the app to Applications first, off a read-only volume or, with
   // offSystemVolume, off a disk other than the startup disk.
   | {
@@ -13,9 +18,10 @@ export type AppUpdateNotice =
       moves: boolean
       offSystemVolume?: true
       beta?: boolean
+      missed?: boolean
     }
   | { kind: 'moving'; version: string; beta?: boolean }
-  | { kind: 'link'; version: string; beta?: boolean }
+  | { kind: 'link'; version: string; beta?: boolean; missed?: boolean }
   | { kind: 'downloading'; version: string; percent: number; beta?: boolean }
   | { kind: 'updated'; version: string; from: string; beta?: boolean }
 
@@ -33,8 +39,8 @@ export function appUpdateNotice(
   // A newer release replacing a ready update keeps its notice up as the download.
   if (
     state.kind === 'downloading' &&
-    (state.manual || state.replaces) &&
-    status.dismissed !== state.version
+    (state.manual || (state.replaces && !isUpdateSkipped(status, state.replaces))) &&
+    !isUpdateSilenced(status, state.version)
   )
     return {
       kind: 'downloading',
@@ -42,25 +48,29 @@ export function appUpdateNotice(
       percent: state.percent,
       ...(beta ? { beta: true } : {}),
     }
-  if (state.kind === 'ready' && status.dismissed !== state.version)
+  const offer = {
+    ...(beta ? { beta: true } : {}),
+    ...(isMissedUpdate(status) ? { missed: true } : {}),
+  }
+  if (state.kind === 'ready' && !isUpdateSilenced(status, state.version))
     return {
       kind: 'ready',
       version: state.version,
       waiting: status.restartWhenIdle
         ? status.restartWhenIdle.sessions + (status.restartWhenIdle.terminals ?? 0)
         : null,
-      ...(beta ? { beta: true } : {}),
+      ...offer,
     }
-  if (state.kind === 'available' && status.dismissed !== state.version) {
+  if (state.kind === 'available' && !isUpdateSilenced(status, state.version)) {
     return state.mode === 'install'
       ? {
           kind: 'available',
           version: state.version,
           moves: status.readOnly,
           ...(status.offSystemVolume ? { offSystemVolume: true } : {}),
-          ...(beta ? { beta: true } : {}),
+          ...offer,
         }
-      : { kind: 'link', version: state.version, ...(beta ? { beta: true } : {}) }
+      : { kind: 'link', version: state.version, ...offer }
   }
   if (status.updatedFrom && !updatedSeen)
     return {
@@ -92,6 +102,8 @@ export interface AppUpdateText {
 /** The app's update in words, with its one action. */
 export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
   const { version } = notice
+  const missed = 'missed' in notice && notice.missed
+  const waitingToRestart = notice.kind === 'ready' && notice.waiting !== null
   const text = (
     title: string,
     note: string,
@@ -99,7 +111,14 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
     action: AppUpdateAction | null,
     actionLabel = '',
     href: string | null = null,
-  ): AppUpdateText => ({ title, note, rowNote, action, actionLabel, href })
+  ): AppUpdateText => ({
+    title: missed ? i18n.t('updates:app.missed') : title,
+    note,
+    rowNote: missed && !waitingToRestart ? i18n.t('updates:app.missed') : rowNote,
+    action,
+    actionLabel,
+    href,
+  })
   switch (notice.kind) {
     case 'ready': {
       const { waiting } = notice
@@ -111,7 +130,7 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
             : i18n.t('updates:app.waitingSoon')
       return text(
         i18n.t('updates:app.ready', { version }),
-        waitingNote ?? i18n.t('updates:app.readyNote'),
+        waitingNote ?? i18n.t(missed ? 'updates:app.missedNote' : 'updates:app.readyNote'),
         waitingNote ?? i18n.t('updates:app.readyRow'),
         'restart',
         i18n.t('updates:app.restart'),

@@ -1,6 +1,7 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
 import type { SessionComputerUseState } from './ComputerUseState';
+import type { EmptyReply } from './EmptyReply';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
 import type { HostMessage, NoticeMessages, PermissionRuleMeta } from '../yuyu/HostMessage';
@@ -49,6 +50,7 @@ import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
 import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
 import type { ProjectIcon } from './ProjectIcon';
 import type { PendingSessionProvider, SessionProviderView } from './HostAdminModels';
+import type { WorktreeKeptRepository, WorktreeSavedCommits } from './WorktreeRemoval';
 
 export type HostConnectionKind = 'direct' | 'relay' | 'offline';
 export type HostPlatform = 'darwin' | 'linux' | 'win32';
@@ -235,7 +237,8 @@ export interface GitHubStarState {
   checkedAt?: number;
 }
 
-export type SessionPhase = 'needs_you' | 'running' | 'idle' | 'error';
+/** `background`: it replied, or holds its turn open, and waits on background tasks. */
+export type SessionPhase = 'needs_you' | 'running' | 'background' | 'idle' | 'error';
 export type SessionStatus = 'starting' | 'auth_required' | 'ready' | 'running' | 'awaiting_permission' | 'failed' | 'closed';
 export type PermissionMode = 'default' | 'accept_edits' | 'plan' | 'auto';
 export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
@@ -268,6 +271,10 @@ export interface SessionWorktree {
   baseOid: string;
   state: string;
   failure?: WorktreeFailure;
+  /** The repositories the last removal left on disk, and why. */
+  kept?: WorktreeKeptRepository[];
+  /** The commits its removal left no branch for, until the host restarts; absent from older hosts. */
+  saved?: WorktreeSavedCommits[];
 }
 
 export interface SessionViewer {
@@ -336,44 +343,6 @@ export interface SideChatAgent {
   name: string;
 }
 
-export type WorktreeRemoveChoice = 'branch' | 'worktree' | 'atStake';
-
-export interface LooseCommits {
-  count: number;
-  head: string;
-}
-
-export interface WorktreeRepositoryInspection {
-  repo: string;
-  path: string;
-  exists: boolean;
-  branchExists: boolean;
-  head?: string;
-  uncommitted: number;
-  unpushed: number;
-  merged: boolean;
-  loose?: LooseCommits;
-}
-
-export interface LooseWorktreeCommits {
-  path: string;
-  count: number;
-  head: string;
-  repoName?: string;
-}
-
-export interface WorktreeInspection {
-  exists: boolean;
-  branchExists: boolean;
-  head?: string;
-  uncommitted: number;
-  unpushed: number;
-  merged: boolean;
-  others: string[];
-  loose?: LooseCommits;
-  repositories?: WorktreeRepositoryInspection[];
-}
-
 export interface GitPanelChanges {
   staged: number;
   unstaged: number;
@@ -436,11 +405,20 @@ export interface SessionSummary {
   pr?: PullRequestRef;
   lastTurnReason?: string;
   lastTurn?: LastTurnInfo;
+  /** True while its running turn only waits on background work. */
+  waitsOnBackground?: boolean;
+  /** Whether background work is running; absent from hosts too old to tell. */
+  backgroundWork?: boolean;
+  /** How many background tasks it waits on, scheduled wake-ups left out; absent when it waits on none or nobody can count them. */
+  backgroundTasks?: number;
+  /** A restart, an update or a crash cut its running turn off. */
+  interrupted?: boolean;
   plan?: PlanProgress;
   bot?: BotSessionRef;
   canRetryBotWorkWithAgent?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
+  prepared?: boolean;
   mcpChanged?: string[];
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
@@ -454,6 +432,7 @@ export interface DiffLine {
   oldLine?: number;
   newLine?: number;
   text: string;
+  noNewline?: boolean;
 }
 
 export interface DiffFile {
@@ -491,6 +470,12 @@ export interface RequestText {
   access?: HostMessage[];
 }
 
+/** An MCP server's tool, as the computer resolved it for a permission request. */
+export interface McpToolRef {
+  server: string;
+  tool: string;
+}
+
 export interface PermissionRequest {
   requestId: string;
   sessionId: string;
@@ -499,9 +484,16 @@ export interface PermissionRequest {
   title: string;
   /** Of a title the computer itself wrote; an agent's own has none. */
   titleMessage?: HostMessage;
+  /** The command exactly as the computer sent it; undefined when it sent none. */
   command?: string;
   filePath?: string;
+  /** Every path of the call. */
+  locationPaths?: string[];
+  mcpTool?: McpToolRef;
   rawInput?: string;
+  /** Stands for an input the computer left out as too long. */
+  rawInputDigest?: ToolInputDigest;
+  /** The agent's own words about the call, never what it does. */
   description?: string;
   questionText?: string;
   summary: string;
@@ -555,6 +547,9 @@ export interface QuestionResult {
   secret?: boolean;
 }
 
+/** Why a question ended without an answer. */
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced';
+
 export interface AgentQuestion extends QuestionPrompt {
   requestId: string;
   sessionId: string;
@@ -566,6 +561,8 @@ export interface AgentQuestion extends QuestionPrompt {
   answeredQuestions?: QuestionResult[];
   answeredDevice?: FromDevice;
   resultKind?: string;
+  /** Set only on a question that ended without an answer, when the computer says why. */
+  questionEnd?: QuestionEnd;
 }
 
 export type ToolStatus = 'running' | 'pending' | 'done' | 'error' | 'cancelled';
@@ -864,6 +861,13 @@ export interface ConfigChoice {
   modelId?: string;
 }
 
+export type PendingConfigWait = 'turn' | 'background' | 'restarting';
+
+export interface PendingConfig {
+  value: string;
+  wait: PendingConfigWait;
+}
+
 export interface SessionConfig {
   id: string;
   category: string;
@@ -876,6 +880,8 @@ export interface SessionConfig {
   idleOnly?: boolean;
   // A boolean's inherited value when value is 'default'; null until resolved.
   defaultValue?: boolean | null;
+  // Target value scheduled to apply once the current turn, background work, or restart finishes.
+  pending?: PendingConfig;
 }
 
 export interface SessionCommand {
@@ -991,6 +997,7 @@ export interface OutputSpeedSample {
   ms: number;
   approx: boolean;
   firstTokenMs?: number;
+  streamedTokens?: number;
 }
 
 export interface OutputSpeedReading {
@@ -1006,11 +1013,44 @@ export interface OutputSpeedTotals {
   since?: number;
 }
 
+export interface OutputSpeedFirstToken {
+  ms: number;
+  requests: number;
+}
+
 export interface OutputSpeed {
   last: OutputSpeedSample;
   recent: OutputSpeedReading[];
   turn: OutputSpeedTotals;
   session: OutputSpeedTotals;
+  firstToken?: OutputSpeedFirstToken;
+}
+
+export const OUTPUT_SPEED_MIN_TOKENS = 50;
+export const OUTPUT_SPEED_MIN_MS = 500;
+
+/**
+ * Output speed from the first token on, matching `src/shared/output-speed.ts`'s `generationSpeed`.
+ * Returns undefined when fewer than 50 tokens streamed, streaming lasted less than 500 ms, or the
+ * rate is slower than with the wait included.
+ */
+export function generationSpeed(sample: OutputSpeedSample): number | undefined {
+  if (sample.firstTokenMs === undefined) return undefined;
+  const streamedMs = sample.ms - sample.firstTokenMs;
+  if (streamedMs < OUTPUT_SPEED_MIN_MS) return undefined;
+  const streamedTokens = sample.streamedTokens;
+  if (streamedTokens === undefined || streamedTokens < OUTPUT_SPEED_MIN_TOKENS) return undefined;
+  const rate = (streamedTokens * 1000) / streamedMs;
+  const overall = sample.ms > 0 ? (sample.tokens * 1000) / sample.ms : 0;
+  return rate < overall ? undefined : rate;
+}
+
+/** Average wait for the first token in milliseconds; undefined when no requests were timed. */
+export function firstTokenAverageMs(
+  firstToken: OutputSpeedFirstToken | undefined,
+): number | undefined {
+  if (firstToken === undefined || firstToken.requests <= 0) return undefined;
+  return firstToken.ms / firstToken.requests;
 }
 
 export interface LastRequest {
@@ -1045,7 +1085,10 @@ export interface SessionThread {
   queuedMessages: QueuedMessage[];
   suggestion?: string;
   status?: SessionStatus;
+  updatedAt?: number;
   waitingBackground?: boolean;
+  /** The turns that ended though the agent returned nothing. */
+  emptyReplies?: EmptyReply[];
   noRewind?: boolean;
   rewound?: SessionRewound;
   heldOutside?: boolean;

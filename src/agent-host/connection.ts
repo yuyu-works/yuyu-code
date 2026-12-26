@@ -42,6 +42,13 @@ export interface PermissionRequest {
   options: PendingPermission['options']
   /** An ask's questions, answered together; `options` then serves a client that lacks them. */
   questions?: PendingQuestion[]
+  /** The card shows all of `questions` at once, instead of one at a time. */
+  questionsTogether?: true
+  /**
+   * The user's own rules want this request asked, so no saved allow answers it and the card
+   * offers none.
+   */
+  mustAsk?: true
   /** A plan to approve, as Markdown; the host numbers it among the session's plans. */
   plan?: string
   /** An MCP server's request: a form, answered with its values, or a page to open. */
@@ -74,7 +81,17 @@ export interface PermissionRequest {
   pluginChecked?: true
   /** A TRAE edit failed the live access check. Do not use a cached tier to answer it. */
   requireTraeApproval?: true
+  /** The agent says the work that asks is running, so it is no leftover of an old history. */
+  running?: true
+  /** A plugin wants the user asked before the tool runs, so no permission mode answers it. */
+  askedByPlugin?: true
 }
+
+/**
+ * What became of a tool shown to plugins before it ran: the user approved it when one had them
+ * asked, or it does not run and the agent reads `stop` instead.
+ */
+export type ToolStop = { stop: string } | { approved: true }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
 export type PermissionAnswer =
@@ -121,13 +138,20 @@ export interface SessionTarget {
   /** 当前会话是否存在订阅 `session.permissionRequested` 预检钩子的插件（用于 0 开销跳过未装插件会话）。 */
   hasPermissionPlugins?(): boolean
   /**
-   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：插件可拒绝但不能批准。
+   * 在自动放行前执行已安装插件的权限预检钩子（PLUG-7）：此处只返回拒绝；批准仅在请求将展示给用户时生效。
    * 未被插件拒绝时返回 null，被拒绝时记录插件拒绝条目并返回拒绝答复。
    */
   checkPermissionPlugin?(
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer | null>
+  /** Whether a plugin looks at every tool before it runs, so nothing is worked out when none does. */
+  hasToolPlugins?(): boolean
+  /**
+   * Shows a tool about to run to those plugins, whether or not it needs a permission; null lets it
+   * go on as it would. Only the agents in `TOOL_STOP_AGENTS` can wait for it.
+   */
+  beforeTool?(request: PermissionRequest, signal: AbortSignal): Promise<ToolStop | null>
   /**
    * Sends `text` as the user's own message, such as the note that sends a plan back: at once when
    * the session can start a turn, else behind its queue. With `approval`, the message is the
@@ -197,6 +221,8 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
+  /** Requests to the agent's own MCP servers, through its proxy. */
+  fetch?: typeof globalThis.fetch
   /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
   limitsObserved?(limits: PlanLimit[], now: number): void
   /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
@@ -260,6 +286,15 @@ export interface AgentInit {
     authStatus?: boolean
     /** Messages sent into a running turn. */
     steering: boolean
+    /**
+     * Takes `quiet` steers: the agent reads one at its next step, the running tool goes on, and one
+     * left unread when the turn ends or is stopped starts nothing.
+     */
+    quietSteering?: boolean
+    /** Reads a `betweenSteps` steer at its next step, where the others would stop or move work. */
+    stepSteering?: boolean
+    /** Holds a `behindCalls` steer natively until running calls finish and reports when it is read. */
+    behindCallsSteering?: boolean
     /** Cuts a session's conversation before a turn, for an edit from a message. */
     rewind?: boolean
     /** The cut also takes back the files the agent changed since, staged as the edit goes back. */
@@ -274,11 +309,6 @@ export interface AgentInit {
     mcpSse: boolean
     /** MCP servers the agent starts as programs and talks to over stdio. */
     mcpStdio: boolean
-    /**
-     * Merges a server it is handed key by key into a server of the same name in its own
-     * configuration instead of replacing it, so a library server must not take that name.
-     */
-    mcpMergesSameName?: boolean
     prompt: PromptCapabilities
   }
   authMethods: AuthMethodInfo[]
@@ -437,6 +467,8 @@ export interface SideAnswerEvents {
 }
 
 export interface SideAnswer {
+  /** The hidden session that answered, when it had one of its own. */
+  sessionId?: string
   text: string
   /** True when the agent gave a note in place of an answer. */
   synthetic: boolean
@@ -677,6 +709,14 @@ export interface SteerReceipt {
   /** The agent never will, such as after a stop or once its process is gone: it is still Kettu's. */
   unread(): void
 }
+/** The steering of an agent that reads every message between two steps, once its version does. */
+export const steersInEveryWay = (
+  on: boolean,
+): { steering: boolean; quietSteering: boolean; stepSteering: boolean } => ({
+  steering: on,
+  quietSteering: on,
+  stepSteering: on,
+})
 
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
@@ -712,6 +752,18 @@ export interface PromptOptions {
    * every stop for the user's can be told otherwise.
    */
   stoppedForMessage?: boolean
+  /** A note for the agent alone, which no user sees; only with the `quietSteering` capability. */
+  quiet?: boolean
+  /**
+   * The message stops nothing the agent does: it reads it between two steps. Sent into work under
+   * way only to agents with the `stepSteering` capability.
+   */
+  betweenSteps?: true
+  /**
+   * Called as the agent takes a `betweenSteps` message, by those that can tell when they read it:
+   * resolves false when a stop or the end of the agent's process came before that.
+   */
+  read?(read: Promise<boolean>): void
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -732,6 +784,12 @@ export interface SessionOptions {
   skillRoots?: readonly string[]
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
   localPlugins?: readonly string[]
+  /**
+   * The session's Bot takes nothing the user installed on the computer: the agent leaves out the
+   * skills and servers of the user's own configuration, as far as its harness can. The project's
+   * own stay.
+   */
+  leaveOwnOut?: true
   /** Set for a session Kettu opens for itself, which no thread shows and nobody sees. */
   hidden?: HiddenPurpose
   /**
@@ -843,6 +901,8 @@ export interface SessionOptions {
    * load because its process still has it open goes on as it is.
    */
   quiet?: boolean
+  /** The session's project was given another folder since the agent last had it. */
+  folderMoved?: boolean
   /** 单会话静态模型服务商直连启动参数（仅在会话显式选用服务商时设置）。 */
   providerLaunch?: SessionProviderLaunchSpec
   /**
@@ -915,6 +975,9 @@ export interface CollectOptions {
   onActivity?: () => void
 }
 
+/** `missing`: the agent has nothing of the session left, so only Kettu's own copy changes. */
+export type UpstreamSync = void | 'missing'
+
 /** Keep the entire reply together until the caller verifies the session's account. */
 export interface LiveUsage {
   limits: PlanLimit[]
@@ -954,6 +1017,8 @@ export interface AgentConnection {
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
   readAuthStatus?(options?: { force?: boolean }): Promise<void>
+  /** Drops the models it keeps, so the next session or options read asks the agent again. */
+  refreshModels?(): Promise<void>
   logout(): Promise<void>
 
   /**
@@ -969,6 +1034,11 @@ export interface AgentConnection {
    * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
    */
   ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
+  /**
+   * Whether the user gave an open session this title in the agent itself, for an agent that stores
+   * its own titles and the user's alike; null when that cannot be read now.
+   */
+  titleRenamed?(sessionId: string, title: string): Promise<boolean | null>
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
@@ -1008,12 +1078,13 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
-  closeSession(sessionId: string): Promise<void>
-  deleteSession(sessionId: string): Promise<void>
+  /** `waitExit`: settles only once a process of the session's own has exited, or rejects. */
+  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void>
+  deleteSession(sessionId: string): Promise<UpstreamSync>
   /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
-  archiveSession?(sessionId: string): Promise<void>
+  archiveSession?(sessionId: string): Promise<UpstreamSync>
   /** Restores an archived session upstream when `capabilities.archiveSession` is true. */
-  unarchiveSession?(sessionId: string): Promise<void>
+  unarchiveSession?(sessionId: string): Promise<UpstreamSync>
   /** Syncs a session's display title upstream when `capabilities.renameSession` is true. */
   renameSession?(sessionId: string, title: string): Promise<void>
   listSessions(

@@ -4,6 +4,9 @@ import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes'
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
 import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
+import { formatBytes } from '../state/DeviceCache';
+import { showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
+import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
 import { showAppToast } from '../components/ToastOverlay';
 import { UsageLimitsRings } from '../components/UsageLimitsRings';
@@ -559,15 +562,42 @@ export struct UsageTabView {
           .backgroundColor(this.palette.subtle).onClick(() => { void this.refresh(); });
       }.padding(12).width('100%').backgroundColor(this.palette.card).borderRadius(16).margin({ top: 10 })
     }
-    if (this.store.usage!.status?.scanning && this.store.usage!.status!.scanning!.bytes > 0) {
-      Column({ space: 8 }) {
-        Text(this.t("Reading agents’ logs", '正在读取智能体日志') + ' · ' + this.store.usage!.status!.scanning!.doneFiles + ' / ' +
-          this.store.usage!.status!.scanning!.files).fontSize(this.font(13)).fontColor(this.palette.ink);
-        Progress({ value: this.store.usage!.status!.scanning!.doneBytes, total: this.store.usage!.status!.scanning!.bytes })
-          .width('100%').color(this.palette.control);
-      }.alignItems(HorizontalAlign.Start).padding(14).width('100%').backgroundColor(this.palette.card)
-        .borderRadius(16).margin({ top: 12 })
+    if (showUsageReading(this.store.usage!, this.selection.agentId)) {
+      this.Reading();
     }
+  }
+
+  private readSince(): string {
+    const first = usageLogStart(this.store.usage?.status ?? null);
+    if (first === null) return '';
+    const day = UsageFormat.day(first, this.strings.language);
+    return this.t(`Since ${day}. Usage appears when the logs are read.`, `从 ${day} 起，读完自动补上`);
+  }
+
+  @Builder
+  private Reading() {
+    Column({ space: 10 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Row({ space: 9 }) {
+          TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: this.font(14), reduceMotion: this.store.reduceMotion });
+          Text(this.t('Reading the agents’ logs', '正在读取智能体的日志'))
+            .fontSize(this.font(15)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).flexShrink(1);
+        }.padding({ right: 6 })
+        Text(formatBytes(this.store.usage?.status?.scanning?.doneBytes ?? 0) + ' / ' +
+          formatBytes(this.store.usage?.status?.scanning?.bytes ?? 0))
+          .fontSize(this.font(13.5)).fontColor(this.palette.ink3);
+      }.width('100%')
+      if (usageNeverCounted(this.store.usage!.page, this.selection.agentId) && this.readSince().length > 0) {
+        Row({ space: 5 }) {
+          ForEach(usageLogMarks(this.store.usage?.status ?? null), (id: string) => {
+            AgentBubble({ agentId: id, agentName: id, isDark: this.palette.app === DARK_PALETTE.app,
+              bubbleColor: '#00000000', bubbleSize: 20 }).accessibilityLevel('no');
+          }, (id: string): string => id)
+          Text(this.readSince()).fontSize(this.font(12.5)).fontColor(this.palette.ink3).flexShrink(1);
+        }
+      }
+    }.alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 13, bottom: 13 })
+      .width('100%').backgroundColor(this.palette.subtle).borderRadius(20).margin({ top: 12 }).accessibilityGroup(true)
   }
 
   @Builder
@@ -591,7 +621,18 @@ export struct UsageTabView {
       if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageHostState) => host.online)) {
         this.Filters();
         if (this.store.usage!.page) {
-          if (this.store.usage!.page!.summary.days.length === 0 && this.store.usage!.page!.summary.first === null) {
+          if (usageNeverCounted(this.store.usage!.page, this.selection.agentId) &&
+            showUsageReading(this.store.usage!, this.selection.agentId)) {
+            Row({ space: 8 }) {
+              ForEach([0, 1], () => {
+                Column({ space: 10 }) {
+                  Row().width(58).height(12).borderRadius(6).backgroundColor(this.palette.subtle);
+                  Row().width('70%').height(24).borderRadius(6).backgroundColor(this.palette.subtle);
+                  Row().width('100%').height(32).borderRadius(6).backgroundColor(this.palette.subtle);
+                }.alignItems(HorizontalAlign.Start).padding(14).layoutWeight(1).backgroundColor(this.palette.card).borderRadius(18).border({ width: 1, color: this.palette.lineSubtle })
+              })
+            }.width('100%').margin({ top: 12 }).accessibilityLevel('no')
+          } else if (this.store.usage!.page!.summary.days.length === 0 && this.store.usage!.page!.summary.first === null) {
             this.Empty(this.t('No usage yet', '暂无用量'), this.store.usage!.status?.fromComputer ?
               this.t('Usage appears here as the agents run.', '智能体运行后，用量将显示在这里。') :
               this.t('To include terminal sessions, turn on Usage on this computer in Yuyu Code settings.',
@@ -600,7 +641,7 @@ export struct UsageTabView {
             this.Dashboard();
           }
           if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
-            Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + this.store.usage!.page!.summary.pricesAsOf +
+            Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + (this.store.usage!.page?.summary.pricesAsOf ?? '') +
               this.t('. Subscription charges may differ.', '。订阅的实际费用可能不同。'))
               .fontSize(this.font(12.5)).fontColor(this.palette.ink3).padding({ top: 12, left: 4, right: 4 });
           }

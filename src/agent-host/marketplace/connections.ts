@@ -11,6 +11,7 @@ import type {
   McpOAuth,
   McpSpec,
 } from '@shared/marketplace'
+import { hostFetch } from '../network'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
@@ -45,8 +46,8 @@ export interface ConnectionsDeps {
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
   /**
-   * A server's fixed headers and filled inputs, which the probe sends as agents would; none while
-   * they wait to be confirmed for its address.
+   * The probe sends the same headers as agents. Throws before the probe when a required value
+   * is missing or saved keys await confirmation for this address.
    */
   headers(server: MarketServer): Record<string, string>
   /** Asks main to keep a sign-in, or with null to forget it. */
@@ -106,9 +107,9 @@ export class MarketConnectionsService {
   private lastSaved = 0
 
   constructor(private readonly deps: ConnectionsDeps) {
-    this.fetch = deps.fetch ?? fetch
+    this.fetch = deps.fetch ?? hostFetch
     this.publicFetch =
-      deps.publicFetch ?? (deps.fetch && deps.fetch !== fetch ? deps.fetch : defaultPublicFetch)
+      deps.publicFetch ?? (deps.fetch && deps.fetch !== hostFetch ? deps.fetch : defaultPublicFetch)
     this.now = deps.now ?? Date.now
   }
 

@@ -3,20 +3,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
-import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
+import { calm } from './team-flows.mjs';
+import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
+import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
+import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const PHONE = { windowWidthVp: 390, windowHeightVp: 840 };
 const TABLET = { windowWidthVp: 1200, windowHeightVp: 800 };
 const SESSION = 'macbook/s-1';
 
 /**
- * The app's main page on 陈默's phone, or on a larger screen, with 支付组 open. `before` can change what there is before
- * the page comes up.
+ * The app's main page on 陈默's phone or that of `name`, or on a larger screen, with 支付组 open. `before` can change
+ * what there is before the page comes up.
  */
-async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} } = {}) {
-  const team = await openTeam(server);
+async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, before = () => {} } = {}) {
+  const team = await openTeam(server, name);
   const { app, pages, world } = team;
   const store = {
     ...pages.store, reduceMotion: true, activeSessionId: null, activeThread: { entries: [] }, newlyPairedHostId: '',
@@ -37,8 +43,9 @@ async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} }
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
-    appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', handleActiveCertVerifyBackPress: () => false,
-    artifactTitles: undefined,
+    appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+    backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
+    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' },
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
   await before({ ...team, store });
@@ -182,7 +189,7 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     });
     const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
     assert.equal(inbox(), '');
-    await askToJoin(world, chen, { kind: COMPUTER });
+    const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
     await app.desk.refresh();
     assert.equal(inbox(), ' 1');
     store.needs = [{ id: 'one' }, { id: 'two' }];
@@ -190,14 +197,20 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     await pick('全部电脑');
     assert.equal(count(name), 1);
     assert.equal(inbox(), ' 3');
-    // A device leads to the people of its team, and back is the inbox, with the computers in front all the while.
+    // The approval opens over the inbox and leaves the underlying computer view in place.
     press(page, 'overview');
     says();
-    overview.onOpenTeam(teamId);
-    has(says(), '你的新电脑', '邀请、改角色、停用和移出');
-    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview', 'team_page']);
+    overview.onOpenWaiting(teamId, requestId);
+    assert.equal(page.teamStep?.id, `device ${requestId}`);
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
+    // A device that somebody has seen to is told of among the members, where nothing is to be approved any more.
+    overview.onOpenTeam(teamId);
+    assert.equal(page.teamStep, null);
+    assert.deepEqual(page.navStack.map(({ kind, teamPage }) => [kind, teamPage]),
+      [['overview', undefined], ['team_page', 'members']]);
+    assert.equal(page.onBackPress(), true);
     assert.equal(page.onBackPress(), true);
     assert.equal(count(name), 1);
   }
@@ -284,4 +297,172 @@ test('with teams switched off the main page is as before', async () => {
   has(phone.says(), 'layers 全部 chevron-down overview search');
   const tablet = await mainPage({ screen: TABLET, before: off });
   assert.deepEqual([tablet.count('HomeSessionsTab'), tablet.count('HdsTabs')], [1, 0]);
+});
+
+
+test('a device in the team home opens approval for that request', async () => {
+  const { app, world, chen, page, says } = await mainPage();
+  const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
+  await app.desk.refresh();
+  has(says(), '你的新电脑');
+  press(page, '你的新电脑');
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
+  assert.equal(page.onBackPress(), true);
+  assert.equal(page.teamStep, null);
+});
+
+test('a revoked phone starts a fresh request from the team home', async () => {
+  const { app, world, device, page, says } = await mainPage();
+  await world.revoke(device);
+  await app.desk.refresh();
+  has(says(), '这台手机被注销了');
+  assert.equal(world.requests.length, 0);
+  press(page, '重新核准这台手机');
+  await until(() => page.teamStep?.id === 'start');
+  assert.equal(world.requests.length, 1);
+  assert.equal(app.team(OFFICIAL).asking.requestId, world.requests[0].requestId);
+});
+
+test('an incoming invite opens its preview and joins only after the page action', async () => {
+  let pending;
+  const { app, world, page, pages, says } = await mainPage({
+    before: ({ pages }) => {
+      pages.parts.takeTeamInvite = () => {
+        const invite = pending;
+        pending = null;
+        return invite;
+      };
+    },
+  });
+  const token = 'A'.repeat(43);
+  const invite = readTeamInvitation(`${pages.official.activeInstance.origin}/team/invite#${token}`);
+  assert.ok(invite);
+  const seen = [];
+  const preview = {
+    teamId: world.teamId, name: '邀请里的团队', inviterName: '林晓', projectCode: '',
+    recovery: { isByCompany: false, fingerprint: '' }, isChecked: false, expiresAt: app.now + 60_000,
+  };
+  app.desk.preview = async (input) => { seen.push(['preview', input]); return preview; };
+  app.desk.join = async (input, selected) => { seen.push(['join', input, selected]); return null; };
+  pages.parts.accountSession.state = { status: 'signedIn', reading: { account: { id: app.desk.state().servers[0].accountId } } };
+  // It may come while the app is locked, and waits for the user then.
+  page.security = { locked: true };
+  page.onSecurityChange();
+  pending = invite;
+  page.teamInviteArrival = 1;
+  page.consumeTeamInvite();
+  await soon();
+  assert.deepEqual([page.teamStep, seen, pending], [null, [], invite]);
+  page.security = { locked: false };
+  page.onSecurityChange();
+  await soon();
+  has(says(), '邀请里的团队', '林晓');
+  assert.deepEqual(seen, [['preview', invite]]);
+  app.now += 500;
+  press(page, '加入团队');
+  await soon();
+  assert.deepEqual(seen, [['preview', invite], ['join', invite, preview]]);
+});
+
+test('the revoked team home starts a fresh approval request for this phone', async () => {
+  const { app, world, device, page, pages, says } = await mainPage({ server: SHANQUE });
+  pages.instance = { ...pages.instance, personalAllowed: false };
+  await world.revoke(device);
+  await app.desk.refresh();
+  assert.equal(app.team().farewell?.reason, 'revoked');
+  assert.equal(app.team().asking, null);
+  has(says(), '这台手机被注销了', '重新核准这台手机');
+  hasNot(says(), '回到我的电脑');
+
+  press(page, '重新核准这台手机');
+  await until(() => (app.team().asking?.requestId ?? '').length > 0);
+
+  const { requestId } = app.team().asking;
+  assert.equal(world.request(requestId).accountId, pages.app.desk.state().servers[0].accountId);
+  assert.ok(page.teamStep);
+});
+
+test('the devices page revokes the selected device only after confirmation', async () => {
+  const verified = [];
+  let routeProps;
+  const { app, world, chenComputer, device, page, pages, says } = await mainPage({
+    before: ({ pages }) => {
+      const TeamPage = pages.parts.TeamPage;
+      pages.parts.TeamPage = Object.assign((props) => {
+        routeProps = props;
+        return TeamPage(props);
+      }, { struct: TeamPage.struct });
+      pages.parts.securityLock = {
+        confirmIdentity: async (title) => { verified.push(title); return 'success'; },
+      };
+    },
+  });
+  const isRevoked = ({ id }) => world.team.state.devices.get(hexOf(id)).revoked;
+  has(says(), '设备与安全');
+  press(page, '设备与安全');
+  says();
+  // The nested renderer creates a fresh child on each draw. Mount that route's props to keep row expansion.
+  const devicesPage = pages.open('TeamPage', routeProps);
+  press(devicesPage, 'computer 电脑');
+  press(devicesPage, '注销');
+  assert.equal(page.teamStep?.title, '注销这台电脑？');
+  app.now += 500;
+  press(page, '取消');
+  assert.equal(page.teamStep, null);
+  assert.deepEqual(verified, []);
+  assert.equal(isRevoked(chenComputer), false);
+
+  press(devicesPage, '注销');
+  assert.equal(page.teamStep?.title, '注销这台电脑？');
+  app.now += 500;
+  press(page, '注销');
+  await until(() => isRevoked(chenComputer) && page.teamStep === null);
+  assert.equal(isRevoked(device), false);
+  assert.deepEqual(verified, ['确认是你本人，再注销这台设备']);
+});
+
+test('the keys of a team that its server lacks go once the user has said so, and not behind the lock', async () => {
+  const { app, world, page, says } = await mainPage({ server: SHANQUE, name: 'lin' });
+  world.isMember = () => false;
+  await app.desk.refresh();
+  has(says(), '团队记录对不上，已经停下');
+  const dialogs = [];
+  page.getUIContext = () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) });
+  press(page, '从列表中移除');
+  await calm();
+  assert.deepEqual([dialogs.length, app.safe.keys.size], [1, 1]);
+  // A dialog of the system stays there while the app locks.
+  page.security = { locked: true };
+  dialogs[0].secondaryButton.action();
+  await calm();
+  assert.equal(app.safe.keys.size, 1);
+  page.security = { locked: false };
+  // The server is asked once more before they go, and one tap is enough for that.
+  const answer = Promise.withResolvers();
+  app.delay = () => answer.promise;
+  dialogs[0].secondaryButton.action();
+  await calm();
+  has(says(), '从列表中移除');
+  assert.ok(!labels(page).includes('从列表中移除'));
+  answer.resolve();
+  await until(() => app.desk.state().servers.length === 0);
+  assert.equal(app.safe.keys.size, 0);
+});
+
+test('what a team has open goes away with the lock and is back as soon as the app is open', async () => {
+  const { app, world, chen, page, says } = await mainPage();
+  const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
+  await app.desk.refresh();
+  says();
+  press(page, '你的新电脑');
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
+  // The page itself tells its pages, so they do not wait for the next look at the team.
+  const lock = (locked) => {
+    page.security = { locked };
+    page.onSecurityChange();
+  };
+  lock(true);
+  assert.equal(page.teamStep, null);
+  lock(false);
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
 });

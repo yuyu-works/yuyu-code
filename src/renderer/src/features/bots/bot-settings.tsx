@@ -1,5 +1,6 @@
 // Bot settings: fourteen pages under a left list, one page at a time, like App Settings.
 
+import { isPortError } from '@shared/port-rpc'
 import { KETTU_SERVER } from '@shared/mcp-call'
 import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -28,25 +29,16 @@ import {
   Edit02Icon,
   Folder02Icon,
   InboxIcon,
-  Key01Icon,
-  MessageMultiple01Icon,
-  Note01Icon,
   Notification01Icon,
   PauseCircleIcon,
-  PencilEdit02Icon,
   PieChartIcon,
   Robot01Icon,
   ServerStack01Icon,
-  Settings02Icon,
   Shield01Icon,
-  ShieldUserIcon,
   SparklesIcon,
   SquareLock01Icon,
-  SquareLock02Icon,
   TimeScheduleIcon,
-  UserGroupIcon,
-  UserIcon,
-  UserLock01Icon,
+  ToolsIcon,
   UserSquareIcon,
   Wrench01Icon,
   ZapIcon,
@@ -83,6 +75,7 @@ import {
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import { hostReachable } from '@shared/host-reach'
 import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_PAGE_GROUPS,
@@ -107,6 +100,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { mapWslPathToWindows } from '@shared/wsl-path'
@@ -152,17 +146,19 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
+import { BotDescriptionField } from './bot-description-field'
 import {
   mergeGrants,
-  summaryOf,
   useBotChannels,
   useBotChatCount,
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
+import { BotToolsAdd, BotToolsPage } from './bot-tools-page'
 import { BotSettingsStyles } from './bot-settings-styles'
-import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
+import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
+import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
 import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
@@ -171,18 +167,15 @@ import { RoleEditor } from './new-bot-page'
 import { BotAutoRoutingSettingsBlock, PersonalAgentSettingsBlock } from './personal-settings-blocks'
 import { SshAuditRow, SshGrantRow } from './ssh-grant-rows'
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
-import {
-  NewWebhookPage,
-  WebhookPage,
-  WebhookRows,
-  WebhookSecretDialog,
-  type MadeSecret,
-} from './webhook-entries'
+import { NewWebhookPage, WebhookRows, WebhookSecretDialog } from './webhook-entries'
+import { WebhookPage } from './webhook-page'
+import type { MadeSecret } from './webhook-view'
 import './bot-pages.css'
 
 const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
   role: UserSquareIcon,
   agent: SparklesIcon,
+  tools: ToolsIcon,
   projects: Folder02Icon,
   ssh: ServerStack01Icon,
   space: InboxIcon,
@@ -190,7 +183,6 @@ const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
   webhooks: ZapIcon,
   routines: TimeScheduleIcon,
   bots: Robot01Icon,
-  fences: SquareLock02Icon,
   notifications: Notification01Icon,
   limits: PieChartIcon,
   computer: ComputerIcon,
@@ -200,7 +192,7 @@ const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
 type EntryView =
   | { kind: 'list' }
   | { kind: 'channel'; key: string }
-  | { kind: 'hook'; id: string }
+  | { kind: 'hook'; id: string; created?: boolean }
   | { kind: 'new-hook' }
   | { kind: 'routine'; id: string }
   | { kind: 'new-routine' }
@@ -325,7 +317,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               <WebhookPage
                 bot={bot}
                 hookId={entryView.id}
-                homeName={homeName}
+                created={entryView.created}
                 onBack={backToList}
                 onSecret={setMadeSecret}
               />
@@ -333,10 +325,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             {entryView.kind === 'new-hook' && (
               <NewWebhookPage
                 bot={bot}
-                homeName={homeName}
                 onBack={backToList}
-                onCreated={(next) => {
-                  setEntryView({ kind: 'list' })
+                onCreated={(id, next) => {
+                  setEntryView({ kind: 'hook', id, created: true })
                   setMadeSecret(next)
                 }}
               />
@@ -365,6 +356,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
     ),
     agent: () => <ModelSection bot={bot} home={home} />,
+    tools: () => <BotToolsPage bot={bot} home={home} />,
     projects: () => <ProjectsPage bot={bot} home={home} targets={targets} />,
     ssh: () => <SshPage bot={bot} home={home} targets={targets} />,
     space: () => <SpacePage bot={bot} home={home} />,
@@ -393,7 +385,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       />
     ),
     bots: () => <OtherBotsPage bot={bot} />,
-    fences: () => <FencesPage bot={bot} />,
     notifications: () => <NotificationsSection bot={bot} />,
     limits: () => <LimitsSection bot={bot} />,
     computer: () => (
@@ -473,10 +464,13 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               aria-labelledby={`bot-settings-heading-${activePage}`}
               className="kbs-sec"
             >
-              <header className="k-page-head">
+              <header
+                className={activePage === 'tools' ? 'k-page-head kbs-head--act' : 'k-page-head'}
+              >
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
                   {t(`manage.pages.${activePage}`)}
                 </h1>
+                {activePage === 'tools' && <BotToolsAdd bot={bot} home={home} />}
                 <p className="ui-as-page-sub k-page-sub">
                   {t(`manage.pageSubs.${activePage}`, { name })}
                 </p>
@@ -890,6 +884,27 @@ function BotIdentity({
   )
 }
 
+function DescriptionSection({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <BotDescriptionField
+      value={draft ?? bot.description}
+      note={t('manage.descriptionNote')}
+      onChange={setDraft}
+      onDone={() => {
+        if (draft === null) return
+        if (draft.trim() === bot.description) return setDraft(null)
+        void save({ description: draft.trim() }).then((updated) => {
+          // What was typed since stays; so does a description that could not be saved.
+          if (updated) setDraft((now) => (now === draft ? null : now))
+        })
+      }}
+    />
+  )
+}
+
 function RoleSection({
   bot,
   home,
@@ -919,7 +934,6 @@ function RoleSection({
     const expectedRoleHash = baseRoleHashRef.current
     const pending = save({
       roleMarkdown: role,
-      description: summaryOf(role),
       ...(expectedRoleHash ? { expectedRoleHash } : {}),
     })
       .then((updated) => {
@@ -948,6 +962,7 @@ function RoleSection({
     <>
       <BotIdentity bot={bot} homeName={homeName} homePlatform={homePlatform} />
       <PersonalAgentSettingsBlock bot={bot} home={home} />
+      <DescriptionSection key={bot.id} bot={bot} />
       <section aria-label="ROLE.md" className="k-group">
         <GroupLabel
           group={{
@@ -1001,7 +1016,7 @@ function RoleSection({
             onBlur={() => {
               void saveRole()
             }}
-            foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
+            foot={[t('manage.roleKeepsDescription'), t('manage.roleMarkdown')]}
           />
         ) : (
           <RowGroup>
@@ -1140,7 +1155,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         entryId: ask.entryId,
         decision,
         ...(decision === 'decline' || !requestedPath
-          ? {}
+          ? ask.handoff && { projectMode: 'all_projects' as const, projectPaths: [] }
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
@@ -1168,17 +1183,19 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         : t('targetAccess.askWrite')
   const title = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-    : ask.unregisterProjectOnly
-      ? ask.projectName
-        ? t('targetAccess.askRowUnregisterProject', { name })
-        : t('targetAccess.askRowUnregisterProjects', {
-            count: ask.unregisterProjectCount ?? 1,
-          })
-      : ask.registerProjectOnly
-        ? t('targetAccess.askRowRegisterProject', { name })
-        : isFolderMigration
-          ? t('targetAccess.askRowMigrateProject', { name })
-          : t('targetAccess.askRow', { what, name })
+    : ask.handoff
+      ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+      : ask.unregisterProjectOnly
+        ? ask.projectName
+          ? t('targetAccess.askRowUnregisterProject', { name })
+          : t('targetAccess.askRowUnregisterProjects', {
+              count: ask.unregisterProjectCount ?? 1,
+            })
+        : ask.registerProjectOnly
+          ? t('targetAccess.askRowRegisterProject', { name })
+          : isFolderMigration
+            ? t('targetAccess.askRowMigrateProject', { name })
+            : t('targetAccess.askRow', { what, name })
   const meta = [
     ...(isFolderMigration && ask.existingFolderGrantLevel
       ? [t('grants.folderKind'), t(`grants.levels.${ask.existingFolderGrantLevel}`)]
@@ -1206,6 +1223,15 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerSsh('decline')}>
               {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : ask.handoff ? (
+          <>
+            <SetButton disabled={busy} onClick={openSource}>
+              {t('tasks.handleInChat')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.handoffDecline')}
             </SetButton>
           </>
         ) : canAnswerTarget && ask.unregisterProjectOnly ? (
@@ -1277,11 +1303,13 @@ function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh
   const asks = (bot.grantAsks ?? []).filter((ask) => botGrantAskPage(ask) === page)
   if (asks.length === 0) return null
   return (
-    <Section label={t('manage.pendingGrants')} count={asks.length}>
-      {asks.map((ask) => (
-        <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
-      ))}
-    </Section>
+    <ProtectedSurface surface="permission" scope="settings">
+      <Section label={t('manage.pendingGrants')} count={asks.length}>
+        {asks.map((ask) => (
+          <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
+        ))}
+      </Section>
+    </ProtectedSurface>
   )
 }
 
@@ -1796,59 +1824,6 @@ function OtherBotsPage({ bot }: { bot: BotView }) {
   )
 }
 
-/** Who reaches how far, by who called it: facts, no switches. */
-const CALLERS = [
-  { key: 'you', icon: UserIcon, level: 'grants' },
-  { key: 'routines', icon: TimeScheduleIcon, level: 'grants' },
-  { key: 'channels', icon: BubbleChatIcon, level: 'read' },
-  { key: 'webhooks', icon: ZapIcon, level: 'read' },
-  { key: 'bots', icon: Robot01Icon, level: 'handoff' },
-] as const
-
-/** The rules every piece of outside work follows, with no switch for any of them. */
-const FENCES = [
-  { key: 'onlyYou', icon: UserLock01Icon },
-  { key: 'dataNotOrders', icon: Note01Icon },
-  { key: 'ownChat', icon: MessageMultiple01Icon },
-  { key: 'approveInKettu', icon: ShieldUserIcon },
-  { key: 'memoryAsks', icon: PencilEdit02Icon },
-  { key: 'newGroupAsks', icon: UserGroupIcon },
-  { key: 'notKettu', icon: Settings02Icon },
-  { key: 'noSecrets', icon: Key01Icon },
-] as const
-
-/** Guardrails: how far each caller reaches, and the fixed rules for outside work. */
-function FencesPage({ bot }: { bot: BotView }) {
-  const { t } = useTranslation('bots')
-  const name = bot.name
-  return (
-    <>
-      <Section label={t('fences.whoTitle')} foot={t('fences.whoNote')}>
-        {CALLERS.map((caller) => (
-          <PlainRow
-            key={caller.key}
-            lead={<Icon icon={caller.icon} size={16} />}
-            name={t(`fences.who.${caller.key}`, { name })}
-            line={t(`fences.whoHint.${caller.key}`, { name, handle: bot.handle })}
-          >
-            <Fact>{t(`fences.whoLevel.${caller.level}`)}</Fact>
-          </PlainRow>
-        ))}
-      </Section>
-      <Section label={t('fences.rulesTitle')} foot={t('fences.rulesNote')}>
-        {FENCES.map((rule) => (
-          <PlainRow
-            key={rule.key}
-            lead={<Icon icon={rule.icon} size={16} />}
-            name={t(`fences.rules.${rule.key}`)}
-            line={t(`fences.rulesHint.${rule.key}`, { name })}
-          />
-        ))}
-      </Section>
-    </>
-  )
-}
-
 // ---------- 4. Who can call it (Direct entries, Private/Collab, Channels, Webhooks, Routines) ----------
 
 interface HandoffPair {
@@ -2025,12 +2000,13 @@ function ComputerSection({
   const homes = useMemo(
     () =>
       targets
-        .filter((h) => h.hostId !== null && h.online)
+        .filter((h) => h.hostId !== null && hostReachable(h))
         .map((h) => ({ ...h, name: resolveTargetName(h.hostId, h.name) })),
     [targets, resolveTargetName],
   )
   const requestsById = useBotsStore((s) => s.requestsById)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
+  const [omission, setOmission] = useState<{ token: string; ids: string[] } | null>(null)
   const [moving, setMoving] = useState(false)
   const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
@@ -2065,13 +2041,28 @@ function ComputerSection({
     setMoveTo(null)
     setMoving(true)
     try {
-      await moveHome(bot.id, dest.hostId)
+      await moveHome(bot.id, dest.hostId, omission?.token)
       closeBotManage()
       openNewSession(null, null)
       toast(t('manage.movedToast', { name: bot.name, host: destName }), undefined, {
         tone: 'success',
       })
     } catch (error) {
+      const data = isPortError(error) && error.code === 'conflict' ? error.data : null
+      if (data && typeof data === 'object' && 'unreadIds' in data && 'skipUnread' in data) {
+        const { skipUnread, unreadIds } = data
+        if (
+          typeof skipUnread === 'string' &&
+          /^[a-f0-9]{64}$/.test(skipUnread) &&
+          Array.isArray(unreadIds) &&
+          unreadIds.length > 0 &&
+          unreadIds.every((id): id is string => typeof id === 'string' && id.length > 0)
+        ) {
+          setOmission({ token: skipUnread, ids: unreadIds })
+          setMoveTo(dest)
+          return
+        }
+      }
       toast(formatBotHostError(error, bot.handle).message, undefined, { tone: 'warning' })
     } finally {
       setMoving(false)
@@ -2098,7 +2089,10 @@ function ComputerSection({
             items={homes.map((h) => ({
               label: h.name,
               logo: <HostIcon platform={h.platform} className="size-4" />,
-              onSelect: () => setMoveTo(h),
+              onSelect: () => {
+                setOmission(null)
+                setMoveTo(h)
+              },
             }))}
             trigger={({ open, toggle }) => (
               <SetButton
@@ -2155,6 +2149,7 @@ function ComputerSection({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(chats > 0 ? 'manage.moveConfirmBodyChats' : 'manage.moveConfirmBody', {
+                name: bot.name,
                 host: moveToName,
               })}
             </AlertDialogDescription>
@@ -2197,6 +2192,7 @@ function ComputerSection({
                       ]
                     : []),
                   t('manage.moveLedgerStaysItem', { name: bot.name }),
+                  ...(omission ? [t('manage.moveUnread', { ids: omission.ids.join(', ') })] : []),
                 ],
               },
             ]}
@@ -2204,7 +2200,7 @@ function ComputerSection({
           <AlertDialogFooter>
             <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
             <AlertDialogAction onClick={() => void move()}>
-              {t('manage.moveConfirm')}
+              {t(omission ? 'manage.moveWithoutUnread' : 'manage.moveConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

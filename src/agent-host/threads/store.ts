@@ -16,6 +16,7 @@ import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
+import type { BotRecordCall, BotRecordCallName, BotRecordCalls } from '../bots/records/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -102,6 +103,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
+  /** yuyu: Called when a damaged database was moved aside and replaced with an empty one. */
+  onRecovered?: () => void
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -277,10 +280,12 @@ export class ThreadStore {
       switch (reply.type) {
         case 'ready':
           settleReady(reply.status)
+          if (reply.status === 'recovered') this.options.onRecovered?.()
           break
         case 'recovered':
           // The reader still has the damaged file open.
           this.restartReader()
+          this.options.onRecovered?.()
           break
         case 'log':
           this.options.log(reply.level, `Thread database: ${reply.message}`)
@@ -674,6 +679,11 @@ export class ThreadStore {
     return this.readAll({ op: 'sentRefs', after })
   }
 
+  /** The sent copies of attachments these sessions refer to, serialized with writes and removals. */
+  sentRefsOf(sessionIds: readonly string[]): Promise<string[]> {
+    return this.request({ op: 'sentRefsOf', sessionIds: [...sessionIds] })
+  }
+
   /** The bytes a session keeps under this hash; null when it keeps none. */
   blob(sessionId: string, hash: string): Promise<StoredBlob | null> {
     return this.read({ op: 'blob', sessionId, hash }, sessionId)
@@ -689,9 +699,26 @@ export class ThreadStore {
     return this.readAll({ op: 'search', words: [...words] })
   }
 
-  /** The messages of one session that hold every word, oldest first, newest `limit` at most. */
-  find(sessionId: string, words: readonly string[], limit: number): Promise<FindAnswer> {
-    return this.read({ op: 'find', sessionId, words: [...words], limit }, sessionId)
+  /**
+   * The messages of one session that hold every word, oldest first, newest `limit` at most;
+   * `messagesOnly` leaves out tool calls, thoughts and cards before they are counted.
+   */
+  find(
+    sessionId: string,
+    words: readonly string[],
+    limit: number,
+    messagesOnly = false,
+  ): Promise<FindAnswer> {
+    return this.read(
+      {
+        op: 'find',
+        sessionId,
+        words: [...words],
+        limit,
+        ...(messagesOnly ? { messagesOnly } : {}),
+      },
+      sessionId,
+    )
   }
 
   /** The text around the first word in each message picked. */
@@ -801,6 +828,14 @@ export class ThreadStore {
       : this.domainWrite('autofix', request)
   }
 
+  /** A call on the Bots' chats, requests and webhook calls, in a database of their own. */
+  bots<K extends BotRecordCallName>(
+    name: K,
+    params: BotRecordCalls[K]['params'],
+  ): Promise<BotRecordCalls[K]['result']> {
+    return this.request({ op: 'bots', call: { name, params } as BotRecordCall })
+  }
+
   /** Settles once every request made so far is answered, whatever the answer. */
   async flush(): Promise<void> {
     await Promise.allSettled([...this.inflight])
@@ -837,11 +872,6 @@ export class ThreadStore {
     return this.request<null>({ op: 'includeSearchSessions', sessionIds: [...sessionIds] }).then(
       () => undefined,
     )
-  }
-
-  /** Reclaims freed SQLite pages in threads.db incrementally and checkpoints the WAL. */
-  reclaimSpace(): Promise<{ reclaimedPages: number }> {
-    return this.request<{ reclaimedPages: number }>({ op: 'reclaimSpace' })
   }
 
   /**

@@ -48,6 +48,7 @@ import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import { OnboardingSnowStage } from '../components/OnboardingSnowStage';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
 
 interface AgentTileSpec {
   media: Resource;
@@ -88,6 +89,7 @@ export struct WelcomeView {
   @Prop bottomInset: number = 0;
   @Prop @Watch('applyInitialStep') initialStep: string = '';
   onOpenAddCompanyServer: () => void = () => {};
+  onTeamInvite: () => void = () => {};
 
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
@@ -456,7 +458,7 @@ export struct WelcomeView {
   @Builder
   private BackButton() {
     Stack({ alignContent: Alignment.Center }) {
-      YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+      BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.goBack() });
     }
     .width(38)
     .height(38)
@@ -864,6 +866,13 @@ export struct WelcomeView {
             .onClick((): void => {
               this.onOpenAddCompanyServer();
             });
+            Text(this.strings.language === 'zh-CN' ? '查看团队邀请' : 'View a team invite')
+              .fontSize(this.ts(13.5))
+              .fontColor(this.palette.control)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .onClick((): void => this.onTeamInvite());
           }
         }
         .width('100%')

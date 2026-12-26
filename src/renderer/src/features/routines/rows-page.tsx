@@ -22,7 +22,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import {
   countRoutinesByOwnership,
   filterRoutinesByOwnership,
@@ -43,9 +42,10 @@ import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
-import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { openFilledRoutine } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { Notice, SettingsStyles } from './kit'
@@ -203,10 +203,7 @@ export default function RoutineRowsPage() {
     <Button
       size="sm"
       icon={<Icon icon={PlusSignIcon} size={14} />}
-      onClick={() => {
-        clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
-        openRoutine(null)
-      }}
+      onClick={() => openRoutine(null)}
     >
       {t('page.new')}
     </Button>
@@ -471,7 +468,7 @@ function Example({
   const { name, prompt, schedule, scope } = routineExample(id)
   const level = t(`permission.level.${scope.level}.name`)
   const [first] = nextRuns(schedule, useNow(), { count: 1 })
-  const open = () => openRoutine(null, { example: id })
+  const open = () => openFilledRoutine({ example: id })
   return (
     <div role="listitem" className="k-rl__row" data-example="" data-brief="">
       <button

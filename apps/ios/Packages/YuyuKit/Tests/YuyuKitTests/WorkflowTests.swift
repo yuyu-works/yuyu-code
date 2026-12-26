@@ -190,6 +190,68 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(task.pace == nil && task.paceReason == nil && task.title == "Export shortcut")
   }
 
+  /// Fields the page can do without, left out or null as a later host may, as `pace` was.
+  @Test(arguments: ["pins", "notes", "arrows", "waiting", "needs", "workflowHash", "locales", "description", "asking"])
+  func readsATaskWithoutAFieldThePageCanDoWithout(field: String) throws {
+    guard case .object(var fields) = taskView() else { return }
+    for absent in [JSONValue?.none, JSONValue.null] {
+      switch field {
+      case "locales", "description":
+        guard case .object(var flow)? = fields["workflow"] else { return }
+        flow[field] = absent
+        fields["workflow"] = .object(flow)
+      case "asking":
+        guard case .array(var rounds)? = fields["rounds"], case .object(var round) = rounds[0] else { return }
+        round[field] = absent
+        rounds[0] = .object(round)
+        fields["rounds"] = .array(rounds)
+      default: fields[field] = absent
+      }
+      let task: TaskView = try JSONValue.object(fields).decode()
+      #expect(task.title == "Export shortcut" && task.rounds.count == 2)
+    }
+  }
+
+  @Test func leavesOutANeedOrWaitingStepItCannotReadAndKeepsTheRest() throws {
+    guard case .object(var fields) = taskView() else { return }
+    fields["needs"] = [
+      ["kind": "review", "stepId": "build"],
+      ["kind": "person", "stepId": "build", "roundId": "r2"],
+    ]
+    fields["waiting"] = [["stepId": "review"]]
+    let task: TaskView = try JSONValue.object(fields).decode()
+    #expect(task.needs == [.person(stepId: "build", roundId: "r2")] && task.waiting.isEmpty)
+    #expect(task.unreadableRecordCount == 2)
+    #expect(task.needsYou)
+  }
+
+  @Test func unreadableNeedDoesNotClearTheHostsWaitingState() throws {
+    guard case .object(var fields) = taskView() else { return }
+    fields["needsYou"] = true
+    fields["needs"] = [["kind": "review", "stepId": "build"]]
+    let task: TaskView = try JSONValue.object(fields).decode()
+    #expect(task.needsYou)
+    #expect(task.unreadableRecordCount == 1)
+    #expect(task.rounds.last?.state == .working)
+    fields["needs"] = [["kind": "future"]]
+    fields["notes"] = [["at": 2500, "text": "Keep this"], ["at": 3000]]
+    fields["pins"] = ["build": ["agentId": "agent"], "review": false]
+    let partial: TaskView = try JSONValue.object(fields).decode()
+    #expect(partial.unreadableRecordCount == 3)
+    #expect(partial.notes.count == 1 && partial.pins["build"]?.agentId == "agent")
+    #expect(partial.needs == [.unknown])
+  }
+
+  @Test func missingRequiredStepsStillFailToDecode() throws {
+    guard case .object(var fields) = taskView(), case .object(var flow)? = fields["workflow"] else {
+      Issue.record("Missing workflow fixture")
+      return
+    }
+    flow["steps"] = nil
+    fields["workflow"] = .object(flow)
+    #expect(throws: (any Error).self) { try JSONValue.object(fields).decode(as: TaskView.self) }
+  }
+
   @Test func tellsArrowsBackFromArrowsForward() throws {
     let flow: Workflow = try workflow.decode()
     let review = try #require(flow.steps.last)
@@ -539,6 +601,29 @@ private enum WorkflowFixtureError: Error { case missingRound }
     view["rounds"] = .array(rounds)
     view["needs"] = [["kind": "review", "stepId": "build", "roundId": "r2"]]
     return try JSONValue.object(view).decode()
+  }
+
+  @Test func readsTheWorktreesAnEndedTaskKept() throws {
+    guard case .object(var fields) = taskView() else { return }
+    #expect(try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees == nil)
+    let holds: JSONValue = [
+      ["repo": "/p", "path": "/w/2", "why": "uncommitted", "count": 3],
+      ["repo": "/q", "path": "/w/2/q", "why": "failed", "message": "locked"],
+    ]
+    fields["keptWorktrees"] = [
+      ["lane": "l2", "path": "/w/2", "branch": "kettu/x-2", "holds": holds],
+      [
+        "lane": "l3", "path": "/w/3", "branch": "kettu/x-3", "holds": [["repo": "/p", "path": "/w/3", "why": "later"]],
+      ],
+      ["lane": "l4"],
+    ]
+    let kept = try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees
+    // One it cannot read is left out rather than failing the page, and a reason it does not know
+    // counts as one that could not be checked.
+    #expect(kept?.map(\.lane) == ["l2", "l3"])
+    #expect(kept?.first?.holds.map(\.why) == [.uncommitted, .failed])
+    #expect(kept?.first?.holds.first?.count == 3 && kept?.first?.isUnchecked == false)
+    #expect(kept?.last?.isUnchecked == true)
   }
 
   @Test func readsANoteOnlyRoundWaitingForReview() throws {

@@ -1,11 +1,12 @@
 // The remote host's side of device connections, against an in-process agent host running the
 // fake agent: handshake, pairing, hello and welcome, the session passed through, and what ends it.
 
-import { chmod, symlink, mkdir, readFile, rmdir, writeFile } from 'node:fs/promises'
+import { chmod, symlink, mkdir, readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { HostMethod } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import { deviceId } from '@shared/remote/device'
@@ -39,6 +40,7 @@ import { PairingCodes } from './pairing'
 import { dial } from './dial'
 import { RemoteServer, type AcceptVia, type RemoteServerOptions } from './server'
 import type { Transport } from '@shared/remote/transport'
+import { TIMED_PINGS, TRIAL_PADS } from '@shared/remote/trial'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
@@ -47,6 +49,8 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base6
 let agent: TestHost | null = null
 let agentStarting: Promise<TestHost> | null = null
 const cleanups: (() => Promise<void>)[] = []
+
+afterEach(clearBlockedFileWrites)
 
 afterEach(async () => {
   if (agentStarting) {
@@ -66,8 +70,11 @@ async function setup(
     helloTimeoutMs?: number
     resumeMs?: number
     backgroundResumeMs?: number
+    disconnectHoldMs?: number
     ttlMs?: number
     now?: () => number
+    /** How long a discovery request may take. */
+    askMs?: number
     admin?: RemoteServerOptions['admin']
     /** Whether the host has its signing key, and so sends notifications. */
     push?: boolean
@@ -83,6 +90,7 @@ async function setup(
     withDevices?: boolean
     /** Overrides the host's `PERSONAL_AGENT_V1` gate for both RemoteServer and AgentHost. */
     personalAgentV1?: boolean
+    regions?: RemoteServerOptions['regions']
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
@@ -104,11 +112,13 @@ async function setup(
   }
   if (options.withAgent) await ensureAgent()
   const logs: string[] = []
-  // How the devices' connections come and go, which is news but no problem.
+  // How the devices' connections come and go, which is news but no problem, and what goes along.
   const paths: string[] = []
-  const log = (level: string, message: string) => {
-    const path = /^Device \S+ (connected|moved|stayed|disconnected) /.test(message)
+  const pathData: unknown[] = []
+  const log = (level: string, message: string, data?: unknown) => {
+    const path = /^Device \S+ (connected|answered|moved|stayed|disconnected) /.test(message)
     ;(path ? paths : logs).push(`${level}: ${message}`)
+    if (path) pathData.push(data)
   }
   const devices = await DeviceStore.load(dir, log, options.now)
   const activity = await ActivityLog.load(dir, log, options.now)
@@ -130,7 +140,10 @@ async function setup(
     ...(options.ttlMs ? { ttlMs: options.ttlMs } : {}),
   })
   const discoveryEvents: DiscoveryRequestEvent[] = []
-  const discovery = new DiscoveryRequests({ send: (event) => discoveryEvents.push(event) })
+  const discovery = new DiscoveryRequests({
+    send: (event) => discoveryEvents.push(event),
+    ...(options.askMs ? { askMs: options.askMs } : {}),
+  })
   discovery.setEnabled(true)
   // What reached the agent host, and whether its port was closed.
   const forwarded: unknown[] = []
@@ -267,7 +280,11 @@ async function setup(
     ...(options.helloTimeoutMs ? { helloTimeoutMs: options.helloTimeoutMs } : {}),
     ...(options.resumeMs ? { resumeMs: options.resumeMs } : {}),
     ...(options.backgroundResumeMs ? { backgroundResumeMs: options.backgroundResumeMs } : {}),
+    ...(options.disconnectHoldMs !== undefined
+      ? { disconnectHoldMs: options.disconnectHoldMs }
+      : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.regions ? { regions: options.regions } : {}),
   })
   const connect = (
     key: KeyPair = phoneKey,
@@ -336,6 +353,7 @@ async function setup(
     phoneKey,
     logs,
     paths,
+    pathData,
     forwarded,
     agentPorts,
     devicePorts,
@@ -603,6 +621,57 @@ describe('a paired device', () => {
     expect(t.agentPorts).toHaveLength(1)
   })
 
+  it('is disconnected by the owner, turned away for a moment, and stays paired', async () => {
+    let now = Date.now()
+    const t = await setup({ now: () => now, disconnectHoldMs: 30_000 })
+    const device = await t.connect()
+    await device.first
+    const tabletKey = await generateKeyPair()
+    await t.devices.add({
+      publicKey: base64(tabletKey.publicKey),
+      name: 'Tablet',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPad Air',
+    })
+    const tablet = await t.connect(tabletKey)
+    await tablet.first
+    const lane = await t.connect(t.phoneKey, { role: 'data' })
+    expect(await lane.first).toMatchObject({ type: 'welcome' })
+    expect(t.server.dataLaneCount(t.phone.id)).toBe(1)
+
+    const changes = t.changes()
+    const disconnecting = t.server.disconnectDevice(t.phone.id)
+    // Gone from the owner's view at once.
+    expect(t.server.online()).not.toContain(t.phone.id)
+    expect(t.server.sessionReports().map((report) => report.device)).not.toContain(t.phone.id)
+    expect(t.changes()).toBeGreaterThan(changes)
+    expect(await disconnecting).toBe(true)
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.dataLaneCount(t.phone.id)).toBe(0)
+    await expect.poll(() => t.agentPorts[0]!.closed).toBe(true)
+    // The other device goes on, and the record stays.
+    expect(t.server.online()).toHaveLength(1)
+    expect(t.devices.get(t.phone.id)).not.toBeNull()
+
+    // An app that tries again at once opens neither a session nor a data lane.
+    const early = await t.connect()
+    expect(await early.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    const earlyLane = await t.connect(t.phoneKey, { role: 'data' })
+    expect(await earlyLane.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.refused).toBe(0)
+
+    now += 30_000
+    const back = await t.connect()
+    expect(await back.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
+    expect(t.server.online()).toContain(t.phone.id)
+  })
+
+  it('disconnects no device that is not paired', async () => {
+    const t = await setup()
+    expect(await t.server.disconnectDevice('0123456789abcdef0123456789abcdef')).toBe(false)
+  })
+
   it('hears why when the host stops', async () => {
     const t = await setup()
     const device = await t.connect()
@@ -656,6 +725,7 @@ describe("a device's notifications", () => {
         'push',
         'web-push',
         'standby',
+        'path-trial',
       ],
     })
     const state = await ask(device, 'notifications.set', {
@@ -708,6 +778,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(older, 'notifications.get', undefined)).rejects.toMatchObject({
@@ -739,6 +810,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(device, 'notifications.set', { target })).rejects.toMatchObject({
@@ -1045,6 +1117,39 @@ describe("a device's notifications", () => {
     expect(t.server.focusedSessions(t.phone.id)).toEqual([])
   })
 
+  it('leave a due reminder of what they opened while away to a device that shows reminders', async () => {
+    const t = await setup({ push: true, withAgent: true })
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await device.first
+    const open = async (reminders?: true) => {
+      const { id } = await device.port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: t.agent.project,
+      })
+      await device.port.request('reminders.set', { sessionId: id, at: Date.now() + 100 })
+      await device.port.until(() =>
+        device.port.events.some(
+          (event) =>
+            event.type === 'reminder.changed' &&
+            event.reminder?.sessionId === id &&
+            event.reminder.status === 'due',
+        ),
+      )
+      await device.send({ type: 'pace', ms: 1000 })
+      await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+      const shown = { sessionIds: [id], opened: [id], ...(reminders ? { reminders } : {}) }
+      await device.port.request('sessions.show', shown)
+      await device.send({ type: 'pace', ms: 0 })
+      await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+      return id
+    }
+    const handled = await open()
+    const kept = await open(true)
+    const { reminders } = await device.port.request('reminders.list', {})
+    const status = Object.fromEntries(reminders.map((item) => [item.sessionId, item.status]))
+    expect(status).toEqual({ [handled]: 'done', [kept]: 'due' })
+  })
+
   it('notifies notifications when a foreground device enters the background or disconnects', async () => {
     const t = await setup({ push: true })
     const spy = vi.spyOn(t.notifications!, 'deviceChanged')
@@ -1214,6 +1319,27 @@ describe('a device session moving to another path', () => {
     expect(t.server.online()).toEqual([t.phone.id])
   })
 
+  it('loses the standby too when the owner disconnects the device', async () => {
+    const t = await setup()
+    const relay = await t.connect(undefined, { protocol })
+    const welcome = (await relay.first) as { resume: string }
+    const received = relay.received()
+    const direct = await open(
+      t,
+      { resume: { token: welcome.resume, received }, standby: 'keep' },
+      received,
+    )
+    const moved = (await direct.first) as { resume: string }
+    await expect.poll(() => relay.messages.map(typeOf)).toContain('standby')
+    expect(await t.server.disconnectDevice(t.phone.id)).toBe(true)
+    expect(await direct.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(await relay.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    // Nor does the token of the session that ended bring it back.
+    const resumed = await open(t, { resume: { token: moved.resume, received: 0 } })
+    expect(await resumed.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.online()).toEqual([])
+  })
+
   it('promotes the standby when the path it moved to fails, going on from what came', async () => {
     const t = await setup()
     const relay = await t.connect(undefined, { protocol })
@@ -1312,7 +1438,10 @@ describe('a device session moving to another path', () => {
       'connected over official-relay: new session',
       'moved from official-relay to direct: new connection, old one kept as standby',
       'disconnected from direct: closed without a close code',
+      // This one says nothing before; a device pings at once after its welcome.
+      'answered over official-relay',
       'connected over official-relay: standby took over',
+      'answered over official-relay',
       'stayed on official-relay: move given up',
       'disconnected from official-relay: closed without a close code',
       'connected over p2p: session resumed',
@@ -1323,6 +1452,57 @@ describe('a device session moving to another path', () => {
     ])
     const all = [...t.paths, ...t.logs].join('\n')
     for (const secret of secrets) expect(all).not.toContain(secret)
+  })
+
+  it('names the relay and how quick it was, for this computer alone', async () => {
+    let clock = Date.now()
+    const t = await setup({
+      now: () => clock,
+      regions: {
+        offered: () => false,
+        message: () => null,
+        preferred: () => {},
+        seen: () => {},
+        relayNode: (origin) => ({ name: origin.includes('one') ? 'Harbor' : 'Osaka', rtt: 41 }),
+      },
+    })
+    const over = async (relay: string, resume?: { token: string; received: number }) => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      t.server.accept(hostEnd, 'community-relay', { relay })
+      const device = await connectDevice({
+        transport: deviceEnd,
+        hostKey: t.hostKey.publicKey,
+        key: t.phoneKey,
+        hello: { protocol, ...(resume ? { resume } : {}) },
+      })
+      const { resume: token } = (await device.first) as { resume: string }
+      await device.send({ type: 'ping' })
+      return { device, token }
+    }
+    const { device, token } = await over('https://one.example.test')
+    // The third of these waits 7 s for the first two.
+    for (let n = 1; n <= 3; n++) {
+      const text = 'x'.repeat(50 * 1024)
+      t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+    }
+    await expect.poll(() => device.received()).toBe(2)
+    clock += 7_000
+    await device.ack()
+    await expect.poll(() => device.received()).toBe(3)
+    clock += 2_000
+    await over('https://two.example.test', { token, received: 3 })
+    await expect.poll(() => t.paths).toHaveLength(4)
+
+    const [harbor, osaka] = ['Harbor', 'Osaka'].map((node) => ({ node, hostMs: 41 }))
+    const backlog = { behindMs: 9_000, queuedBytes: expect.any(Number), bytesPerSec: 0 }
+    expect(t.pathData).toEqual([
+      { local: harbor },
+      { local: { ...harbor, ms: expect.any(Number) } },
+      { local: { ...osaka, from: { ...harbor, ...backlog } } },
+      { local: { ...osaka, ms: expect.any(Number) } },
+    ])
+    expect([...t.paths, ...t.logs].join()).not.toMatch(/Harbor|Osaka/)
+    expect(JSON.stringify([t.paths, t.pathData, t.logs])).not.toContain('example.test')
   })
 
   it('ends a joining connection whose session is gone', async () => {
@@ -1467,6 +1647,121 @@ describe('the handshake', () => {
   })
 })
 
+describe("a device's pings", () => {
+  const protocol = { min: 1, max: PROTOCOL_VERSION }
+
+  it('are answered as long as they ask, before the hello of a device it knows too', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await expect.poll(() => device.answers).toHaveLength(1)
+    expect(device.answers[0]!.pad).toHaveLength(2_000)
+    expect(t.server.online()).toEqual([])
+    // The session may still come to the path that was tried.
+    const client = { kind: 'desktop', version: '1.0.0', platform: 'macos' }
+    await device.send({ type: 'hello', protocol, client })
+    expect(await device.first).toMatchObject({ type: 'welcome' })
+    await device.send({ type: 'ping', pad: 3_000 })
+    await expect.poll(() => device.answers).toHaveLength(2)
+    expect(device.answers[1]!.pad).toHaveLength(3_000)
+  })
+
+  it.each([
+    ['more often than the trials do', { type: 'ping', pad: 100 }, TRIAL_PADS.length + TIMED_PINGS],
+    ['for nothing', { type: 'ping' }, 0],
+    ['for more than a host gives', { type: 'ping', pad: 16 * 1024 + 1 }, 0],
+  ])('end the connection when they ask %s before the hello', async (_, ping, answered) => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    for (let i = 0; i <= answered; i++) await device.send(ping).catch(() => {})
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'invalid' })
+    expect(device.answers).toHaveLength(answered)
+  })
+
+  it('get no answer from a host that removed the device, before the hello', async () => {
+    const t = await setup()
+    await t.server.removeDevice(t.phone.id)
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await device.closing
+    expect(device.answers).toEqual([])
+  })
+
+  describe('hear for how long more has waited than gets through', () => {
+    /** A device that got two long messages, while a third has waited for them for 7 s. */
+    async function behind() {
+      let clock = Date.now()
+      const t = await setup({ now: () => clock })
+      const say = (n: number): void => {
+        const text = 'x'.repeat(50 * 1024)
+        t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+      }
+      const pass = (ms: number): void => void (clock += ms)
+      const asking = (device: Awaited<ReturnType<typeof t.connect>>) => async () => {
+        const before = device.answers.length
+        await device.send({ type: 'ping' })
+        await expect.poll(() => device.answers.length).toBe(before + 1)
+        return device.answers.at(-1)!.behind
+      }
+      const device = await t.connect(undefined, { protocol })
+      const { resume: token } = (await device.first) as { resume: string }
+      const told = asking(device)
+      expect(await told()).toBe(0)
+      // Two of these fit on the way at first, and the third has to wait for them.
+      for (let n = 1; n <= 3; n++) say(n)
+      await expect.poll(() => device.received()).toBe(2)
+      pass(7_000)
+      expect(await told()).toBe(0)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(3)
+      expect(await told()).toBe(7_000)
+      return { t, device, token, told, asking, say, pass }
+    }
+
+    it('for some seconds after the last that waited long', async () => {
+      const { told, pass } = await behind()
+      pass(9_999)
+      expect(await told()).toBe(16_999)
+      pass(1)
+      expect(await told()).toBe(0)
+    })
+
+    it('until something finds nothing waiting and goes at once', async () => {
+      const { device, told, say, pass } = await behind()
+      say(4)
+      say(5)
+      pass(7_000)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(4)
+      expect(await told()).toBe(14_000)
+      // This one waits no longer than a packet that was lost may take.
+      pass(900)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(5)
+      expect(await told()).toBe(14_900)
+      await device.ack()
+      say(6)
+      await expect.poll(() => device.received()).toBe(6)
+      expect(await told()).toBe(0)
+    })
+
+    it('on the connection the session is on', async () => {
+      const { t, device, token, asking, say, pass } = await behind()
+      say(4)
+      pass(7_000)
+      const received = device.received()
+      const next = await t.connect(undefined, { protocol, resume: { token, received } })
+      await next.first
+      await expect.poll(() => next.received()).toBe(1)
+      pass(3_000)
+      expect(await asking(next)()).toBe(3_000)
+    })
+  })
+})
+
 describe('hello and welcome', () => {
   it('agrees on the newest version both sides speak', async () => {
     const t = await setup()
@@ -1548,8 +1843,7 @@ describe('durable pairing boundaries', () => {
     const lane = await t.connect(undefined, { role: 'data' })
     await lane.first
     await t.devices.flush()
-    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
-    await mkdir(blocker)
+    const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
     try {
       expect(await t.server.removeDevice(t.phone.id)).toBe(false)
       const again = await t.connect()
@@ -1563,7 +1857,7 @@ describe('durable pairing boundaries', () => {
       expect(result.map((item) => item?.reason)).toEqual(Array(4).fill('unavailable'))
       expect(t.server.online()).toEqual([])
     } finally {
-      await rmdir(blocker)
+      unblock()
       await t.devices.flush()
     }
     const after = await t.connect()
@@ -1659,8 +1953,7 @@ describe('durable pairing boundaries', () => {
   it('does not report or keep a failed device add, even after writes recover', async () => {
     const t = await setup()
     const key = await generateKeyPair()
-    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
-    await mkdir(blocker)
+    const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
     try {
       const fresh = await t.server.addDevice({ ...t.phone, publicKey: base64(key.publicKey) })
       const changed = await t.server.addDevice({ ...t.phone, name: 'Replacement' })
@@ -1672,7 +1965,7 @@ describe('durable pairing boundaries', () => {
         t.devices.get(t.phone.id)?.name,
       ]).toEqual([false, false, 0, 1, 'Phone'])
     } finally {
-      await rmdir(blocker)
+      unblock()
       await t.devices.flush()
     }
     const loaded = await DeviceStore.load(t.dir, () => {})
@@ -1861,8 +2154,7 @@ describe('pairing rollback', () => {
     const id = await deviceId(key.publicKey)
     const device = await approve(t, key, 1)
     await t.devices.flush()
-    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
-    await mkdir(blocker)
+    const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
     void call(device)('pairing.rollback', {}).catch(() => {})
     const closing = await device.closing
     await expect
@@ -1873,7 +2165,7 @@ describe('pairing rollback', () => {
     expect(t.devices.get(id)).toBeNull()
     const restored = await DeviceStore.load(t.dir, () => {})
     expect(restored.get(id)?.name).toBe('Phone 1')
-    await rmdir(blocker)
+    unblock()
     // The next approval supersedes the failed snapshot, including its scheduled retry.
     await approve(t, key, 2)
     await t.devices.flush()
@@ -2357,7 +2649,7 @@ describe('pairing with a device of the account', () => {
     await exchange.channel.send(LAPTOP_HELLO)
     await exchange.channel.send({ type: 'pair-confirm' })
     await expect.poll(() => t.discoveryEvents.length).toBeGreaterThan(0)
-    t.discovery.answer(1, true, 'Laptop', 'Phone')
+    t.discovery.answer(1, true, 'Laptop', { id: t.phone.id, name: 'Phone' })
     await expect.poll(() => t.joined.map((entry) => entry.via)).toEqual(['account'])
     expect(t.discoveryEvents.at(-1)?.request).toEqual({
       state: 'closed',
@@ -2408,9 +2700,10 @@ describe('pairing with a device of the account', () => {
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
 
     expect(t.discovery.answer(1, true, 'Mistyped laptop')).toBe(true)
-    // Another device or a rejection after owner approval still does not override the first answer.
-    expect(t.discovery.answer(1, true, 'Other device name', 'Phone')).toBe(false)
-    expect(t.discovery.answer(1, false, '')).toBe(false)
+    // Another device overrides the first answer neither with a name of its own nor with a no.
+    const phone = { id: t.phone.id, name: 'Phone' }
+    expect(t.discovery.answer(1, true, 'Other device name', phone)).toBe(false)
+    expect(t.discovery.answer(1, false, '', phone)).toBe(false)
     // Re-running `kettu requests add <name>` from the host updates the pending name.
     expect(t.discovery.answer(1, true, 'Corrected laptop')).toBe(true)
 
@@ -2423,6 +2716,111 @@ describe('pairing with a device of the account', () => {
         device: { id, name: 'Corrected laptop' },
       })
     expect(t.devices.get(id)?.name).toBe('Corrected laptop')
+  })
+})
+
+describe('ending a request of the account that was approved', () => {
+  const phone = { id: 'phone-1', name: 'Phone' }
+
+  /** A laptop asks and the phone says add; `stall` holds back its record until it is called. */
+  async function approved(options: { askMs?: number } = {}) {
+    const t = await setup(options)
+    const key = await generateKeyPair()
+    const id = await deviceId(key.publicKey)
+    const exchange = await deviceDiscovery(await t.discover(key))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    const { channel } = exchange
+    const messages = heard(channel)
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const add = t.devices.add.bind(t.devices)
+    const adds: Promise<unknown>[] = []
+    const stall = (): void => {
+      vi.spyOn(t.devices, 'add').mockImplementation((...args) => {
+        const adding = held.then(() => add(...args))
+        adds.push(adding)
+        return adding
+      })
+    }
+    await channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+    expect(t.discovery.answer(1, true, 'Laptop', phone)).toBe(true)
+    const confirm = () => channel.send({ type: 'pair-confirm' })
+    const ended = () => t.discoveryEvents.at(-1)?.request
+    /** Nothing of the laptop is kept, in memory or on disk, even once its record may be written. */
+    const nothingKept = async (): Promise<void> => {
+      release()
+      await Promise.all(adds)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(t.devices.list().map((device) => device.id)).toEqual([t.phone.id])
+      expect(t.devices.removedWithKey(key.publicKey)).toBeNull()
+      expect(t.activity.list(id)).toEqual([])
+      expect(t.joined).toEqual([])
+      expect(messages.filter((value) => (value as { type: string }).type === 'welcome')).toEqual([])
+    }
+    return { t, id, channel, messages, stall, adds, confirm, ended, nothingKept }
+  }
+
+  it('takes the add back for the approver alone, and a later confirm adds nothing', async () => {
+    const { t, channel, messages, confirm, ended, nothingKept } = await approved()
+    // Another device of the same name is another approver, and so is the host itself.
+    expect(t.discovery.answer(1, false, '', { id: 'phone-2', name: 'Phone' })).toBe(false)
+    expect(t.discovery.answer(1, false, '')).toBe(false)
+    expect(t.discoveryEvents).toHaveLength(1)
+
+    expect(t.discovery.answer(1, false, '', phone)).toBe(true)
+    await confirm().catch(() => {})
+    await channel.closed
+    expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
+    expect(ended()).toEqual({ state: 'closed', reason: 'rejected', answeredOn: 'Phone' })
+    await nothingKept()
+  })
+
+  it('keeps a device whose confirm came first, and says so to a late taking back', async () => {
+    const { t, id, messages, confirm, ended } = await approved()
+    await confirm()
+    await expect.poll(() => messages[0]).toMatchObject({ type: 'welcome' })
+    expect(t.discovery.answer(1, false, '', phone)).toBe(false)
+    expect(ended()).toEqual({ state: 'closed', reason: 'added', answeredOn: 'Phone' })
+    expect(t.devices.get(id)?.name).toBe('Laptop')
+  })
+
+  it('says the device confirmed, and still takes the add back before it is stored', async () => {
+    const { t, channel, messages, stall, adds, confirm, ended, nothingKept } = await approved()
+    stall()
+    await confirm()
+    await expect
+      .poll(ended)
+      .toMatchObject({ state: 'confirm', deviceConfirmed: true, approved: true })
+    await expect.poll(() => adds.length).toBe(1)
+    expect(t.discovery.answer(1, false, '', phone)).toBe(true)
+    await channel.closed
+    expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
+    expect(ended()).toMatchObject({ state: 'closed', reason: 'rejected' })
+    await nothingKept()
+  })
+
+  it('expires when it stalls after both sides said yes', async () => {
+    const { t, channel, stall, confirm, ended, nothingKept } = await approved({ askMs: 1_500 })
+    stall()
+    await confirm()
+    await expect.poll(ended, { timeout: 5_000 }).toEqual({ state: 'closed', reason: 'expired' })
+    await channel.closed
+    expect(t.discovery.answer(1, true, 'Laptop', phone)).toBe(false)
+    await nothingKept()
+    // The next device may ask.
+    const next = await deviceDiscovery(await t.discover(await generateKeyPair()))
+    expect('code' in next).toBe(true)
+  })
+
+  it('keeps nothing of a device that left while it was being added', async () => {
+    const { channel, stall, adds, confirm, ended, nothingKept } = await approved()
+    stall()
+    await confirm()
+    await expect.poll(() => adds.length).toBe(1)
+    channel.close()
+    await expect.poll(ended).toEqual({ state: 'closed', reason: 'cancelled' })
+    await nothingKept()
   })
 })
 
@@ -2503,6 +2901,21 @@ describe('the host name', () => {
     expect(t.forwarded).toEqual([])
     const again = await t.connect()
     expect(await again.first).toMatchObject({ host: { name: 'Desk' } })
+  })
+
+  it('reaches a device that was away when it changed, once it is back', async () => {
+    const t = await setup()
+    const protocol = { min: 1, max: PROTOCOL_VERSION }
+    const device = await t.connect(undefined, { protocol })
+    const { resume: token } = (await device.first) as { resume: string }
+    device.close()
+    await expect.poll(() => t.server.online()).toEqual([])
+    t.server.setHostName('Desk')
+    const again = await t.connect(undefined, {
+      protocol,
+      resume: { token, received: device.received() },
+    })
+    expect(await again.first).toMatchObject({ host: { name: 'Desk' }, resumed: { request: 0 } })
   })
 
   it('keeps systemName and sends clientId in welcomes while signed in, omitting clientId when signed out', async () => {
@@ -3605,6 +4018,21 @@ describe('structured-diff hello negotiation', () => {
     await modern.first
     expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
     await modern.close()
+  })
+})
+
+describe('plugin-agents hello negotiation', () => {
+  it('forwards pluginAgents to openAgentPort only when hello advertises plugin-agents', async () => {
+    const t = await setup()
+    const older = await t.connect(undefined, { features: ['image-refs', 'plugin-pages'] })
+    await older.first
+    expect(t.agentPorts[0]!.device.pluginAgents).toBeUndefined()
+    await older.close()
+
+    const current = await t.connect(undefined, { features: ['plugin-agents'] })
+    await current.first
+    expect(t.agentPorts[1]!.device.pluginAgents).toBe(true)
+    await current.close()
   })
 })
 

@@ -139,8 +139,13 @@ extension HostClient {
 
   /// Whether the host may reach Kettu's cloud; off, its problem reports are only saved.
   public func cloudEnabled() async throws -> Bool {
+    try await cloudAndAgentOrder().cloudEnabled
+  }
+
+  public func cloudAndAgentOrder() async throws -> (cloudEnabled: Bool, agentOrder: [String]) {
     let settings = try await channel.request("settings.get", .null)
-    return settings["cloud"]?["enabled"] != .bool(false)
+    let order = try? settings["agentOrder"]?.decode(as: [String].self)
+    return (settings["cloud"]?["enabled"] != .bool(false), order ?? [])
   }
 
   /// Answers a Bot just-in-time target authorization request (`sessions.answerBotTargetAccess`).
@@ -159,6 +164,7 @@ extension HostClient {
     if let projectPaths { params["projectPaths"] = .array(projectPaths.map(JSONValue.string)) }
     if let level { params["level"] = .string(level.rawValue) }
     if registerProject == true { params["registerProject"] = .bool(true) }
+    params["shown"] = .array([.string("handoff")])
     try await send("sessions.answerBotTargetAccess", .object(params))
   }
 

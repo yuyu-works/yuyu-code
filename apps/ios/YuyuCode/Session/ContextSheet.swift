@@ -7,7 +7,7 @@ import SwiftUI
 /// A host too old for a part leaves it out.
 struct ContextSheet: View {
   let session: SessionModel
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @Environment(AppModel.self) private var app
   @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
   @State private var breakdown: ContextBreakdown?
@@ -57,29 +57,25 @@ struct ContextSheet: View {
               if let heading { Text(verbatim: heading).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer()
-            SheetCloseButton()
+            DrawerClose()
           }
           .padding(.bottom, 4)
           locationSection
           if let view, let usage = view.usage {
-            let pending = usage.pending == true
             ContextSection(
-              icon: AnyView(
-                ContextPie(share: !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0, size: 15)
-              ),
               title: Text("Context"), detail: contextDetail(usage)
             ) {
               context(usage, idle: !view.status.isRunning)
               estimateRows
               compactRow(view)
             }
-            SessionMcpSection(session: session, leave: { dismiss() })
+            SessionMcpSection(session: session, leave: putAway)
             if cacheSnapshot.hasAnyData {
               PromptCacheRows(snapshot: cacheSnapshot, running: view.status.isRunning)
             }
             if let speed = view.speed {
               ContextSection(
-                icon: AnyView(Image(icon: .speed)), title: Text("Output speed"), detail: Text("Last 12 requests")
+                title: Text("Output speed"), detail: Text("Last 12 requests")
               ) {
                 OutputSpeedRows(speed: speed)
               }
@@ -96,11 +92,10 @@ struct ContextSheet: View {
       }
       .scrollBounceBehavior(.basedOnSize)
       .toolbar(.hidden, for: .navigationBar)
+      .containerBackground(Palette.card, for: .navigation)
       .navigationDestination(for: ContextList.self) { ContextListView(list: $0) }
     }
-    .presentationDetents([.large])
-    .presentationDragIndicator(.visible)
-    .presentationBackground(Palette.card)
+    .drawerHeight(.full, fill: Palette.card)
     .task(id: readKey) { await read() }
     .task { await readExtras() }
   }
@@ -109,98 +104,61 @@ struct ContextSheet: View {
   /// tapping a truncated composer tray item always reveals the complete workspace context.
   @ViewBuilder private var locationSection: some View {
     if location.hasAnyDetail {
-      VStack(alignment: .leading, spacing: 2) {
-        Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.horizontal, -20)
-          .padding(.bottom, 10)
+      Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 9) {
         if !location.hostName.isEmpty {
-          ContextValue(label: Text("Computer")) {
-            HStack(spacing: 5) {
-              HostIcon(session.host.info, size: 13, relativeTo: .footnote)
-                .overlay(alignment: .topTrailing) {
-                  ConnectionMark(signal: session.host.signal, size: 5).offset(x: 4, y: -2)
-                }
-                .padding(.trailing, 2)
-                .fixedSize()
-              Text(verbatim: location.hostName)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+          place(Text("Computer"), location.hostName) {
+            HostIcon(session.host.info, size: 13, relativeTo: .footnote)
+          }
+        }
+        if let name = location.projectName {
+          place(Text("Project"), name) {
+            if isScratchSession {
+              DashedFolder(size: 13)
+            } else {
+              ProjectIconMark(
+                icon: location.projectPath.flatMap { session.host.projectIcon($0) }, size: 14, fallback: .folder(),
+                dynamicType: false)
             }
           }
         }
-        if location.showsProjectDetail {
-          if let projectName = location.projectName {
-            ContextValue(label: Text("Project")) {
-              HStack(spacing: 5) {
-                if isScratchSession {
-                  DashedFolder(size: 13)
-                    .fixedSize()
-                } else {
-                  ProjectIconMark(
-                    icon: location.projectPath.flatMap { session.host.projectIcon($0) },
-                    size: 13,
-                    fallback: .folder(),
-                    defaultIconTint: Palette.iconInk,
-                    dynamicType: false
-                  )
-                  .fixedSize()
-                }
-                Text(verbatim: projectName)
-                  .fixedSize(horizontal: false, vertical: true)
-                  .textSelection(.enabled)
-              }
-            }
-          }
-          if let projectPath = location.projectPath, location.showsSeparatePath {
-            Text(verbatim: projectPath)
-              .font(Typography.mono(12.5, relativeTo: .footnote))
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .textSelection(.enabled)
-              .padding(.top, 1)
-              .padding(.bottom, 2)
-              .accessibilityLabel(Text("Folder"))
-              .accessibilityValue(Text(verbatim: projectPath))
-          } else if let projectPath = location.projectPath, location.projectName == nil {
-            ContextValue(label: Text("Project")) {
-              Text(verbatim: projectPath)
-                .font(Typography.mono(12.5, relativeTo: .footnote))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            }
-          }
-        }
-        if let worktreePath = location.worktreePath {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Worktree")
-              .font(.system(size: rowSize))
-              .foregroundStyle(.secondary)
-            Text(verbatim: worktreePath)
-              .font(Typography.mono(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .fixedSize(horizontal: false, vertical: true)
-              .textSelection(.enabled)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.vertical, 3)
-          .accessibilityElement(children: .combine)
+        if let path = location.worktreePath {
+          folder(Text("Worktree"), path)
+        } else if let path = location.projectPath {
+          folder(Text("Folder"), path)
         }
         if let branch = location.branch {
-          ContextValue(label: Text("Branch")) {
-            HStack(spacing: 5) {
-              Image(icon: .branch)
-                .font(Typography.icon(13))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-              Text(verbatim: branch)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            }
+          place(Text("Branch"), branch) {
+            Image(icon: .branch).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
           }
         }
       }
-      .padding(.bottom, 12)
+      .font(.system(size: rowSize))
+      .padding(.top, 8)
+      .padding(.bottom, 20)
     }
+  }
+
+  /// Where the session is, one line each: the gray name and what it is, whole.
+  private func place(_ label: Text, _ value: String, @ViewBuilder mark: () -> some View) -> some View {
+    GridRow {
+      label.foregroundStyle(Palette.ink3)
+      HStack(spacing: 6) {
+        mark().fixedSize().accessibilityHidden(true)
+        Text(verbatim: value).foregroundStyle(Palette.ink).textSelection(.enabled)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func folder(_ label: Text, _ path: String) -> some View {
+    GridRow {
+      label.foregroundStyle(Palette.ink3)
+      Text(verbatim: path).font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+    }
+    .accessibilityElement(children: .combine)
   }
 
   /// The context the breakdown was read for; a new one reads it again once the turn is over.
@@ -270,7 +228,7 @@ struct ContextSheet: View {
           Button {
             session.draft = "/compact"
             session.send()
-            dismiss()
+            putAway()
           } label: {
             Label {
               Text("Compact now")
@@ -379,17 +337,13 @@ struct ContextSheet: View {
     let now = Date.now.timeIntervalSince1970 * 1000
     let windows = agent.map(session.host.planLimits)?.cardWindows(now: now) ?? []
     if !windows.isEmpty {
-      let tightest = windows.max { a, b in a.reached != b.reached ? !a.reached : a.percent < b.percent }
-      let headerRing =
-        tightest.map { LimitRing(window: $0, size: 15, showRemaining: planLimitDisplayMode.showsRemaining) }
-        ?? LimitRing(percent: 0, size: 15, showRemaining: planLimitDisplayMode.showsRemaining)
       ContextSection(
-        icon: AnyView(headerRing), title: Text("Plan limits"),
+        title: Text("Plan limits"),
         detail: Text(verbatim: account?.label ?? agent?.name ?? "")
       ) {
         Button {
-          dismiss()
-          app.open(.usage(hostId: session.host.id))
+          putAway()
+          app.open(.usage(hostId: session.host.id, agent: agent?.id))
         } label: {
           VStack(spacing: 0) {
             ForEach(Array(windows.enumerated()), id: \.element.limit.window) { index, window in
@@ -486,7 +440,6 @@ struct ContextSheet: View {
 /// A part of the sheet under a hairline that runs across it: its icon, title and a detail or an
 /// action at the end, then its rows.
 struct ContextSection<Content: View>: View {
-  var icon: AnyView?
   let title: Text
   var detail: Text?
   /// A link at the end of the title's line, in place of a detail.
@@ -497,11 +450,7 @@ struct ContextSection<Content: View>: View {
     VStack(alignment: .leading, spacing: 0) {
       Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.horizontal, -20)
       HStack(alignment: .firstTextBaseline, spacing: 7) {
-        if let icon {
-          icon.font(.system(size: 15)).foregroundStyle(Palette.ink2).frame(width: 16)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-        }
-        title.font(.subheadline.weight(.medium)).foregroundStyle(Palette.ink)
+        title.font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         if let detail { detail.font(.footnote).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
         if let trail { trail }
@@ -671,9 +620,9 @@ private struct ContextListView: View {
   }
 }
 
-/// Full prompt cache breakdown inside Session info: hit rate progress, TTL remaining/expiry,
-/// optional cache-hit-drop callout, token counts, retention lifetime, last request time, and
-/// desktop-aligned explanation notes.
+/// The prompt cache in Session info: how long it lasts and what it holds, its hit rate,
+/// a drop in its hit rate, token counts, how long it is kept, the last request and what a reply in
+/// time saves.
 private struct PromptCacheRows: View {
   let snapshot: PromptCacheSnapshot
   let running: Bool
@@ -690,37 +639,21 @@ private struct PromptCacheRows: View {
     let drop = snapshot.drop
     let phase = expiry?.phase(now: nowMs)
     let expired = phase == .expired
-    let icon: ImageResource = expiry != nil ? .timer : .database
     let warnDetail: Bool =
       if expired {
         !running
       } else {
         !running && (phase == .ending || drop != nil)
       }
-    let progressShare: Double =
-      if let expiry {
-        expired ? 0 : expiry.remainingShare(now: nowMs)
-      } else {
-        min(1, max(0, hit?.share ?? 0))
-      }
-    let progressColor: Color =
-      if expiry != nil {
-        (!running && (phase == .ending || expired)) ? Palette.limitWarn : Palette.control
-      } else {
-        (!running && drop != nil) ? Palette.warning : Palette.control
-      }
-
     return ContextSection(
-      icon: AnyView(Image(icon: icon)),
       title: Text("Prompt cache"),
       detail: detailText(nowMs: nowMs, expired: expired, warn: warnDetail)
     ) {
       VStack(alignment: .leading, spacing: 9) {
-        progressBar(fraction: progressShare, color: progressColor)
-        if let summary = statusSummary(nowMs: nowMs, expired: expired) {
+        if expired, let summary = resendNote {
           summary
             .font(.footnote)
-            .foregroundStyle(expired && !running ? Palette.warning : Palette.ink2)
+            .foregroundStyle(running ? Palette.ink2 : Palette.warning)
             .fixedSize(horizontal: false, vertical: true)
         }
         if let drop {
@@ -732,7 +665,7 @@ private struct PromptCacheRows: View {
               hit.source == .sessionTotals ? Text("Session cache hit") : Text("Cache hit")
             ContextValue(label: hitLabel) {
               Text(
-                verbatim: "\(hit.percent)% (\(UsageFormat.count(hit.cacheRead)) / \(UsageFormat.count(hit.totalInput)))"
+                verbatim: "\(hit.percent)%"
               )
             }
             ContextValue(label: Text("Cache read")) {
@@ -773,14 +706,14 @@ private struct PromptCacheRows: View {
         raw = expiry.estimate ? Text("Probably expired") : Text("Expired")
       } else {
         let remaining = formattedRemaining(expiry.remainingMs(now: nowMs))
-        let remainingLabel =
-          expiry.estimate
-          ? String(localized: "About \(remaining) remaining")
-          : String(localized: "\(remaining) remaining")
-        if let hit = snapshot.hit {
-          raw = Text("\(hit.percent)% hit \u{00B7} \(remainingLabel)")
+        let tokens = UsageFormat.count(snapshot.cachedContextTokens)
+        if snapshot.cachedContextTokens > 0 {
+          raw =
+            expiry.estimate
+            ? Text("About \(remaining) left \u{00B7} \(tokens) tokens cached")
+            : Text("\(remaining) left \u{00B7} \(tokens) tokens cached")
         } else {
-          raw = Text(verbatim: remainingLabel)
+          raw = expiry.estimate ? Text("About \(remaining) remaining") : Text("\(remaining) remaining")
         }
       }
     } else if let hit = snapshot.hit {
@@ -791,34 +724,16 @@ private struct PromptCacheRows: View {
     return warn ? raw.foregroundStyle(Palette.warning) : raw
   }
 
-  private func statusSummary(nowMs: Double, expired: Bool) -> Text? {
+  /// What the next message costs once the cache is gone.
+  private var resendNote: Text? {
     guard let expiry = snapshot.expiry, snapshot.cachedContextTokens > 0 else { return nil }
     let tokens = UsageFormat.count(snapshot.cachedContextTokens)
-    if expired {
-      return expiry.estimate
-        ? Text("If it has expired, the next message reads about \(tokens) tokens again at full price.")
-        : Text("The next message reads about \(tokens) tokens again at full price.")
-    }
-    let remaining = formattedRemaining(expiry.remainingMs(now: nowMs))
     return expiry.estimate
-      ? Text("About \(remaining) left \u{00B7} \(tokens) tokens cached")
-      : Text("\(remaining) left \u{00B7} \(tokens) tokens cached")
+      ? Text("If it has expired, the next message reads about \(tokens) tokens again at full price.")
+      : Text("The next message reads about \(tokens) tokens again at full price.")
   }
 
   private func dropCallout(_ drop: PromptCacheDrop) -> some View {
-    let before = min(100, max(0, Int((drop.baselineShare * 100).rounded())))
-    let after = min(100, max(0, Int((drop.currentShare * 100).rounded())))
-    let change = "\(before)% \u{2192} \(after)%"
-    var parts = [change]
-    switch drop.reason {
-    case .modelChanged: parts.append(String(localized: "Model changed"))
-    case .compacted: parts.append(String(localized: "Context compacted"))
-    case .expired: parts.append(String(localized: "Cache expired mid-turn"))
-    case .other, nil: break
-    }
-    if let extra = drop.extraCostUsd, extra >= 0.01 {
-      parts.append(String(localized: "~\(UsageFormat.usd(extra)) extra at API prices"))
-    }
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     return HStack(alignment: .top, spacing: 8) {
       Image(icon: drop.reason == .expired ? .timer : .database)
@@ -829,7 +744,7 @@ private struct PromptCacheRows: View {
         Text("Prompt cache hit dropped")
           .font(.footnote.weight(.semibold))
           .foregroundStyle(Palette.warning)
-        Text(verbatim: parts.joined(separator: " \u{00B7} "))
+        Text(verbatim: drop.words(short: false))
           .font(.caption)
           .monospacedDigit()
           .foregroundStyle(Palette.ink2)
@@ -872,20 +787,6 @@ private struct PromptCacheRows: View {
     }
     return PromptCacheFormatting.countdown(remainingMs)
   }
-
-  private func progressBar(fraction: Double, color: Color) -> some View {
-    let clamped = min(1, max(0, fraction))
-    return Capsule().fill(Palette.selected)
-      .frame(height: 6)
-      .overlay(alignment: .leading) {
-        GeometryReader { proxy in
-          if clamped > 0 {
-            Capsule().fill(color).frame(width: proxy.size.width * clamped)
-          }
-        }
-      }
-      .accessibilityHidden(true)
-  }
 }
 
 /// The output speed: the latest request's in tokens a second over a bar for each of the last 12,
@@ -897,6 +798,10 @@ private struct OutputSpeedRows: View {
   var body: some View {
     let last = speed.last.ms > 0 ? Double(speed.last.tokens) * 1000 / speed.last.ms : 0
     let top = max(1, speed.recent.map(\.rate).max() ?? 1)
+    let generationRate = OutputSpeed.generationSpeed(speed.last)
+    let firstToken = speed.firstToken.flatMap { totals in
+      totals.averageMs.map { (averageMs: $0, requests: totals.requests) }
+    }
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .bottom) {
         VStack(alignment: .leading, spacing: 0) {
@@ -928,6 +833,21 @@ private struct OutputSpeedRows: View {
         Spacer()
         stat(rate(speed.session), Text("This session"))
       }
+      if generationRate != nil || firstToken != nil {
+        VStack(alignment: .leading, spacing: 0) {
+          if let generationRate {
+            ContextValue(label: Text("Generation only", tableName: "Yuyu")) {
+              Text(verbatim: "\(Int(generationRate.rounded())) tok/s")
+            }
+          }
+          if let firstToken {
+            ContextValue(label: Text("Average first token", tableName: "Yuyu")) {
+              Self.firstTokenAverage(firstToken.averageMs, requests: firstToken.requests)
+            }
+          }
+        }
+        .padding(.top, 4)
+      }
     }
     .accessibilityElement(children: .combine)
   }
@@ -943,7 +863,18 @@ private struct OutputSpeedRows: View {
     }
   }
 
+  private static func firstTokenAverage(_ ms: Double, requests: Int) -> Text {
+    let value = secondsValue(ms)
+    return requests == 1
+      ? Text("\(value) s · \(requests) request", tableName: "Yuyu")
+      : Text("\(value) s · \(requests) requests", tableName: "Yuyu")
+  }
+
+  static func secondsValue(_ ms: Double) -> String {
+    (ms / 1000).formatted(.number.precision(.fractionLength(1)))
+  }
+
   static func seconds(_ ms: Double) -> String {
-    (ms / 1000).formatted(.number.precision(.fractionLength(1))) + " s"
+    secondsValue(ms) + " s"
   }
 }

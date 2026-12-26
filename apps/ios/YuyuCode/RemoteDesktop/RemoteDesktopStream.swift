@@ -67,12 +67,26 @@ final class RemoteDesktopStream {
     let code: RemoteDesktopNoticeCode
     let rawCode: String
     let message: String
+    /// Said by this app, in `message`, rather than by the computer.
+    var isOwn = false
   }
 
   private static let monotonicOrigin = ContinuousClock.now
 
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
+  /// Stops any in-flight two-finger scroll glide on the canvas.
+  @ObservationIgnored var onStopScrollGlide: (() -> Void)?
+  /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
+  @ObservationIgnored var onSettleTap: (() -> Void)?
+
+  func stopScrollGlide() {
+    onStopScrollGlide?()
+  }
+
+  private func settleTap() {
+    onSettleTap?()
+  }
 
   private(set) var phase: Phase = .connecting
   private(set) var routeKind: RemoteDesktopRouteKind?
@@ -92,7 +106,7 @@ final class RemoteDesktopStream {
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private(set) var cursorIncluded = true
-  private(set) var localCursorEnabled = true
+  private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
   private(set) var pictureSize: CGSize?
   private(set) var fallbackImage: UIImage?
@@ -140,11 +154,14 @@ final class RemoteDesktopStream {
     isAllowed: { [weak self] in self.map { $0.terms == $0.currentTerms } ?? false },
     open: { [weak self] in self?.openStream(bypassBackoff: true) },
     giveUp: { [weak self] in self?.giveUp() })
+  @ObservationIgnored private var briefNoticeTask: Task<Void, Never>?
   @ObservationIgnored private var openBuffer = RemoteDesktopOpenEventBuffer()
   @ObservationIgnored private var gate = RemoteDesktopFrameGate()
   @ObservationIgnored private var acks = RemoteDesktopAcks()
   @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
+  @ObservationIgnored private var clipboard = RemoteDesktopClipboardShare()
+  @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   @ObservationIgnored private var pausedByScene = false
@@ -203,6 +220,7 @@ final class RemoteDesktopStream {
     pingTask?.cancel()
     leftKeyTask?.cancel()
     firstFrameWatchdog.close()
+    briefNoticeTask?.cancel()
   }
 
   /// Active monitor metadata when reported by the host.
@@ -219,6 +237,14 @@ final class RemoteDesktopStream {
       return (Double(size.width), Double(size.height))
     }
     return (1920, 1080)
+  }
+
+  /// Computer-reported logical width of the active display for scroll scaling, or 0 when unreported.
+  /// Never falls back to `pictureSize`, which varies with stream quality.
+  var activeDisplayScrollWidth: Double {
+    guard let display = activeDisplay, display.width > 0, display.scaleFactor > 0, display.scaleFactor.isFinite
+    else { return 0 }
+    return Double(display.width) / display.scaleFactor
   }
 
   /// True when interactive inputs are currently permitted to be sent to the host. A picture on a
@@ -383,6 +409,7 @@ final class RemoteDesktopStream {
 
   /// Tears down the viewer and closes the host session cleanly.
   func stop() {
+    stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
     generation += 1
@@ -419,6 +446,7 @@ final class RemoteDesktopStream {
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
+    stopScrollGlide()
     releaseHeldButtons()
     inputs.clear()
     stickyModifiers.clear()
@@ -437,6 +465,7 @@ final class RemoteDesktopStream {
     guard started else { return }
 
     if !active {
+      stopScrollGlide()
       releaseInput()
       gate.lost()
       guard !pausedByScene else { return }
@@ -538,7 +567,8 @@ final class RemoteDesktopStream {
         self.notice = Notice(
           code: .unknown,
           rawCode: "takeover_failed",
-          message: error.localizedDescription
+          message: error.localizedDescription,
+          isOwn: true
         )
       }
     }
@@ -550,7 +580,10 @@ final class RemoteDesktopStream {
     touchLocked = locked
     // Unlocking does not take control from another device.
     claim.asked(for: locked || controlledByAnotherDevice ? .view : .control)
-    if locked { releaseInput() }
+    if locked {
+      stopScrollGlide()
+      releaseInput()
+    }
     let nextMode: RemoteDesktopMode = locked ? .view : .control
     if let session = binarySession {
       session.send(.sessionSetMode(nextMode))
@@ -572,6 +605,7 @@ final class RemoteDesktopStream {
 
   /// Switches the active captured monitor when the host has multiple displays.
   func selectDisplay(_ index: Int) {
+    stopScrollGlide()
     guard viewerId != nil, index != activeDisplayIndex else { return }
     releaseHeldButtons()
     inputs.clear()
@@ -612,7 +646,8 @@ final class RemoteDesktopStream {
         }
         self.resetCursorForDisplayChange()
       } catch {
-        self.notice = Notice(code: .unknown, rawCode: "display_failed", message: error.localizedDescription)
+        self.notice = Notice(
+          code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
       }
     }
   }
@@ -640,11 +675,58 @@ final class RemoteDesktopStream {
   func setLocalCursor(_ enabled: Bool) {
     guard localCursorEnabled != enabled else { return }
     localCursorEnabled = enabled
+    RemoteDesktopPointerPreference.store(enabled)
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
   func dismissNotice() {
     notice = nil
+  }
+
+  private func sayTextIsTooLong() {
+    notice = Notice(
+      code: .unknown, rawCode: "clipboard_long",
+      message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."),
+      isOwn: true)
+  }
+
+  /// Pastes what was copied on this device since the last time. False when there is no such text, and
+  /// the computer is to paste what its own clipboard holds.
+  private func pasteFromHere() -> Bool {
+    guard sharesClipboard, let session = binarySession else { return false }
+    let pasteboard = UIPasteboard.general
+    switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
+    case .shortcut: return false
+    case .tooLong: sayTextIsTooLong()
+    case .carry(let parts):
+      flushPendingBinaryInputs()
+      for part in parts { session.send(.clipboard(part)) }
+    }
+    return true
+  }
+
+  /// Takes away what a picture ends, should the computer never say that it is over.
+  private func pictureShown() {
+    if notice?.code.endsWithPicture == true { notice = nil }
+  }
+
+  /// Shows what the host says, or takes away what is over.
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+    switch code.effect(on: notice?.code, message: message) {
+    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+    case .showBriefly:
+      if notice?.isOwn == true { return }
+      let brief = Notice(code: code, rawCode: rawCode, message: message)
+      notice = brief
+      briefNoticeTask?.cancel()
+      briefNoticeTask = Task { [weak self] in
+        try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
+        guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
+        self.notice = nil
+      }
+    case .clear: notice = nil
+    case .keep: break
+    }
   }
 
   // MARK: - Input Injection
@@ -670,6 +752,7 @@ final class RemoteDesktopStream {
   /// inversely with `zoomScale` and transmits an authoritative absolute `.mouseMove(x:y:)` so the
   /// host pointer stays aligned with the local cursor overlay without cumulative relative drift.
   func sendTrackpadMove(dx: Double, dy: Double, dt: Double, zoomScale: Double = 1.0, sensitivity: Double = 1.0) {
+    stopScrollGlide()
     guard canControl else { return }
     settleLeftKey()
     let logical = activeDisplayLogicalSize
@@ -719,6 +802,7 @@ final class RemoteDesktopStream {
 
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
   func sendDirectMove(x: Double, y: Double) {
+    stopScrollGlide()
     guard canControl else { return }
     settleLeftKey()
     let target = cursorSync.applyDirectPosition(x: x, y: y, at: Self.monotonicSeconds())
@@ -737,6 +821,7 @@ final class RemoteDesktopStream {
     y: Double? = nil,
     order: RemoteDesktopMouseButtons.Order = .first
   ) {
+    stopScrollGlide()
     settleLeftKey()
     let point: RemoteDesktopViewport.Point? = if let x, let y { .init(x: x, y: y) } else { nil }
     postMouseButton(button, action: action, at: point, order: order)
@@ -770,6 +855,13 @@ final class RemoteDesktopStream {
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
+  /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
+  func tapModifier(_ modifier: RemoteDesktopModifier) {
+    stopScrollGlide()
+    settleTap()
+    stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+  }
+
   /// Sends a W3C `KeyboardEvent.code` key action, merging active sticky modifiers.
   func sendKey(
     code: String,
@@ -777,7 +869,9 @@ final class RemoteDesktopStream {
     extraModifiers: [RemoteDesktopModifier] = [],
     applyStickyModifiers: Bool = true
   ) {
+    stopScrollGlide()
     guard canControl else { return }
+    settleTap()
     settleLeftKey()
     var merged = extraModifiers
     if applyStickyModifiers, action == .press || action == .down {
@@ -799,7 +893,9 @@ final class RemoteDesktopStream {
 
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
   func sendText(_ text: String) {
+    stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     if stickyModifiers.hasActiveModifiers, text.count == 1, let code = Self.keyCode(forSingleCharacter: text) {
       let mods = stickyModifiers.consumeForInput()
@@ -811,7 +907,9 @@ final class RemoteDesktopStream {
 
   /// Dictation is always text, even with a sticky shortcut modifier.
   func sendLiteralText(_ text: String) {
+    stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     let pieces = MobileDeviceFlow.textPieces(text)
     if pieces.isEmpty {
@@ -825,12 +923,14 @@ final class RemoteDesktopStream {
 
   /// Sends a shortcut as the computer's own system has it.
   func sendMacro(_ macro: RemoteDesktopMacro) {
+    stopScrollGlide()
     guard canControl else { return }
     let primary: RemoteDesktopModifier = hostIsMacOS ? .meta : .ctrl
     switch macro {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
+      if pasteFromHere() { return }
       sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
@@ -853,7 +953,10 @@ final class RemoteDesktopStream {
 
   /// A finger went down on an on-screen mouse button, which acts where the pointer is.
   func pressMouseKey(_ button: RemoteDesktopInputEvent.MouseButton) {
-    guard canControl, pressedKeys.insert(button).inserted else { return }
+    stopScrollGlide()
+    guard canControl, !pressedKeys.contains(button) else { return }
+    settleTap()
+    guard pressedKeys.insert(button).inserted else { return }
     guard button == .left else {
       sendTrackpadMouseButton(button, action: .down)
       return
@@ -1001,15 +1104,7 @@ final class RemoteDesktopStream {
     }
     phase = openingPhase
     repeatedNotices = toldNotices
-    sessionStats = nil
-    latency = RemoteDesktopLatency()
-    localFps = nil
-    localBitrateBps = nil
-    localIdrPerMin = 0
-    localDroppedFrames = 0
-    recentFrameTimes.removeAll()
-    recentByteSamples.removeAll()
-    recentIdrTimes.removeAll()
+    clearNumbers()
 
     let desiredMode = claim.mode
     let desiredQuality = quality
@@ -1027,6 +1122,7 @@ final class RemoteDesktopStream {
         displayIndex: desiredDisplay,
         mapPrimaryModifier: false,
         localCursor: localCursorEnabled,
+        clipboard: true,
         bypassP2pBackoff: bypassBackoff
       )
       let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
@@ -1036,6 +1132,8 @@ final class RemoteDesktopStream {
         via: remote, params: params, after: lastRoute, approveNode: isNodeDeclined ? nil : approveNode,
         isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
+      clipboard = RemoteDesktopClipboardShare()
+      sharesClipboard = false
 
       binaryTask = Task { [weak self] in
         for await inbound in session.events {
@@ -1116,8 +1214,10 @@ final class RemoteDesktopStream {
       let readyHeight,
       let controller,
       let operatorInfo,
+      let readyClipboard,
       let capabilities
     ):
+      sharesClipboard = readyClipboard
       viewerId = readyViewerId
       if let readyMode { mode = readyMode }
       displays = readyDisplays
@@ -1155,6 +1255,7 @@ final class RemoteDesktopStream {
 
     case .modeChanged(_, let nextMode, let controller):
       if mode == .control && nextMode == .view {
+        stopScrollGlide()
         forgetHeldButtons()
         inputs.clear()
         stickyModifiers.clear()
@@ -1167,9 +1268,16 @@ final class RemoteDesktopStream {
       if nextMode == .control { touchLocked = false }
 
     case .notice(let code, let rawCode, let message):
-      toldNotices.insert(rawCode)
-      if repeatedNotices.remove(rawCode) == nil {
-        notice = Notice(code: code, rawCode: rawCode, message: message)
+      switch code.effect(on: notice?.code, message: message) {
+      case .clear:
+        take(code, rawCode, message)
+      case .show, .showBriefly:
+        toldNotices.insert(rawCode)
+        if repeatedNotices.remove(rawCode) == nil {
+          take(code, rawCode, message)
+        }
+      case .keep:
+        break
       }
 
     case .sessionStats(let stats):
@@ -1181,6 +1289,14 @@ final class RemoteDesktopStream {
 
     case .sessionPong(let id, _, _):
       latency.answered(id, atMs: Self.monotonicMillis())
+
+    case .clipboard(let part):
+      guard let text = clipboard.receive(part) else { return }
+      UIPasteboard.general.string = text
+      clipboard.took(change: UIPasteboard.general.changeCount)
+
+    case .clipboardLong:
+      sayTextIsTooLong()
 
     case .unknown:
       break
@@ -1221,6 +1337,7 @@ final class RemoteDesktopStream {
   ) {
     generation += 1
     teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
+    clearNumbers()
     guard started, sceneActive, reconnection.ended(ending) else {
       if hasRenderedFrame || ending == .over { requiresManualRetry = true }
       show(self)
@@ -1321,7 +1438,7 @@ final class RemoteDesktopStream {
         } else {
           self.scheduleFirstFrameWatchdog(for: result.viewerId, generation: gen)
         }
-        self.openBuffer.resolve(viewerId: result.viewerId) { event in
+        for event in self.openBuffer.resolve(viewerId: result.viewerId) {
           self.apply(event)
         }
       } catch is CancellationError {
@@ -1383,9 +1500,7 @@ final class RemoteDesktopStream {
         }
         return
       }
-      openBuffer.push(event) { event in
-        apply(event)
-      }
+      if let event = openBuffer.push(event) { apply(event) }
 
     case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
       break
@@ -1421,6 +1536,7 @@ final class RemoteDesktopStream {
     case .modeChanged(let eventViewerId, let nextMode, let controller):
       guard eventViewerId == viewerId else { return }
       if mode == .control && nextMode == .view {
+        stopScrollGlide()
         forgetHeldButtons()
         inputs.clear()
         stickyModifiers.clear()
@@ -1433,7 +1549,7 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
@@ -1502,6 +1618,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
         if let image, seq == self.latestJpegSeq {
+          self.pictureShown()
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
@@ -1536,6 +1653,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
+          self.pictureShown()
           self.updateAverageDecodeMs(decodeMs)
           self.pictureCame()
           if self.usingJpegFallback {
@@ -1683,6 +1801,7 @@ final class RemoteDesktopStream {
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
+    stopScrollGlide()
     resolveNodeApproval(false)
     routeKind = nil
     rdNodeName = nil
@@ -1782,6 +1901,19 @@ final class RemoteDesktopStream {
     phase = .failed(host.words(for: error) ?? error.localizedDescription)
   }
 
+  private func clearNumbers() {
+    sessionStats = nil
+    latency = RemoteDesktopLatency()
+    averageDecodeMs = nil
+    localFps = nil
+    localBitrateBps = nil
+    localIdrPerMin = 0
+    localDroppedFrames = 0
+    recentFrameTimes.removeAll()
+    recentByteSamples.removeAll()
+    recentIdrTimes.removeAll()
+  }
+
   /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback
   /// for older legacy RPC hosts.
   private func requestKeyframeRecovery() {
@@ -1848,6 +1980,9 @@ final class RemoteDesktopStream {
       || previousDisplay?.width != updatedDisplay?.width
       || previousDisplay?.height != updatedDisplay?.height
       || previousDisplay?.scaleFactor != updatedDisplay?.scaleFactor
+    if previousIndex != nextIndex {
+      stopScrollGlide()
+    }
     if topologyChanged {
       resetCursorForDisplayChange()
     }

@@ -4,7 +4,8 @@
 // - ClientDataLane / ClientDataLanePool：客户端按需惰性建连、复用、响应中继 drain 切路、非 bulk 回落限速与 60 秒空闲回收。
 
 import { PortRequestError, type PortError } from '@shared/port-rpc'
-import type { Channel, ChannelMessage } from '@shared/remote/channel'
+import { REMOTE_DESKTOP_CONTROL_CHANNEL, REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
+import type { Channel, ChannelMessage, ChannelSendOptions } from '@shared/remote/channel'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import type { PairedDevice } from '@shared/remote/device'
 import {
@@ -366,9 +367,9 @@ export class HostDataLane {
       role: 'responder',
       transport: {
         sendJson: (message: DataLaneControlMessage) =>
-          this.channel.send({ kind: 'json', value: message }),
+          this.channel.send({ kind: 'json', value: message }, this.streamPriority(message.stream)),
         sendBytes: (stream: number, data: Uint8Array) =>
-          this.channel.send({ kind: 'bytes', stream, data }),
+          this.channel.send({ kind: 'bytes', stream, data }, this.streamPriority(stream)),
         buffered: () => this.transport.buffered(),
         drained: () => this.transport.drained(),
       },
@@ -455,6 +456,17 @@ export class HostDataLane {
     this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
     this.transport.close()
     this.onEnded()
+  }
+
+  // The mux registers an accepted stream before sending its ack. Keep that ack and all
+  // subsequent writes in the same queue so the first cursor cannot get there before the ack.
+  private streamPriority(stream: number): ChannelSendOptions | undefined {
+    const target = this.mux.getStream(stream)?.target
+    return target?.kind === 'plugin' &&
+      target.pluginId === REMOTE_DESKTOP_ID &&
+      target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL
+      ? { priority: 'high' }
+      : undefined
   }
 
   private handleIncoming(request: MuxIncomingRequest): Promise<void> {

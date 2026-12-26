@@ -3,8 +3,9 @@ import Observation
 import SwiftUI
 
 /// Sends the answers to one session's requests, wherever they are answered: the session's dock or
-/// a card on Home. An answer that allows waits for Face ID first when the user asked for it; one
-/// another device gave first needs no word, since the entry's update shows it.
+/// a card on Home. An answer that allows waits for Face ID first when the user asked for it. One to
+/// a request that is gone has the session's requests read again; a list, where the row just goes,
+/// says so too, while on the session's page the entry's update shows it.
 struct RequestAnswerer {
   let host: HostModel
   let sessionId: String
@@ -18,12 +19,21 @@ struct RequestAnswerer {
   var failed: @MainActor (String?) -> Void
   /// Right after an answer is sent, so a card can hide the request at once.
   var sent: @MainActor () -> Void = {}
+  /// The request was answered on another device or withdrawn before this answer came.
+  var gone: @MainActor () -> Void = {}
+  /// Re-checked after authentication succeeds for permission/form RPCs (by `requestId`).
+  var isOpenRequest: (@MainActor (String) -> Bool)? = nil
+  /// Resolve the live request by entry ID, including any in-place updates during authentication.
+  var currentRequest: (@MainActor (String) -> OpenRequest?)? = nil
 
   init(
     host: HostModel, sessionId: String, fallbackHost: HostModel? = nil, fallbackSessionId: String? = nil,
     failed: (@MainActor (String?) -> Void)? = nil,
     sent: @escaping @MainActor () -> Void = {},
-    onRestricted: (@MainActor () -> Void)? = nil
+    gone: @escaping @MainActor () -> Void = {},
+    onRestricted: (@MainActor () -> Void)? = nil,
+    isOpenRequest: (@MainActor (String) -> Bool)? = nil,
+    currentRequest: (@MainActor (String) -> OpenRequest?)? = nil
   ) {
     self.host = host
     self.sessionId = sessionId
@@ -32,21 +42,57 @@ struct RequestAnswerer {
     self.onRestricted = onRestricted
     self.failed = failed ?? { [host] in host.actionError = $0 }
     self.sent = sent
+    self.gone = gone
+    self.isOpenRequest = isOpenRequest
+    self.currentRequest = currentRequest
   }
 
-  private func send(allows: Bool, _ call: @escaping (HostClient, String) async throws -> Void) {
+  func currentKey(for request: OpenRequest) -> String {
+    guard let currentRequest else { return request.scrollKey }
+    return currentRequest(request.id)?.scrollKey ?? ""
+  }
+
+  private enum OpenCheck {
+    case request(String)
+    case entry(String)
+    case permission(ToolEntry)
+  }
+
+  private func isStillOpen(_ check: OpenCheck?) -> Bool {
+    switch check {
+    case .request(let requestId): isOpenRequest?(requestId) ?? true
+    case .entry(let openId): currentRequest == nil || currentRequest?(openId) != nil
+    case .permission(let tool): currentKey(for: .permission(tool)) == tool.permissionReviewKey
+    case nil: true
+    }
+  }
+
+  private func send(
+    allows: Bool, choosesFullAccess: Bool = false, check: OpenCheck? = nil,
+    _ call: @escaping (HostClient, String) async throws -> Void
+  ) {
     Task { @MainActor in
-      if allows, !(await AppLock.mayAllow()) { return }
+      if allows || choosesFullAccess {
+        if case .permission = check, !isStillOpen(check) { return }
+        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess),
+          isStillOpen(check)
+        else { return }
+      }
       sent()
       do {
         try await call(host.client, sessionId)
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+        host.requestsMayDiffer(sessionId)
+        gone()
       } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
         if let fallbackHost, let fallbackSessionId {
+          if case .permission = check, !isStillOpen(check) { return }
           do {
             try await call(fallbackHost.client, fallbackSessionId)
             return
           } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
+            fallbackHost.requestsMayDiffer(fallbackSessionId)
+            gone()
             return
           } catch {
             if let onRestricted {
@@ -68,8 +114,11 @@ struct RequestAnswerer {
     }
   }
 
-  func permission(_ requestId: String, _ option: PendingPermission.Option, note: String? = nil) {
-    send(allows: option.kind.allows) {
+  func permission(
+    _ requestId: String, _ option: PendingPermission.Option, note: String? = nil, reviewed: ToolEntry? = nil
+  ) {
+    let check = reviewed.map(OpenCheck.permission) ?? .request(requestId)
+    send(allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess, check: check) {
       try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
     }
   }
@@ -79,38 +128,46 @@ struct RequestAnswerer {
   }
 
   func form(_ requestId: String, values: [String: FormValue]) {
-    send(allows: true) { try await $0.respondWithValues($1, requestId: requestId, values: values) }
+    send(allows: true, check: .request(requestId)) { try await $0.respondWithValues($1, requestId: requestId, values: values) }
   }
 
   func settings(_ entryId: String, _ decision: SettingsChangeEntry.Decision) {
-    send(allows: decision == .change) {
+    send(allows: decision == .change, check: .entry(entryId)) {
       try await $0.answerSettingsChange($1, entryId: entryId, decision: decision)
     }
   }
 
   func surface(_ entryId: String, _ choice: SurfaceAccessEntry.Choice) {
-    send(allows: choice == .allow) { try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice == .allow, check: .entry(entryId)) { try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice) }
   }
 
   func device(_ entryId: String, _ choice: DeviceAccessEntry.Choice) {
-    send(allows: choice != .deny) { try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice) }
   }
 
   func projectMcp(_ entryId: String, _ choice: ProjectMcpEntry.Choice) {
-    send(allows: choice != .skip) { try await $0.answerProjectMcp($1, entryId: entryId, choice: choice) }
-  }
-
-  func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
-    send(allows: decision == .confirm) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectMcp($1, entryId: entryId, choice: choice) }
   }
 
   func mcpChange(_ entryId: String, _ decision: McpChangeEntry.Decision) {
-    send(allows: decision == .confirm) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
+    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
   }
 
-  func botChange(_ entryId: String, decision: BotChangeEntry.Decision, keepSessions: Bool? = nil) {
-    send(allows: decision == .confirm) {
-      try await $0.answerBotChange($1, entryId: entryId, decision: decision, keepSessions: keepSessions)
+  func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
+    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+  }
+
+  func botChange(
+    _ entryId: String, decision: BotChangeEntry.Decision, keepSessions: Bool? = nil,
+    grantsFullAccess: Bool = false, shown: [String] = ["tools"]
+  ) {
+    send(
+      allows: decision == .confirm, choosesFullAccess: decision == .confirm && grantsFullAccess,
+      check: .entry(entryId)
+    ) {
+      try await $0.answerBotChange(
+        $1, entryId: entryId, decision: decision, keepSessions: keepSessions,
+        shown: decision == .confirm ? shown : [])
     }
   }
 
@@ -119,7 +176,10 @@ struct RequestAnswerer {
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
     registerProject: Bool? = nil
   ) {
-    send(allows: decision != .decline) {
+    send(
+      allows: decision != .decline, choosesFullAccess: decision != .decline && level == .full,
+      check: .entry(entryId)
+    ) {
       try await $0.answerBotTargetAccess(
         $1, entryId: entryId, decision: decision,
         projectMode: projectMode, projectPaths: projectPaths, level: level,
@@ -128,14 +188,17 @@ struct RequestAnswerer {
   }
 
   func botSshAccess(_ entryId: String, decision: BotSshAccessDecision, level: BotSshGrantLevel? = nil) {
-    send(allows: decision != .decline) {
+    send(
+      allows: decision != .decline, choosesFullAccess: decision != .decline && level == .exec,
+      check: .entry(entryId)
+    ) {
       try await $0.answerBotSshAccess($1, entryId: entryId, decision: decision, level: level)
     }
   }
 
   /// 回答普通会话的托管 SSH 访问租约申请。
   func sshAccess(_ entryId: String, decision: SshAccessDecision, durationMinutes: Int? = nil) {
-    send(allows: decision != .deny) {
+    send(allows: decision != .deny, check: .entry(entryId)) {
       try await $0.answerSshAccess(
         $1, entryId: entryId, decision: decision, durationMinutes: decision == .deny ? nil : durationMinutes)
     }
@@ -145,7 +208,7 @@ struct RequestAnswerer {
   func sshExec(
     _ entryId: String, decision: SshExecDecision, canary: Bool? = nil, canaryAlias: String? = nil
   ) {
-    send(allows: decision == .run) {
+    send(allows: decision == .run, check: .entry("\(entryId):exec")) {
       try await $0.answerSshExec(
         $1, entryId: entryId, decision: decision,
         canary: decision == .deny ? nil : canary,
@@ -155,19 +218,22 @@ struct RequestAnswerer {
 
   /// 回答普通会话的托管 SSH 试跑后推开审批。
   func sshRollout(_ entryId: String, decision: SshRolloutDecision) {
-    send(allows: decision == .continue) {
+    send(allows: decision == .continue, check: .entry("\(entryId):rollout")) {
       try await $0.answerSshRollout($1, entryId: entryId, decision: decision)
     }
   }
 
-  func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision) {
-    send(allows: decision == .confirm) {
+  func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision, grantsFullAccess: Bool = false) {
+    send(
+      allows: decision == .confirm, choosesFullAccess: decision == .confirm && grantsFullAccess,
+      check: .entry(entryId)
+    ) {
       try await $0.answerRoutineChange($1, entryId: entryId, decision: decision)
     }
   }
 
   func projectHooks(_ entryId: String, _ choice: ProjectHooksEntry.Choice) {
-    send(allows: choice != .skip) { try await $0.answerProjectHooks($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectHooks($1, entryId: entryId, choice: choice) }
   }
 
   func memory(_ entryId: String, remember: Bool) {
@@ -179,11 +245,11 @@ struct RequestAnswerer {
   }
 
   func app(_ entryId: String, _ choice: HostRequestEntry.AppChoice) {
-    send(allows: choice != .deny) { try await $0.answerComputerApp($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerComputerApp($1, entryId: entryId, choice: choice) }
   }
 
   func site(_ entryId: String, _ choice: HostRequestEntry.SiteChoice) {
-    send(allows: choice != .deny) { try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice) }
   }
 
   func declineSetup(_ entryId: String) {
@@ -200,7 +266,7 @@ struct RequestAnswerer {
 
   /// Submits a visual decision choice (`decisions.answer`); enforces Face ID when picking an option.
   func decision(_ entryId: String, kind: DecisionAnswerKind, optionId: String?, note: String?) {
-    send(allows: kind == .pick) {
+    send(allows: kind == .pick, check: .entry(entryId)) {
       _ = try await $0.answerDecision($1, entryId: entryId, kind: kind, optionId: optionId, note: note)
     }
   }

@@ -5,8 +5,19 @@ import {
   sshExecNodePreview,
   sshExecRemainingCount,
   sshLeaseIsActive,
+  SIGHT_STEPS,
+  targetInSight,
+  TargetSight,
+  targetSightKey,
+  foldedAllowStep,
+  listHasHidden,
+  textAllowStep,
+  textShownWhole,
+  visibleInlineText,
+  visibleText,
 } from '@yuyu/kit';
 import type {
+  AllowStep,
   SshAccessDecision,
   SshAccessEntry,
   SshAccessLease,
@@ -19,8 +30,10 @@ import type {
   SshHighRiskMatch,
   SshLeaseDurationMinutes,
   SshRolloutDecision,
+  ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -33,9 +46,11 @@ import {
   sshSessionStrings,
   sshShowMoreTargetsText,
 } from '../theme/SshSessionStrings';
+import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { copyPlainText } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
+import { ExpandableCode } from './PermissionTargetBox';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -141,7 +156,7 @@ struct SshTargetChip {
 
   build() {
     Row({ space: 4 }) {
-      Text(this.target.alias)
+      Text(visibleText(this.target.alias))
         .fontSize(scaledFont(11.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontFamily(MONO_FONT_FAMILY)
@@ -159,7 +174,7 @@ struct SshTargetChip {
       }
 
       if (this.target.endpoint.length > 0) {
-        Text(this.target.endpoint)
+        Text(visibleText(this.target.endpoint))
           .fontSize(scaledFont(11, this.textSizeIndex))
           .fontFamily(MONO_FONT_FAMILY)
           .fontColor(this.palette.ink3)
@@ -168,7 +183,7 @@ struct SshTargetChip {
       }
 
       if (this.target.jumpAlias !== undefined && this.target.jumpAlias.length > 0) {
-        Text(sshSessionStrings(this.lang).viaJump.replace('{jump}', this.target.jumpAlias))
+        Text(sshSessionStrings(this.lang).viaJump.replace('{jump}', visibleText(this.target.jumpAlias)))
           .fontSize(scaledFont(10.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1);
@@ -186,13 +201,41 @@ struct SshTargetChip {
   }
 }
 
+/** Names the command of an SSH request for the buttons at the bottom of its session. */
+function sshSightKey(entry: SshExecEntry): string {
+  const row: ThreadEntry = { id: entry.id, kind: 'ssh_exec', createdAt: 0, sshExec: entry };
+  return targetSightKey(row);
+}
+
+/** What Run does at the bottom of a session: it always stands there, and a tap opens a cut command first. */
+function sshDockStep(entry: SshExecEntry, open: boolean, inSheet: boolean): AllowStep {
+  return textAllowStep(entry.command, open, !inSheet && targetInSight(sshSightKey(entry)));
+}
+
 @Component
 struct SshCommandBox {
-  @Prop command: string = '';
+  @Prop @Watch('syncSight') command: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop compact: boolean = false;
+  @Prop @Watch('syncSight') open: boolean = false;
+  /** Set by the card in the thread, which the buttons at the bottom need to know in sight. */
+  @Prop @Watch('syncSight') sightKey: string = '';
+  private sight: TargetSight = new TargetSight();
+  onOpenChange: (open: boolean) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.sight.forget();
+  }
+
+  syncSight(): void {
+    if (this.sightKey.length > 0) {
+      this.sight.sync(this.sightKey, textShownWhole(this.command, this.open));
+    } else {
+      this.sight.forget();
+    }
+  }
 
   private copy(): void {
     copyPlainText(this.command, sshSessionStrings(this.lang).execCopied);
@@ -201,16 +244,19 @@ struct SshCommandBox {
   build() {
     Row({ space: 8 }) {
       Scroll() {
-        Text(this.command)
-          .fontSize(scaledFont(this.compact ? 12 : 12.5, this.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink)
-          .lineHeight(scaledFont(this.compact ? 17 : 18.5, this.textSizeIndex))
-          .width('100%');
+        ExpandableCode({
+          content: this.command,
+          open: this.open,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.textSizeIndex,
+          onOpenChange: (open: boolean): void => this.onOpenChange(open),
+        });
       }
+      .align(Alignment.Top)
       .scrollable(ScrollDirection.Vertical)
       .scrollBar(BarState.Auto)
-      .constraintSize({ maxHeight: this.compact ? 72 : 136 })
+      .constraintSize({ maxHeight: this.compact ? 150 : 240 })
       .layoutWeight(1);
 
       Stack({ alignContent: Alignment.Center }) {
@@ -229,7 +275,12 @@ struct SshCommandBox {
     .backgroundColor(this.palette.codeBlock)
     .border({ width: 0.5, color: this.palette.lineSubtle })
     .alignItems(VerticalAlign.Top)
-    .onClick((): void => { this.copy(); });
+    .onAreaChange((_old: Area, next: Area): void => {
+      if (this.sightKey.length > 0) this.sight.setCardHeight(Number(next.height));
+    })
+    .onVisibleAreaChange(SIGHT_STEPS, (_visible: boolean, part: number): void => {
+      if (this.sightKey.length > 0) this.sight.report(this.sightKey, part, textShownWhole(this.command, this.open));
+    });
   }
 }
 
@@ -336,6 +387,11 @@ export struct SshAccessCard {
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
@@ -383,6 +439,10 @@ export struct SshAccessCard {
 
   private hiddenTargetCount(): number {
     return Math.max(0, this.entry.targets.length - this.shownTargets().length);
+  }
+
+  private allowStep(): AllowStep {
+    return foldedAllowStep('now', listHasHidden(this.entry.targets.length, ACCESS_COLLAPSED_TARGETS, this.targetsExpanded));
   }
 
   private activeLeaseId(): string | undefined {
@@ -495,7 +555,7 @@ export struct SshAccessCard {
         if (this.settledExpanded && this.entry.targets.length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(this.entry.targets, (target: SshEntryTarget) => {
-              Text(target.endpoint.length > 0 ? `${target.alias} (${target.endpoint})` : target.alias)
+              Text(visibleText(target.endpoint.length > 0 ? `${target.alias} (${target.endpoint})` : target.alias))
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink2)
@@ -518,47 +578,47 @@ export struct SshAccessCard {
             YuyuIcon({
               icon: 'server',
               iconSize: 15,
-              tint: this.hasProduction() ? this.palette.dangerStrong : this.palette.ink,
+              tint: this.hasProduction() ? this.approvalPalette().dangerStrong : this.approvalPalette().ink,
             });
           }
           .width(30)
           .height(30)
           .borderRadius(9)
-          .backgroundColor(this.hasProduction() ? this.palette.dangerTint : this.palette.subtle);
+          .backgroundColor(this.hasProduction() ? this.approvalPalette().dangerTint : this.approvalPalette().subtle);
 
           Column({ space: 3 }) {
             Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
               Text(sshSessionStrings(this.lang).accessTitle.replace('{agent}', this.agentName.length > 0 ? this.agentName : 'Agent'))
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .margin({ right: 6, bottom: 2 });
 
               Text(sshLevelLabel(this.entry.requestedLevel, this.lang))
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.entry.requestedLevel === 'exec' ? this.palette.warning : this.palette.ok)
+                .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ok)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .margin({ right: 6, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(this.entry.requestedLevel === 'exec' ? this.palette.warningTint : this.palette.successTint);
+                .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().successTint);
 
               if (this.entry.groupLabel !== undefined && this.entry.groupLabel.length > 0) {
-                Text(this.entry.groupLabel)
+                Text(visibleText(this.entry.groupLabel))
                   .fontSize(scaledFont(11, this.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink2)
+                  .fontColor(this.approvalPalette().ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .margin({ bottom: 2 })
                   .borderRadius(6)
-                  .backgroundColor(this.palette.subtle);
+                  .backgroundColor(this.approvalPalette().subtle);
               }
             }
             .width('100%');
 
             Text(sshAccessSubtitle(this.entry.targets.length, this.hostName, this.lang))
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
+              .fontColor(this.approvalPalette().ink3)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
@@ -569,7 +629,7 @@ export struct SshAccessCard {
         .padding({ left: 13, right: 13, top: 12, bottom: 10 })
         .alignItems(VerticalAlign.Top);
 
-        Divider().strokeWidth(0.5).color(this.palette.lineSubtle);
+        Divider().strokeWidth(0.5).color(this.approvalPalette().lineSubtle);
 
         Column({ space: 10 }) {
           if (this.entry.targets.length > 0) {
@@ -578,7 +638,7 @@ export struct SshAccessCard {
                 ForEach(this.shownTargets(), (target: SshEntryTarget) => {
                   SshTargetChip({
                     target,
-                    palette: this.palette,
+                    palette: this.approvalPalette(),
                     lang: this.lang,
                     textSizeIndex: this.textSizeIndex,
                   });
@@ -591,13 +651,13 @@ export struct SshAccessCard {
                   YuyuIcon({
                     icon: this.targetsExpanded ? 'chevron-up' : 'chevron-down',
                     iconSize: 12,
-                    tint: this.palette.control,
+                    tint: this.approvalPalette().control,
                   });
                   Text(this.targetsExpanded
                     ? sshSessionStrings(this.lang).collapseTargets
                     : sshShowMoreTargetsText(this.hiddenTargetCount(), this.lang))
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.control);
+                    .fontColor(this.approvalPalette().control);
                 }
                 .padding({ top: 2, bottom: 2 })
                 .onClick((): void => { this.targetsExpanded = !this.targetsExpanded; });
@@ -612,11 +672,11 @@ export struct SshAccessCard {
               Column()
                 .width(2)
                 .constraintSize({ minHeight: 16 })
-                .backgroundColor(this.palette.lineStrong)
+                .backgroundColor(this.approvalPalette().lineStrong)
                 .borderRadius(1);
-              Text(this.entry.reason)
+              Text(visibleText(this.entry.reason))
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2)
+                .fontColor(this.approvalPalette().ink2)
                 .layoutWeight(1);
             }
             .width('100%')
@@ -625,24 +685,24 @@ export struct SshAccessCard {
 
           if (this.hasProduction()) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'shield', iconSize: 15, tint: this.palette.dangerStrong });
+              YuyuIcon({ icon: 'shield', iconSize: 15, tint: this.approvalPalette().dangerStrong });
               Text(sshSessionStrings(this.lang).accessProdNotice)
                 .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.palette.dangerStrong)
+                .fontColor(this.approvalPalette().dangerStrong)
                 .layoutWeight(1);
             }
             .width('100%')
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .borderRadius(10)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.75, color: this.palette.dangerBorder })
+            .backgroundColor(this.approvalPalette().dangerTint)
+            .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
             .alignItems(VerticalAlign.Top);
           }
 
           if (this.actionError.length > 0) {
             Text(this.actionError)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.danger)
+              .fontColor(this.approvalPalette().danger)
               .width('100%');
           }
 
@@ -650,7 +710,7 @@ export struct SshAccessCard {
             Column({ space: 6 }) {
               Text(sshSessionStrings(this.lang).accessDurationLabel)
                 .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
 
               Row({ space: 4 }) {
                 ForEach(LEASE_DURATIONS, (dur: SshLeaseDurationMinutes) => {
@@ -659,52 +719,66 @@ export struct SshAccessCard {
                     .textAlign(TextAlign.Center)
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(this.selectedDuration === dur ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.selectedDuration === dur ? this.palette.ink : this.palette.ink3)
+                    .fontColor(this.selectedDuration === dur ? this.approvalPalette().ink : this.approvalPalette().ink3)
                     .padding({ top: 6, bottom: 6 })
                     .borderRadius(8)
-                    .backgroundColor(this.selectedDuration === dur ? this.palette.card : Color.Transparent)
+                    .backgroundColor(this.selectedDuration === dur ? this.approvalPalette().card : Color.Transparent)
                     .onClick((): void => { this.selectedDuration = dur; });
                 }, (dur: SshLeaseDurationMinutes): string => String(dur));
               }
               .width('100%')
               .padding(3)
               .borderRadius(10)
-              .backgroundColor(this.palette.subtle);
+              .backgroundColor(this.approvalPalette().subtle);
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start);
 
             Column({ space: 7 }) {
-              Button(sshSessionStrings(this.lang).accessAllow)
+              Button(this.allowStep() === 'now'
+                ? sshSessionStrings(this.lang).accessAllow
+                : requestStrings(this.lang).targetOpen)
                 .width('100%')
                 .height(40)
                 .fontSize(scaledFont(14, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
-                .backgroundColor(this.palette.primaryBg)
+                .fontColor(this.approvalPalette().primaryInk)
+                .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(11)
                 .enabled(this.online && !this.busy)
-                .onClick((): void => { void this.submit('allow'); });
+                .onClick((): void => {
+                  if (this.allowStep() !== 'now') {
+                    this.targetsExpanded = true;
+                    return;
+                  }
+                  void this.submit('allow');
+                });
 
               Row({ space: 8 }) {
-                if (this.entry.requestedLevel === 'exec') {
+                if (this.entry.requestedLevel === 'exec' && this.allowStep() === 'now') {
                   Button() {
                     Row({ space: 5 }) {
-                      YuyuIcon({ icon: 'eye', iconSize: 14, tint: this.palette.ink });
+                      YuyuIcon({ icon: 'eye', iconSize: 14, tint: this.approvalPalette().ink });
                       Text(sshSessionStrings(this.lang).accessAllowReadOnly)
                         .fontSize(scaledFont(13, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.ink)
+                        .fontColor(this.approvalPalette().ink)
                         .maxLines(1);
                     }
                   }
                     .layoutWeight(1)
                     .height(36)
-                    .backgroundColor(this.palette.subtle)
-                    .border({ width: 0.5, color: this.palette.line })
+                    .backgroundColor(this.approvalPalette().subtle)
+                    .border({ width: 0.5, color: this.approvalPalette().line })
                     .borderRadius(10)
                     .enabled(this.online && !this.busy)
-                    .onClick((): void => { void this.submit('allow_readonly'); });
+                    .onClick((): void => {
+                      if (this.allowStep() !== 'now') {
+                        this.targetsExpanded = true;
+                        return;
+                      }
+                      void this.submit('allow_readonly');
+                    });
                 }
 
                 Button(sshSessionStrings(this.lang).accessDeny)
@@ -712,9 +786,9 @@ export struct SshAccessCard {
                   .height(36)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.dangerStrong)
-                  .backgroundColor(this.palette.card)
-                  .border({ width: 0.5, color: this.palette.line })
+                  .fontColor(this.approvalPalette().dangerStrong)
+                  .backgroundColor(this.approvalPalette().card)
+                  .border({ width: 0.5, color: this.approvalPalette().line })
                   .borderRadius(10)
                   .enabled(this.online && !this.busy)
                   .onClick((): void => { void this.submit('deny'); });
@@ -732,7 +806,7 @@ export struct SshAccessCard {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt,
             closes: true,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
           });
@@ -740,10 +814,10 @@ export struct SshAccessCard {
       }
       .width('100%')
       .borderRadius(16)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .border({
         width: 1,
-        color: this.hasProduction() ? this.palette.dangerBorder : this.palette.attRing,
+        color: this.hasProduction() ? this.approvalPalette().dangerBorder : this.approvalPalette().attRing,
       });
     }
   }
@@ -762,6 +836,11 @@ export struct SshExecCard {
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
@@ -769,6 +848,7 @@ export struct SshExecCard {
   @State canaryAlias: string = '';
   @State targetsExpanded: boolean = false;
   @State settledExpanded: boolean = false;
+  @State openedCommand: string = '';
   @State busy: boolean = false;
   @State actionError: string = '';
   private lastEntryKey: string = '';
@@ -795,6 +875,19 @@ export struct SshExecCard {
         this.settledExpanded = false;
       }
     }
+  }
+
+  private commandOpen(): boolean {
+    return this.openedCommand.length > 0 && this.openedCommand === this.entry.command;
+  }
+
+  private setCommandOpen(open: boolean): void {
+    this.openedCommand = open ? this.entry.command : '';
+  }
+
+  /** Run is offered only while the whole command can be read. */
+  private commandShownWhole(): boolean {
+    return textShownWhole(this.entry.command, this.commandOpen());
   }
 
   private canCanary(): boolean {
@@ -839,7 +932,8 @@ export struct SshExecCard {
   }
 
   private canaryAliasDisplay(): string {
-    return this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    const alias = this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    return visibleInlineText(alias);
   }
 
   private canaryMetaText(): string {
@@ -917,53 +1011,53 @@ export struct SshExecCard {
             YuyuIcon({
               icon: 'terminal',
               iconSize: 15,
-              tint: this.isDangerBorder() ? this.palette.dangerStrong : this.palette.ink,
+              tint: this.isDangerBorder() ? this.approvalPalette().dangerStrong : this.approvalPalette().ink,
             });
           }
           .width(30)
           .height(30)
           .borderRadius(9)
-          .backgroundColor(this.isDangerBorder() ? this.palette.dangerTint : this.palette.subtle);
+          .backgroundColor(this.isDangerBorder() ? this.approvalPalette().dangerTint : this.approvalPalette().subtle);
 
           Column({ space: 3 }) {
             Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
               Text(sshExecHeading(this.entry.targets.length, this.lang))
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .margin({ right: 6, bottom: 2 });
 
               if (this.entry.hasProduction) {
                 Text(sshSessionStrings(this.lang).prodBadge)
                   .fontSize(scaledFont(10, this.textSizeIndex))
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.dangerStrong)
+                  .fontColor(this.approvalPalette().dangerStrong)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .margin({ right: 6, bottom: 2 })
                   .borderRadius(5)
-                  .backgroundColor(this.palette.dangerTint);
+                  .backgroundColor(this.approvalPalette().dangerTint);
               }
 
               if (this.isHighRisk()) {
                 Text(sshSessionStrings(this.lang).execHighRiskBadge)
                   .fontSize(scaledFont(10, this.textSizeIndex))
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.dangerStrong)
+                  .fontColor(this.approvalPalette().dangerStrong)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .margin({ right: 6, bottom: 2 })
                   .borderRadius(5)
-                  .backgroundColor(this.palette.dangerTint);
+                  .backgroundColor(this.approvalPalette().dangerTint);
               }
 
               if (this.entry.fullAccessOverride) {
                 Text(sshSessionStrings(this.lang).execFullAccessGuard)
                   .fontSize(scaledFont(10, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink2)
+                  .fontColor(this.approvalPalette().ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .margin({ bottom: 2 })
                   .borderRadius(5)
-                  .backgroundColor(this.palette.subtle);
+                  .backgroundColor(this.approvalPalette().subtle);
               }
             }
             .width('100%');
@@ -972,7 +1066,7 @@ export struct SshExecCard {
               .replace('{agent}', this.agentName.length > 0 ? this.agentName : 'Agent')
               .replace('{host}', this.hostName.length > 0 ? this.hostName : 'localhost'))
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
+              .fontColor(this.approvalPalette().ink3)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
@@ -983,21 +1077,21 @@ export struct SshExecCard {
         .padding({ left: 13, right: 13, top: 12, bottom: 10 })
         .alignItems(VerticalAlign.Top);
 
-        Divider().strokeWidth(0.5).color(this.palette.lineSubtle);
+        Divider().strokeWidth(0.5).color(this.approvalPalette().lineSubtle);
 
         Column({ space: 10 }) {
           if (this.isHighRisk()) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.dangerStrong });
+              YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.approvalPalette().dangerStrong });
               Column({ space: 3 }) {
                 Text(sshSessionStrings(this.lang).execHighRiskWarning)
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.dangerStrong);
+                  .fontColor(this.approvalPalette().dangerStrong);
                 if (joinHighRiskLabels(this.entry.highRiskMatches).length > 0) {
                   Text(joinHighRiskLabels(this.entry.highRiskMatches))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.danger);
+                    .fontColor(this.approvalPalette().danger);
                 }
               }
               .layoutWeight(1)
@@ -1006,27 +1100,30 @@ export struct SshExecCard {
             .width('100%')
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .borderRadius(10)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.75, color: this.palette.dangerBorder })
+            .backgroundColor(this.approvalPalette().dangerTint)
+            .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
             .alignItems(VerticalAlign.Top);
           }
 
           SshCommandBox({
             command: this.entry.command,
-            palette: this.palette,
+            open: this.commandOpen(),
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
+            sightKey: sshSightKey(this.entry),
+            onOpenChange: (open: boolean): void => this.setCommandOpen(open),
           });
 
           if (this.entry.cwd !== undefined && this.entry.cwd.length > 0) {
             Row({ space: 6 }) {
               Text(`${sshSessionStrings(this.lang).cwdLabel}:`)
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontColor(this.palette.ink3);
-              Text(this.entry.cwd)
+                .fontColor(this.approvalPalette().ink3);
+              Text(visibleText(this.entry.cwd))
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
-                .fontColor(this.palette.ink2)
+                .fontColor(this.approvalPalette().ink2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
@@ -1040,7 +1137,7 @@ export struct SshExecCard {
                 ForEach(this.shownTargets(), (target: SshEntryTarget) => {
                   SshTargetChip({
                     target,
-                    palette: this.palette,
+                    palette: this.approvalPalette(),
                     lang: this.lang,
                     textSizeIndex: this.textSizeIndex,
                   });
@@ -1053,13 +1150,13 @@ export struct SshExecCard {
                   YuyuIcon({
                     icon: this.targetsExpanded ? 'chevron-up' : 'chevron-down',
                     iconSize: 12,
-                    tint: this.palette.control,
+                    tint: this.approvalPalette().control,
                   });
                   Text(this.targetsExpanded
                     ? sshSessionStrings(this.lang).collapseTargets
                     : sshShowMoreTargetsText(this.hiddenTargetCount(), this.lang))
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.control);
+                    .fontColor(this.approvalPalette().control);
                 }
                 .padding({ top: 2, bottom: 2 })
                 .onClick((): void => { this.targetsExpanded = !this.targetsExpanded; });
@@ -1072,7 +1169,7 @@ export struct SshExecCard {
           if (this.actionError.length > 0) {
             Text(this.actionError)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.danger)
+              .fontColor(this.approvalPalette().danger)
               .width('100%');
           }
 
@@ -1082,10 +1179,10 @@ export struct SshExecCard {
                 Row({ space: 8 }) {
                   Text(sshSessionStrings(this.lang).execCanaryToggle)
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
+                    .fontColor(this.approvalPalette().ink)
                     .layoutWeight(1);
                   Toggle({ type: ToggleType.Switch, isOn: this.useCanary })
-                    .selectedColor(this.palette.switchOn)
+                    .selectedColor(this.approvalPalette().switchOn)
                     .enabled(this.online && !this.busy)
                     .onChange((isOn: boolean): void => { this.useCanary = isOn; });
                 }
@@ -1095,18 +1192,18 @@ export struct SshExecCard {
                 if (this.useCanary) {
                   Flex({ wrap: FlexWrap.Wrap }) {
                     ForEach(this.entry.targets, (target: SshEntryTarget) => {
-                      Text(target.alias)
+                      Text(visibleText(target.alias))
                         .fontSize(scaledFont(11.5, this.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontWeight(this.canaryAlias === target.alias ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(this.canaryAlias === target.alias ? this.palette.control : this.palette.ink2)
+                        .fontColor(this.canaryAlias === target.alias ? this.approvalPalette().control : this.approvalPalette().ink2)
                         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                         .margin({ right: 6, bottom: 6 })
                         .borderRadius(7)
-                        .backgroundColor(this.canaryAlias === target.alias ? this.palette.controlTint : this.palette.card)
+                        .backgroundColor(this.canaryAlias === target.alias ? this.approvalPalette().controlTint : this.approvalPalette().card)
                         .border({
                           width: 0.75,
-                          color: this.canaryAlias === target.alias ? this.palette.control : this.palette.line,
+                          color: this.canaryAlias === target.alias ? this.approvalPalette().control : this.approvalPalette().line,
                         })
                         .onClick((): void => { this.canaryAlias = target.alias; });
                     }, (target: SshEntryTarget): string => target.id);
@@ -1117,30 +1214,41 @@ export struct SshExecCard {
               .width('100%')
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })
               .borderRadius(10)
-              .backgroundColor(this.palette.subtle)
-              .border({ width: 0.5, color: this.palette.lineSubtle });
+              .backgroundColor(this.approvalPalette().subtle)
+              .border({ width: 0.5, color: this.approvalPalette().lineSubtle });
             }
 
             Column({ space: 7 }) {
-              Button(formatExecPrimaryLabel(this.entry, this.useCanary, this.canaryAlias, this.lang))
+              Button(foldedAllowStep(this.commandShownWhole() ? 'now' : 'open',
+                listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded)) === 'now'
+                ? formatExecPrimaryLabel(this.entry, this.useCanary, this.canaryAlias, this.lang)
+                : requestStrings(this.lang).targetOpen)
                 .width('100%')
                 .height(40)
                 .fontSize(scaledFont(14, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.isHighRisk() ? '#FFFFFF' : this.palette.primaryInk)
-                .backgroundColor(this.isHighRisk() ? this.palette.danger : this.palette.primaryBg)
+                .fontColor(this.isHighRisk() ? '#FFFFFF' : this.approvalPalette().primaryInk)
+                .backgroundColor(this.isHighRisk() ? this.approvalPalette().danger : this.approvalPalette().primaryBg)
                 .borderRadius(11)
                 .enabled(this.online && !this.busy)
-                .onClick((): void => { void this.submitExec('run'); });
+                .onClick((): void => {
+                  const targetsHidden = listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded);
+                  if (foldedAllowStep(this.commandShownWhole() ? 'now' : 'open', targetsHidden) === 'now') {
+                    void this.submitExec('run');
+                  } else {
+                    if (!this.commandShownWhole()) this.setCommandOpen(true);
+                    if (targetsHidden) this.targetsExpanded = true;
+                  }
+                });
 
               Button(sshSessionStrings(this.lang).execCancel)
                 .width('100%')
                 .height(36)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.dangerStrong)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line })
+                .fontColor(this.approvalPalette().dangerStrong)
+                .backgroundColor(this.approvalPalette().card)
+                .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(10)
                 .enabled(this.online && !this.busy)
                 .onClick((): void => { void this.submitExec('deny'); });
@@ -1156,7 +1264,7 @@ export struct SshExecCard {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
             closes: true,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
           });
@@ -1164,10 +1272,10 @@ export struct SshExecCard {
       }
       .width('100%')
       .borderRadius(16)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .border({
         width: 1,
-        color: this.isDangerBorder() ? this.palette.dangerBorder : this.palette.attRing,
+        color: this.isDangerBorder() ? this.approvalPalette().dangerBorder : this.approvalPalette().attRing,
       });
     } else if (this.entry.phase === 'canary_running' || this.entry.phase === 'rolling') {
       Column({ space: 8 }) {
@@ -1231,13 +1339,13 @@ export struct SshExecCard {
             YuyuIcon({
               icon: this.canaryPassed() ? 'check-circle' : 'alert',
               iconSize: 16,
-              tint: this.canaryPassed() ? this.palette.ok : this.palette.dangerStrong,
+              tint: this.canaryPassed() ? this.approvalPalette().ok : this.approvalPalette().dangerStrong,
             });
           }
           .width(30)
           .height(30)
           .borderRadius(9)
-          .backgroundColor(this.canaryPassed() ? this.palette.successTint : this.palette.dangerTint);
+          .backgroundColor(this.canaryPassed() ? this.approvalPalette().successTint : this.approvalPalette().dangerTint);
 
           Column({ space: 2 }) {
             Text((this.canaryPassed()
@@ -1246,12 +1354,12 @@ export struct SshExecCard {
               .replace('{alias}', this.canaryAliasDisplay()))
               .fontSize(scaledFont(14.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.canaryPassed() ? this.palette.ink : this.palette.dangerStrong);
+              .fontColor(this.canaryPassed() ? this.approvalPalette().ink : this.approvalPalette().dangerStrong);
 
             Text(this.canaryMetaText())
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.ink3);
+              .fontColor(this.approvalPalette().ink3);
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
@@ -1260,13 +1368,13 @@ export struct SshExecCard {
         .padding({ left: 13, right: 13, top: 12, bottom: 10 })
         .alignItems(VerticalAlign.Center);
 
-        Divider().strokeWidth(0.5).color(this.palette.lineSubtle);
+        Divider().strokeWidth(0.5).color(this.approvalPalette().lineSubtle);
 
         Column({ space: 10 }) {
           if (this.entry.canaryResult?.error !== undefined && this.entry.canaryResult.error.length > 0) {
-            Text(this.entry.canaryResult.error)
+            Text(visibleText(this.entry.canaryResult.error))
               .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.dangerStrong)
+              .fontColor(this.approvalPalette().dangerStrong)
               .width('100%');
           }
 
@@ -1275,7 +1383,7 @@ export struct SshExecCard {
               Text(this.canaryPreviewText())
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .lineHeight(scaledFont(16.5, this.textSizeIndex))
                 .width('100%');
             }
@@ -1285,35 +1393,35 @@ export struct SshExecCard {
             .width('100%')
             .padding(10)
             .borderRadius(10)
-            .backgroundColor(this.palette.codeBlock)
-            .border({ width: 0.5, color: this.palette.lineSubtle });
+            .backgroundColor(this.approvalPalette().codeBlock)
+            .border({ width: 0.5, color: this.approvalPalette().lineSubtle });
           } else {
             Text(sshSessionStrings(this.lang).canaryNoOutput)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
+              .fontColor(this.approvalPalette().ink3)
               .width('100%');
           }
 
           if (!this.canaryPassed()) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert-circle', iconSize: 15, tint: this.palette.dangerStrong });
+              YuyuIcon({ icon: 'alert-circle', iconSize: 15, tint: this.approvalPalette().dangerStrong });
               Text(sshSessionStrings(this.lang).canaryFailedAdvice)
                 .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.palette.dangerStrong)
+                .fontColor(this.approvalPalette().dangerStrong)
                 .layoutWeight(1);
             }
             .width('100%')
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .borderRadius(10)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.75, color: this.palette.dangerBorder })
+            .backgroundColor(this.approvalPalette().dangerTint)
+            .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
             .alignItems(VerticalAlign.Top);
           }
 
           if (this.actionError.length > 0) {
             Text(this.actionError)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.danger)
+              .fontColor(this.approvalPalette().danger)
               .width('100%');
           }
 
@@ -1332,25 +1440,25 @@ export struct SshExecCard {
                 }
                   .width('100%')
                   .height(40)
-                  .backgroundColor(this.palette.danger)
+                  .backgroundColor(this.approvalPalette().danger)
                   .borderRadius(11)
                   .enabled(this.online && !this.busy)
                   .onClick((): void => { void this.submitRollout('stop'); });
 
                 Button() {
                   Row({ space: 6 }) {
-                    YuyuIcon({ icon: 'play', iconSize: 14, tint: this.palette.dangerStrong });
+                    YuyuIcon({ icon: 'play', iconSize: 14, tint: this.approvalPalette().dangerStrong });
                     Text(sshCanaryContinueText(sshExecRemainingCount(this.entry), true, this.lang))
                       .fontSize(scaledFont(13, this.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.dangerStrong)
+                      .fontColor(this.approvalPalette().dangerStrong)
                       .maxLines(1);
                   }
                 }
                   .width('100%')
                   .height(36)
-                  .backgroundColor(this.palette.dangerTint)
-                  .border({ width: 0.75, color: this.palette.dangerBorder })
+                  .backgroundColor(this.approvalPalette().dangerTint)
+                  .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
                   .borderRadius(10)
                   .enabled(this.online && !this.busy)
                   .onClick((): void => { void this.submitRollout('continue'); });
@@ -1360,8 +1468,8 @@ export struct SshExecCard {
                   .height(40)
                   .fontSize(scaledFont(14, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk)
-                  .backgroundColor(this.palette.primaryBg)
+                  .fontColor(this.approvalPalette().primaryInk)
+                  .backgroundColor(this.approvalPalette().primaryBg)
                   .borderRadius(11)
                   .enabled(this.online && !this.busy)
                   .onClick((): void => { void this.submitRollout('continue'); });
@@ -1371,9 +1479,9 @@ export struct SshExecCard {
                   .height(36)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink2)
-                  .backgroundColor(this.palette.card)
-                  .border({ width: 0.5, color: this.palette.line })
+                  .fontColor(this.approvalPalette().ink2)
+                  .backgroundColor(this.approvalPalette().card)
+                  .border({ width: 0.5, color: this.approvalPalette().line })
                   .borderRadius(10)
                   .enabled(this.online && !this.busy)
                   .onClick((): void => { void this.submitRollout('stop'); });
@@ -1390,7 +1498,7 @@ export struct SshExecCard {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
             closes: true,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
           });
@@ -1398,10 +1506,10 @@ export struct SshExecCard {
       }
       .width('100%')
       .borderRadius(16)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .border({
         width: 1,
-        color: this.canaryPassed() ? this.palette.attRing : this.palette.dangerBorder,
+        color: this.canaryPassed() ? this.approvalPalette().attRing : this.approvalPalette().dangerBorder,
       });
     } else {
       Column({ space: 6 }) {
@@ -1500,7 +1608,7 @@ export struct SshAlertCard {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert', iconSize: 17, tint: this.palette.dangerStrong });
           Column({ space: 3 }) {
-            Text(sshSessionStrings(this.lang).alertMismatchTitle.replace('{alias}', this.entry.alias))
+            Text(sshSessionStrings(this.lang).alertMismatchTitle.replace('{alias}', (): string => visibleInlineText(this.entry.alias)))
               .fontSize(scaledFont(14, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.dangerStrong);
@@ -1520,7 +1628,7 @@ export struct SshAlertCard {
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
-            Text(this.entry.endpoint.length > 0 ? `${this.entry.alias} (${this.entry.endpoint})` : this.entry.alias)
+            Text(visibleInlineText(this.entry.endpoint.length > 0 ? `${this.entry.alias} (${this.entry.endpoint})` : this.entry.alias))
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink2)
@@ -1589,11 +1697,11 @@ export struct SshAlertCard {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'shield', iconSize: 16, tint: this.palette.warning });
           Column({ space: 3 }) {
-            Text(sshSessionStrings(this.lang).alertUnverifiedTitle.replace('{alias}', this.entry.alias))
+            Text(sshSessionStrings(this.lang).alertUnverifiedTitle.replace('{alias}', (): string => visibleInlineText(this.entry.alias)))
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.warning);
-            Text(sshSessionStrings(this.lang).alertUnverifiedBody.replace('{host}', this.entry.endpoint))
+            Text(sshSessionStrings(this.lang).alertUnverifiedBody.replace('{host}', (): string => visibleInlineText(this.entry.endpoint)))
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontColor(this.palette.warning);
           }
@@ -1633,6 +1741,11 @@ export struct SshAccessDock {
   @Prop online: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSubmit: (decision: SshAccessDecision, durationMinutes?: SshLeaseDurationMinutes) => void = () => {};
@@ -1678,19 +1791,19 @@ export struct SshAccessDock {
         Text(sshLevelLabel(this.entry.requestedLevel, this.lang))
           .fontSize(scaledFont(11, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.entry.requestedLevel === 'exec' ? this.palette.warning : this.palette.ok)
+          .fontColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warning : this.approvalPalette().ok)
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(6)
-          .backgroundColor(this.entry.requestedLevel === 'exec' ? this.palette.warningTint : this.palette.successTint);
+          .backgroundColor(this.entry.requestedLevel === 'exec' ? this.approvalPalette().warningTint : this.approvalPalette().successTint);
 
         if (this.entry.groupLabel !== undefined && this.entry.groupLabel.length > 0) {
-          Text(this.entry.groupLabel)
+          Text(visibleText(this.entry.groupLabel))
             .fontSize(scaledFont(11, this.textSizeIndex))
             .fontFamily(MONO_FONT_FAMILY)
-            .fontColor(this.palette.ink2)
+            .fontColor(this.approvalPalette().ink2)
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(6)
-            .backgroundColor(this.palette.subtle);
+            .backgroundColor(this.approvalPalette().subtle);
         }
       }
       .width('100%');
@@ -1703,7 +1816,7 @@ export struct SshAccessDock {
                 ForEach(this.shownTargets(), (target: SshEntryTarget) => {
                   SshTargetChip({
                     target,
-                    palette: this.palette,
+                    palette: this.approvalPalette(),
                     lang: this.lang,
                     textSizeIndex: this.textSizeIndex,
                   });
@@ -1716,13 +1829,13 @@ export struct SshAccessDock {
                   YuyuIcon({
                     icon: this.targetsExpanded ? 'chevron-up' : 'chevron-down',
                     iconSize: 12,
-                    tint: this.palette.control,
+                    tint: this.approvalPalette().control,
                   });
                   Text(this.targetsExpanded
                     ? sshSessionStrings(this.lang).collapseTargets
                     : sshShowMoreTargetsText(this.hiddenTargetCount(), this.lang))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.control);
+                    .fontColor(this.approvalPalette().control);
                 }
                 .onClick((): void => { this.targetsExpanded = !this.targetsExpanded; });
               }
@@ -1732,25 +1845,25 @@ export struct SshAccessDock {
           }
 
           if (this.entry.reason.length > 0) {
-            Text(this.entry.reason)
+            Text(visibleText(this.entry.reason))
               .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
+              .fontColor(this.approvalPalette().ink2)
               .width('100%');
           }
 
           if (this.hasProduction()) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'shield', iconSize: 13, tint: this.palette.dangerStrong });
+              YuyuIcon({ icon: 'shield', iconSize: 13, tint: this.approvalPalette().dangerStrong });
               Text(sshSessionStrings(this.lang).accessProdNotice)
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontColor(this.palette.dangerStrong)
+                .fontColor(this.approvalPalette().dangerStrong)
                 .layoutWeight(1);
             }
             .width('100%')
             .padding({ left: 9, right: 9, top: 6, bottom: 6 })
             .borderRadius(9)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.5, color: this.palette.dangerBorder })
+            .backgroundColor(this.approvalPalette().dangerTint)
+            .border({ width: 0.5, color: this.approvalPalette().dangerBorder })
             .alignItems(VerticalAlign.Top);
           }
         }
@@ -1769,48 +1882,63 @@ export struct SshAccessDock {
             .textAlign(TextAlign.Center)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontWeight(this.selectedDuration === dur ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.selectedDuration === dur ? this.palette.ink : this.palette.ink3)
+            .fontColor(this.selectedDuration === dur ? this.approvalPalette().ink : this.approvalPalette().ink3)
             .padding({ top: 6, bottom: 6 })
             .borderRadius(8)
-            .backgroundColor(this.selectedDuration === dur ? this.palette.card : Color.Transparent)
+            .backgroundColor(this.selectedDuration === dur ? this.approvalPalette().card : Color.Transparent)
             .onClick((): void => { this.selectedDuration = dur; });
         }, (dur: SshLeaseDurationMinutes): string => String(dur));
       }
       .width('100%')
       .padding(3)
       .borderRadius(10)
-      .backgroundColor(this.palette.subtle);
+      .backgroundColor(this.approvalPalette().subtle);
 
-      Button(sshSessionStrings(this.lang).accessAllow)
+      Button(foldedAllowStep('now', listHasHidden(this.entry.targets.length, ACCESS_COLLAPSED_TARGETS, this.targetsExpanded)) === 'now'
+        ? sshSessionStrings(this.lang).accessAllow
+        : requestStrings(this.lang).targetOpen)
         .width('100%')
         .height(44)
         .fontSize(scaledFont(14.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.primaryInk)
-        .backgroundColor(this.palette.primaryBg)
+        .fontColor(this.approvalPalette().primaryInk)
+        .backgroundColor(this.approvalPalette().primaryBg)
         .borderRadius(13)
         .enabled(this.online && !this.busy)
-        .onClick((): void => { this.onSubmit('allow', this.selectedDuration); });
+        .onClick((): void => {
+          if (foldedAllowStep('now', listHasHidden(this.entry.targets.length, ACCESS_COLLAPSED_TARGETS, this.targetsExpanded)) !== 'now') {
+            this.targetsExpanded = true;
+            return;
+          }
+          this.onSubmit('allow', this.selectedDuration);
+        });
 
       Row({ space: 7 }) {
-        if (this.entry.requestedLevel === 'exec') {
+        if (this.entry.requestedLevel === 'exec' &&
+          foldedAllowStep('now', listHasHidden(this.entry.targets.length, ACCESS_COLLAPSED_TARGETS, this.targetsExpanded)) === 'now') {
           Button() {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'eye', iconSize: 14, tint: this.palette.ink });
+              YuyuIcon({ icon: 'eye', iconSize: 14, tint: this.approvalPalette().ink });
               Text(sshSessionStrings(this.lang).accessAllowReadOnly)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .maxLines(1);
             }
           }
             .layoutWeight(1)
             .height(38)
-            .backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.palette.line })
+            .backgroundColor(this.approvalPalette().card)
+            .border({ width: 0.5, color: this.approvalPalette().line })
             .borderRadius(12)
             .enabled(this.online && !this.busy)
-            .onClick((): void => { this.onSubmit('allow_readonly', this.selectedDuration); });
+            .onClick((): void => {
+              if (foldedAllowStep('now', listHasHidden(this.entry.targets.length, ACCESS_COLLAPSED_TARGETS, this.targetsExpanded)) !== 'now') {
+                this.targetsExpanded = true;
+                return;
+              }
+              this.onSubmit('allow_readonly', this.selectedDuration);
+            });
         }
 
         Button(sshSessionStrings(this.lang).accessDeny)
@@ -1818,9 +1946,9 @@ export struct SshAccessDock {
           .height(38)
           .fontSize(scaledFont(13, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.dangerStrong)
-          .backgroundColor(this.palette.card)
-          .border({ width: 0.5, color: this.palette.line })
+          .fontColor(this.approvalPalette().dangerStrong)
+          .backgroundColor(this.approvalPalette().card)
+          .border({ width: 0.5, color: this.approvalPalette().line })
           .borderRadius(12)
           .enabled(this.online && !this.busy)
           .onClick((): void => { this.onSubmit('deny', undefined); });
@@ -1834,9 +1962,16 @@ export struct SshAccessDock {
 @Component
 export struct SshExecDock {
   @Prop @Watch('onEntryChanged') entry: SshExecEntry;
+  /** In a panel, where the button says that it opens the command first. */
+  @Prop inSheet: boolean = false;
   @Prop online: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSubmit: (decision: SshExecDecision, canary?: boolean, canaryAlias?: string) => void = () => {};
@@ -1844,6 +1979,7 @@ export struct SshExecDock {
   @State useCanary: boolean = false;
   @State canaryAlias: string = '';
   @State targetsExpanded: boolean = false;
+  @State openedCommand: string = '';
   private lastEntryId: string = '';
 
   aboutToAppear(): void {
@@ -1861,6 +1997,23 @@ export struct SshExecDock {
       this.canaryAlias = initialCanaryAlias(this.entry);
       this.targetsExpanded = false;
     }
+  }
+
+  private commandOpen(): boolean {
+    return this.openedCommand.length > 0 && this.openedCommand === this.entry.command;
+  }
+
+  private setCommandOpen(open: boolean): void {
+    this.openedCommand = open ? this.entry.command : '';
+  }
+
+  private runs(): boolean {
+    const cmdStep = sshDockStep(this.entry, this.commandOpen(), this.inSheet);
+    return foldedAllowStep(cmdStep, listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded)) === 'now';
+  }
+
+  private saysRun(): boolean {
+    return this.runs();
   }
 
   private canCanary(): boolean {
@@ -1890,31 +2043,31 @@ export struct SshExecDock {
             Text(sshSessionStrings(this.lang).prodBadge)
               .fontSize(scaledFont(10, this.textSizeIndex))
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.dangerStrong)
+              .fontColor(this.approvalPalette().dangerStrong)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .margin({ right: 6, bottom: 2 })
               .borderRadius(5)
-              .backgroundColor(this.palette.dangerTint);
+              .backgroundColor(this.approvalPalette().dangerTint);
           }
           if (this.isHighRisk()) {
             Text(sshSessionStrings(this.lang).execHighRiskBadge)
               .fontSize(scaledFont(10, this.textSizeIndex))
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.dangerStrong)
+              .fontColor(this.approvalPalette().dangerStrong)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .margin({ right: 6, bottom: 2 })
               .borderRadius(5)
-              .backgroundColor(this.palette.dangerTint);
+              .backgroundColor(this.approvalPalette().dangerTint);
           }
           if (this.entry.fullAccessOverride) {
             Text(sshSessionStrings(this.lang).execFullAccessGuard)
               .fontSize(scaledFont(10, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2)
+              .fontColor(this.approvalPalette().ink2)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .margin({ bottom: 2 })
               .borderRadius(5)
-              .backgroundColor(this.palette.subtle);
+              .backgroundColor(this.approvalPalette().subtle);
           }
         }
         .width('100%');
@@ -1924,27 +2077,29 @@ export struct SshExecDock {
         Column({ space: 7 }) {
           if (this.isHighRisk()) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.palette.dangerStrong });
+              YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.approvalPalette().dangerStrong });
               Text(joinHighRiskLabels(this.entry.highRiskMatches).length > 0
                 ? `${sshSessionStrings(this.lang).execHighRiskWarning} (${joinHighRiskLabels(this.entry.highRiskMatches)})`
                 : sshSessionStrings(this.lang).execHighRiskWarning)
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontColor(this.palette.dangerStrong)
+                .fontColor(this.approvalPalette().dangerStrong)
                 .layoutWeight(1);
             }
             .width('100%')
             .padding({ left: 9, right: 9, top: 6, bottom: 6 })
             .borderRadius(9)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.5, color: this.palette.dangerBorder })
+            .backgroundColor(this.approvalPalette().dangerTint)
+            .border({ width: 0.5, color: this.approvalPalette().dangerBorder })
             .alignItems(VerticalAlign.Top);
           }
 
           SshCommandBox({
             command: this.entry.command,
-            palette: this.palette,
+            open: this.commandOpen(),
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
+            onOpenChange: (open: boolean): void => this.setCommandOpen(open),
             compact: true,
           });
 
@@ -1952,11 +2107,11 @@ export struct SshExecDock {
             Row({ space: 6 }) {
               Text(`${sshSessionStrings(this.lang).cwdLabel}:`)
                 .fontSize(scaledFont(11, this.textSizeIndex))
-                .fontColor(this.palette.ink3);
-              Text(this.entry.cwd)
+                .fontColor(this.approvalPalette().ink3);
+              Text(visibleText(this.entry.cwd))
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
-                .fontColor(this.palette.ink2)
+                .fontColor(this.approvalPalette().ink2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
@@ -1970,7 +2125,7 @@ export struct SshExecDock {
                 ForEach(this.shownTargets(), (target: SshEntryTarget) => {
                   SshTargetChip({
                     target,
-                    palette: this.palette,
+                    palette: this.approvalPalette(),
                     lang: this.lang,
                     textSizeIndex: this.textSizeIndex,
                   });
@@ -1983,13 +2138,13 @@ export struct SshExecDock {
                   YuyuIcon({
                     icon: this.targetsExpanded ? 'chevron-up' : 'chevron-down',
                     iconSize: 12,
-                    tint: this.palette.control,
+                    tint: this.approvalPalette().control,
                   });
                   Text(this.targetsExpanded
                     ? sshSessionStrings(this.lang).collapseTargets
                     : sshShowMoreTargetsText(this.hiddenTargetCount(), this.lang))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.control);
+                    .fontColor(this.approvalPalette().control);
                 }
                 .onClick((): void => { this.targetsExpanded = !this.targetsExpanded; });
               }
@@ -2003,7 +2158,7 @@ export struct SshExecDock {
       }
       .scrollable(ScrollDirection.Vertical)
       .scrollBar(BarState.Auto)
-      .constraintSize({ maxHeight: 168 })
+      .constraintSize({ maxHeight: 220 })
       .width('100%');
 
       if (this.canCanary()) {
@@ -2011,10 +2166,10 @@ export struct SshExecDock {
           Row({ space: 8 }) {
             Text(sshSessionStrings(this.lang).execCanaryToggle)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink)
+              .fontColor(this.approvalPalette().ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.useCanary })
-              .selectedColor(this.palette.switchOn)
+              .selectedColor(this.approvalPalette().switchOn)
               .enabled(this.online && !this.busy)
               .onChange((isOn: boolean): void => { this.useCanary = isOn; });
           }
@@ -2025,17 +2180,17 @@ export struct SshExecDock {
             Scroll() {
               Row({ space: 6 }) {
                 ForEach(this.entry.targets, (target: SshEntryTarget) => {
-                  Text(target.alias)
+                  Text(visibleText(target.alias))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontWeight(this.canaryAlias === target.alias ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.canaryAlias === target.alias ? this.palette.control : this.palette.ink2)
+                    .fontColor(this.canaryAlias === target.alias ? this.approvalPalette().control : this.approvalPalette().ink2)
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .borderRadius(7)
-                    .backgroundColor(this.canaryAlias === target.alias ? this.palette.controlTint : this.palette.card)
+                    .backgroundColor(this.canaryAlias === target.alias ? this.approvalPalette().controlTint : this.approvalPalette().card)
                     .border({
                       width: 0.75,
-                      color: this.canaryAlias === target.alias ? this.palette.control : this.palette.line,
+                      color: this.canaryAlias === target.alias ? this.approvalPalette().control : this.approvalPalette().line,
                     })
                     .onClick((): void => { this.canaryAlias = target.alias; });
                 }, (target: SshEntryTarget): string => target.id);
@@ -2049,19 +2204,26 @@ export struct SshExecDock {
         .width('100%')
         .padding({ left: 9, right: 9, top: 7, bottom: 7 })
         .borderRadius(10)
-        .backgroundColor(this.palette.subtle);
+        .backgroundColor(this.approvalPalette().subtle);
       }
 
-      Button(formatExecPrimaryLabel(this.entry, this.useCanary, this.canaryAlias, this.lang))
+      Button(this.saysRun()
+        ? formatExecPrimaryLabel(this.entry, this.useCanary, this.canaryAlias, this.lang)
+        : requestStrings(this.lang).targetOpen)
         .width('100%')
         .height(44)
         .fontSize(scaledFont(14.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.isHighRisk() ? '#FFFFFF' : this.palette.primaryInk)
-        .backgroundColor(this.isHighRisk() ? this.palette.danger : this.palette.primaryBg)
+        .fontColor(this.isHighRisk() ? '#FFFFFF' : this.approvalPalette().primaryInk)
+        .backgroundColor(this.isHighRisk() ? this.approvalPalette().danger : this.approvalPalette().primaryBg)
         .borderRadius(13)
         .enabled(this.online && !this.busy)
         .onClick((): void => {
+          if (!this.runs()) {
+            if (sshDockStep(this.entry, this.commandOpen(), this.inSheet) !== 'now') this.setCommandOpen(true);
+            if (listHasHidden(this.entry.targets.length, EXEC_COLLAPSED_TARGETS, this.targetsExpanded)) this.targetsExpanded = true;
+            return;
+          }
           this.onSubmit(
             'run',
             this.canCanary() ? this.useCanary : undefined,
@@ -2074,9 +2236,9 @@ export struct SshExecDock {
         .height(38)
         .fontSize(scaledFont(13.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.dangerStrong)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
+        .fontColor(this.approvalPalette().dangerStrong)
+        .backgroundColor(this.approvalPalette().card)
+        .border({ width: 0.5, color: this.approvalPalette().line })
         .borderRadius(12)
         .enabled(this.online && !this.busy)
         .onClick((): void => { this.onSubmit('deny', undefined, undefined); });
@@ -2088,12 +2250,37 @@ export struct SshExecDock {
 @Component
 export struct SshRolloutDock {
   @Prop entry: SshExecEntry;
+  /** In a panel, where the button says that it opens the command first. */
+  @Prop inSheet: boolean = false;
   @Prop online: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @State openedCommand: string = '';
   onSubmit: (decision: SshRolloutDecision) => void = () => {};
+
+  private commandOpen(): boolean {
+    return this.openedCommand.length > 0 && this.openedCommand === this.entry.command;
+  }
+
+  private setCommandOpen(open: boolean): void {
+    this.openedCommand = open ? this.entry.command : '';
+  }
+
+  private runs(): boolean {
+    return sshDockStep(this.entry, this.commandOpen(), this.inSheet) === 'now';
+  }
+
+  /** At the bottom of a session the button keeps its name. */
+  private saysRun(): boolean {
+    return !this.inSheet || this.runs();
+  }
 
   private canaryPassed(): boolean {
     return this.entry.canaryResult?.status === 'ok';
@@ -2121,16 +2308,26 @@ export struct SshRolloutDock {
 
   build() {
     Column({ space: 8 }) {
+      SshCommandBox({
+        command: this.entry.command,
+        open: this.commandOpen(),
+        palette: this.approvalPalette(),
+        lang: this.lang,
+        textSizeIndex: this.textSizeIndex,
+        compact: true,
+        onOpenChange: (open: boolean): void => this.setCommandOpen(open),
+      });
+
       Row({ space: 6 }) {
         YuyuIcon({
           icon: this.canaryPassed() ? 'check-circle' : 'alert',
           iconSize: 14,
-          tint: this.canaryPassed() ? this.palette.ok : this.palette.dangerStrong,
+          tint: this.canaryPassed() ? this.approvalPalette().ok : this.approvalPalette().dangerStrong,
         });
         Text(this.metaLine())
           .fontSize(scaledFont(12, this.textSizeIndex))
           .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.canaryPassed() ? this.palette.ink2 : this.palette.dangerStrong)
+          .fontColor(this.canaryPassed() ? this.approvalPalette().ink2 : this.approvalPalette().dangerStrong)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
@@ -2138,13 +2335,13 @@ export struct SshRolloutDock {
       .width('100%')
       .padding({ left: 9, right: 9, top: 6, bottom: 6 })
       .borderRadius(9)
-      .backgroundColor(this.canaryPassed() ? this.palette.successTint : this.palette.dangerTint)
+      .backgroundColor(this.canaryPassed() ? this.approvalPalette().successTint : this.approvalPalette().dangerTint)
       .alignItems(VerticalAlign.Center);
 
       if (this.entry.canaryResult?.error !== undefined && this.entry.canaryResult.error.length > 0) {
         Text(this.entry.canaryResult.error)
           .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
+          .fontColor(this.approvalPalette().dangerStrong)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%');
@@ -2155,7 +2352,7 @@ export struct SshRolloutDock {
           Text(this.previewText())
             .fontSize(scaledFont(11.5, this.textSizeIndex))
             .fontFamily(MONO_FONT_FAMILY)
-            .fontColor(this.palette.ink)
+            .fontColor(this.approvalPalette().ink)
             .lineHeight(scaledFont(16, this.textSizeIndex))
             .width('100%');
         }
@@ -2165,12 +2362,12 @@ export struct SshRolloutDock {
         .width('100%')
         .padding(8)
         .borderRadius(9)
-        .backgroundColor(this.palette.codeBlock)
-        .border({ width: 0.5, color: this.palette.lineSubtle });
+        .backgroundColor(this.approvalPalette().codeBlock)
+        .border({ width: 0.5, color: this.approvalPalette().lineSubtle });
       } else {
         Text(sshSessionStrings(this.lang).canaryNoOutput)
           .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontColor(this.palette.ink3)
+          .fontColor(this.approvalPalette().ink3)
           .width('100%');
       }
 
@@ -2187,48 +2384,58 @@ export struct SshRolloutDock {
         }
           .width('100%')
           .height(44)
-          .backgroundColor(this.palette.danger)
+          .backgroundColor(this.approvalPalette().danger)
           .borderRadius(13)
           .enabled(this.online && !this.busy)
           .onClick((): void => { this.onSubmit('stop'); });
 
         Button() {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'play', iconSize: 14, tint: this.palette.dangerStrong });
-            Text(sshCanaryContinueText(this.remaining(), true, this.lang))
+            YuyuIcon({ icon: 'play', iconSize: 14, tint: this.approvalPalette().dangerStrong });
+            Text(this.saysRun()
+              ? sshCanaryContinueText(this.remaining(), true, this.lang)
+              : requestStrings(this.lang).targetOpen)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.dangerStrong)
+              .fontColor(this.approvalPalette().dangerStrong)
               .maxLines(1);
           }
         }
           .width('100%')
           .height(38)
-          .backgroundColor(this.palette.dangerTint)
-          .border({ width: 0.75, color: this.palette.dangerBorder })
+          .backgroundColor(this.approvalPalette().dangerTint)
+          .border({ width: 0.75, color: this.approvalPalette().dangerBorder })
           .borderRadius(12)
           .enabled(this.online && !this.busy)
-          .onClick((): void => { this.onSubmit('continue'); });
+          .onClick((): void => {
+            if (this.runs()) this.onSubmit('continue');
+            else this.setCommandOpen(true);
+          });
       } else {
-        Button(sshCanaryContinueText(this.remaining(), false, this.lang))
+        Button(this.saysRun()
+          ? sshCanaryContinueText(this.remaining(), false, this.lang)
+          : requestStrings(this.lang).targetOpen)
           .width('100%')
           .height(44)
           .fontSize(scaledFont(14.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.primaryInk)
-          .backgroundColor(this.palette.primaryBg)
+          .fontColor(this.approvalPalette().primaryInk)
+          .backgroundColor(this.approvalPalette().primaryBg)
           .borderRadius(13)
           .enabled(this.online && !this.busy)
-          .onClick((): void => { this.onSubmit('continue'); });
+          .onClick((): void => {
+            if (this.runs()) this.onSubmit('continue');
+            else this.setCommandOpen(true);
+          });
 
         Button(sshCanaryAbortText(this.remaining(), this.lang))
           .width('100%')
           .height(38)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink2)
-          .backgroundColor(this.palette.card)
-          .border({ width: 0.5, color: this.palette.line })
+          .fontColor(this.approvalPalette().ink2)
+          .backgroundColor(this.approvalPalette().card)
+          .border({ width: 0.5, color: this.approvalPalette().line })
           .borderRadius(12)
           .enabled(this.online && !this.busy)
           .onClick((): void => { this.onSubmit('stop'); });

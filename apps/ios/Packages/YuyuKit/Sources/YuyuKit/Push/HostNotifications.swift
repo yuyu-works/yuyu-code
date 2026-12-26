@@ -8,8 +8,9 @@ public enum ApnsEnvironment: String, Codable, Hashable, Sendable {
 /// Where a host sends this device's notifications: its APNs token, and the Live Activity's tokens,
 /// each its bytes in lowercase hex.
 public struct PushTarget: Hashable, Sendable {
-  /// Highest multi-state Live Activity payload version supported by this client (2 = waiting/error/running/limit/turn-ended).
-  public static let liveActivityVersion = 2
+  /// The highest Live Activity payload version this client reads: 2 = waiting, error, running, limit
+  /// and turn-ended; 3 = a turn-ended that also says its background tasks still run.
+  public static let liveActivityVersion = 3
 
   public var token: String
   public var environment: ApnsEnvironment
@@ -17,7 +18,8 @@ public struct PushTarget: Hashable, Sendable {
   public var activityStart: String?
   /// Reaches the Live Activity this host started, once it runs.
   public var activityUpdate: String?
-  /// Highest Live Activity payload version advertised to the host (nil or 1 = waiting-only, 2 = multi-state).
+  /// Highest Live Activity payload version advertised to the host (nil or 1 = waiting-only, 2 = multi-state,
+  /// 3 = multi-state with background tasks).
   public var activityVersion: Int?
   /// Dedicated 32-byte X25519 public key (base64url) used solely for sealing Live Activity envelopes.
   public var activityKey: String?

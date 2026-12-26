@@ -17,6 +17,8 @@ import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
+import com.anzhiyu.yuyucode.kit.model.BotLimits
+import com.anzhiyu.yuyucode.kit.model.BotPermissionCapInfo
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
 import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
@@ -628,11 +630,19 @@ class BotPersonalAgentLogicTest {
             handedOffRequest(BotRequestStatus.Delivered, id = "req-$it", updatedAt = now)
                 .copy(botId = "b-me", createdAt = now, endedAt = now)
         }
-        val handedOff = handedOffJobs(assistant, emptyList())
-        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff))
-        // Jobs still under way count as the computer counts them.
-        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), own, handedOff))
-        assertEquals(9, jobsToday(assistant, own, handedOff))
+        val handedOff = handedOffJobs(assistant, emptyList(), nowMs = now)
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff, nowMs = now))
+        // Cancelled work raises host todayCount for the daily limit, not the human-facing Today count.
+        val withCancelled = own + handedOffRequest(BotRequestStatus.Cancelled, id = "req-cancel", updatedAt = now)
+            .copy(botId = "b-me", createdAt = now, endedAt = now)
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 5), withCancelled, handedOff, nowMs = now))
+        // Live jobs started today count alongside delivered work, as the Tasks list shows them.
+        val withRunning = own + (1..2).map {
+            handedOffRequest(BotRequestStatus.Running, id = "req-run-$it", updatedAt = now)
+                .copy(botId = "b-me", createdAt = now, startedAt = now)
+        }
+        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), withRunning, handedOff, nowMs = now))
+        assertEquals(9, jobsToday(assistant, own, handedOff, nowMs = now))
     }
 
     @Test
@@ -643,5 +653,26 @@ class BotPersonalAgentLogicTest {
         assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = listOf(BotAuthorizedHost(hostId = "h1")))))
         assertEquals(own, botProjectsChipText(finance.copy(targetMode = BotTargetMode.Selected)))
         assertEquals(YuyuStrings.t("This computer"), botProjectsChipText(finance.copy(targetMode = BotTargetMode.Local)))
+    }
+
+    @Test
+    fun quickDispatchCapSummary_hidesTodayWhenNoDailyLimitAndKeepsHostCountWhenLimited() {
+        val unlimited = bot("b-unlim", "Helper").copy(
+            todayCount = 7,
+            limits = BotLimits(maxDaily = null, timeLimitMinutes = 15),
+        )
+        val unlimitedCap = BotPermissionCapInfo(unlimited)
+        val unlimitedText = formatQuickDispatchCapSummary(unlimitedCap)
+        assertEquals(
+            "${YuyuStrings.t(unlimitedCap.canonicalLevelTitle)} · ${YuyuStrings.tf("%lldm limit", 15L)}",
+            unlimitedText,
+        )
+
+        val limited = unlimited.copy(limits = BotLimits(maxDaily = 20, timeLimitMinutes = null))
+        val limitedCap = BotPermissionCapInfo(limited)
+        assertEquals(
+            "${YuyuStrings.t(limitedCap.canonicalLevelTitle)} · ${YuyuStrings.tf("%lld/%lld today", 7L, 20L)}",
+            formatQuickDispatchCapSummary(limitedCap),
+        )
     }
 }

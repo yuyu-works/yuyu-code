@@ -358,6 +358,7 @@ export interface HostSettings {
   addedAgents: HostAddedAgent[];
   /** Agents turned off; undefined when the host did not say. */
   disabledAgents?: string[];
+  agentOrder?: string[];
   proxy: HostSettingsProxy;
   terminal: HostSettingsTerminal;
   git: HostSettingsGit;
@@ -450,8 +451,14 @@ export interface HostSettingsDiagnosticsPatch {
   verbose?: boolean;
 }
 
+export interface HostSettingsAgentPatch {
+  enabled?: boolean;
+  uninstalled?: boolean;
+}
+
 export interface HostSettingsPatch {
   general?: HostSettingsGeneralPatch;
+  agents?: Record<string, HostSettingsAgentPatch>;
   /** Replaces the host's whole list. */
   disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
@@ -839,6 +846,12 @@ export interface RichAgentStatus {
   kind: string;
   /** The user added it as an agent, and what it runs on is installed. */
   available: boolean;
+  /** False when the harness is known to the computer but its default agent was not added. */
+  registered?: boolean;
+  /** True when the harness was removed from Kettu. */
+  uninstalled?: boolean;
+  /** True when the agent is hidden from the New session menu. */
+  hidden?: boolean;
   /** What it runs on is on the computer, a program too old to run included. */
   installed: boolean;
   /** Its program is too old to run until the update on offer, `cli.latest`, is installed. */
@@ -1072,12 +1085,61 @@ export interface PluginContents {
   warnings: string[];
 }
 
+export interface PluginAllowanceItem {
+  item: 'skill' | 'command';
+  name: string;
+  kind: 'tool' | 'field' | 'runs' | 'unknown';
+  what: string;
+  high: boolean;
+}
+
+export interface PluginAllowanceRow {
+  kind: 'tool' | 'field' | 'runs' | 'unknown';
+  what: string;
+  high: boolean;
+  items: string[];
+}
+
+export function groupPluginAllowances(
+  allowances: ReadonlyArray<PluginAllowanceItem> | undefined,
+): PluginAllowanceRow[] {
+  if (allowances === undefined || allowances.length === 0) return [];
+  const rows: PluginAllowanceRow[] = [];
+  const indexByKey = new Map<string, number>();
+  for (let i = 0; i < allowances.length; i++) {
+    const a = allowances[i];
+    const key = `${a.kind}:${a.what}`;
+    const shown = a.item === 'command' ? `/${a.name}` : a.name;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const row = rows[existingIdx];
+      if (a.high) row.high = true;
+      if (shown.length > 0 && row.items.indexOf(shown) < 0) {
+        row.items.push(shown);
+      }
+    } else {
+      indexByKey.set(key, rows.length);
+      rows.push({
+        kind: a.kind,
+        what: a.what,
+        high: a.high,
+        items: shown.length > 0 ? [shown] : [],
+      });
+    }
+  }
+  rows.sort((a: PluginAllowanceRow, b: PluginAllowanceRow): number =>
+    (b.high ? 1 : 0) - (a.high ? 1 : 0));
+  return rows;
+}
+
 export interface PluginHeldUpdate {
   version?: string;
   revision: string;
   script: boolean;
   permissions: string[];
   declared?: string[];
+  allows?: PluginAllowanceItem[];
+  native?: boolean;
   foundAt: number;
 }
 
@@ -1125,20 +1187,78 @@ export function pickPluginText(texts: Record<string, string> | undefined, own: s
   return own;
 }
 
+const PLUGIN_NETWORK_DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+function pluginFixedPermissionRisk(raw: string): PluginRisk {
+  switch (raw) {
+    case 'sessions.summary':
+    case 'system.notify':
+    case 'system.open':
+    case 'providers.read':
+    case 'tools':
+    case 'workspace.read':
+    case 'usage.read':
+    case 'remote.hosts':
+      return 'normal';
+    case 'prompt.attach':
+    case 'requests.check':
+    case 'git.read':
+    case 'system.clipboard':
+    case 'system.shortcuts':
+    case 'background':
+    case 'models.ask':
+    case 'plugins.call':
+    case 'projects.paths':
+    case 'projects.add':
+    case 'artifacts':
+      return 'caution';
+    case 'sessions.content':
+    case 'sessions.start':
+    case 'sessions.control':
+    case 'prompt.rewrite':
+    case 'requests.answer':
+    case 'requests.decide':
+    case 'files.read':
+    case 'files.write':
+    case 'files.anywhere':
+    case 'process.run':
+    case 'native':
+    case 'terminal':
+    case 'git.write':
+    case 'network:*':
+    case 'network.custom':
+    case 'network.listen':
+    case 'providers.register':
+    case 'agents.register':
+    case 'extensions.register':
+    case 'memory':
+    case 'automation':
+    case 'bots.bridge':
+    case 'bots.manage':
+    case 'settings.write':
+    case 'browser.control':
+    case 'devices.control':
+    case 'computer.control':
+    case 'ssh':
+    case 'remote.stream':
+    case 'remote.forward':
+    case 'kettu.connector':
+    case 'desktop.control':
+    default:
+      return 'high';
+  }
+}
+
 export function parsePluginPermission(raw: string): PluginPermission {
   if (raw.startsWith('network:')) {
-    let domain = raw.slice('network:'.length);
-    const subdomains = domain.startsWith('*.');
-    if (subdomains) domain = domain.slice(2);
-    return { raw, kind: 'network', domain, subdomains, risk: 'normal' };
+    const tail = raw.slice('network:'.length);
+    if (PLUGIN_NETWORK_DOMAIN.test(tail)) {
+      const subdomains = tail.startsWith('*.');
+      const domain = subdomains ? tail.slice(2) : tail;
+      return { raw, kind: 'network', domain, subdomains, risk: 'normal' };
+    }
   }
-  let risk: PluginRisk = 'normal';
-  if (raw === 'prompt.attach' || raw === 'requests.check') {
-    risk = 'caution';
-  } else if (raw === 'sessions.content' || raw === 'requests.answer' || raw === 'sessions.start') {
-    risk = 'high';
-  }
-  return { raw, kind: raw, subdomains: false, risk };
+  return { raw, kind: raw, subdomains: false, risk: pluginFixedPermissionRisk(raw) };
 }
 
 function pluginRiskRank(risk: PluginRisk): number {
@@ -1357,7 +1477,6 @@ export function evaluateRemoteDisconnectGuard(
 
 // ---------------------------------------------------------------------------
 // Model Providers (`ProviderTypes.swift`, `providers.*`, `agentProviders.listAll`)
-// One-way principle: providers manage endpoints/keys/models only; agents pick providers.
 // ---------------------------------------------------------------------------
 
 export type ProviderCategory = 'builtin' | 'aggregator' | 'local' | 'custom';
@@ -1397,13 +1516,17 @@ export interface ProviderModel {
   name?: string;
   enabled: boolean;
   contextWindow?: number;
+  maxOutput?: number;
   pricing?: ProviderPricing;
+  custom?: boolean;
   protocols?: ProviderProtocol[];
   reasoning?: boolean;
   reasoningLevels?: string[];
   missingUpstream?: boolean;
+  /** Where the model comes from: `preset`, `synced` or `custom`. */
+  source?: string;
   /**
-   * The model as the host sent it. A change sends the whole list back, so what this app does not
+   * The model as the computer sent it. A change sends the whole list back, so what this app does not
    * show, such as the source or a cache price, has to go back with it.
    */
   wire?: Object;
@@ -1434,6 +1557,8 @@ export interface ProviderPreset {
   supportsBalance?: boolean;
   supportsModelSync?: boolean;
   envVars: string[];
+  /** The preset as the computer sent it, for what a provider made from it takes over. */
+  wire?: Object;
 }
 
 export interface HostModelProvider {
@@ -1441,10 +1566,16 @@ export interface HostModelProvider {
   name: string;
   presetId?: string;
   category: ProviderCategory;
+  enabled: boolean;
   hasKey: boolean;
   keyHint?: string;
+  /** The addresses changed since the key was saved, so the computer does not use it for now. */
+  keyUnconfirmed?: boolean;
+  /** Held by the computer for another address: only that computer can confirm it; enter the key again here. */
+  keyHeld?: boolean;
   endpoints: ProviderEndpoints;
   models: ProviderModel[];
+  modelsPicked?: boolean;
   followPresetUpdates?: boolean;
   balance?: ProviderBalance;
   status?: ProviderStatusInfo;
@@ -1456,14 +1587,20 @@ export interface ProviderTestResult {
   ok: boolean;
   latencyMs?: number;
   error?: string;
+  model?: string;
+  endpoint?: string;
   statusCode?: number;
 }
 
 export interface ProviderSyncModelsResult {
   added: ProviderModel[];
   /** Models of the provider that its address no longer lists. */
-  missing: string[];
+  removed: string[];
+  /** Wire alias of `removed` matching the host payload field. */
+  missing?: string[];
+  updated?: ProviderModel[];
   unchangedCount: number;
+  error?: string;
 }
 
 export interface DiscoveredConfigProvider {
@@ -1475,14 +1612,9 @@ export interface DiscoveredConfigProvider {
   endpoint?: string;
   hasKey: boolean;
   keyHint?: string;
+  presetId?: string;
+  models?: string[];
   alreadyImported: boolean;
-}
-
-export interface AgentProviderBinding {
-  agentId: string;
-  agentName: string;
-  providerIds: string[];
-  defaultProviderId?: string;
 }
 
 export interface SessionProviderView {
@@ -1584,24 +1716,6 @@ export function providerEndpointsSummary(endpoints: ProviderEndpoints): string[]
   }
   if (endpoints.openaiResponses !== undefined && endpoints.openaiResponses.trim().length > 0) {
     out.push(`Responses: ${endpoints.openaiResponses.trim()}`);
-  }
-  return out;
-}
-
-/**
- * One-way read-only reverse lookup: returns agents that selected this model provider.
- * Model providers never assign agents; agents choose their own model providers.
- */
-export function agentsUsingProvider(
-  providerId: string,
-  bindings: AgentProviderBinding[],
-): AgentProviderBinding[] {
-  const out: AgentProviderBinding[] = [];
-  for (let i = 0; i < bindings.length; i++) {
-    const b = bindings[i];
-    if (b.providerIds.includes(providerId) || b.defaultProviderId === providerId) {
-      out.push(b);
-    }
   }
   return out;
 }

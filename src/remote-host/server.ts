@@ -8,7 +8,7 @@
 
 import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
 import type { ReturnApproval, TwoWayPairing, TwoWayPeer } from './two-way'
-import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
+import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/process-log'
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
@@ -41,6 +41,7 @@ import {
 import {
   DISCOVER_PROLOGUE,
   discoveryNonce,
+  type DiscoveryEnd,
   pairCode,
   parsePairCommit,
   parsePairConfirm,
@@ -85,6 +86,7 @@ import {
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTINE_FULL_ACCESS_FEATURE,
   BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   isClientId,
@@ -103,6 +105,9 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   SESSION_TOP_LEVEL_FEATURE,
@@ -177,8 +182,10 @@ import {
   type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import { PATH_TRIAL_FEATURE, TIMED_PINGS, TRIAL_PADS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import { Backlog, pongTo } from './backlog'
 import { closedWith, type ConnectionEnd } from './connection-end'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
@@ -212,6 +219,7 @@ import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
+import { wholeJson } from '@shared/whole-text'
 import {
   CONTROL_SIGNAL_TYPES,
   Outbox,
@@ -227,8 +235,11 @@ import { UploadCounts, UploadError, Uploads } from './uploads'
 // Only the opted-in code pairing session can undo its own first grant.
 const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 
-/** How long a connection has from being accepted to its hello. */
+/** How long a connection has from being accepted, or from the last ping of a trial, to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** How many padded answers a connection gets before its hello, enough to try its path both ways. */
+const MAX_TRIAL_PINGS = TRIAL_PADS.length + TIMED_PINGS
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -279,6 +290,10 @@ export interface ServerRegions {
   sponsorPreferred?(deviceId: string, value: unknown): void
   /** A device connected, which keeps its preference. */
   seen(deviceId: string): void
+  /** A device was removed, and its preference with it. */
+  forget?(deviceId: string): void
+  /** What the relay at `origin` is called, never its address, and this computer's round trip to it. */
+  relayNode?(origin: string): { name: string; rtt: number | null }
 }
 
 export interface RemoteServerOptions {
@@ -350,6 +365,8 @@ export interface RemoteServerOptions {
   helloTimeoutMs?: number
   /** When a quiet device is pinged and given up, HOST_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /** How long a device the owner disconnected is turned away; 30 s when absent. */
+  disconnectHoldMs?: number
   /** How long a session waits for its device to resume it, RESUME_MS unless a test shortens it. */
   resumeMs?: number
   /** The same for a device in the background, BACKGROUND_RESUME_MS unless a test changes it. */
@@ -381,6 +398,12 @@ const PROBE_MS = 60_000
 
 /** A ping not answered in this long is given up for timing; the keepalive judges the connection. */
 const PROBE_TIMEOUT_MS = 15_000
+
+/**
+ * How long a device the owner disconnected is turned away. An open app tries again after a second,
+ * which would look as if nothing had happened.
+ */
+const DISCONNECT_HOLD_MS = 30_000
 
 /** Bytes a connection carried, which its session adds up over the connections it moves across. */
 interface ByteCounts {
@@ -455,6 +478,8 @@ export class RemoteServer {
   private readonly tokens = new Map<string, DeviceSession>()
   /** Most recent `sessions.show` ids per device, retained across backgrounding and disconnects. */
   private readonly focusedByDevice = new Map<string, string[]>()
+  /** Until when each device the owner disconnected is turned away. */
+  private readonly held = new Map<string, number>()
   private refusedCount = 0
   private refusedTimer: ReturnType<typeof setTimeout> | null = null
   private refusedUnreported = false
@@ -697,13 +722,16 @@ export class RemoteServer {
   async addDevice(
     device: NewDevice,
     via: JoinedVia = 'code',
-    owner?: symbol,
+    guard?: symbol | (() => boolean),
   ): Promise<PairedDevice | null> {
     const key = Buffer.from(device.publicKey, 'base64')
     // Set up again over SSH, as an update does, it is no news to the other devices.
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
-    const added = await this.options.devices.add(device, owner)
+    const owner = typeof guard === 'symbol' ? guard : undefined
+    const store = typeof guard === 'function' ? guard : undefined
+    const added = await this.options.devices.add(device, owner, store)
     if (!added || !this.options.devices.isCurrent(added)) return null
+    this.held.delete(added.id)
     this.options.activity.record(
       added.id,
       via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
@@ -728,6 +756,45 @@ export class RemoteServer {
     return 'closing'
   }
 
+  /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
+  private closeDevice(id: string, reason: ClosingReason): Promise<void>[] {
+    return [
+      ...[...this.connections]
+        .filter((connection) => connection.device?.id === id)
+        .map((connection) => connection.close(reason)),
+      ...[...this.sessions]
+        .filter((session) => session.device.id === id)
+        .map((session) => session.close(reason)),
+      ...[...this.dataLanes]
+        .filter((lane) => lane.device.id === id)
+        .map((lane) => lane.close(reason)),
+    ]
+  }
+
+  /**
+   * Ends all of a device's connections and turns it away for a moment. It stays paired, so it
+   * connects again after that. False when no such device is paired.
+   */
+  async disconnectDevice(id: string): Promise<boolean> {
+    if (!this.options.devices.get(id)) return false
+    this.held.set(id, this.now() + (this.options.disconnectHoldMs ?? DISCONNECT_HOLD_MS))
+    // Clients of every version take this reason as a host to try again.
+    const closing = this.closeDevice(id, 'unavailable')
+    // The owner sees it gone now, not once a slow connection took the closing message.
+    this.options.changed()
+    await Promise.all(closing)
+    return true
+  }
+
+  /** Whether the owner disconnected the device a moment ago. */
+  holds(id: string): boolean {
+    const until = this.held.get(id)
+    if (until === undefined) return false
+    if (this.now() < until) return true
+    this.held.delete(id)
+    return false
+  }
+
   /** Forgets a device and ends its sessions at once. */
   async removeDevice(
     id: string,
@@ -741,6 +808,7 @@ export class RemoteServer {
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const expired = by !== 'owner' && !!device?.twoWayHostId
     const removing = this.options.devices.remove(id, expired)
+    this.held.delete(id)
     this.rdRelay.recheck(id)
     // Stop serving the old sessions immediately, but only acknowledge a durable removal.
     const reason = removing.then<ClosingReason>((written) => {
@@ -766,6 +834,7 @@ export class RemoteServer {
         await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
+      this.options.regions?.forget?.(id)
       if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
     }
@@ -1065,6 +1134,8 @@ class DeviceConnection {
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
   deviceListWatch = false
+  /** Whether the device reads prepared slash commands by their content hash. */
+  commandRefs = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -1101,6 +1172,9 @@ class DeviceConnection {
   rtt: number | null = null
   /** When the host's ping went out, while it waits for the pong. */
   private probedAt: number | null = null
+  /** When the welcome went out, until the device's next message, which it sends at once. */
+  welcomedAt: number | null = null
+  private trialPings = 0
   /** What the session already counted of `bytes`. */
   private readonly counted: ByteCounts = { in: 0, out: 0 }
 
@@ -1377,12 +1451,17 @@ class DeviceConnection {
   private receive(message: ChannelMessage): void {
     if (this.state === 'closed') return
     if (this.dataLane) return this.dataLane.receive(message)
+    if (this.keepalive && this.welcomedAt !== null) {
+      this.session?.tookWelcome(this, Date.now() - this.welcomedAt)
+      this.welcomedAt = null
+    }
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
-      if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
+      if (keepalive === 'ping') this.pong(message.value)
       if (keepalive === 'pong') this.timed()
       if (keepalive) return
     }
+    if (message.kind === 'json' && this.isTrial(message.value)) return this.pong(message.value)
     this.uploading(message)
     if (this.session) return this.session.receive(this, message)
     // A device has nothing to upload before its welcome.
@@ -1430,6 +1509,7 @@ class DeviceConnection {
     }
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
+    this.commandRefs = hello.features?.includes(COMMAND_REFS_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
@@ -1483,6 +1563,7 @@ class DeviceConnection {
       (device.twoWayHostId && this.server.suspendedLinks.has(device.id))
     )
       return this.close('unavailable')
+    if (!joining && this.server.holds(device.id)) return this.close('unavailable')
     this.device = device
     if (!joining && !this.rdOffers) {
       this.server.options.devices.noteAccount(device.id, account)
@@ -1579,6 +1660,7 @@ class DeviceConnection {
       ...(device.twoWayHostId ? { hostId: device.twoWayHostId } : {}),
       ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
       ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
+      ...(hello.features?.includes(COMMAND_REFS_FEATURE) ? { commandRefs: true as const } : {}),
       ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
         ? { toolOutputAppend: true as const }
@@ -1586,6 +1668,9 @@ class DeviceConnection {
       ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
         ? { structuredDiff: true as const }
         : {}),
+      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
+      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
+      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port || !this.server.options.devices.isCurrent(device)) {
@@ -1703,12 +1788,17 @@ class DeviceConnection {
       group,
     )
     if (this.state !== 'confirming') return null
-    if (!outcome.add) {
-      if (outcome.reason === 'rejected') void this.close('rejected')
-      else if (outcome.reason === 'stopped') void this.close('unavailable')
+    const notAdded = (reason: DiscoveryEnd): void => {
+      if (reason === 'rejected') void this.close('rejected')
+      else if (reason === 'stopped') void this.close('unavailable')
       else this.end()
+    }
+    if (!outcome.add) {
+      notAdded(outcome.reason)
       return null
     }
+    // Taken back, or out of time, while it is being added.
+    void outcome.ended.then(notAdded)
     const added = await this.server.addDevice(
       {
         publicKey: Buffer.from(publicKey).toString('base64'),
@@ -1719,9 +1809,9 @@ class DeviceConnection {
         account: hello.account ?? null,
       },
       'account',
+      () => requests.store(slot),
     )
     if (!added || this.state !== 'confirming' || !options.devices.isCurrent(added)) return null
-    requests.added(slot)
     this.discovery = null
     return added
   }
@@ -1802,6 +1892,22 @@ class DeviceConnection {
     return this.relay ? { via: this.acceptVia, relay: this.relay } : { via: this.acceptVia }
   }
 
+  /**
+   * Whether a device the host knows tries what this path is like before it says hello here, or
+   * somewhere else. It has as long for the hello after that.
+   */
+  private isTrial(value: unknown): boolean {
+    if (this.state !== 'hello' || !this.device || this.rdOffers) return false
+    if (keepaliveMessage(value) !== 'ping' || padAsked(value) === 0) return false
+    if (++this.trialPings > MAX_TRIAL_PINGS) return false
+    this.timer.refresh()
+    return true
+  }
+
+  private pong(ping: unknown): void {
+    this.sendNow(pongTo(ping, this.session?.backlog))
+  }
+
   /** Sends on this connection, outside the session's numbered messages. */
   private sendNow(value: Ping | Pong): void {
     this.channel?.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
@@ -1853,6 +1959,7 @@ class DeviceSession {
   /** A second connection the device keeps open, carrying only pings, to take the session over. */
   private standby: DeviceConnection | null = null
   private readonly outbox: Outbox
+  readonly backlog = new Backlog(() => this.now())
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -1867,8 +1974,14 @@ class DeviceSession {
     {
       method: string
       sessionId?: string
+      terminalId?: string
       decryptedAt: number
-      show?: HostParams<'sessions.show'> & { patchResync: boolean; order: number; away: boolean }
+      show?: HostParams<'sessions.show'> & {
+        patchResync: boolean
+        reminders?: boolean
+        order: number
+        away: boolean
+      }
     }
   >()
   private readonly now: () => number
@@ -1904,6 +2017,8 @@ class DeviceSession {
   private showBeforeFocusChange = 0
   /** The last explicit focus flag reported with `sessions.show`, if any. */
   private shownFocused: boolean | undefined = undefined
+  /** Whether the device said that it shows reminders itself. */
+  private shownReminders: boolean | undefined = undefined
   /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
   private hostShown = false
   /** The Bot workbench view the device last reported in front. */
@@ -2067,7 +2182,7 @@ class DeviceSession {
   /** Runs on the connection whose hello opened it. */
   start(connection: DeviceConnection): void {
     this.connection = connection
-    this.logPath(`connected over ${connection.acceptVia}: new session`)
+    this.logPath(`connected over ${connection.acceptVia}: new session`, this.pathForLog(connection))
     this.server.clearStaleFocusedSessions(this.device.id)
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
@@ -2138,9 +2253,14 @@ class DeviceSession {
     const via = connection.acceptVia
     const how = promoted ? 'standby took over' : previous ? 'new connection' : 'session resumed'
     const kept = keep && this.standbys ? ', old one kept as standby' : ''
-    if (previous === connection) this.logPath(`stayed on ${via}: move given up`)
-    else if (previous) this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`)
-    else this.logPath(`connected over ${via}: ${how}`)
+    const path = this.pathForLog(connection)
+    if (previous === connection) this.logPath(`stayed on ${via}: move given up`, path)
+    else if (previous) {
+      this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`, {
+        ...path,
+        from: { ...this.pathForLog(previous), ...this.backlog.forLog(previous.bytes.out) },
+      })
+    } else this.logPath(`connected over ${via}: ${how}`, path)
     // The desktop the device has open goes along, if this connection may have one too.
     this.server.rdRelay.move(this, connection)
     if (connection.viaBlockedRdRelay) {
@@ -2163,6 +2283,7 @@ class DeviceSession {
     // A resumed or promoted connection never inherits the code handshake's authority.
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
+    this.backlog.attached()
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -2282,7 +2403,7 @@ class DeviceSession {
   /** Keeps `connection` beside the session's own as its standby; false when it cannot. */
   join(connection: DeviceConnection): boolean {
     if (!this.live || !this.standbys || connection === this.connection) return false
-    this.logPath(`connected over ${connection.acceptVia}: standby`)
+    this.logPath(`connected over ${connection.acceptVia}: standby`, this.pathForLog(connection))
     this.standBy(connection)
     return true
   }
@@ -2305,20 +2426,41 @@ class DeviceSession {
     this.end()
   }
 
-  /** How the device's connections come and go, by the kind of path and never the address. */
-  private logPath(what: string): void {
-    this.server.options.log('info', `Device ${this.device.id} ${what}`)
+  /**
+   * How the device's connections come and go, by the kind of path and never the address. `local` is
+   * for this computer alone.
+   */
+  private logPath(what: string, local: Record<string, unknown> = {}): void {
+    const data = Object.keys(local).length > 0 ? { [LOCAL_ONLY]: local } : undefined
+    this.server.options.log('info', `Device ${this.device.id} ${what}`, data)
+  }
+
+  /** The relay a connection came over, by its name, and this computer's round trip to it. */
+  private pathForLog({ relay }: DeviceConnection): { node?: string; hostMs?: number | null } {
+    const node = relay === null ? undefined : this.server.options.regions?.relayNode?.(relay)
+    return node ? { node: node.name, hostMs: node.rtt } : {}
+  }
+
+  /** The device's first message after its welcome, which it sends at once, came `ms` later. */
+  tookWelcome(connection: DeviceConnection, ms: number): void {
+    this.logPath(`answered over ${connection.acceptVia}`, { ...this.pathForLog(connection), ms })
   }
 
   /** A connection of the session ended: the session waits for its device, or ends with it. */
   detached(connection: DeviceConnection, why: ConnectionEnd): void {
     if (connection === this.standby) {
       this.standby = null
-      this.logPath(`disconnected from ${connection.acceptVia}: standby closed ${why}`)
+      this.logPath(
+        `disconnected from ${connection.acceptVia}: standby closed ${why}`,
+        this.pathForLog(connection),
+      )
       return
     }
     if (connection !== this.connection) return
-    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, {
+      ...this.pathForLog(connection),
+      ...this.backlog.forLog(connection.bytes.out),
+    })
     const wasForeground = this.foreground
     this.server.options.twoWay?.disconnected(connection)
     this.server.computerLive.revoke(connection)
@@ -2416,7 +2558,10 @@ class DeviceSession {
     const standby = this.standby
     this.connection = null
     this.standby = null
-    if (connection) this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
+    if (connection) {
+      const path = this.pathForLog(connection)
+      this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, path)
+    }
     connection?.drop()
     standby?.drop()
     this.server.sessionEnded(this)
@@ -2578,7 +2723,7 @@ class DeviceSession {
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
-        ...(this.standbys ? [STANDBY_FEATURE] : []),
+        ...(this.standbys ? [STANDBY_FEATURE, PATH_TRIAL_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(connection.twoWay && canPairTwoWay(this.device) ? [TWO_WAY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
@@ -2596,6 +2741,7 @@ class DeviceSession {
       ...(daemon ? { daemon } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+    connection.welcomedAt = Date.now()
   }
 
   /** A message from the device once welcomed. */
@@ -2618,9 +2764,13 @@ class DeviceSession {
           typeof (reqParams as { sessionId?: unknown }).sessionId === 'string'
             ? (reqParams as { sessionId: string }).sessionId
             : undefined
+        const terminalId = isTerminalMethod(method)
+          ? (reqParams as { id?: unknown } | null)?.id
+          : null
         this.pendingRequests.set(id, {
           method: typeof method === 'string' ? method : 'unknown',
           ...(reqSessionId ? { sessionId: reqSessionId } : {}),
+          ...(typeof terminalId === 'string' ? { terminalId } : {}),
           decryptedAt: this.now(),
         })
       }
@@ -2968,6 +3118,7 @@ class DeviceSession {
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
+          ...(this.shownReminders !== undefined ? { reminders: this.shownReminders } : {}),
           // Back in the foreground is no opening, but what it asked for while away is one.
           opened: this.openedAway,
         }).catch(() => {})
@@ -2998,10 +3149,12 @@ class DeviceSession {
       const shown = parseShownSessions(params)
       const pending = this.pendingRequests.get(id)
       if (typeof shown !== 'string' && pending) {
+        const reminders = (params as { reminders?: unknown }).reminders
         const away = !this.foreground
         pending.show = {
           ...shown,
           patchResync: (params as { patchResync?: unknown }).patchResync === true,
+          ...(typeof reminders === 'boolean' ? { reminders } : {}),
           order: ++this.showOrder,
           away,
         }
@@ -3490,7 +3643,7 @@ class DeviceSession {
       ) {
         const json = JSON.stringify(response.result)
         if (json !== undefined) {
-          const raw = Buffer.from(json, 'utf8')
+          const raw = Buffer.from(wholeJson(json), 'utf8')
           if (raw.length > STREAMED_RESPONSE_BYTES) {
             if (raw.length > MAX_MESSAGE) {
               return this.send({
@@ -3551,6 +3704,7 @@ class DeviceSession {
         this.shown = new Set(ids)
         this.outbox.setFront(this.shown)
         this.shownFocused = show.focused
+        this.shownReminders = show.reminders
         if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
           this.outbox.showSessions(show.patchResync ? this.shown : null)
         }
@@ -3605,6 +3759,7 @@ class DeviceSession {
         kind: 'answer',
         method: pending.method,
         ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+        ...(pending.terminalId ? { terminalId: pending.terminalId } : {}),
         startedAt: pending.decryptedAt,
         ...(errorCode ? { error: errorCode } : {}),
       }
@@ -3634,6 +3789,10 @@ class DeviceSession {
     const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
+    // Patches also wait for the pace the device asked for.
+    const paced = trace.kind === 'live' && trace.eventType === 'session.patches' ? this.paceMs : 0
+    const out = this.connection?.bytes.out ?? 0
+    this.backlog.went({ waitedMs: queueMs - paced, enqueuedAt, ahead: queuedBytes, out })
     if (trace.kind === 'control') {
       writeLog('info', 'request', `${trace.eventType} written`, {
         ms,

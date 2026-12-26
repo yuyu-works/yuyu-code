@@ -4,6 +4,8 @@
   "close": "Close",
   "app": {
     "ready": "Kettu {{version}} is ready",
+    "missed": "Update not installed",
+    "missedNote": "Restart again to finish",
     "readyNote": "Your sessions come back",
     "readyRow": "Needs a restart · sessions come back",
     "waiting_one": "Waits for {{count}} session",
@@ -187,12 +189,16 @@
     "titleOneHost": "Run {{name}}’s update command on {{host}}?",
     "titleHost": "Run these update commands on {{host}}?",
     "title": "Run these update commands?",
-    "bodyOne": "You installed {{name}} yourself; Kettu will run this in the background:",
+    "bodyOne": "You installed {{name}} yourself, so Yuyu Code updates it in the background.",
     "bodyOneHost": "You installed {{name}} yourself on {{host}}, so Kettu updates it there with the command its install uses. It runs in the background.",
     "bodyHost": "You installed these yourself, so Kettu runs their update commands in the background on {{host}} without restarting Kettu or interrupting sessions.",
     "body": "You installed these yourself, so Kettu updates each with the command its install uses. They run in the background, one after another.",
     "bodyFleet": "You installed these yourself, so Kettu updates each on its computer with the command its install uses. They run in the background without restarting Kettu.",
-    "run": "Run"
+    "run": "Run",
+    "version": "Version",
+    "command": "Command",
+    "program": "Program",
+    "copyInUse": "Updates the copy Yuyu Code uses: {{path}}"
   },
   "releaseNotes": {
     "title": "Kettu {{version}}",
@@ -274,7 +280,12 @@
     "gotIt": "Got it",
     "later": "Cancel",
     "restartToUpdate": "Restart to update",
-    "openExternalHint": "Opens in your default browser"
+    "openExternalHint": "Opens in your default browser",
+    "missingVersions": "Couldn’t load the notes for {{versions}}.",
+    "missingCount_one": "Couldn’t load the notes for {{count}} version between {{from}} and {{to}}.",
+    "missingCount_other": "Couldn’t load the notes for {{count}} versions between {{from}} and {{to}}.",
+    "missingSome": "Couldn’t load the notes for some versions between {{from}} and {{to}}.",
+    "olderNotShown": "Versions before {{version}} aren’t shown."
   },
   "fleet": {
     "groupTitle": "Updates",
@@ -383,7 +394,6 @@
     "taskLinkOnlySelfSub": "Download the installer to update this computer.",
     "viewSteps": "View steps",
     "taskManualHarnessTitle": "Update {{name}} manually on {{host}}",
-    "taskManualHarnessSub": "You installed this CLI yourself and it has no automatic update command.",
     "openSettings": "Open settings",
     "dialogUnsavedBody_one": "{{host}} has 1 unsaved file. Save it on that computer first, skip this computer, or restart without saving.",
     "dialogUnsavedBody_other": "{{host}} has {{count}} unsaved files. Save them on that computer first, skip this computer, or restart without saving.",
@@ -430,7 +440,6 @@
     "nodeContainer": "Running in a container · update image and recreate",
     "nodeLinkOnly": "Manual download required",
     "nodeOffline": "Offline",
-    "harnessManual": "Installed manually · no automatic update command",
     "remoteCardTitle": "Kettu on {{host}}",
     "remoteCardTitleGeneric": "Kettu updates",
     "remoteVersionLine": "Version {{version}}",
@@ -439,6 +448,8 @@
     "attentionGroupTitle": "Needs attention",
     "openUpdatesSettings": "Open Updates",
     "collapseDetails": "Hide",
+    "harnessesSkipped_one": "{{count}} skipped version",
+    "harnessesSkipped_other": "{{count}} skipped versions",
     "allHarnessesUpToDate": "All agent harnesses are up to date",
     "manageHarnesses": "Open Harnesses",
     "dismissedToast": "Update reminder dismissed",
@@ -476,7 +487,8 @@
     "cardSingleLinkOnlyTitle": "Install manually on {{host}}",
     "cardSingleCommandsTitle": "Confirm commands on {{host}}",
     "cardSingleActionResolve": "Resolve",
-    "dialogConfirmTitle": "Restart Kettu on {{host}}?"
+    "dialogConfirmTitle": "Restart Kettu on {{host}}?",
+    "harnessChecksOff": "Yuyu Code does not check for agent updates"
   },
   "extensions": {
     "groupTitle": "Marketplace extensions",
@@ -623,5 +635,28 @@
     "wellInactiveDesc": "When you run an active Beta build, you can confirm stability or report issues here.",
     "refreshStatus": "Refresh",
     "votingClosed": "Voting has closed for this Beta version."
+  },
+  "manual": {
+    "manager": "{{name}} was installed with {{manager}}, which Yuyu Code cannot run updates for. Update it with {{manager}}.",
+    "notGlobal": "This copy of {{name}} is not in a global {{manager}} folder; it may belong to a project. Update it where it was installed.",
+    "inProject": "This copy of {{name}} belongs to the project in {{folder}}. Update it there.",
+    "app": "This copy of {{name}} comes with a desktop app, which updates it.",
+    "launcher": "{{name}} starts through a launcher of your own, so Yuyu Code cannot tell what to update.",
+    "unsupported": "Yuyu Code has no update command for the way {{name}} was installed. Update it the way you installed it.",
+    "unknown": "Yuyu Code cannot tell how {{name}} was installed, so it does not guess a command. Update it the way you installed it.",
+    "copyInUse": "Yuyu Code uses the copy at {{path}}"
+  },
+  "version": {
+    "skip": "Skip this version",
+    "skipOn": "Skip on {{hosts}}",
+    "stopSkipping": "Stop skipping",
+    "updateAnyway": "Update anyway",
+    "skipped": "Skipped",
+    "skippedNote": "Skipped · you’ll hear about the next version",
+    "skippedVersion": "{{version}} is skipped",
+    "skippedInstalls": "Skipped, but already prepared: it installs when Yuyu Code quits",
+    "skippedToast": "Skipped Yuyu Code {{version}}",
+    "skippedToastDesc": "You’ll hear about the next version. You can still update in Settings › Updates.",
+    "skipFailed": "Couldn’t change the skipped version"
   }
 }

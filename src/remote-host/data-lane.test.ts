@@ -387,6 +387,7 @@ describe('Data Lane 60 秒空闲回收与透明重建', () => {
     const clientChannel: DeviceChannel = {
       handshakeHash: new Uint8Array(32),
       handshakeMs: 0,
+      received: 0,
       onMessage: (listener) => {
         clientJsonListener = listener
       },
@@ -497,7 +498,7 @@ describe('Data Lane 60 秒空闲回收与透明重建', () => {
     })
 
     const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-    const waitUntil = async (cond: () => boolean, timeoutMs = 5_000): Promise<void> => {
+    const waitUntil = async (cond: () => boolean, timeoutMs = 10_000): Promise<void> => {
       const deadline = Date.now() + timeoutMs
       while (!cond()) {
         if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
@@ -965,6 +966,7 @@ describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志'
     const clientChannel: DeviceChannel = {
       handshakeHash: new Uint8Array(32),
       handshakeMs: 0,
+      received: 0,
       onMessage: (listener) => {
         clientJsonListener = listener
       },

@@ -18,11 +18,10 @@ import {
   type RdRelayGrant,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
-import { type RemoteDesktopViewerError } from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_ID, type RemoteDesktopViewerError } from '@shared/remote-desktop'
 import { READS_REPLACES_FEATURE } from '@shared/remote-desktop-comeback'
 import { RdRelayControl } from './rd-relay-control'
 import { isHostGone, RdRelayFailure, type RdRelay } from './rd-relay'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
@@ -46,6 +45,7 @@ import {
 } from '@shared/remote/discovery'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
+  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -57,6 +57,7 @@ import {
   type Pong,
 } from '@shared/remote/keepalive'
 import {
+  AWAY_COMPARE_MS,
   CompareTimer,
   MOVE_RATIO,
   PathPings,
@@ -67,6 +68,7 @@ import {
   effectiveRtt,
   failurePenalty,
   rankPaths,
+  shouldCarry,
   shouldMove,
   type PathRef,
 } from '@shared/remote/paths'
@@ -116,6 +118,14 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import type { Transport } from '@shared/remote/transport'
+import {
+  isPadded,
+  PATH_TRIAL_FEATURE,
+  PathTrial,
+  timePaths,
+  tryPaths,
+  type TimedPath,
+} from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -157,7 +167,11 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
   IMAGE_REFS_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_PAGES_FEATURE,
   MAX_PACE_MS,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -189,6 +203,7 @@ import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
+import { MainPort } from './client-main-port'
 import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
@@ -203,9 +218,12 @@ import {
   type OpenedDataStream,
 } from './data-lane'
 import {
+  addressCandidate,
+  carriers,
   dial,
   pathKey,
   probe,
+  relayCandidate,
   RelayMissed,
   type Candidate,
   type Connect,
@@ -216,6 +234,7 @@ import { publicKeyBytes } from './devices'
 import { connectTransport } from './direct'
 import type { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
+import { PathLog, wayOf } from './path-log'
 import {
   INSTALL_TIMEOUT_MS,
   isRemoteDownloadFailure,
@@ -303,7 +322,7 @@ const ACCOUNT_ATTACH_TIMEOUT_MS = 20_000
 const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 const PAIRING_ROLLBACK_TIMEOUT_MS = 5_000
 
-/** Host protocol messages kept for main's port while it is on its way; more are dropped. */
+/** Messages kept while a new pairing's session has no link yet; more are dropped. */
 const MAX_QUEUED = 1000
 /** How many messages wait for the session's next connection: a punch says a few dozen at most. */
 const MAX_UNSENT = 64
@@ -492,7 +511,7 @@ export interface HostClientOptions {
    * none. Hosts of another account are folded away and not connected.
    */
   account?(): string | null
-  /** A port to main for a welcomed host's session, or null when there is none. */
+  /** A port to main for a welcomed host's session; null when there is none yet, and asked again. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
   dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
@@ -555,6 +574,8 @@ export interface HostClientOptions {
    * the checksums of its packages as verified against the release key. Rejects when none could be.
    */
   installScript?: (version: string, signal: AbortSignal) => Promise<string>
+  /** The hosts the user disconnected before this process restarted, which stay so. */
+  disconnected?: readonly string[]
   /**
    * Optional override for the local-download + SSH-pipe fallback used when remote `install.sh`
    * cannot reach download sources directly.
@@ -584,6 +605,8 @@ export interface HostClientOptions {
   compareAfterMs?: number
   /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
   compareAgainMs?: number
+  /** How long a known host has to welcome this computer; 15 s when absent. */
+  welcomeTimeoutMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
   /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
@@ -682,6 +705,16 @@ class HostSession {
     await this.pings?.checked()
   }
 
+  /** How long, in ms, more has waited at the host than the path carries; 0 while it does not. */
+  get backlogMs(): number {
+    return this.pings?.backlogMs ?? 0
+  }
+
+  /** Counts from now on how much comes in beyond what always does. */
+  countMore(): () => number {
+    return this.pings?.countMore() ?? (() => 0)
+  }
+
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
   get pingPending(): boolean {
     return this.keepalive?.pingPending ?? false
@@ -705,7 +738,10 @@ class HostSession {
     this.takenOver = takenOver
     if (welcomeTimeoutMs !== null) {
       this.timer = setTimeout(() => {
-        if (!this.welcome) this.channel.close()
+        if (this.welcome) return
+        // Ended now, as when a host goes silent later: a stopped one never finishes the close.
+        this.channel.close()
+        this.end()
       }, welcomeTimeoutMs)
     }
     this.channel.onMessage((value) => this.receive(value))
@@ -714,9 +750,9 @@ class HostSession {
       this.pings?.hold()
       this.pass({ kind: 'bytes', stream, data })
     })
-    this.channel.onPart(() => {
+    this.channel.onPart((long) => {
       this.keepalive?.coming()
-      this.pings?.hold()
+      if (long) this.pings?.hold()
     })
     void this.channel.closed.then(() => this.end())
   }
@@ -844,7 +880,7 @@ class HostSession {
         this.pings?.hold()
       }
       if (own === 'pong') {
-        this.pings?.pong()
+        this.pings?.pong(behindOf(value))
         this.timed?.()
         this.answered(true)
       }
@@ -860,7 +896,8 @@ class HostSession {
     if (!this.welcome) {
       const welcome = parseWelcome(value)
       if (!welcome) {
-        if (this.takenOver) return
+        // Before it may come what a trial of this path asked for and waited for no longer.
+        if (this.takenOver || isPadded(value)) return
         this.log('warn', 'A host answered the hello with something that is no welcome')
         return this.channel.close()
       }
@@ -875,7 +912,7 @@ class HostSession {
         this.keepalive = new Keepalive({
           ...this.timings,
           ping: () => (this.pings ? this.pings.ping() : this.ping()),
-          beat: () => this.ping(),
+          beat: () => (this.pings ? this.pings.beat() : this.ping()),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -986,17 +1023,13 @@ class HostLink {
   private failures = 0
   private closed = false
   /** Main's port for the host's session, kept while the host keeps the session. */
-  private port: PortChannel | null = null
-  /** What came for main before its port did. */
-  private readonly queued: unknown[] = []
+  private readonly mainPort: MainPort
   /** Main's requests not answered yet, sent again when the host did not read them. */
   private readonly requests: LinkRequests
   /** The token of the last welcome, while the host keeps the session for this link to resume. */
   private resumeToken: string | null = null
   private keptTimer: ReturnType<typeof setTimeout> | null = null
   private keptUntil = 0
-  /** Counts the host's sessions, so a port for one that went is closed when it comes. */
-  private sessions = 0
   /** A host reached over SSH was asked for its port since it was last online. */
   private askedPort = false
   private readonly acks = new Acknowledger((ack) => this.session?.send(ack))
@@ -1008,6 +1041,7 @@ class HostLink {
   private lastRelay: string | null = null
   /** Each path's round trips and failures, which moving to the fastest goes by. */
   private readonly times: PathTimes
+  private readonly pathLog: PathLog
   /** The round trip Settings last heard of, and when. */
   private reportedRtt: number | null = null
   private rttReportedAt = 0
@@ -1029,6 +1063,7 @@ class HostLink {
   /** The last patch pace (ms) sent to the host on the current resumable session. */
   private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
+  private readonly trial = new PathTrial()
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
@@ -1067,6 +1102,8 @@ class HostLink {
   private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
+  /** The user disconnected the host: nothing but the user connects it again. */
+  private paused = false
   /** Active maintenance tokens (update/uninstall); non-empty suspends auto-reconnect and keepalive respawn. */
   private readonly wslMaintenance = new Set<symbol>()
 
@@ -1089,6 +1126,13 @@ class HostLink {
       released: () => this.useEnded(),
       log: client.options.log,
     })
+    this.mainPort = new MainPort({
+      hostId: id,
+      open: client.options.openMainPort,
+      retryDelay: (failures) => client.retryDelay(failures),
+      received: (data) => this.fromMain(data),
+      log: client.options.log,
+    })
     this.requests = new LinkRequests({
       toMain: (message) => this.toMain(message),
       nextStream: () => this.nextStream(),
@@ -1096,6 +1140,7 @@ class HostLink {
       log: client.options.log,
     })
     this.times = new PathTimes(client.options.now)
+    this.pathLog = new PathLog(client.options.log, this.times, (url) => client.relayName(url))
     this.p2pBackoff = new P2pBackoff(undefined, undefined, client.options.now ?? Date.now)
   }
 
@@ -1170,7 +1215,7 @@ class HostLink {
    * connected, and one of this account is tried again.
    */
   accountChanged(): void {
-    if (this.closed || this.host?.removed) return
+    if (this.closed || this.host?.removed || this.paused) return
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
       this.cancel()
@@ -1197,7 +1242,11 @@ class HostLink {
    * The computer woke or its network changed: a host not connected is tried now, and the paths to
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
-  wake(): void {
+  wake(networkChanged = false): void {
+    if (networkChanged) {
+      this.times.networkChanged()
+      this.trial.giveUp()
+    }
     this.p2pBackoff.reset()
     this.punchFailed = false
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
@@ -1209,7 +1258,7 @@ class HostLink {
 
   /** Tries now, as after the computer woke, unless the host said not to. */
   retry(): void {
-    if (this.closed || this.session || this.trying) return
+    if (this.closed || this.session || this.trying || this.paused) return
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
@@ -1227,11 +1276,44 @@ class HostLink {
     if (this.host?.wsl) {
       return this.wakeWslNow()
     }
-    if (this.closed || this.session) return
+    if (this.closed || this.session || this.paused) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
     this.cancel()
     await this.connect()
+  }
+
+  /** The user asked for the host again, which also ends their own disconnect. */
+  async reconnectByUser(): Promise<void> {
+    if (this.paused) {
+      this.paused = false
+      this.set({ state: 'connecting' })
+    }
+    await this.reconnectNow()
+  }
+
+  /** Whether the user disconnected the host and did not ask for it again. */
+  get disconnected(): boolean {
+    return this.paused || this.wslPause === 'disconnected'
+  }
+
+  /**
+   * The user disconnects this computer from the host, which stays known: its session ends and it
+   * is not tried again until they reconnect it. False for a host that is not connected to anyway.
+   */
+  disconnect(): boolean {
+    const host = this.host
+    if (this.closed || !host || host.removed || this.folded()) return false
+    if (host.wsl) {
+      this.disconnectWslNow()
+      return true
+    }
+    this.paused = true
+    this.cancel()
+    this.drop()
+    this.lose()
+    this.set({ state: 'offline', disconnected: true })
+    return true
   }
 
   /**
@@ -1392,6 +1474,7 @@ class HostLink {
     this.cancel()
     this.drop()
     this.wslPause = null
+    this.paused = false
     if (this.host?.wsl) {
       this.ensureWslKeepalive(this.host.wsl, wslKeepalive)
     } else if (wslKeepalive) {
@@ -1472,7 +1555,7 @@ class HostLink {
     forward: BrowserForward,
     reservedPorts?: readonly number[],
   ): Promise<number | null> {
-    if (!this.port) return Promise.resolve(null)
+    if (!this.mainPort.opened) return Promise.resolve(null)
     return this.forwards.listen(sessionId, forward, reservedPorts)
   }
 
@@ -1548,6 +1631,7 @@ class HostLink {
 
   /** Ends the session without its end counting as the host's. */
   private drop(): void {
+    this.trial.over()
     const session = this.session
     if (session) this.client.options.twoWay?.disconnected(session)
     this.session = null
@@ -1560,7 +1644,7 @@ class HostLink {
 
   private async connect(): Promise<void> {
     const host = this.host
-    if (this.closed || this.session || this.trying || !host || host.removed) return
+    if (this.closed || this.session || this.trying || !host || host.removed || this.paused) return
     if (host.wsl && this.wslMaintaining) return
     if (host.wsl && this.wslPause !== null) {
       this.set({ state: 'offline', wslPaused: this.wslPause })
@@ -1620,7 +1704,7 @@ class HostLink {
     const session = this.newSession(result.channel, result.via)
     session.daemonEpoch = epoch ?? undefined
     this.session = session
-    session.start(this.handlersFor(session, resume !== null), WELCOME_TIMEOUT_MS)
+    session.start(this.handlersFor(session, resume !== null), this.client.welcomeTimeoutMs)
   }
 
   /** A connection past its handshake, whose pings time its path. */
@@ -1644,16 +1728,26 @@ class HostLink {
   /** Has the session's pings time its path, whose last sample is the session's handshake. */
   private timePath(session: HostSession): void {
     const key = pathKey(session.via)
+    // Another path may do better now.
+    const slow = (since: number, risen: boolean): void => {
+      if (this.session !== session || this.closed) return
+      if (risen) this.compares.worse(since)
+      else this.compares.slow(since)
+    }
+    const backlog = (): void => {
+      if (this.session === session && !this.closed) this.compares.backlog()
+    }
+    const heldUp = (since: number): void => {
+      if (this.session !== session || this.closed || !this.mayTry) return
+      if (this.times.question(key)) this.compares.worse(since)
+    }
     session.timePath(
-      new PathPings(
-        this.times,
-        key,
-        () => session.ping(),
-        (since) => {
-          // Far slower than before: another path may do better now.
-          if (this.session === session && !this.closed) this.compares.slow(since)
-        },
-      ),
+      new PathPings(this.times, key, () => session.ping(), slow, {
+        relay: 'relay' in session.via,
+        received: () => session.channel.received,
+        backlog,
+        heldUp,
+      }),
       () => {
         if (this.session === session && !this.closed) this.timedPath(key)
       },
@@ -1681,7 +1775,9 @@ class HostLink {
 
   /** Compares the paths after `delay`, once, however often it is asked meanwhile, the soonest. */
   private compareSoon(delay: number): void {
-    if (!this.closed) this.compares.soon(delay)
+    if (this.closed) return
+    if (delay === 0) this.trial.end()
+    this.compares.soon(delay)
   }
 
   /** A remote desktop runs on a relay of its own until `ended`. */
@@ -1696,6 +1792,15 @@ class HostLink {
       },
       { once: true },
     )
+  }
+
+  /** Whether the paths may be tried: the host answers that, and the user picked and ordered none. */
+  private get mayTry(): boolean {
+    const { host, session } = this
+    if (!host || !session?.welcome?.features.includes(PATH_TRIAL_FEATURE)) return false
+    if (this.preferredRelayUrl(host) !== null) return false
+    const { via } = session
+    return !('relay' in via) || this.client.relayTierFor(host.relay, this.id, via.relay) === null
   }
 
   /** Whether a move would cut off something in use: a remote desktop, or a forward's transfer. */
@@ -1739,13 +1844,25 @@ class HostLink {
     this.useTimer = null
   }
 
-  /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
-    if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
+  /**
+   * One comparison at a time: one asked while another runs gets false, but for one that leaves a
+   * failing path, which follows the other's handshakes and waits for no trial.
+   */
+  private async compare(
+    failing = false,
+    earlySession?: HostSession,
+    again = false,
+  ): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (suspect && this.comparing && this.trial.skip()) await this.comparing
+    if (this.comparing || (earlySession && this.session !== earlySession)) return false
+    this.trial.begin(suspect)
+    const comparing = this.compareNow(failing, suspect, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
+      const on = this.session && pathKey(this.session.via)
+      if (on && this.times.awayFrom(on)) this.compareSoon(AWAY_COMPARE_MS)
     })
     this.comparing = comparing
     return comparing
@@ -1758,17 +1875,13 @@ class HostLink {
 
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
-   * when it is clearly better by composite score. Respects manual relay preference while always
-   * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
+   * when it is clearly better by composite score, or while more waits than the current path carries,
+   * to one that carries clearly more. Respects manual relay preference while always allowing direct
+   * LAN routes to win over relays. With `again`, tries only the paths left in doubt.
    * While a move would cut off something in use, only a failing path is left, or one for the relay
    * somebody just picked; any other comparison waits.
    */
-  private async compareNow(
-    failing: boolean,
-    earlySession: HostSession | undefined,
-    again: boolean,
-  ): Promise<boolean> {
-    const suspect = failing || earlySession !== undefined
+  private async compareNow(failing: boolean, suspect: boolean, again: boolean): Promise<boolean> {
     if (!suspect) await this.session?.pathChecked()
     const session = this.session
     const host = this.host
@@ -1782,19 +1895,40 @@ class HostLink {
       return false
     }
     const preferred = this.preferredRelayUrl(host)
-    const candidates = this.candidates(host, session.via, suspect, asked).filter(
+    const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    const currentTier =
+      'relay' in session.via && effective.mode === 'priority'
+        ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
+        : null
+    // The user's own order of the relays stands, whatever they carry.
+    let backlogMs =
+      suspect || asked || again || preferred !== null || currentTier !== null
+        ? 0
+        : session.backlogMs
+    const candidates = this.candidates(host, session.via, suspect, asked, backlogMs > 0).filter(
       ({ key }) => !again || this.times.inDoubt(key),
     )
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
     const hostKey = publicKeyBytes(host.publicKey)!
+    const on = this.pathRefOf(session.via)
+    const times = this.mayTry && !suspect && backlogMs === 0
+    const same = times && this.times.inQuestion(on.key) ? this.sameAgain(host, session.via) : null
     this.compares.started()
-    const probed = await probe(
-      candidates,
+    const opening = probe(
+      same ? [...candidates, same] : candidates,
       (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       PROBE_TIMEOUT_MS,
     )
+    const probed = await this.trial.handshakes(opening, (late) => {
+      for (const { channel } of late) channel?.close()
+    })
+    if (!probed) {
+      this.asked ||= asked
+      return false
+    }
+    const beside = same ? probed.pop()!.channel : null
     for (const { via, key, channel } of probed) {
       if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
       else this.times.failed(key)
@@ -1802,22 +1936,33 @@ class HostLink {
     const opened = probed.flatMap(({ via, channel }) =>
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
-    if (this.session !== session || !session.open || this.taking) {
+    const others: TimedPath[] = [...opened]
+    if (standby) {
+      const { via, channel, pings } = standby
+      others.push({ ...this.pathRefOf(via), channel, pings })
+    }
+    const own = beside && { channel: beside, burst: session.countMore() }
+    let tried = true
+    // Without a trial it goes by the round trips alone, whatever waits at the host.
+    if (this.trial.skipped) backlogMs = 0
+    else if (this.mayTry && backlogMs > 0) {
+      tried = await this.trial.run((cut) => tryPaths(this.times, others, cut))
+    } else if (times) {
+      tried = await this.trial.run((cut) => timePaths(this.times, on, others, own, cut))
+    }
+    beside?.close()
+    if (!tried || this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
       return false
     }
     const current = this.pathRefOf(session.via)
-    const effectiveFailing = failing || (earlySession === session && session.pingPending)
-    const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    const effectiveFailing = failing || (this.trial.skipped && session.pingPending)
     const now = (this.client.options.now ?? Date.now)()
     const failbackCooldown = this.client.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS
-    const currentTier =
-      'relay' in session.via && effective.mode === 'priority'
-        ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
-        : null
     let move: PathRef | null = null
     let target: (typeof opened)[number] | null = null
-    const kept: PathRef[] = standby ? [this.pathRefOf(standby.via)] : []
+    const chosen = !effectiveFailing && preferred === null && currentTier === null
+    const kept: PathRef[] = standby?.standby ? [this.pathRefOf(standby.via)] : []
     if (!effectiveFailing && preferred !== null) {
       // Direct LAN always wins over relay; when already on direct or on the selected relay,
       // background comparisons never move to another relay node.
@@ -1884,6 +2029,9 @@ class HostLink {
         target = rankPaths(better, this.times)[0] ?? null
         move = target
       }
+    } else if (backlogMs > 0) {
+      move = shouldCarry(current, [...kept, ...opened], this.times, backlogMs)
+      target = opened.find((path) => path === move) ?? null
     } else {
       // Off a failing or unresponsive path, the best of the others will do.
       const better = [...kept, ...opened].filter((path) =>
@@ -1901,10 +2049,11 @@ class HostLink {
     for (const path of opened) {
       if (path === target) continue
       path.channel.close()
-      if (!again && this.times.doubt(path, move ?? current)) {
+      if (!again && backlogMs === 0 && this.times.doubt(path, move ?? current)) {
         this.compares.again(this.client.options.compareAgainMs)
       }
     }
+    if (move && chosen) this.times.moved(current.key, move.key, backlogMs > 0)
     if (target) {
       this.move(target.channel, target.via)
       return true
@@ -1921,9 +2070,16 @@ class HostLink {
 
   /**
    * The paths to try beside `current`: the other direct addresses, the relay without a standby,
-   * and from the relay the regions that may be clearly faster.
+   * and from the relay the regions that may be clearly faster. With a `backlog`, any region that
+   * may carry more.
    */
-  private candidates(host: KnownHost, current: Via, failing = false, asked = false): Candidate[] {
+  private candidates(
+    host: KnownHost,
+    current: Via,
+    failing = false,
+    asked = false,
+    backlog = false,
+  ): Candidate[] {
     // What was just picked is tried alone: an address that never answers would hold it up.
     if (asked && !failing && 'relay' in current) {
       const picked = this.preferredRelayUrl(host) ?? this.pickedRelay(host, current.relay)
@@ -1934,29 +2090,33 @@ class HostLink {
     const list: Candidate[] = []
     for (const address of host.addresses) {
       if ('address' in current && addressKey(address) === addressKey(current.address)) continue
-      list.push({
-        key: pathKey({ address }),
-        open: async (signal) => ({
-          transport: await this.client.connect(address, signal),
-          via: { address },
-        }),
-      })
+      list.push(addressCandidate(address, this.client.connect))
     }
     if ('relay' in current) {
-      return [...list, ...this.regionCandidates(host, current.relay, failing)]
+      return [
+        ...list,
+        ...(backlog
+          ? this.carrierCandidates(host, current)
+          : this.regionCandidates(host, current.relay, failing)),
+      ]
     }
     if (!failing && this.preferredRelayUrl(host) !== null) return list
+    if (backlog && this.standby) return [...list, ...this.carrierCandidates(host, current)]
     const relay = this.standby ? null : this.relayRoute(host)
     if (typeof relay === 'function') {
-      list.push({
-        key: pathKey({ relay: this.lastRelay ?? this.client.options.relay?.main ?? '' }),
-        open: async (signal) => {
-          const joined = await relay(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      })
+      const url = this.lastRelay ?? this.client.options.relay?.main ?? ''
+      list.push(relayCandidate({ url, route: relay }))
     }
     return list
+  }
+
+  /** The path at `via` once more, beside the session that is on it. */
+  private sameAgain(host: KnownHost, via: Via): Candidate | null {
+    if ('address' in via) return addressCandidate(via.address, this.client.connect)
+    if (!('relay' in via)) return null
+    const routes = this.client.regionRoutes(host.relay, this.id, (_, leave) => leave(), this.times)
+    const same = routes.find(({ url }) => url === via.relay)
+    return same ? relayCandidate(same) : null
   }
 
   /**
@@ -1981,16 +2141,7 @@ class HostLink {
     if (!failing && preferred !== null) {
       if (current === preferred) return []
       const chosen = routes.find((entry) => entry.url === preferred)
-      if (!chosen) return []
-      return [
-        {
-          key: pathKey({ relay: chosen.url }),
-          open: async (signal) => {
-            const joined = await chosen.route(signal)
-            return { transport: joined.transport, via: relayViaOf(joined) }
-          },
-        },
-      ]
+      return chosen ? [relayCandidate(chosen)] : []
     }
     const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
     let others = routes.filter(({ url }) => url !== current)
@@ -2033,13 +2184,7 @@ class HostLink {
           }
         }
         if (candidates.length > 0) {
-          return candidates.slice(0, MAX_REGION_CANDIDATES).map(({ url, route }) => ({
-            key: pathKey({ relay: url }),
-            open: async (signal) => {
-              const joined = await route(signal)
-              return { transport: joined.transport, via: relayViaOf(joined) }
-            },
-          }))
+          return candidates.slice(0, MAX_REGION_CANDIDATES).map(relayCandidate)
         }
         if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
@@ -2050,26 +2195,21 @@ class HostLink {
     }
     const currentKey = pathKey({ relay: current })
     const currentPenalty = this.relayPenalty(current)
-    const currentScore = this.times.score({
-      key: currentKey,
-      relay: true,
-      penaltyMs: currentPenalty,
-    })
+    const currentRef = this.pathRefOf({ relay: current })
+    const currentScore = this.times.score(currentRef)
     const currentDegraded =
       failing ||
       currentPenalty > 0 ||
       this.times.recentFailureCount(currentKey) > 0 ||
-      this.times.jitterPenalty(currentKey) > 0 ||
+      this.times.heldUp(currentRef) > 0 ||
+      this.times.inQuestion(currentKey) ||
       this.times.isCoolingDown(currentKey)
-    const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
+    const scoreOf = ({ url, rtt }: (typeof routes)[number]): number | null => {
       if (rtt === null) return null
-      const candKey = pathKey({ relay: url })
-      return (
-        effectiveRtt(rtt) +
-        penaltyMs +
-        this.times.jitterPenalty(candKey) +
-        failurePenalty(this.times.recentFailureCount(candKey))
-      )
+      const path = this.pathRefOf({ relay: url })
+      // What it holds up is in what each end timed to it. Its own pings say more, once enough did.
+      if (this.times.extraWait(path.key) !== null) return this.times.score(path)
+      return this.times.scoreAt(path, rtt, 0)
     }
     const worthMoving = (entry: (typeof routes)[number]): boolean => {
       const score = scoreOf(entry)
@@ -2086,14 +2226,18 @@ class HostLink {
         // its handicap. Off a failing relay any will do, and the rank decides.
         .sort((a, b) => (failing ? 0 : Number(worthMoving(b)) - Number(worthMoving(a))))
         .slice(0, MAX_REGION_CANDIDATES)
-        .map(({ url, route }) => ({
-          key: pathKey({ relay: url }),
-          open: async (signal) => {
-            const joined = await route(signal)
-            return { transport: joined.transport, via: relayViaOf(joined) }
-          },
-        }))
+        .map(relayCandidate)
     )
+  }
+
+  /** The host's relay regions that may carry clearly more than `current`, beside the standby. */
+  private carrierCandidates(host: KnownHost, current: Via): Candidate[] {
+    if (this.client.resolveEffectivePolicy(host.relay, this.id).mode === 'priority') return []
+    const leave = (url: string, end: () => void): void => this.regionDrained(url, end)
+    const routes = this.client.regionRoutes(host.relay, this.id, leave, this.times)
+    return carriers(routes, this.times, current, this.standby?.via)
+      .slice(0, MAX_REGION_CANDIDATES)
+      .map(relayCandidate)
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
@@ -2125,6 +2269,7 @@ class HostLink {
     if (session?.open) {
       if ('relay' in session.via) {
         this.asked = true
+        this.trial.giveUp()
         this.compareSoon(0)
         return
       }
@@ -2174,7 +2319,10 @@ class HostLink {
     this.times.failed(pathKey(session.via))
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
-      while (this.comparing) await this.comparing
+      while (this.comparing) {
+        this.trial.skip()
+        await this.comparing
+      }
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
     })()
@@ -2232,16 +2380,17 @@ class HostLink {
     session.skipDaemonBackfill = from?.skipDaemonBackfill ?? false
     this.session = session
     this.taking = session
-    session.start(this.handlersFor(session, true), WELCOME_TIMEOUT_MS)
+    session.start(this.handlersFor(session, true), this.client.welcomeTimeoutMs)
     session.send({
       ...this.client.hello(),
       resume: { token, received: this.acks.received },
       ...(keep ? { standby: 'keep' as const } : {}),
     } satisfies Hello)
-    this.client.options.log(
-      'info',
-      `Moving to host ${this.id} over ${'relay' in via ? 'the relay' : 'a direct address'}`,
-    )
+    this.pathLog.say(`Moving to host ${this.id} over ${wayOf(via)}`, {
+      ...this.pathLog.path(via),
+      from: this.pathLog.path(from.via),
+      behindMs: from.backlogMs,
+    })
   }
 
   /**
@@ -2262,7 +2411,8 @@ class HostLink {
     this.session = session
     this.taking = session
     session.start(this.handlersFor(session, true), PROMOTE_TIMEOUT_MS, true)
-    this.client.options.log('info', `Taking the session to host ${this.id} over on the standby`)
+    const what = `Taking the session to host ${this.id} over on the standby`
+    this.pathLog.say(what, this.pathLog.path(aside.via))
   }
 
   /** A connection aside of the session, whose pings time its path. */
@@ -2500,6 +2650,7 @@ class HostLink {
     hosts.update(this.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
@@ -2531,22 +2682,21 @@ class HostLink {
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
     for (const message of this.unsent.splice(0)) session.send(message)
     for (const done of [...this.awaiting]) done()
-    if (!resumed) void this.openPort(session, ++this.sessions)
+    if (!resumed) this.mainPort.open()
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
     if (!resumed) this.sentPaceMs = 0
     this.syncPace(session)
-    const moved = this.taking === session
-    if (moved) this.taking = null
+    if (this.taking === session) this.taking = null
     this.lastMoveAt = (now ?? Date.now)()
     this.clearFailbackTimer()
-    if (moved) {
-      this.client.options.log(
-        'info',
-        `Host ${this.id}'s session is on ${'relay' in session.via ? 'the relay' : 'a direct address'}`,
-      )
-    }
+    // Once another round trip checked the handshake's, to say how quick the path is.
+    void session.pathChecked().then(() => {
+      if (this.session !== session || localTunnel) return
+      const path = this.pathLog.path(session.via)
+      this.pathLog.say(`Host ${this.id}'s session is on ${wayOf(session.via)}`, path)
+    })
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
@@ -2700,15 +2850,6 @@ class HostLink {
     if (sponsors) session.send(sponsors)
   }
 
-  private async openPort(session: HostSession, sessions: number): Promise<void> {
-    const port = (await this.client.options.openMainPort?.(this.id).catch(() => null)) ?? null
-    if (!port) return
-    if (this.sessions !== sessions || this.port || !session.welcome) return port.close()
-    this.port = port
-    port.onMessage((data) => this.fromMain(data))
-    for (const value of this.queued.splice(0)) port.send(value)
-  }
-
   /** A request from main goes now, or once the host is back; it is kept until answered. */
   private fromMain(data: unknown): void {
     const { type, id } = (data ?? {}) as { type?: unknown; id?: unknown }
@@ -2827,10 +2968,7 @@ class HostLink {
   }
 
   private toMain(message: unknown): void {
-    const sendMain = (payload: unknown): void => {
-      if (this.port) this.port.send(payload)
-      else if (this.queued.length < MAX_QUEUED) this.queued.push(payload)
-    }
+    const sendMain = (payload: unknown): void => this.mainPort.send(payload)
     const dispatch = this.client.options.dispatchToMain
     if (dispatch) dispatch(this.id, message, sendMain)
     else sendMain(message)
@@ -2850,9 +2988,10 @@ class HostLink {
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
+    this.trial.over()
     this.client.options.twoWay?.disconnected(session)
     this.forwards.dropConnections()
-    if (this.closed) return
+    if (this.closed || this.paused) return
     this.acks.pause()
     this.requests.detach()
     // A move or a promotion that failed before its welcome leaves the session the host kept.
@@ -3119,17 +3258,13 @@ class HostLink {
     this.hostSession.abort()
     this.hostSession = new AbortController()
     this.unsent.length = 0
-    this.sessions++
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
     this.resumeToken = null
     this.acks.reset()
     this.requests.lose()
-    this.queued.length = 0
     this.forwards.closeAll()
-    const port = this.port
-    this.port = null
-    port?.close()
+    this.mainPort.close()
     this.client.options.hostPortClosed?.(this.id)
   }
 
@@ -3179,7 +3314,7 @@ class HostLink {
   }
 
   private schedule(delay: number): void {
-    if (this.closed) return
+    if (this.closed || this.paused) return
     if (this.host?.wsl && this.wslMaintaining) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
@@ -3268,10 +3403,6 @@ export function networkPrint(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): 
   } catch {
     return ''
   }
-}
-
-function relayViaOf(joined: { relay: string; own?: boolean }): Via {
-  return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
 }
 
 function viaOf(connection: Extract<HostConnection, { state: 'online' }>): Via {
@@ -3699,6 +3830,7 @@ async function keepHost(
     host = await client.options.hosts.updatePairing(existing.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
@@ -3718,6 +3850,7 @@ async function keepHost(
       publicKey,
       name: welcome.host.name,
       ...(welcome.host.systemName ? { systemName: welcome.host.systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -4181,6 +4314,7 @@ class SshAdding {
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
       ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(effectiveWelcome.host.deviceId ? { deviceId: effectiveWelcome.host.deviceId } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
@@ -4716,6 +4850,7 @@ class WslAdding {
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
       ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(effectiveWelcome.host.deviceId ? { deviceId: effectiveWelcome.host.deviceId } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
@@ -4964,6 +5099,7 @@ function permittedRelayGroups(groups?: RelayGroup[]): RelayGroup[] | undefined {
 export class HostClient {
   readonly connect: Connect
   readonly timeoutMs: number
+  readonly welcomeTimeoutMs: number
   readonly sshTimeoutMs: number
   readonly wslTimeoutMs: number
   readonly wslKeepaliveStopTimeoutMs: number
@@ -5018,6 +5154,7 @@ export class HostClient {
   constructor(readonly options: HostClientOptions) {
     this.connect = options.connect ?? connectTransport
     this.timeoutMs = options.timeoutMs ?? PAIR_HOST_TIMEOUT_MS
+    this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? WELCOME_TIMEOUT_MS
     this.sshTimeoutMs = options.sshTimeoutMs ?? SSH_TIMEOUT_MS
     this.wslTimeoutMs = options.wslTimeoutMs ?? SSH_TIMEOUT_MS
     this.wslKeepaliveStopTimeoutMs =
@@ -6318,7 +6455,10 @@ export class HostClient {
 
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
-    for (const host of this.options.hosts.list()) this.linkFor(host.id).start()
+    for (const host of this.options.hosts.list()) {
+      const link = this.linkFor(host.id)
+      if (!this.options.disconnected?.includes(host.id) || !link.disconnect()) link.start()
+    }
     const ownRelays = this.knownOwnRelays()
     if (ownRelays.length > 0) {
       void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
@@ -6332,7 +6472,7 @@ export class HostClient {
       if (network === this.network) return
       this.network = network
       this.options.log('info', 'The network changed; comparing the paths to hosts again')
-      for (const link of this.links.values()) link.wake()
+      for (const link of this.links.values()) link.wake(true)
     }, every)
     this.networkTimer.unref?.()
   }
@@ -6501,10 +6641,14 @@ export class HostClient {
         ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
         ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
+        COMMAND_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        PLUGIN_PAGES_FEATURE,
+        PLUGIN_FRAMES_FEATURE,
+        PLUGIN_AGENTS_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(SPONSOR_NODES && this.options.relay?.regions?.hostSponsors
           ? [SPONSORS_CHANNEL_FEATURE]
@@ -7249,9 +7393,17 @@ export class HostClient {
     this.links.get(id)?.wslStartupChanged(startup)
   }
 
-  /** Tries a host not connected at once; settles once the try did. */
+  /** Tries a host not connected at once, as the user asked; settles once the try did. */
   reconnect(id: string): Promise<void> {
-    return this.links.get(id)?.reconnectNow() ?? Promise.resolve()
+    return this.links.get(id)?.reconnectByUser() ?? Promise.resolve()
+  }
+
+  /** Disconnects from a host until the user reconnects it; it stays known and is told nothing. */
+  disconnect(id: string): boolean {
+    const link = this.links.get(id)
+    if (!link?.disconnect()) return false
+    this.dataLanes.closeHost(id)
+    return true
   }
 
   online(id: string): boolean {
@@ -7620,6 +7772,14 @@ export class HostClient {
     }
   }
 
+  /** What the relay at `url` is called, for a log that never says where it is. */
+  relayName(url: string): string {
+    const own = this.knownOwnRelays().find((relay) => relay.url === url)
+    if (own) return own.name ?? 'own relay'
+    const regions = this.options.relay?.regions
+    return regions?.regionName?.(url) ?? regions?.regionId?.(url) ?? 'unlisted relay'
+  }
+
   /** The way a data lane runs, as a host's connection reads. */
   laneRoute(lane: Pick<ClientDataLane, 'via' | 'routeKind'>): RemoteTransferRoute {
     const { via } = lane
@@ -7677,8 +7837,9 @@ export class HostClient {
    * paths to those that are compared again.
    */
   resume(): void {
+    const last = this.network
     this.network = this.readNetworkPrint()
-    for (const link of this.links.values()) link.wake()
+    for (const link of this.links.values()) link.wake(this.network !== last)
   }
 
   /** Retries hosts that are not currently connected, e.g. after a fresh relay token arrives. */
@@ -7950,6 +8111,12 @@ export class HostClient {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Host ${hostId} belongs to another account`,
+      })
+    }
+    if (this.links.get(hostId)?.disconnected) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `The user disconnected host ${hostId}`,
       })
     }
     const hostKey = publicKeyBytes(host.publicKey)
@@ -8536,7 +8703,7 @@ function waitDataLaneWelcome(
  * allowing `lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, and paid `official-relay`.
  */
 export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
-  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID) {
+  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_ID) {
     return 'no-community'
   }
   return 'any'

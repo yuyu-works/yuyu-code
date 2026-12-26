@@ -301,6 +301,7 @@ export class ViewerSession {
       try {
         const params = { ...this.openParams(this.mode), ...(replaces ? { replaces } : {}) }
         if (this.options.params.takeOver === true) params.takeOver = true
+        if (this.options.params.clipboard === true) params.clipboard = true
         await carrier.viewer.openControl(params, this.ending.signal)
         await carrier.viewer.openVideo(this.ending.signal)
         if (carrier.viewer.closed) throw new PortRequestError(LINE_BROKE)
@@ -330,6 +331,7 @@ export class ViewerSession {
       ...(codec ? { codec } : {}),
       ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
       ...(typeof mapPrimaryModifier === 'boolean' ? { mapPrimaryModifier } : {}),
+      ...(this.settings.cursorImages === true ? { cursorImages: true } : {}),
       ...(typeof localCursor === 'boolean' ? { localCursor } : {}),
     }
   }

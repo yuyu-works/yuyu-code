@@ -7,20 +7,33 @@
 //   NewSessionPage, GlobalSearch, Hosts, Settings)
 // - Global floating RequestBar + RequestSheet pager, RowDustOverlay, ToastOverlay, and LinkConfirmationOverlay
 
+import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
   closedShareSheet,
   COMPACT_SPLIT_MIN_VP,
   initialAccountState,
+  asksForAccess,
+  isDestructivePermission,
+  isQuietTurnNotice,
   parseArtifactLink,
+  botWorkEditMissing,
+  permissionNotice,
+  permissionRiskOf,
   planExternalSession,
   resolveAdaptiveLayout,
   resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
   ShareIntake,
   TEAM_INSTANCES,
+  TeamDesk,
   TeamDeskState,
+  TeamInvitation,
+  teamInUse,
+  SavedInstanceRecord,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -37,7 +50,7 @@ import type {
   OpenRequest,
   PairingQueueNotificationSummary,
   PendingPairingCard,
-  QuestionAnswer,
+  PermissionOption,
   RecordedSpan,
   Routine,
   RoutineExample,
@@ -49,7 +62,7 @@ import type {
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountSession, signInAccount } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
 import { InstanceGatePage } from './InstanceGatePage';
 import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
@@ -58,6 +71,7 @@ import {
   DEMO_LAUNCH_KEY,
   FOLD_STATUS_KEY,
   HOST_FOREGROUND_KEY,
+  HOST_NETWORK_COST_KEY,
   HOST_NETWORK_KEY,
   MAIN_WINDOW_KEY,
   NAV_INDICATOR_INSET_KEY,
@@ -92,10 +106,12 @@ import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { hasPhoneScreen } from '../state/MainWindow';
-import { resolveNotificationPermission } from '../state/NotificationActions';
+import { notificationPermissionOption } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
-import { openTeam, showComputers, TEAM_STATE_KEY } from '../state/TeamState';
+import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
+import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
+import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
@@ -149,11 +165,15 @@ import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
+import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
-import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { appUpdateStore } from '../state/AppUpdateStore';
+import { SettingsScroll } from '../state/SettingsScroll';
+import { settingsBack } from '../state/SettingsTrail';
+import { backSteps } from '../state/BackSteps';
 import { ArchivedSessionsPage } from './ArchivedSessionsPage';
 import { ArtifactsTabView } from './ArtifactsTabView';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
@@ -206,6 +226,16 @@ import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
 import { TeamMainView } from './TeamMainView';
+import { TeamStepPage } from './TeamStepPage';
+import { TeamFlowReading, TeamFlowServer, TeamStepView } from '../yuyu/YuyuTeamFlow';
+import { TeamFlows } from '../yuyu/YuyuTeamFlows';
+import { TeamInviteFlow } from '../yuyu/YuyuTeamInvite';
+import { TeamJoinFlow } from '../yuyu/YuyuTeamJoin';
+import { TeamLetInFlow } from '../yuyu/YuyuTeamLetIn';
+import { TeamRevokeFlow } from '../yuyu/YuyuTeamRevoke';
+import { canScanQr, scanRawQrDetailed } from '../state/PairingScanner';
+import { copyPlainText } from '../components/BotV2Parts';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
@@ -216,7 +246,8 @@ import { WorkflowDetailPage } from './WorkflowDetailPage';
 import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
-import { teamOverviewRows } from '../yuyu/YuyuTeamViewText';
+import { teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
+import { BackArrow } from '../components/BackStep';
 
 type NavRouteKind =
   | 'project'
@@ -296,6 +327,8 @@ interface NavRoute {
   draftQuote?: string;
   revealRequestId?: string;
   panelTab?: BotPanelTab;
+  /** The job the Bot's tasks open on. */
+  requestId?: string;
   settingsTab?: BotSettingsTab;
   channelKey?: string;
   webhookId?: string;
@@ -358,6 +391,7 @@ struct Index {
   @StorageProp(FOLD_STATUS_KEY) foldStatus: FoldPostureName = 'unknown';
   @StorageLink(HOST_FOREGROUND_KEY) @Watch('syncHostForeground') hostForeground: boolean = true;
   @StorageLink(HOST_NETWORK_KEY) @Watch('syncHostNetwork') hostNetwork: string = '';
+  @StorageLink(HOST_NETWORK_COST_KEY) @Watch('syncHostNetworkCost') hostNetworkCost: string = 'unknown';
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
@@ -398,8 +432,17 @@ struct Index {
     (view: ShareSheetView): void => { this.shareView = view; },
   );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
+  @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
+  @State teamStep: TeamStepView | null = null;
+  private teamFlows: TeamFlows | null = null;
+  private teamFlowServerId: string = '';
+  private teamFlowAccountId: string = '';
+  private lastPairingRequest: PendingPairingCard | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
+  @State settingsTrail: YouSubPage[] = [];
+  @State settingsNotifHostId: string = '';
+  private readonly settingsScroll: SettingsScroll<YouSubPage> = new SettingsScroll<YouSubPage>();
   @State hostsRemoteAccessHostId: string = '';
   @State private certOverlayOpen: boolean = false;
   @State private certOverlayOrigin: string = '';
@@ -407,7 +450,8 @@ struct Index {
   @State private certOverlayReverify: boolean = false;
   // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
   @State dockExpanded: boolean = true;
-  private routeSeq: number = 1;
+  // When the workbench opened, in the order of `backSteps`: what opened inside it since closes before it does.
+  private workbenchOpened: number = 0;
   private sessionActionSeq: number = 1;
   private themeEventUnsub: HostEventUnsubscribe | null = null;
 
@@ -512,7 +556,8 @@ struct Index {
       return this.showsDockedSidebarNow() &&
         this.settingsSubPage !== 'themeLibrary' &&
         this.settingsSubPage !== 'report' &&
-        this.settingsSubPage !== 'appIcon';
+        this.settingsSubPage !== 'hostNotifications' &&
+        settingsBack<YouSubPage>(this.settingsTrail, true) === undefined;
     }
     return false;
   }
@@ -611,11 +656,13 @@ struct Index {
       if (target === null && this.workbenchOpen && this.workbenchTarget === null) {
         this.workbenchOpen = false;
       } else {
+        if (!this.workbenchOpen) this.workbenchOpened = backSteps.tick();
         this.workbenchTarget = target;
         this.workbenchOpen = true;
       }
       return;
     }
+    if (!this.phoneWorkbenchOpen) this.workbenchOpened = backSteps.tick();
     this.phoneWorkbenchTarget = target;
     this.phoneWorkbenchOpen = true;
   }
@@ -658,6 +705,7 @@ struct Index {
     // The first one is home, which may be that of a team. The others are about computers.
     if (index > 0) showComputers();
     this.currentTab = index;
+    backSteps.tab = index;
     this.tabScrolled = false;
     if (index === 1) {
       this.store.showArtifactLibrary(true);
@@ -675,7 +723,7 @@ struct Index {
   }
 
   private nextRouteId(): number {
-    return this.routeSeq++;
+    return backSteps.tick();
   }
 
   private pushRoute(route: NavRoute): void {
@@ -692,6 +740,7 @@ struct Index {
     this.activeBotHostId = '';
     this.activeBotId = '';
     this.settingsSubPage = 'none';
+    this.settingsTrail = [];
     this.hostsRemoteAccessHostId = '';
     this.phoneWorkbenchOpen = false;
     this.phoneWorkbenchTarget = null;
@@ -726,6 +775,7 @@ struct Index {
       this.store.closeSession();
     } else if (popped.kind === 'settings') {
       this.settingsSubPage = 'none';
+      this.settingsTrail = [];
     } else if (popped.kind === 'hosts') {
       this.hostsRemoteAccessHostId = '';
     }
@@ -774,6 +824,10 @@ struct Index {
     if (this.isGated()) {
       return false;
     }
+    if (this.teamFlows?.isOpen === true && !this.teamBlocked()) {
+      this.teamFlows.goBack();
+      return true;
+    }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
       return true;
@@ -787,7 +841,7 @@ struct Index {
       return true;
     }
     if (this.phoneWorkbenchOpen) {
-      this.phoneWorkbenchOpen = false;
+      if (!backSteps.back(this.workbenchOpened)) this.phoneWorkbenchOpen = false;
       return true;
     }
     if (this.store.requestSheetOpen) {
@@ -806,6 +860,7 @@ struct Index {
       this.store.closePairingSheet();
       return true;
     }
+    if (this.store.showsOnboarding && backSteps.back()) return true;
     if (this.store.showsOnboarding && this.store.onboardingStep === 'pair') {
       this.store.onboardingStep = 'welcome';
       return true;
@@ -815,26 +870,32 @@ struct Index {
       return true;
     }
     if (this.isSplitLayout() && !this.layoutMetrics().canDockSidebar && this.workbenchOpen) {
-      this.workbenchOpen = false;
+      if (!backSteps.back(this.workbenchOpened)) this.workbenchOpen = false;
       return true;
     }
+    // The arrow of the page that shows, or what opened inside that page: back does what a tap on it does.
+    if (backSteps.back(this.topRoute()?.id)) return true;
     const top = this.topRoute();
     if (top?.kind === 'hosts' && this.hostsRemoteAccessHostId.length > 0) {
       this.hostsRemoteAccessHostId = '';
       return true;
     }
-    if (top?.kind === 'settings' && this.settingsSubPage !== 'none') {
+    if (top?.kind === 'settings') {
       if (this.settingsSubPage === 'certVerify') {
         if (handleActiveCertVerifyBackPress()) {
           return true;
         }
-        this.settingsSubPage = 'server';
-      } else if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
-        this.settingsSubPage = 'appearance';
-      } else {
-        this.settingsSubPage = 'none';
       }
-      return true;
+      const place = settingsBack<YouSubPage>(this.settingsTrail, this.showsDockedSidebarNow());
+      if (place !== undefined) {
+        this.settingsTrail = place.trail;
+        this.settingsSubPage = place.page;
+        return true;
+      }
+      if (this.settingsSubPage === 'certVerify') {
+        this.settingsSubPage = 'server';
+        return true;
+      }
     }
     if (this.popRoute()) {
       return true;
@@ -877,6 +938,8 @@ struct Index {
 
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
+    this.settingsTrail = [];
+    this.settingsScroll.clear();
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
   }
 
@@ -890,6 +953,7 @@ struct Index {
     instanceStore.prepareUpdateCheck();
     this.store.finishOnboarding();
     this.openSettings('about');
+    this.settingsTrail = ['none'];
     void appUpdateStore.checkForUpdates(true, true);
   }
 
@@ -980,6 +1044,175 @@ struct Index {
       docTitle: title,
       reviewRoundId,
     });
+  }
+
+  private activeTeamServer(): TeamFlowServer {
+    const record = instanceStore.activeInstance();
+    const isHosted = record.mode === 'hosted';
+    const lang = this.strings().language;
+    const name = isHosted ? yuyuInstanceCopy(lang).serverOfficialShort : record.name;
+    return { name, inText: isHosted ? yuyuTeamCopy(lang).officialInText : name, isHosted };
+  }
+
+  private teamBlocked(): boolean {
+    const accountId = accountSession.state.reading?.account.id ?? '';
+    return this.security.locked || this.isGated() || this.certOverlayOpen ||
+      this.instanceState.certAlert !== null || this.instanceState.activeId !== instanceStore.activeInstance().id ||
+      (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId);
+  }
+
+  private async confirmTeamAction(title: string): Promise<'yes' | 'no' | 'no-lock'> {
+    const result = await securityLock.confirmIdentity(title, false);
+    if (result === 'success') return 'yes';
+    return result === 'notEnrolled' || result === 'unsupported' ? 'no-lock' : 'no';
+  }
+
+  private async signInForTeam(): Promise<boolean> {
+    const id = this.instanceState.activeId;
+    await signInAccount(this.getUIContext().getHostContext(), this.strings().language, this.store.chosenDeviceName);
+    while (instanceStore.activeInstance().id === id && accountSession.state.status === 'signingIn' && this.teamFlows?.isOpen === true) {
+      await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 500); });
+    }
+    return instanceStore.activeInstance().id === id && accountSession.state.status === 'signedIn';
+  }
+
+  private async scanForTeam(): Promise<TeamFlowReading> {
+    const reading = await scanRawQrDetailed(this.getUIContext().getHostContext());
+    switch (reading.status) {
+      case 'ok': return { result: 'read', text: reading.rawValue };
+      case 'cancelled': return { result: 'left', text: '' };
+      case 'permission_denied': return { result: 'not-allowed', text: '' };
+      default: return { result: 'not-possible', text: '' };
+    }
+  }
+
+  private async shareTeamText(text: string): Promise<boolean> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (context === undefined || !canIUse('SystemCapability.Collaboration.SystemShare')) return false;
+    try {
+      const record: systemShare.SharedRecord = { utd: 'general.plain-text', content: text };
+      const data = new systemShare.SharedData(record);
+      await new systemShare.ShareController(data).show(context, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private flowsForTeams(): TeamFlows {
+    if (this.teamFlows === null) {
+      this.teamFlows = new TeamFlows({
+        desk: (): TeamDesk | null => teamDesk(),
+        server: (): TeamFlowServer => this.activeTeamServer(),
+        language: (): string => this.strings().language,
+        model: (): string => deviceInfo.marketName || deviceInfo.productModel,
+        now: (): number => Date.now(),
+        after: (delayMs: number, run: () => void): void => { setTimeout(run, delayMs); },
+        show: (view: TeamStepView | null): void => {
+          this.teamStep = view;
+          if (view === null && this.teamFlows?.isOpen === false) {
+            this.teamFlowServerId = '';
+            this.teamFlowAccountId = '';
+          }
+        },
+        isBlocked: (): boolean => this.teamBlocked(),
+        confirm: (title: string): Promise<'yes' | 'no' | 'no-lock'> => this.confirmTeamAction(title),
+        signIn: (): Promise<boolean> => this.signInForTeam(),
+        canScan: (): boolean => canScanQr(),
+        scan: (): Promise<TeamFlowReading> => this.scanForTeam(),
+        share: (text: string): Promise<boolean> => this.shareTeamText(text),
+        copy: (text: string): void => copyPlainText(text),
+        openTeam: (id: string, page: '' | 'devices'): void => this.openFlowTeam(id, page),
+        hasComputers: (): boolean => this.store.hosts.length > 0,
+        showComputers: (): void => {
+          this.clearRoutes();
+          backToMyComputers();
+        },
+      });
+      this.teamFlows.setInFront(this.hostForeground);
+    }
+    return this.teamFlows;
+  }
+
+  private openFlowTeam(teamId: string, page: '' | 'devices' = ''): void {
+    this.clearRoutes();
+    openTeam(this.instanceState.activeId, teamId);
+    if (page === 'devices') this.openTeamPage(teamId, page);
+  }
+
+  private openWaitingDevice(teamId: string, requestId: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const open = teamInUse(teamDesk()?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    this.teamFlowServerId = open.server.serverId;
+    this.teamFlowAccountId = open.server.accountId;
+    stage.open(new TeamLetInFlow(stage, teamId, requestId));
+  }
+
+  private openDeviceRevoke(teamId: string, deviceId: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const open = teamInUse(teamDesk()?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    this.teamFlowServerId = open.server.serverId;
+    this.teamFlowAccountId = open.server.accountId;
+    stage.open(new TeamRevokeFlow(stage, teamId, deviceId));
+  }
+
+  private teamJoinAction(teamId: string, act: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const desk = teamDesk();
+    const open = teamInUse(desk?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    switch (act) {
+      case 'computers':
+        stage.host.showComputers();
+        break;
+      case 'remove':
+        void desk?.remove(teamId);
+        break;
+      case 'withdraw':
+        void desk?.withdraw(teamId);
+        break;
+      default:
+        this.teamFlowServerId = open.server.serverId;
+        this.teamFlowAccountId = open.server.accountId;
+        stage.open(new TeamJoinFlow(stage, teamId, act === 'again'));
+        break;
+    }
+  }
+
+  private openTeamInvite(invite: TeamInvitation | null): void {
+    if (!TEAM_INSTANCES) return;
+    const stage = this.flowsForTeams();
+    stage.openAfter((): TeamInviteFlow => {
+      this.teamFlowServerId = '';
+      this.teamFlowAccountId = '';
+      return new TeamInviteFlow(stage, {
+        activeId: (): string => instanceStore.activeInstance().id,
+        accountId: (): string => accountSession.state.status === 'signedIn' ?
+          accountSession.state.reading?.account.id ?? '' : '',
+        servers: (): SavedInstanceRecord[] => instanceStore.listInstances()
+          .filter((server: SavedInstanceRecord): boolean => server.mode !== 'hosted' || instanceStore.isPersonalAllowed()),
+        switchTo: (id: string): boolean => instanceStore.switchInstance(id).ok,
+        checkServer: (origin: string): void => this.openCertVerifyOverlay(origin, false, false),
+        joined: (teamId: string): void => {
+          this.openFlowTeam(teamId);
+          this.teamJoinAction(teamId, 'open');
+        },
+      }, invite);
+    });
+  }
+
+  consumeTeamInvite(): void {
+    if (!TEAM_INSTANCES || this.teamInviteArrival === 0 || this.teamBlocked()) return;
+    const invite = takeTeamInvite();
+    if (invite !== null) this.openTeamInvite(invite);
   }
 
   /** What waits for the user on the computers and in the teams. */
@@ -1131,6 +1364,7 @@ struct Index {
     showComputers();
     this.navStack = [];
     this.currentTab = 0;
+    backSteps.tab = 0;
   }
 
   private openBot(hostId: string, botId: string): void {
@@ -1179,13 +1413,14 @@ struct Index {
     this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
   }
 
-  private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
+  private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab, requestId: string = ''): void {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'bot_panel',
       hostId,
       botId,
       panelTab,
+      requestId,
     });
   }
 
@@ -1341,6 +1576,9 @@ struct Index {
     const stacks: Record<string, ExternalNavRoute[]> = {};
     stacks[tab] = this.currentExternalStack();
     const hostId = summary?.hostId ?? fullSessionId.split('/')[0];
+    const resolvedBotHomeHostId = summary?.bot !== undefined
+      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
+      : undefined;
     const ctx: ExternalSessionContext | undefined = summary !== undefined ? {
       hostId: summary.hostId,
       sessionId: fullSessionId,
@@ -1349,8 +1587,11 @@ struct Index {
       scratch: summary.scratch === true,
       parentId: summary.parentId,
       botId: summary.bot?.botId,
+      botHomeHostId: resolvedBotHomeHostId,
       projectKnown: summary.projectPath.length > 0 && this.store.projectFor(summary.hostId, summary.projectPath) !== undefined,
-      botKnown: summary.bot?.botId !== undefined && this.store.bots.some((b): boolean => b.id === summary.bot?.botId),
+      botKnown: summary.bot?.botId !== undefined && resolvedBotHomeHostId !== undefined &&
+        this.store.hasPairedHost(resolvedBotHomeHostId) &&
+        this.store.botById(resolvedBotHomeHostId, summary.bot.botId) !== undefined,
     } : undefined;
     const action = planExternalSession(
       tab,
@@ -1380,7 +1621,10 @@ struct Index {
       return;
     }
     if (item.kind === 'bot_work' && item.botId !== undefined) {
-      this.openBot(item.botHomeHostId ?? item.hostId, item.botId);
+      const homeId = item.botHomeHostId ?? item.hostId;
+      if (this.store.hasPairedHost(homeId)) {
+        this.openBot(homeId, item.botId);
+      }
       return;
     }
     if (item.kind === 'task' && item.task !== undefined) {
@@ -1513,18 +1757,22 @@ struct Index {
       foreground: boolean,
       activeSessionId: string | null,
     ): void => {
-      if (foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
+      const quiet = ev.notice !== undefined && isQuietTurnNotice(ev.notice);
+      if (!quiet && foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
         return;
       }
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
       void notificationController.publishTurnEvent({
         hostId: ev.hostId,
+        botHomeHostId: ev.botHomeHostId,
         hostName: ev.hostName,
         sessionId: ev.sessionId,
         sessionTitle: ev.sessionTitle,
         agentName: ev.agentName,
         summaryText: ev.summaryText,
         isError: ev.isError,
+        notice: ev.notice,
+        backgroundTasks: ev.backgroundTasks,
         isRoutine: ev.isRoutine,
         isSubtask: ev.isSubtask,
         isBot: ev.isBot,
@@ -1592,6 +1840,7 @@ struct Index {
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
+    this.consumeTeamInvite();
     this.consumeNotificationAction();
     this.consumeSystemShare();
     this.store.syncNotificationsNow();
@@ -1605,6 +1854,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.teamFlows?.close();
     if (this.themeEventUnsub !== null) {
       this.themeEventUnsub();
       this.themeEventUnsub = null;
@@ -1621,6 +1871,7 @@ struct Index {
 
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
+    this.teamFlows?.setInFront(this.hostForeground);
   }
 
   syncActiveMainTab(): void {
@@ -1629,11 +1880,20 @@ struct Index {
   }
 
   syncHostNetwork(): void {
+    this.store.setNetworkCost(this.hostNetworkCost);
     this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+  }
+
+  syncHostNetworkCost(): void {
+    this.store.setNetworkCost(this.hostNetworkCost);
   }
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    const accountId = accountSession.state.reading?.account.id ?? '';
+    if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
+      this.teamFlows?.close();
+    }
   }
 
   syncSystemLanguage(): void {
@@ -1643,9 +1903,11 @@ struct Index {
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
     this.syncActiveMainTab();
+    this.teamFlows?.update();
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
+      this.consumeTeamInvite();
       this.consumeNotificationAction();
       this.consumeSystemShare();
     }
@@ -1659,11 +1921,16 @@ struct Index {
     this.certOverlayAutoProbe = autoProbe;
     this.certOverlayReverify = isReverify;
     this.certOverlayOpen = true;
+    this.teamFlows?.update();
   }
 
   onInstanceStateChanged(): void {
     if (!TEAM_INSTANCES) {
       return;
+    }
+    if (this.teamFlowServerId.length > 0 && this.teamFlowServerId !== this.instanceState.activeId) {
+      this.teamFlowServerId = '';
+      this.teamFlows?.close();
     }
     if (this.isGated()) {
       // Whatever server comes next, the first run is not what this device was in.
@@ -1672,6 +1939,8 @@ struct Index {
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
+      this.teamFlows?.update();
+      this.consumeTeamInvite();
       return;
     }
     if (!this.certOverlayOpen && alert.detectedAtMs !== this.dismissedCertAlertAtMs) {
@@ -1680,6 +1949,7 @@ struct Index {
   }
 
   onTeamsChanged(): void {
+    this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
       this.store.finishOnboarding();
@@ -1899,9 +2169,18 @@ struct Index {
     if (this.security.locked || this.pendingNotificationAction.length === 0) return;
     const raw = this.pendingNotificationAction;
     this.pendingNotificationAction = '';
+    const press = resolvePendingPressEnvelope(raw, securityLock.nowMs());
+    if (press !== undefined) {
+      void this.handleNoticePress(press);
+      return;
+    }
+    // Pre-upgrade envelopes without a NoticeSubjects press only open the session.
     const link = this.parsePendingEnvelope(raw);
-    if (link === null) return;
-    void this.handleNotificationActionLink(link);
+    if (link !== null) {
+      const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (fullId.length > 0) this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
+      else this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+    }
   }
 
   consumeSystemShare(): void {
@@ -1953,7 +2232,14 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (this.security.locked) return;
     this.store.dropArtifactLink();
+    if (link.kind === 'notification_action') {
+      const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (fullId.length > 0) this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
+      else this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      return;
+    }
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
       return;
@@ -2014,10 +2300,6 @@ struct Index {
       this.openNewSession(link.hostId);
       return;
     }
-    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
-      void this.openArtifactLink(link.rawUri);
-      return;
-    }
     if (link.kind === 'pairing_requests') {
       if (this.store.frontPairingRequest !== null) {
         this.store.reopenPairingRequestSheet();
@@ -2027,63 +2309,70 @@ struct Index {
     }
   }
 
-  private async handleNotificationActionLink(link: ExternalDeepLink): Promise<void> {
-    const action = link.action ?? 'open';
-    const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
-    if (action === 'mute' && fullSessionId.length > 0) {
-      if (await this.store.setSessionMuted(fullSessionId, true)) return;
-      // Not muted: open the session, where the user can try again.
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
+  /** Does what a button of a notification says to the request it shows; otherwise its session opens. */
+  private async handleNoticePress(press: NoticePress): Promise<void> {
+    if (this.security.locked) return;
+    const sessionId = press.sessionId;
+    if (sessionId.length === 0) {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       return;
     }
-    if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
-      try {
-        const resolved = await resolveNotificationPermission(
-          link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
-          (sessionId: string, requestId: string, optionId: string): Promise<void> =>
-            this.store.resolvePermission(sessionId, requestId, optionId),
-        );
-        if (resolved) return;
-      } catch {
-        // Fall through to open the session so the user can retry interactively.
-      }
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-      return;
-    }
-    if (action === 'reply' && fullSessionId.length > 0) {
-      const replyText = (link.replyText ?? '').trim();
-      if (replyText.length > 0) {
-        const items = this.store.globalNeedItems();
-        const asked = items
-          .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === fullSessionId)
-          .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
-          .find((req: OpenRequest | undefined): boolean =>
-            req?.kind === 'questions' && !!link.requestId && req.entry?.question?.requestId === link.requestId);
-        const q = asked?.entry?.question;
-        if (q !== undefined) {
-          const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
-          try {
-            await this.store.submitQuestion(fullSessionId, q.requestId, answers);
-            return;
-          } catch {
-            // Fall through to open the session with the reply preserved.
-          }
-        }
-        this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-        this.store.setDraft(fullSessionId, replyText);
+    if (press.action === 'mute') {
+      if (this.store.isHostConnected(sessionId.split('/')[0]) &&
+        await this.store.setSessionMuted(sessionId, true)) {
         return;
       }
+      this.openSessionWithExternalPlan(sessionId, press.entryId);
+      return;
     }
-    if (fullSessionId.length > 0) {
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-    } else if (link.taskId !== undefined && link.hostId !== undefined) {
-      this.openTask(link.hostId, link.taskId);
-    } else if (link.botId !== undefined && link.hostId !== undefined) {
-      this.openBot(link.hostId, link.botId);
-    } else if (link.routineId !== undefined && link.hostId !== undefined) {
-      this.openRoutine(link.hostId, link.routineId);
-    } else {
-      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+    const items = this.store.globalNeedItems();
+    const target = noticedRequest(items, sessionId, press.requestId);
+    const asked = target?.hostOnline === true ? (target.request?.asks ?? target.request) : undefined;
+    const entry = asked?.entry;
+    if (press.action === 'allow' || press.action === 'deny') {
+      const perm = asked?.kind === 'permission' ? entry?.permission : undefined;
+      const prefs = notificationController.snapshot().prefs;
+      // The request may have changed since the notification was posted, so recheck both rules here.
+      const chosen = perm !== undefined ? notificationPermissionOption(perm, press.action, prefs) : undefined;
+      const noticeAllows = perm !== undefined && (press.action === 'deny' || (
+        !isDestructivePermission(perm) &&
+        !botWorkEditMissing(target?.request, target?.kind === 'bot_work') &&
+        permissionNotice(perm, target?.folder ?? '', this.strings().language === 'zh-CN').allowOnce
+      ));
+      if (perm !== undefined && chosen !== undefined && noticeAllows) {
+        try {
+          await this.store.resolvePermission(sessionId, perm.requestId, chosen.optionId);
+          return;
+        } catch {
+          // Fall through to open the session so the user can retry interactively.
+        }
+      }
+    }
+    if (press.action === 'reply' && entry?.question !== undefined) {
+      if (press.replyText.length > 0) {
+        try {
+          if (await this.store.submitTypedReply(sessionId, entry.question.requestId, press.replyText)) {
+            return;
+          }
+        } catch {
+          // Fall through to open the session with the reply preserved.
+        }
+      } else if (press.optionIndex !== undefined) {
+        const choiceAnswer = noticeQuestionChoiceAnswer(press, entry.question);
+        if (choiceAnswer !== undefined) {
+          try {
+            await this.store.submitQuestion(sessionId, entry.question.requestId, [choiceAnswer]);
+            return;
+          } catch {
+            // Fall through to open the session so the user can retry interactively.
+          }
+        }
+      }
+    }
+    this.openSessionWithExternalPlan(sessionId, press.entryId);
+    if (press.replyText.length > 0) {
+      const draft = this.store.draftText(sessionId);
+      this.store.setDraft(sessionId, draft.length > 0 ? `${draft}\n${press.replyText}` : press.replyText);
     }
   }
 
@@ -2573,7 +2862,6 @@ struct Index {
         isDark: this.isDark(),
         textScaleIndex: this.store.textSizeIndex,
         onBack: (): void => { this.popRoute(); },
-        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
       });
     } else if (route.kind === 'host_ssh') {
       SshServersPage({
@@ -2627,6 +2915,7 @@ struct Index {
           this.openOverviewDetail(rowId, hId);
         },
         onOpenTeam: (teamId: string): void => this.openTeamPage(teamId, 'members'),
+        onOpenWaiting: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
         onOpenUsage: (): void => {
           this.popRoute();
           this.switchToTab(3);
@@ -2666,7 +2955,7 @@ struct Index {
       Column() {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette().ink });
+            BackArrow({ iconSize: 18, tint: this.palette().ink, onBack: (): void => { this.popRoute(); } });
           }
           .width(36)
           .height(36)
@@ -2820,6 +3109,8 @@ struct Index {
           openTeam(this.instanceState.activeId, route.teamId ?? '');
         },
         onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+        onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
+        onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
     } else if (route.kind === 'settings') {
       SettingsPage({
@@ -2828,6 +3119,9 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         subPage: $settingsSubPage,
+        trail: $settingsTrail,
+        notifHostId: $settingsNotifHostId,
+        scroll: this.settingsScroll,
         splitRole: this.showsDockedSidebarNow() ? 'detail' : 'full',
         onBack: (): void => { this.popRoute(); },
         onOpenHosts: (): void => this.openHosts(),
@@ -2879,7 +3173,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab, reqId?: string): void =>
+          this.openBotPanel(hId, bId, tab, reqId),
         onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
@@ -2890,6 +3185,7 @@ struct Index {
         hostId: route.hostId ?? '',
         botId: route.botId,
         tab: route.panelTab ?? 'tasks',
+        requestId: route.requestId ?? '',
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -3011,7 +3307,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenBotTasks: (hId: string, bId: string, reqId?: string): void =>
+          this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
@@ -3049,6 +3346,7 @@ struct Index {
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
             onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
+            onTeamInvite: (): void => this.openTeamInvite(null),
           });
         } else if (!this.shellReady) {
           Column()
@@ -3094,7 +3392,10 @@ struct Index {
               }
             },
             onDismissDrawerSidebar: (): void => { this.sidebarOpenCompact = false; },
-            onToggleWorkbench: (): void => { this.workbenchOpen = !this.workbenchOpen; },
+            onToggleWorkbench: (): void => {
+              this.workbenchOpen = !this.workbenchOpen;
+              if (this.workbenchOpen) this.workbenchOpened = backSteps.tick();
+            },
             onSelectTab: (idx: number): void => {
               if (this.navStack.length > 0 && idx !== this.currentTab) {
                 this.navStack = [];
@@ -3175,6 +3476,7 @@ struct Index {
             onDismiss: (): void => { this.computerPickerOpen = false; },
             onPickHost: (id: string | null): void => this.handlePickComputer(id),
             onPickTeam: (): void => this.clearRoutes(),
+            onTeamInvite: (): void => this.openTeamInvite(null),
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
@@ -3284,6 +3586,12 @@ struct Index {
           bottomOffset: this.toastBottomOffset(),
         });
 
+        WorktreeRemovalHost({
+          store: this.store,
+          palette: this.protectedPalette(),
+          lang: this.strings().language,
+        });
+
         LinkConfirmationOverlay({
           palette: this.protectedPalette(),
           language: this.strings().language,
@@ -3310,7 +3618,7 @@ struct Index {
       InlineMathHost();
 
       if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
-        this.PairingRequestOverlay(this.store.frontPairingRequest);
+        this.PairingRequestOverlay();
       }
 
       if (this.teamUnsupportedTarget !== null) {
@@ -3325,6 +3633,24 @@ struct Index {
           onDismiss: (): void => {
             this.teamUnsupportedTarget = null;
           },
+        });
+      }
+
+      if (this.teamStep !== null && !this.teamBlocked()) {
+        TeamStepPage({
+          view: this.teamStep as TeamStepView,
+          palette: this.protectedPalette(),
+          language: this.strings().language,
+          isDark: this.isDark(),
+          textSizeIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          code: (): string => this.teamFlows?.code() ?? '',
+          onPress: (act: string, id: string): void => { this.teamFlows?.press(act, id); },
+          onType: (text: string): void => { this.teamFlows?.type(text); },
+          onErase: (): void => { this.teamFlows?.erase(); },
+          onGroup: (index: number): void => { this.teamFlows?.goToGroup(index); },
+          onBack: (): void => { this.teamFlows?.goBack(); },
         });
       }
 
@@ -3436,6 +3762,8 @@ struct Index {
       accountAvatarUrl: this.accountAvatarUrl(),
       overviewCount: this.overviewCount(),
       onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(this.teamInFrontId(), page, id),
+      onJoinAction: (teamId: string, act: string): void => this.teamJoinAction(teamId, act),
+      onOpenWaiting: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
       onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
       onOpenUpdates: (): void => this.openUpdates(),
       onOpenSettings: (): void => this.openSettings(),
@@ -3471,6 +3799,9 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         subPage: $settingsSubPage,
+        trail: $settingsTrail,
+        notifHostId: $settingsNotifHostId,
+        scroll: this.settingsScroll,
         splitRole: 'sidebar',
         onBack: (): void => { this.popRoute(); },
         onOpenHosts: (): void => { this.openHosts(); },
@@ -3954,7 +4285,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenBotTasks: (hId: string, bId: string, reqId?: string): void =>
+          this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
@@ -4104,8 +4436,18 @@ struct Index {
     }
   }
 
+  /**
+   * The request the sheet shows, or the last one once none waits: a theme change draws the sheet again
+   * before the `if` around it is checked (#267).
+   */
+  private shownPairingRequest(): PendingPairingCard {
+    if (this.store.frontPairingRequest !== null) this.lastPairingRequest = this.store.frontPairingRequest;
+    return this.lastPairingRequest!;
+  }
+
+  /** Reads the request itself: handed over, it would stay the first one after that was answered. */
   @Builder
-  private PairingRequestOverlay(request: PendingPairingCard) {
+  private PairingRequestOverlay() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
         .width('100%')
@@ -4117,7 +4459,7 @@ struct Index {
 
       PairingRequestSheet({
         store: this.store,
-        request: request,
+        request: this.shownPairingRequest(),
         palette: this.protectedPalette(),
         strings: this.strings(),
         bottomInset: this.bottomInset,
@@ -4251,6 +4593,7 @@ struct Index {
           .animationDuration(0)
           .onChange((index: number) => {
             this.currentTab = index;
+            backSteps.tab = index;
             this.tabScrolled = false;
           })
           .width('100%')

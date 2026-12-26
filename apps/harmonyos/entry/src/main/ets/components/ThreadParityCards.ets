@@ -10,12 +10,17 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   elapsed,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
+  formatProviderChoicesInText,
   formatToolShortName,
   wordedText,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
+  HostModelProvider,
   HostSummary,
+  ModelChoiceOptionEntry,
   RemoteDelegationEntry,
   SessionSummary,
   SessionViewer,
@@ -24,6 +29,8 @@ import type {
   StepCheckPickItem,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { LiveAgent } from '../state/LiveSessions';
+import { BackgroundWait } from './BackgroundWait';
 import type { ThemePalette } from '../theme/Palette';
 import { formatRoutineDateTime } from '../theme/RoutineStrings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -462,7 +469,7 @@ export struct RemoteDelegationEntryCard {
     return sessionStrings(this.lang).remoteOpenSession;
   }
 
-  private startedStatus(): 'needsApproval' | 'failed' | 'stopped' | 'offline' | 'running' | 'done' {
+  private startedStatus(): 'needsApproval' | 'failed' | 'stopped' | 'offline' | 'running' | 'background' | 'done' {
     const reportOutcome = this.settledReport?.outcome;
     if (reportOutcome === 'failed') return 'failed';
     if (reportOutcome === 'stopped') return 'stopped';
@@ -472,6 +479,7 @@ export struct RemoteDelegationEntryCard {
       if (live.pendingRequestCount > 0 || live.phase === 'needs_you' || live.needsYouReason !== undefined) {
         return 'needsApproval';
       }
+      if (live.phase === 'background') return 'background';
       if (live.phase === 'running' || live.status === 'running') return 'running';
       if (live.lastTurnReason === 'error' || live.status === 'failed' || live.phase === 'error') return 'failed';
       if (live.lastTurnReason === 'cancelled' || live.lastTurnReason === 'stopped') return 'stopped';
@@ -518,16 +526,13 @@ export struct RemoteDelegationEntryCard {
   @Builder
   private StatusBadge() {
     if (this.startedStatus() === 'needsApproval') {
-      Row({ space: 4 }) {
-        Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.attDot);
-        Text(sessionStrings(this.lang).remoteStatusNeedsApproval)
-          .fontSize(scaledFont(11.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.att);
-      }
-      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-      .borderRadius(999)
-      .backgroundColor(this.palette.attTint);
+      Text(sessionStrings(this.lang).remoteStatusNeedsApproval)
+        .fontSize(scaledFont(11.5, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.att)
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .borderRadius(999)
+        .backgroundColor(this.palette.attTint);
     } else if (this.startedStatus() === 'failed') {
       Row({ space: 4 }) {
         YuyuIcon({ icon: 'alert-circle', iconSize: 12, tint: this.palette.dangerStrong });
@@ -575,6 +580,15 @@ export struct RemoteDelegationEntryCard {
       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
       .borderRadius(999)
       .backgroundColor(this.palette.controlTint);
+    } else if (this.startedStatus() === 'background') {
+      BackgroundWait({
+        palette: this.palette,
+        language: this.lang,
+        textSize: scaledFont(11.5, this.textSizeIndex),
+      })
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .borderRadius(999)
+        .backgroundColor(this.palette.subtle);
     } else {
       Row({ space: 4 }) {
         YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.ok });
@@ -788,6 +802,9 @@ export struct StepCheckCard {
   @Prop toolTitle: string = '';
   @Prop checkData: StepCheckData;
   @Prop durationLabel: string = '';
+  @Prop agentOptions: ModelChoiceOptionEntry[] = [];
+  @Prop providers: HostModelProvider[] = [];
+  @Prop hostAgents: LiveAgent[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -810,9 +827,40 @@ export struct StepCheckCard {
     return steps.length > 0 ? `${s.stepCheckPickTitle} · ${steps.join(', ')}` : s.stepCheckPickTitle;
   }
 
+  private pickHeading(item: StepCheckPickItem): string {
+    let agentLabel = item.agentId;
+    for (let i = 0; i < this.hostAgents.length; i++) {
+      if (this.hostAgents[i].id === item.agentId && this.hostAgents[i].name.length > 0) {
+        agentLabel = this.hostAgents[i].name;
+        break;
+      }
+    }
+    const modelLabel = formatModelChoiceLabel(
+      item.agentId,
+      item.model,
+      this.agentOptions,
+      this.providers,
+      false,
+    );
+    const effortLabel = formatEffortChoiceLabel(
+      item.agentId,
+      item.model,
+      item.effort,
+      this.agentOptions,
+      this.providers,
+    );
+    const parts: string[] = [agentLabel];
+    if (modelLabel !== null) parts.push(modelLabel);
+    if (effortLabel !== null) parts.push(effortLabel);
+    parts.push(item.step);
+    return parts.join(' · ');
+  }
+
   private lineLabel(line: StepCheckLine): string {
     const detail = wordedText(line.detailMessage, line.detail ?? '', this.lang);
-    if (!line.ok && detail.length > 0) return detail;
+    if (!line.ok && detail.length > 0) {
+      return formatProviderChoicesInText(detail, this.providers);
+    }
     const zh = this.lang === 'zh-CN';
     switch (line.check) {
       case 'outcome':
@@ -842,7 +890,7 @@ export struct StepCheckCard {
       case 'review':
         return zh ? '不会自己审查自己的工作' : 'Does not review its own work';
       default:
-        return detail.length > 0 ? detail : line.check;
+        return detail.length > 0 ? formatProviderChoicesInText(detail, this.providers) : line.check;
     }
   }
 
@@ -924,7 +972,7 @@ export struct StepCheckCard {
           if (this.checkData.picks.length > 0) {
             ForEach(this.checkData.picks, (item: StepCheckPickItem, idx: number) => {
               Column({ space: 4 }) {
-                Text(`${item.agentId}${item.model !== undefined ? ` · ${item.model}` : ''}${item.effort !== undefined ? ` · ${item.effort}` : ''} · ${item.step}`)
+                Text(this.pickHeading(item))
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.threadInk);
@@ -1089,11 +1137,6 @@ export struct AlsoOpenOnCapsule {
   build() {
     if (this.viewers.length > 0) {
       Row({ space: 6 }) {
-        Column()
-          .width(7)
-          .height(7)
-          .borderRadius(3.5)
-          .backgroundColor(this.palette.online);
         Text(this.label())
           .fontSize(scaledFont(12, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
@@ -1119,6 +1162,7 @@ export struct AlsoOpenOnCapsule {
 @Component
 export struct BotWorkHeaderPill {
   @Prop botName: string = '';
+  @Prop canTap: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -1133,9 +1177,11 @@ export struct BotWorkHeaderPill {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.control)
         .maxLines(1);
-      YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+      if (this.canTap) {
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+      }
     }
-    .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+    .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })
     .borderRadius(999)
     .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
@@ -1144,7 +1190,7 @@ export struct BotWorkHeaderPill {
     })
     .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
     .clip(true)
-    .onClick((): void => this.onTap());
+    .onClick((): void => { if (this.canTap) this.onTap(); });
   }
 }
 

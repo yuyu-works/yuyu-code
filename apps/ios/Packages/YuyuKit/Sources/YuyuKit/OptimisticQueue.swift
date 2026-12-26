@@ -333,7 +333,7 @@ public struct OptimisticQueue: Equatable, Sendable {
     previousHostQueue: [QueuedPrompt],
     currentHostQueue: [QueuedPrompt],
     sessionStatus: SessionStatus,
-    ownDeviceId: String?,
+    ownDeviceId: @autoclosure () -> String?,
     claimedUserEntryIds: Set<String> = []
   ) -> Set<String> {
     let relevant = batches.filter { $0.seq > seq }
@@ -362,7 +362,7 @@ public struct OptimisticQueue: Equatable, Sendable {
         case .entryAdd(let entryJSON):
           guard case .user(let user) = ThreadEntry(json: entryJSON),
             !claimedUserEntryIds.contains(user.id),
-            OptimisticSendQueue.isOwnEcho(user, ownDeviceId: ownDeviceId)
+            OptimisticSendQueue.isOwnEcho(user, ownDeviceId: ownDeviceId())
           else { continue }
           addedUsers.append(user)
         default:
@@ -416,7 +416,7 @@ public struct OptimisticQueue: Equatable, Sendable {
           !matchedCandidateIds.contains(candidate.id)
             && !item.knownHostQueueIds.contains(candidate.id)
             && !newlyMatchedPendingHostIds.contains(candidate.id)
-            && Self.isOwnQueuedPrompt(candidate, ownDeviceId: ownDeviceId)
+            && Self.isOwnQueuedPrompt(candidate, ownDeviceId: ownDeviceId())
             && Self.sameQueuedPayload(
               item.content,
               lhsComments: item.comments,
@@ -453,7 +453,7 @@ public struct OptimisticQueue: Equatable, Sendable {
       let disappearedOwnHostItems = previousHostQueue.filter { item in
         !currentHostQueueIds.contains(item.id)
           && !matchedCandidateIds.contains(item.id)
-          && Self.isOwnQueuedPrompt(item, ownDeviceId: ownDeviceId)
+          && Self.isOwnQueuedPrompt(item, ownDeviceId: ownDeviceId())
       }
       for drained in disappearedOwnHostItems {
         if let idx = unclaimedUsers.firstIndex(where: { user in

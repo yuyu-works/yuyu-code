@@ -9,7 +9,8 @@ import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord, type WorktreeRecord } from '../storage'
 import type { WorktreeGit, WorktreeRequest } from '../worktrees/api'
 import { WorktreeManager } from '../worktrees/manager'
@@ -49,7 +50,7 @@ function makeFakeWorktreeGit(create: WorktreeGit['create']): WorktreeGit {
     addRepository: async () => {
       throw new Error('Unexpected addRepository call')
     },
-    recreate: async () => {},
+    recreate: async () => [],
     prune: async () => {},
     isIntact: async () => true,
   }
@@ -233,6 +234,7 @@ async function createForkWorktreeHarness(options: HarnessOptions = {}) {
     projectMcp: {
       load: async () => {},
       flush: async () => {},
+      migrateLegacy: () => {},
       allowed: () => true,
     } as never,
     file: store,
@@ -1069,6 +1071,7 @@ describe('pre-takeover reply fork worktree handling (#7214)', () => {
       projectMcp: {
         load: async () => {},
         flush: async () => {},
+        migrateLegacy: () => {},
         allowed: () => true,
       } as never,
       file: store,

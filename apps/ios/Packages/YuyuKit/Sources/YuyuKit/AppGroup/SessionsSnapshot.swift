@@ -45,6 +45,122 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     public var isBot: Bool?
     /// Display name of the owning Bot when `isBot == true`; nil in older snapshots.
     public var botName: String?
+    /// The owning Bot as `BotFaces` keys it, for its face.
+    public var faceKey: String?
+    /// The folder's project; nil for a session without one.
+    public var projectName: String?
+    public var projectPath: String?
+    /// The folder is a Git repository; nil when it is not.
+    public var projectIsRepo: Bool?
+    /// What a request is about in the agent's words, above the command in `line`.
+    public var ask: String?
+    /// What allowing the request leads to, when it is more than a change in the folder.
+    public var caution: String?
+    /// A request that cannot be undone, which opens the app instead of being answered here.
+    public var destructive: Bool?
+    /// The first question's options, at most `mostOptions` of them, for a request a tap can answer.
+    public var options: [Option]?
+    /// A turn that ended and was not read yet, that failed, and when it ended.
+    public var unread: Bool?
+    public var failed: Bool?
+    public var endedAt: Double?
+    public var pullRequest: Int?
+    /// What the last turn changed.
+    public var files: Int?
+    public var added: Int?
+    public var removed: Int?
+
+    /// One answer to a question, as the notice's reply names it.
+    public struct Option: Codable, Hashable, Sendable, Identifiable {
+      public var id: String
+      public var name: String
+
+      public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+      }
+    }
+
+    public static let mostOptions = 4
+
+    /// Options eligible for one-tap Home Screen widget approval.
+    public struct InlinePermissionDecision: Equatable, Sendable {
+      public var requestId: String
+      public var allowOptionId: String
+      public var denyOptionId: String?
+
+      public init(requestId: String, allowOptionId: String, denyOptionId: String?) {
+        self.requestId = requestId
+        self.allowOptionId = allowOptionId
+        self.denyOptionId = denyOptionId
+      }
+    }
+
+    /// Result of re-validating a widget inline allow tap against the host's live open entries.
+    public enum WidgetAllowRevalidation: Equatable, Sendable {
+      case allowed
+      case notFound
+      case rejected
+    }
+
+    /// Resolves whether a tool permission request may show one-tap Allow once / Deny buttons on a
+    /// Home Screen widget. Requires no active lock, no extra access request, non-destructive risk,
+    /// no file edit/delete/move (diffs are never shown on widgets), full single-line visibility,
+    /// and an explicit `.allowOnce` option (never falls back to `.allowAlways`).
+    public static func widgetInlinePermission(
+      for tool: ToolEntry,
+      folder: String?,
+      blockInlineAllow: Bool
+    ) -> InlinePermissionDecision? {
+      guard !blockInlineAllow,
+        let permission = tool.permission,
+        tool.permissionResult == nil,
+        !tool.asksForAccess,
+        tool.effectivePermissionRisk != .destructive,
+        tool.toolKind != .delete,
+        tool.toolKind != .edit,
+        tool.toolKind != .move,
+        tool.fileDiffs(folder: folder).isEmpty
+      else { return nil }
+      if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
+        return nil
+      }
+      guard tool.toolKind == .execute || tool.toolKind == .read || tool.toolKind == .fetch else {
+        return nil
+      }
+      guard AskedSubject(tool, folder: folder).isWholeInLine else { return nil }
+      guard let allow = permission.options.first(where: { $0.kind == .allowOnce }) else { return nil }
+      let deny =
+        (permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { !$0.kind.allows })?.id
+      return InlinePermissionDecision(requestId: permission.requestId, allowOptionId: allow.id, denyOptionId: deny)
+    }
+
+    /// Re-validates a widget allow tap against the host's live waiting entries so stale snapshots
+    /// (for example `.allowAlways`, `.edit`, `asksForAccess`, or destructive requests) cannot be
+    /// approved outside the app.
+    public static func revalidateWidgetAllow(
+      entries: [ThreadEntry],
+      requestId: String,
+      optionId: String,
+      folder: String?,
+      blockInlineAllow: Bool
+    ) -> WidgetAllowRevalidation {
+      let matchingTool: ToolEntry? = entries.compactMap { entry -> ToolEntry? in
+        switch entry {
+        case .tool(let tool) where tool.permission?.requestId == requestId && tool.permissionResult == nil:
+          return tool
+        case .botWorkRequest(let work) where work.waits && work.permission?.requestId == requestId:
+          return work.syntheticToolEntry
+        default:
+          return nil
+        }
+      }.first
+      guard let tool = matchingTool else { return .notFound }
+      guard let decision = widgetInlinePermission(for: tool, folder: folder, blockInlineAllow: blockInlineAllow),
+        decision.allowOptionId == optionId
+      else { return .rejected }
+      return .allowed
+    }
 
     public var id: String { "\(hostId)/\(isTask ? "task/" : "")\(itemId)" }
 
@@ -63,6 +179,16 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
         requestId: requestId,
         allow: allowOptionId,
         deny: denyOptionId)
+    }
+
+    /// The question a tap on one of `options` answers, by the option's place in the list.
+    public var questionNotice: PushNotice? {
+      guard waits, !isTask, isQuestion == true, options?.isEmpty == false, let signingHostId, !signingHostId.isEmpty,
+        let requestId, !requestId.isEmpty
+      else { return nil }
+      return PushNotice(
+        host: signingHostId, hostName: hostName ?? "", tag: "widget:\(itemId):\(requestId)", kind: .permission,
+        sessionId: itemId, agentId: agentId, requestId: requestId)
     }
 
     public init(
@@ -114,6 +240,17 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public var syncedAt: Double?
   /// 已知主机 ID 到显示名称的映射，供桌面小组件按电脑筛选使用。
   public var hostNames: [String: String]?
+  /// The system each computer runs, for its mark.
+  public var hostSystems: [String: String]?
+  /// The computers that cannot be reached, with when each was last heard from (milliseconds, 0
+  /// when unknown).
+  public var offline: [String: Double]?
+  /// Turns that ended, the latest first: what a quiet widget shows.
+  public var recent: [Row]?
+  public var bots: [BotCard]?
+  public var projects: [ProjectCard]?
+  /// The user keeps request details off the Lock Screen.
+  public var hidesDetails: Bool?
 
   /// 快照最多保留的条目数（满足 Large 工作台同时展示待处理与运行中两区，并兼顾单机筛选）。
   public static let shown = 10
@@ -135,17 +272,30 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   /// 按指定主机 ID 过滤会话快照；为空时返回全部电脑的汇总视图。
   public func filtered(hostId: String?) -> SessionsSnapshot {
     guard let hostId, !hostId.isEmpty else { return self }
-    let matched = rows.filter { $0.hostId == hostId }
-    let waitingCount = matched.count(where: \.waits)
-    let runningCount = matched.count { !$0.waits }
-    return SessionsSnapshot(
-      needs: waitingCount,
-      running: runningCount,
-      rows: matched,
-      onlineHosts: onlineHosts,
-      finishedToday: finishedToday,
-      syncedAt: syncedAt,
-      hostNames: hostNames)
+    var shown = narrowed { $0.hostId == hostId }
+    shown.bots = bots?.filter { $0.hostId == hostId }
+    shown.projects = projects?.filter { $0.hostId == hostId }
+    return shown
+  }
+
+  /// What one Bot has out, with its own requests.
+  public func filtered(bot key: String) -> SessionsSnapshot { narrowed { $0.faceKey == key } }
+
+  /// One project's sessions.
+  public func filtered(project key: String) -> SessionsSnapshot {
+    narrowed { row in row.projectPath.map { ProjectCard.key(hostId: row.hostId, path: $0) } == key }
+  }
+
+  private func narrowed(_ keep: (Row) -> Bool) -> SessionsSnapshot {
+    let matched = rows.filter(keep)
+    var shown = SessionsSnapshot(
+      needs: matched.count(where: \.waits), running: matched.count { !$0.waits }, rows: matched,
+      onlineHosts: onlineHosts, syncedAt: syncedAt, hostNames: hostNames)
+    shown.hostSystems = hostSystems
+    shown.offline = offline
+    shown.recent = recent?.filter(keep)
+    shown.hidesDetails = hidesDetails
+    return shown
   }
 
   /// 返回可用于小组件配置下拉的主机选项列表（按名称排序）。

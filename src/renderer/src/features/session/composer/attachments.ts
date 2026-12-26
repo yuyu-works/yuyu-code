@@ -14,6 +14,7 @@ import {
   type GrantedAttachment,
 } from '@shared/attachments'
 import {
+  putBackAt,
   resolveRemoteFileAttachmentPath,
   resolveRemoteFolderAttachmentPath,
 } from '@shared/composer-attachments'
@@ -48,6 +49,7 @@ import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-p
 import { useHostsStore } from '@renderer/stores/hosts'
 import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
+import { pictureFile, type MessagePictureRef } from '../media/picture-source'
 import {
   draftIds,
   readDraftAttachments,
@@ -192,6 +194,56 @@ async function addImage(
   }
 }
 
+/**
+ * Adds a picture of a message again, from the bytes the thread keeps. Returns how many did not fit
+ * under the limit: 1 when the composer is full. Throws when the picture cannot be read, leaving
+ * no tile, since there is nothing to send or to try again.
+ */
+export async function attachPicture(
+  draft: string,
+  picture: MessagePictureRef,
+  hostId: string | null,
+): Promise<number> {
+  const items = draftAttachments(draft)
+  if (items.length >= ATTACHMENT_LIMIT) return 1
+  const item: DraftAttachment = {
+    key: `a${nextKey++}`,
+    name: picture.name ?? '',
+    ...(picture.name
+      ? {}
+      : {
+          generatedName: {
+            kind: 'image',
+            number: nextGeneratedAttachmentNumber(items, 'image'),
+          },
+        }),
+    kind: 'image',
+    status: 'adding',
+    attachment: null,
+    thumb: picture.thumb ?? null,
+    size: null,
+    pixels: null,
+    scaled: null,
+    error: null,
+  }
+  setDraftAttachments(draft, [...items, item])
+  let file: File
+  try {
+    file = await pictureFile(picture)
+  } catch (error) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (latestDraft) removeAttachment(latestDraft, item.key)
+    throw error
+  }
+  // Agents take no SVG as an image, so it goes as the file it is, as a dropped one does.
+  if (file.type === 'image/svg+xml') {
+    void addBytes(draft, item, file.arrayBuffer(), file.type, hostId)
+  } else {
+    void addImage(draft, item, file, hostId)
+  }
+  return 0
+}
+
 /** The text of a paste that becomes a pasted text attachment, or null when it stays text. */
 export function pastedText(data: DataTransfer, plainText?: string): string | null {
   const text = plainText ?? data.getData('text/plain')
@@ -318,8 +370,7 @@ export async function pickAttachments(
   folder: string | null,
   hostId: string | null,
 ): Promise<number> {
-  if (onWeb()) return attachFiles(draft, await chooseFiles(), null)
-  if (hostId !== null) return attachFiles(draft, await chooseFiles(), hostId)
+  if (onWeb() || hostId !== null) return attachFiles(draft, await chooseFiles(), hostId)
   return addAllGranted(draft, await window.kettu.attachments.pick(kind, folder))
 }
 
@@ -712,6 +763,51 @@ export function removeAttachment(draft: string, key: string): void {
   removeRecord(item)
 }
 
+/**
+ * Where a draft's attachments wait after a removal that can be undone. They keep their host
+ * records there, and one still being added goes on, so it comes back as it would have been.
+ */
+const REMOVED_PREFIX = 'removed\u0000'
+const removedDraft = (draft: string) => `${REMOVED_PREFIX}${draft}`
+
+/** Removes an attachment but keeps its record; returns where it was, for `undoRemoval`. */
+export function removeAttachmentForUndo(draft: string, key: string): number | null {
+  const items = draftAttachments(draft)
+  const index = items.findIndex((item) => item.key === key)
+  if (index === -1) return null
+  const waiting = removedDraft(draft)
+  setDraftAttachments(waiting, [...draftAttachments(waiting), items[index]!])
+  setDraftAttachments(
+    draft,
+    items.filter((item) => item.key !== key),
+  )
+  return index
+}
+
+/** Puts a removed attachment back at `index`; `full` leaves it waiting for a free place. */
+export function undoRemoval(
+  draft: string,
+  key: string,
+  index: number,
+): 'restored' | 'full' | 'gone' {
+  const waiting = removedDraft(draft)
+  const removed = draftAttachments(waiting)
+  const item = removed.find((i) => i.key === key)
+  if (!item) return 'gone'
+  if (attachmentRoom(draft) === 0) return 'full'
+  setDraftAttachments(draft, putBackAt(draftAttachments(draft), item, index))
+  setDraftAttachments(
+    waiting,
+    removed.filter((i) => i.key !== key),
+  )
+  return 'restored'
+}
+
+/** Ends the undo of a draft's removals: their records go, as with any other removal. */
+export function commitRemovals(draft: string): void {
+  dropAttachments(removedDraft(draft))
+}
+
 function removeRecord(item: DraftAttachment, fallbackHostId: string | null = null): void {
   const id = item.attachment?.id
   if (!id) return
@@ -756,6 +852,11 @@ export function utf8ByteLength(text: string): number {
   return bytes
 }
 
+/** Says how many attachments must go before a message that holds too many can be sent. */
+export function attachmentsOverMessage(count: number): string {
+  return i18n.t('composer:attachments.over', { count, max: ATTACHMENT_LIMIT })
+}
+
 /** Why the attachments keep a message from being sent, or null when they do not. */
 export function attachmentsBlock(
   items: readonly DraftAttachment[],
@@ -768,6 +869,10 @@ export function attachmentsBlock(
   }
   if (items.some((item) => item.status === 'adding')) {
     return { message: i18n.t('composer:attachments.adding'), adding: true }
+  }
+  // A message that came back to a draft with its own can bring it over the limit.
+  if (items.length > ATTACHMENT_LIMIT) {
+    return { message: attachmentsOverMessage(items.length - ATTACHMENT_LIMIT), adding: false }
   }
   // Counted as the host counts it, so a message it would refuse never leaves.
   const bytes = items.reduce(
@@ -830,8 +935,8 @@ export function draftAttachmentCount(draft: string): number {
 }
 
 /**
- * Attachments a queued or unsent message held, back in a composer as added ones. Returns how many
- * did not fit under the limit; their records go.
+ * Attachments a queued, sent or unsent message held, back in a composer as added ones. None is
+ * dropped: returns how many the draft is over the limit, and it is not sent until they are removed.
  */
 export function restoreAttachments(
   draft: string,
@@ -849,12 +954,9 @@ export function restoreAttachments(
     }),
   )
   if (restored.length === 0) return 0
-  const items = draftAttachments(draft)
-  const room = Math.max(0, ATTACHMENT_LIMIT - items.length)
-  setDraftAttachments(draft, [...items, ...restored.slice(0, room)])
-  const left = restored.slice(room)
-  for (const item of left) removeRecord(item, targetHostId)
-  return left.length
+  const items = [...draftAttachments(draft), ...restored]
+  setDraftAttachments(draft, items)
+  return Math.max(0, items.length - ATTACHMENT_LIMIT)
 }
 
 /**
@@ -1328,6 +1430,8 @@ export async function restoreDraftAttachments(): Promise<void> {
     ])) {
       const items = state.byDraft[draft]
       if (items === previous.byDraft[draft]) continue
+      // What waits for an undo is not a draft to bring back after a restart.
+      if (draft.startsWith(REMOVED_PREFIX)) continue
       // Most changes are a tile being added; the draft is written only when its added ones change.
       const saved = savedAttachmentsOf(items ?? [])
       const key = idsOf(saved)

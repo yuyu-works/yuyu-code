@@ -24,6 +24,7 @@ import {
   protocolBridgeAssetName,
   readProtocolBridgeVersion,
 } from '../workflow/build-native-plugins-manifest.mjs'
+import { checkBlockMap } from './block-map.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -111,8 +112,8 @@ export function buildParts({ app, bridge, extension }) {
   return {
     'mac-arm64': [dmgName(app, 'arm64')],
     'mac-x64': [dmgName(app, 'x64')],
-    'win-x64': [setupName(app, 'x64'), 'latest.yml'],
-    'win-arm64': [setupName(app, 'arm64'), 'latest.yml'],
+    'win-x64': [setupName(app, 'x64'), `${setupName(app, 'x64')}.blockmap`, 'latest.yml'],
+    'win-arm64': [setupName(app, 'arm64'), `${setupName(app, 'arm64')}.blockmap`, 'latest.yml'],
     'linux-x64': [appImageName('x64'), 'latest-linux.yml'],
     'linux-arm64': [appImageName('arm64'), 'latest-linux-arm64.yml'],
     ...Object.fromEntries(
@@ -152,8 +153,11 @@ export function releaseFiles({ app, bridge }) {
   return [
     ...new Set([
       ...Object.values(FEEDS(app)).flat(),
-      // The updater downloads only the changed blocks of a Mac's zip when its block map is there.
-      ...['x64', 'arm64'].map((arch) => `${macZipName(app, arch)}.blockmap`),
+      // With the block map of a Mac's zip or a Windows installer there, the updater downloads only
+      // the blocks that changed.
+      ...[macZipName, setupName].flatMap((name) =>
+        ['x64', 'arm64'].map((arch) => `${name(app, arch)}.blockmap`),
+      ),
       ...signed,
       ...signed.map((name) => `${name}.sig`),
       ...DAEMON_TARGETS.map(daemonName),
@@ -267,6 +271,9 @@ export async function joinParts(version, commit, folder) {
     const sums = await sumsOf(from, names)
     if ((await readFile(path.join(from, SUMS), 'utf8')) !== sums) {
       throw new Error(`the files of ${part} are not the ones its ${SUMS} lists`)
+    }
+    for (const name of names.filter((one) => one.endsWith('.blockmap'))) {
+      await checkBlockMap(path.join(from, name.replace(/\.blockmap$/, '')))
     }
     for (const line of sums.trimEnd().split('\n')) {
       const [sha256, name] = line.split('  ')

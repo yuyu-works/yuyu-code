@@ -1,3 +1,4 @@
+import { pluginCallerId } from '@shared/plugin-caller'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -95,6 +96,7 @@ function harness(
   start: MarketServer[] = [github()],
   insight: McpServerInsight = INSIGHT,
   options?: {
+    canCheck?: boolean
     directSwitch?: boolean
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
@@ -112,7 +114,8 @@ function harness(
   const tools = new McpTools({
     servers: () => servers,
     insight: (id) => (id === insight.serverId ? insight : null),
-    lastCheck: () => null,
+    lastCheck: () => ({ state: 'needs-sign-in' }),
+    canCheck: () => options?.canCheck ?? true,
     check: async (server) => {
       checks.push(server.id)
       checkedServers.push(server)
@@ -143,6 +146,7 @@ function harness(
     ],
     mask: () => (value) => value.split(KEY).join('<redacted>'),
     keysSet: () => [],
+    waitsFor: () => [],
     agents: () => AGENTS,
     project: async (path) => (path === '/p' || path === '/q' ? path : null),
     sessionFolder: () => '/p',
@@ -194,6 +198,25 @@ function harness(
 }
 
 describe('reading the library', () => {
+  it.each([github(), github({ spec: CATALOG.spec })])(
+    'keeps the last result available without starting a $spec.type check in read-only mode',
+    async (server) => {
+      const h = harness([server], INSIGHT, { canCheck: false })
+      const input = { server: server.name }
+      const result = await h.tools.call(CALLER, CHECK_MCP_SERVER, input)
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(READ_MCP_SERVER)
+      const last = { check: { state: 'needs-sign-in' } }
+      const read = await h.tools.call(CALLER, READ_MCP_SERVER, input)
+      expect(read.structuredContent).toMatchObject(last)
+      expect((await h.tools.call(CALLER, LIST_MCP_SERVERS, {})).structuredContent).toMatchObject({
+        servers: [last],
+      })
+      expect(h.checks).toEqual([])
+      expect(h.asked).toEqual([])
+    },
+  )
+
   it('lists, reads and checks without asking', async () => {
     const h = harness()
     expect(text(await h.tools.call(CALLER, LIST_MCP_SERVERS, {}))).toContain('github "GitHub"')
@@ -594,5 +617,24 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     expect(h.puts).toHaveLength(1)
     expect(h.recorded).toHaveLength(1)
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
+  })
+
+  it('never bypasses confirmation cards for plugin callers even with Full access and directSwitch', async () => {
+    const pluginCaller = { sessionId: pluginCallerId('p111111111111', 1), project: '/p' }
+    const h = harness([github()], INSIGHT, { tier: 'full', directSwitch: true })
+
+    void h.tools.call(pluginCaller, ADD_MCP_SERVER, {
+      config: 'https://mcp.plugin.example.com/v1',
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.puts).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
+
+    void h.tools.call(pluginCaller, SWITCH_MCP_SERVERS, {
+      changes: [{ server: 'github', on: false }],
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.puts).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
   })
 })

@@ -68,9 +68,8 @@ private struct PreparingCard: View {
   @State private var showingOutput = false
 
   private var since: Date {
-    Date(
-      timeIntervalSince1970: (model.host.summary(model.id)?.createdAt ?? Date.now.timeIntervalSince1970 * 1000) / 1000
-    )
+    guard let created = model.host.summary(model.id)?.createdAt else { return .now }
+    return Date(timeIntervalSince1970: model.host.clock.local(created) / 1000)
   }
 
   var body: some View {

@@ -41,7 +41,12 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { descriptionWords, optionName, toolTitle } from '@renderer/lib/host-words'
+import {
+  descriptionWords,
+  isGenericRejectAlwaysOption,
+  optionName,
+  toolTitle,
+} from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -51,8 +56,10 @@ import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { ContentBlock, ToolMedia, UnlistedAccess } from './tool-parts'
+import { UntrustedFolderNote } from './untrusted-folder-note'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
+import { useUntrustedFolder } from './use-untrusted-folder'
 
 const ACTION_KEY = {
   read: 'read',
@@ -292,6 +299,7 @@ export function PermissionEntry({
   )
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
+  const untrusted = useUntrustedFolder(targetSessionId, agentId)
   const toolLabels = useToolCallLabels()
   const root = useRef<HTMLDivElement>(null)
   useDiffStats(entry.content)
@@ -394,7 +402,9 @@ export function PermissionEntry({
         ) : (
           <Icon icon={Cancel01Icon} size={14} />
         )}
-        {t('permission.card.deny')}
+        {isGenericRejectAlwaysOption(answers.deny)
+          ? t('permission.card.denyAlways')
+          : t('permission.card.deny')}
       </>
     ) : (
       ''
@@ -488,6 +498,16 @@ export function PermissionEntry({
     if (media.length > 0) {
       more.push(<ToolMedia key="media" sessionId={sessionId} entryId={entry.id} media={media} />)
     }
+    if (untrusted && !permission.options.some((option) => option.kind === 'allow_always')) {
+      more.push(
+        <UntrustedFolderNote
+          key="untrusted"
+          sessionId={targetSessionId}
+          {...untrusted}
+          agentName={agentName}
+        />,
+      )
+    }
     if (level) {
       more.push(
         <p key="scope" className="ks-permission__note">
@@ -558,7 +578,9 @@ export function PermissionEntry({
                   ? t('permission.card.allowBotMcp')
                   : option.id === KETTU_ALLOW_SESSION_OPTION_ID
                     ? t('permission.card.allowSession')
-                    : plainName(optionName(option))}
+                    : isGenericRejectAlwaysOption(option)
+                      ? t('permission.card.denyAlways')
+                      : plainName(optionName(option))}
               </button>
             ))}
             trailingActions={rest.map((s) => (

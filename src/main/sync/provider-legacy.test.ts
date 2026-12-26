@@ -197,8 +197,22 @@ const listing = {
   models: [{ id: 'listed', contextWindow: null }],
 }
 
+/**
+ * 0.2.1 kept neither mark: it asked with the key at whatever address there was, and uploaded a
+ * model that only this computer had found.
+ */
+async function dropLaterMarks(of: TestHost) {
+  const providers = join(of.device.dir, 'state', 'providers.json')
+  const file = JSON.parse(await readFile(providers, 'utf8'))
+  delete file.providers[0].held
+  delete file.providers[0].foundModels
+  await writeFile(providers, JSON.stringify(file))
+  await of.restart()
+}
+
 /** Both operations added the listing to the next provider upload in 0.2.1. */
 async function discoverLegacyModels(of: TestHost, action: 'refresh' | 'test') {
+  await dropLaterMarks(of)
   const method = action === 'test' ? 'testProviderConnection' : 'fetchProviderModels'
   const request = vi.spyOn(probe, method).mockResolvedValue(listing)
   try {
@@ -213,6 +227,7 @@ async function discoverLegacyModels(of: TestHost, action: 'refresh' | 'test') {
   await of
     .providers()
     .update(ID, { models: models.map((model) => ({ ...model, isNew: undefined })) })
+  await dropLaterMarks(of)
 }
 
 async function testWithoutKey(of: TestHost) {
@@ -409,6 +424,43 @@ it('does not restore a held key when a peer claims it for a new host', async () 
   await b.sync.sync()
   expect(b.providers().getSecretKey(ID)).toBe(KEY)
 })
+
+it.each([true, false])(
+  'asks nobody for models while the key waits for its address (key sync %s)',
+  async (keys) => {
+    const { gateway, a, b } = await setup(keys ? DOMAINS : ['optional'])
+    await a.sync.sync()
+    await b.sync.sync()
+    await b.providers().update(ID, { endpoints: { chat: OTHER } })
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(a.providers().get(ID)).toMatchObject({ endpoints: { chat: OTHER }, key: { held: true } })
+
+    const from = gateway.requests.length
+    const request = vi.spyOn(probe, 'fetchProviderModels').mockResolvedValue(listing)
+    try {
+      const refresh = a.providers().refreshModels({ providerIds: [ID], force: true })
+      expect(await refresh).toEqual({ updatedIds: [], failedIds: [ID] })
+      await expect(a.providers().syncModels(ID)).rejects.toThrow()
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+    }
+    await a.sync.sync()
+    await a.restart()
+    expect(a.providers().get(ID)?.key.held).toBe(true)
+    expect(a.providers().getSecretKey(ID)).toBeNull()
+    expect((await a.sync.sync()).pushed).toBe(0)
+    const sent = gateway.requests.slice(from).filter(({ step }) => step === 'put')
+    expect(sent.filter(({ path }) => path.includes('/secrets/'))).toEqual([])
+
+    // It was only held: with the address back it is in use again.
+    await b.providers().update(ID, { endpoints: { chat: HERE } })
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(a.providers().getSecretKey(ID)).toBe(KEY)
+  },
+)
 
 it('keeps the same unbound key pending even if it is resent with origins', async () => {
   const { a, b } = await setup()

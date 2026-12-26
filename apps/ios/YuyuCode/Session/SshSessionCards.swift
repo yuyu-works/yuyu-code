@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // MARK: - 普通会话托管 SSH（Managed SSH）三类卡片、摘要行与底部 RequestDock 视图
 // 包含：
@@ -66,11 +66,16 @@ enum SshSessionCopy {
 
 // MARK: - 通用轻量原子视图
 
-/// SSH 卡片中目标服务器折叠/展开标签组（超过 `collapseLimit` 台默认折叠）。
-private struct SshTargetListView: View {
+/// SSH 卡片中目标服务器折叠/展开标签组（超过 `collapseLimit` 台或目标名/地址被截断时进入折叠门，展开后完整换行显示）。
+struct SshTargetListView: View {
   let targets: [SshEntryTarget]
+  var foldId: String = "ssh-targets"
   var collapseLimit: Int = 6
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var expanded = false
+  @State private var shownWidths: [String: FoldHeightSample] = [:]
+  @State private var idealWidths: [String: FoldHeightSample] = [:]
 
   private var shown: [SshEntryTarget] {
     expanded ? targets : Array(targets.prefix(collapseLimit))
@@ -80,14 +85,63 @@ private struct SshTargetListView: View {
     max(0, targets.count - shown.count)
   }
 
+  private func chipKey(for target: SshEntryTarget) -> String {
+    "\(foldId)|\(target.id)|\(target.serverLabel)|\(target.alias)|\(target.endpoint)|\(target.jumpAlias ?? "")"
+  }
+
+  private var measuredChipWidths: [String: SshTargetDisplay.ChipWidth] {
+    var out: [String: SshTargetDisplay.ChipWidth] = [:]
+    for target in shown {
+      let key = chipKey(for: target)
+      let shownW = shownWidths[target.id]?.height(for: key) ?? 0
+      let idealW = idealWidths[target.id]?.height(for: key) ?? 0
+      if shownW > 0, idealW > 0 {
+        out[target.id] = SshTargetDisplay.ChipWidth(shown: shownW, ideal: idealW)
+      }
+    }
+    return out
+  }
+
+  private var isWhole: Bool {
+    SshTargetDisplay.isWhole(
+      targets: targets, collapseLimit: collapseLimit, expanded: expanded, chipWidths: measuredChipWidths)
+  }
+
+  private var hasClippedChip: Bool {
+    SshTargetDisplay.hasClippedChip(targets: shown, chipWidths: measuredChipWidths)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      WrapLayout(spacing: 6, lineSpacing: 6) {
-        ForEach(shown) { target in
-          SshTargetChip(target: target)
+      if expanded {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(targets) { target in
+            SshTargetExpandedRow(target: target)
+          }
+        }
+      } else {
+        WrapLayout(spacing: 6, lineSpacing: 6) {
+          ForEach(shown) { target in
+            let key = chipKey(for: target)
+            SshTargetChip(target: target)
+              .onGeometryChange(
+                for: FoldHeightSample.self,
+                of: { FoldHeightSample(key: key, height: Double($0.size.width)) }
+              ) { shownWidths[target.id] = $0 }
+              .background {
+                SshTargetChip(target: target)
+                  .fixedSize(horizontal: true, vertical: false)
+                  .onGeometryChange(
+                    for: FoldHeightSample.self,
+                    of: { FoldHeightSample(key: key, height: Double($0.size.width)) }
+                  ) { idealWidths[target.id] = $0 }
+                  .hidden()
+                  .accessibilityHidden(true)
+              }
+          }
         }
       }
-      if targets.count > collapseLimit {
+      if targets.count > collapseLimit || hasClippedChip || expanded {
         Button {
           withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
         } label: {
@@ -96,16 +150,33 @@ private struct SshTargetListView: View {
               .font(Typography.icon(12))
             if expanded {
               Text("Show fewer")
-            } else {
+            } else if hiddenCount > 0 {
               Text("Show \(hiddenCount) more servers")
+            } else {
+              Text("Show all")
             }
           }
-          .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+          .font(Typography.scaled(12.5, .medium, relativeTo: .caption, protected: true))
           .foregroundStyle(Palette.ink2)
         }
         .buttonStyle(.plain)
       }
     }
+    .onChange(of: foldId) { old, new in
+      foldGate?.remove(old, owner: foldOwner)
+      expanded = false
+      shownWidths = [:]
+      idealWidths = [:]
+      foldGate?.report(new, owner: foldOwner, whole: targets.isEmpty) {
+        withAnimation(.easeOut(duration: 0.18)) { expanded = true }
+      }
+    }
+    .onChange(of: isWhole, initial: true) { _, next in
+      foldGate?.report(foldId, owner: foldOwner, whole: next) {
+        withAnimation(.easeOut(duration: 0.18)) { expanded = true }
+      }
+    }
+    .onDisappear { foldGate?.remove(foldId, owner: foldOwner) }
   }
 }
 
@@ -118,30 +189,72 @@ private struct SshTargetChip: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     HStack(spacing: 5) {
-      Text(verbatim: target.alias.isEmpty ? target.endpoint : target.alias)
-        .font(Typography.mono(11.5, relativeTo: .caption2).weight(.semibold))
+      Text(verbatim: target.serverLabel)
+        .yuyuFont(.mono(11.5, relativeTo: .caption2, weight: .semibold))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
-      if !target.endpoint.isEmpty && target.endpoint != target.alias {
-        Text(verbatim: target.endpoint)
-          .font(Typography.mono(11, relativeTo: .caption2))
+      if let detail = target.serverDetail {
+        Text(verbatim: detail)
+          .yuyuFont(.mono(11, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
       }
       if let jump = target.jumpAlias, !jump.isEmpty {
-        Text("via \(jump)")
-          .font(Typography.mono(10.5, relativeTo: .caption2))
+        Text("via \(VisibleText.marked(jump))")
+          .yuyuFont(.mono(10.5, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
       }
       if isProd {
         Text("PROD", tableName: "Yuyu")
-          .font(Typography.scaled(9.5, .bold, relativeTo: .caption2))
+          .yuyuFont(.scaled(9.5, .bold, relativeTo: .caption2))
           .foregroundStyle(Palette.danger)
       }
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 4)
+    .background(isProd ? Palette.dangerTint : Palette.subtle, in: shape)
+    .overlay(shape.strokeBorder(isProd ? Palette.dangerBorder : Palette.lineSubtle, lineWidth: 0.5))
+  }
+}
+
+/// 展开后的目标服务器完整信息行：不截断，长服务器名、地址和跳板机名自动换行展示。
+private struct SshTargetExpandedRow: View {
+  let target: SshEntryTarget
+
+  private var isProd: Bool { target.tier == .production }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text(verbatim: target.serverLabel)
+          .yuyuFont(.mono(12, relativeTo: .caption2, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        if isProd {
+          Text("PROD", tableName: "Yuyu")
+            .yuyuFont(.scaled(9.5, .bold, relativeTo: .caption2))
+            .foregroundStyle(Palette.danger)
+            .fixedSize()
+        }
+      }
+      if let detail = target.serverDetail {
+        Text(verbatim: detail)
+          .yuyuFont(.mono(11.5, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let jump = target.jumpAlias, !jump.isEmpty {
+        Text("via \(VisibleText.marked(jump))")
+          .yuyuFont(.mono(11, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 8)
+    .padding(.vertical, 5)
     .background(isProd ? Palette.dangerTint : Palette.subtle, in: shape)
     .overlay(shape.strokeBorder(isProd ? Palette.dangerBorder : Palette.lineSubtle, lineWidth: 0.5))
   }
@@ -159,24 +272,17 @@ private struct SshAccessLevelPill: View {
 /// 等待审批状态小徽章。
 private struct SshWaitingPill: View {
   var body: some View {
-    HStack(spacing: 5) {
-      Circle().fill(Palette.attDot).frame(width: 6, height: 6)
-      Text("Needs approval")
-        .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-        .foregroundStyle(Palette.att)
-    }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 3)
-    .background(Palette.attTint, in: Capsule())
-    .fixedSize()
+    Pill("Needs approval", tone: .warn)
   }
 }
 
-/// SSH 命令代码块：支持等宽展示、横向/纵向限高滚动与一键复制按钮。
+/// SSH 命令代码块：等宽展示，截断处有「…」并可「显示全部」，附一键复制按钮。
 private struct SshCommandBlock: View {
   let command: String
   var cwd: String?
-  var maxHeight: CGFloat = 140
+  var lines = 8
+  var spotId: String? = nil
+  var onWholeChange: ((Bool) -> Void)? = nil
   var onCopied: (() -> Void)?
   @State private var copied = false
 
@@ -184,16 +290,7 @@ private struct SshCommandBlock: View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .top, spacing: 8) {
-        ScrollView {
-          Text(verbatim: command)
-            .font(Typography.mono(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.threadInk)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
+        AskCode(text: command, lines: lines, indent: 0, spotId: spotId, onWholeChange: onWholeChange).padding(.top, -7)
 
         Button(action: copyCommand) {
           Image(icon: copied ? .check : .copy)
@@ -211,13 +308,12 @@ private struct SshCommandBlock: View {
       }
 
       if let cwd, !cwd.isEmpty {
-        HStack(spacing: 5) {
-          Image(icon: .folder).font(Typography.icon(12)).foregroundStyle(Palette.ink3)
-          Text(verbatim: cwd)
-            .font(Typography.mono(11.5, relativeTo: .caption2))
+        HStack(alignment: .top, spacing: 5) {
+          Image(icon: .folder).font(Typography.icon(12)).foregroundStyle(Palette.ink3).padding(.top, 1)
+          Text(verbatim: VisibleText.marked(cwd))
+            .yuyuFont(.mono(11.5, relativeTo: .caption2))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
@@ -307,7 +403,7 @@ private struct SshCanaryPickerBox: View {
           Spacer(minLength: 6)
           Picker("Canary server", selection: $selectedAlias) {
             ForEach(targets) { target in
-              Text(verbatim: target.alias.isEmpty ? target.endpoint : target.alias)
+              Text(verbatim: target.serverLabel)
                 .tag(target.alias)
             }
           }
@@ -333,7 +429,7 @@ private struct SshOutputPreviewBox: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     ScrollView {
-      Text(verbatim: text)
+      Text(verbatim: VisibleText.marked(text))
         .font(Typography.mono(11.5, relativeTo: .caption2))
         .foregroundStyle(Palette.threadInk)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -362,6 +458,7 @@ private struct SshCardSurface<Content: View>: View {
     .padding(13)
     .background(Palette.card, in: shape)
     .overlay(shape.strokeBorder(danger ? Palette.dangerBorder : Palette.line, lineWidth: danger ? 1 : 0.6))
+    .yuyuProtectedSurface()
   }
 }
 
@@ -387,6 +484,7 @@ struct SshAccessCard: View {
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy = false
   @State private var failure: String?
+  @State private var foldGate = RequestFoldGate()
 
   private var durationBinding: Binding<Int> {
     Binding(
@@ -402,7 +500,7 @@ struct SshAccessCard: View {
       SshAccessHeaderView(entry: entry, agentName: model.agentName, hostName: model.host.displayName)
 
       if !entry.reason.isEmpty {
-        Text(verbatim: entry.reason)
+        Text("The agent says: \(VisibleText.marked(entry.reason))")
           .font(Typography.scaled(13.5, relativeTo: .footnote))
           .foregroundStyle(Palette.ink)
           .padding(.horizontal, 10)
@@ -411,7 +509,7 @@ struct SshAccessCard: View {
           .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       }
 
-      SshTargetListView(targets: entry.targets)
+      SshTargetListView(targets: entry.targets, foldId: "ssh-targets:\(entry.id)")
 
       if entry.hasProduction {
         Banner(tone: .bad, icon: .shield) {
@@ -439,45 +537,46 @@ struct SshAccessCard: View {
         }
 
         VStack(spacing: 8) {
-          Button {
-            answer(.allow)
-          } label: {
-            Label("Allow access", image: .check)
-          }
-          .buttonStyle(.primary(.regular, fill: true))
-          .disabled(disabled)
-
           HStack(spacing: 8) {
             Button {
               answer(.deny)
             } label: {
               Label("Deny", image: .close)
             }
-            .buttonStyle(.quiet(.regular, fill: true))
-            .disabled(disabled)
-
-            if entry.requestedLevel == .exec {
-              Button("Allow read-only") {
-                answer(.allowReadOnly)
-              }
-              .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(disabled)
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
+            Button {
+              answer(.allow)
+            } label: {
+              Label("Allow access", image: .check)
             }
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
+          }
+          if entry.requestedLevel == .exec {
+            Button("Allow read-only") {
+              answer(.allowReadOnly)
+            }
+            .buttonStyle(.secondary(.regular, fill: true))
           }
         }
+        .disabled(disabled)
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
     .failureAlert($failure)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("SSH access request"))
   }
 
   private func answer(_ decision: SshAccessDecision) {
+    if decision != .deny, foldGate.revealIfFolded() { return }
     busy = true
     let duration = model.requestDrafts.sshAccessDuration(for: entry)
     Task {
       defer { busy = false }
-      if decision != .deny, !(await AppLock.mayAllow()) { return }
+      if decision != .deny {
+        guard await AppLock.mayAllow(), model.isOpenEntry(entry.id) else { return }
+      }
       do {
         try await model.host.client.answerSshAccess(
           model.id, entryId: entry.id, decision: decision,
@@ -512,13 +611,13 @@ private struct SshAccessHeaderView: View {
         WrapLayout(spacing: 5, lineSpacing: 5) {
           SshAccessLevelPill(level: entry.requestedLevel)
           if let group = entry.groupLabel, !group.isEmpty {
-            KindTag(Text(verbatim: group))
+            KindTag(Text(verbatim: VisibleText.marked(group)))
           }
           if entry.hasProduction {
             Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
           }
         }
-        Text("\(entry.targets.count) servers on \(hostName)")
+        Text("\(entry.targets.count) servers on \(VisibleText.marked(hostName))")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
       }
@@ -627,11 +726,11 @@ struct SshAccessLine: View {
         DoneLineBox {
           ForEach(entry.targets) { target in
             HStack(spacing: 6) {
-              Text(verbatim: target.alias.isEmpty ? target.endpoint : target.alias)
+              Text(verbatim: target.serverLabel)
                 .font(Typography.mono(12, relativeTo: .caption).weight(.semibold))
                 .foregroundStyle(Palette.threadInk)
-              if !target.endpoint.isEmpty && target.endpoint != target.alias {
-                Text(verbatim: target.endpoint)
+              if let detail = target.serverDetail {
+                Text(verbatim: detail)
                   .font(Typography.mono(11.5, relativeTo: .caption2))
                   .foregroundStyle(Palette.threadMuted)
                   .lineLimit(1)
@@ -703,6 +802,9 @@ struct SshExecApprovalCard: View {
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy = false
   @State private var failure: String?
+  @State private var commandWhole = false
+  @State private var shownSubject: OpenedSubject?
+  @State private var foldGate = RequestFoldGate()
 
   private var canaryEnabledBinding: Binding<Bool> {
     Binding(
@@ -727,7 +829,7 @@ struct SshExecApprovalCard: View {
     }
     if useCanary {
       let alias = canaryAliasBinding.wrappedValue
-      return String(localized: "Run canary on \(alias)")
+      return String(localized: "Run canary on \(VisibleText.marked(alias))")
     }
     return String(localized: "Run on all \(entry.targets.count) servers")
   }
@@ -740,11 +842,14 @@ struct SshExecApprovalCard: View {
         SshHighRiskBanner(matches: entry.highRiskMatches)
       }
 
-      SshCommandBlock(command: entry.command, cwd: entry.cwd) {
+      SshCommandBlock(
+        command: entry.command, cwd: entry.cwd, spotId: AskedSpot.sshExecId(entry.id),
+        onWholeChange: { commandWhole = $0 }
+      ) {
         model.flash(String(localized: "Command copied."))
       }
 
-      SshTargetListView(targets: entry.targets)
+      SshTargetListView(targets: entry.targets, foldId: "ssh-targets:\(entry.id)")
 
       if !answersInDock {
         if let expiresAt = entry.expiresAt, expiresAt > 0 {
@@ -766,28 +871,73 @@ struct SshExecApprovalCard: View {
           } label: {
             Label("Cancel", image: .close)
           }
-          .buttonStyle(.quiet(.regular, fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
           .disabled(disabled)
 
           Button {
-            answer(.run)
+            runTapped()
           } label: {
             Label {
               Text(verbatim: primaryTitle)
             } icon: {
-              Image(icon: entry.isHighRisk ? .alert : .check)
+              Image(icon: .check)
             }
           }
-          .buttonStyle(
-            YuyuButtonStyle(kind: entry.isHighRisk ? .danger : .primary, size: .regular, fill: true)
-          )
+          .buttonStyle(RequestButtonStyle(kind: entry.isHighRisk ? .allowOutline : .allow, fill: true))
           .disabled(disabled)
         }
+      }
+    }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in
+      foldGate.reset(keeping: currentId)
+      if let shownSubject, !shownSubject.matches(currentRequestKey: currentId) {
+        self.shownSubject = nil
+      }
+    }
+    .drawer(item: $shownSubject) { opened in
+      let liveAnswers =
+        opened.matches(currentRequestKey: entry.id)
+        ? drawerAnswers.guarded(for: opened, currentKey: { entry.id }, dismiss: { shownSubject = nil })
+        : []
+      SubjectDrawer(
+        subject: opened.subject,
+        answers: liveAnswers,
+        stillCurrent: { opened.matches(currentRequestKey: entry.id) },
+        onStale: { shownSubject = nil }
+      ) {
+        shownSubject = nil
       }
     }
     .failureAlert($failure)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("SSH command approval"))
+  }
+
+  private var drawerAnswers: [RequestAnswer] {
+    let subject = AskedSubject(command: entry.command)
+    return [
+      RequestAnswer(
+        id: "run", title: Text(verbatim: primaryTitle), icon: .check, role: .main,
+        outlined: entry.isHighRisk, allows: true, missing: subject.isIncomplete ? subject : nil
+      ) {
+        answer(.run)
+      },
+      RequestAnswer(id: "deny", title: Text("Cancel"), icon: .close, role: .decline) {
+        answer(.deny)
+      },
+    ]
+  }
+
+  private func runTapped() {
+    if foldGate.revealIfFolded() { return }
+    let subject = AskedSubject(command: entry.command)
+    let cardShown = AskedSpot.isShown(AskedSpot.sshExecId(entry.id)) ?? commandWhole
+    if !subject.allowsInOneStep(lineFits: false, cardShown: cardShown) {
+      shownSubject = OpenedSubject(requestKey: entry.id, subject: subject, answered: true)
+      return
+    }
+    answer(.run)
   }
 
   private func answer(_ decision: SshExecDecision) {
@@ -796,7 +946,9 @@ struct SshExecApprovalCard: View {
     let alias = model.requestDrafts.sshExecCanaryTarget(for: entry)
     Task {
       defer { busy = false }
-      if decision == .run, !(await AppLock.mayAllow()) { return }
+      if decision == .run {
+        guard await AppLock.mayAllow(), model.isOpenEntry("\(entry.id):exec") else { return }
+      }
       do {
         try await model.host.client.answerSshExec(
           model.id, entryId: entry.id, decision: decision,
@@ -913,11 +1065,12 @@ struct SshCanaryReviewCard: View {
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy = false
   @State private var failure: String?
+  @State private var foldGate = RequestFoldGate()
 
   private var canary: SshExecNodeOutcome? { entry.canaryResult }
   private var failed: Bool { entry.canaryFailed }
   private var remainingCount: Int { entry.remainingAfterCanary }
-  private var alias: String { canary?.alias ?? entry.resolvedCanaryAlias }
+  private var alias: String { VisibleText.marked(canary?.alias ?? entry.resolvedCanaryAlias) }
   private var preview: String { SshSessionCopy.nodeOutputPreview(canary) }
   private var disabled: Bool { busy || !model.host.state.isConnected }
 
@@ -928,15 +1081,17 @@ struct SshCanaryReviewCard: View {
       HStack(alignment: .top, spacing: 9) {
         Tile(icon: failed ? .alert : .checkCircle, tone: failed ? .bad : .ok, size: .small)
         VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 6) {
+          HStack(alignment: .top, spacing: 6) {
             if failed {
               Text("Canary failed on \(alias)")
-                .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
+                .yuyuFont(.scaled(14.5, .semibold, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
             } else {
               Text("Canary succeeded on \(alias)")
-                .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
+                .yuyuFont(.scaled(14.5, .semibold, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             SshWaitingPill()
@@ -946,6 +1101,10 @@ struct SshCanaryReviewCard: View {
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
         }
+      }
+
+      if !entry.targets.isEmpty {
+        SshTargetListView(targets: entry.targets, foldId: "ssh-rollout-targets:\(entry.id)")
       }
 
       if let errorText = canary?.error, !errorText.isEmpty {
@@ -987,15 +1146,15 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Abort rollout", image: .close)
             }
-            .buttonStyle(.primary(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
             .disabled(disabled)
 
             Button {
               answer(.continue)
             } label: {
-              Label("Continue anyway (\(remainingCount))", image: .alert)
+              Label("Continue anyway (\(remainingCount))", image: .check)
             }
-            .buttonStyle(.danger(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .allowOutline, fill: true))
             .disabled(disabled)
           }
         } else {
@@ -1005,7 +1164,7 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Abort (\(remainingCount) skipped)", image: .close)
             }
-            .buttonStyle(.quiet(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
             .disabled(disabled)
 
             Button {
@@ -1013,22 +1172,27 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Continue on remaining \(remainingCount)", image: .check)
             }
-            .buttonStyle(.primary(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
             .disabled(disabled)
           }
         }
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
     .failureAlert($failure)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("SSH canary verification"))
   }
 
   private func answer(_ decision: SshRolloutDecision) {
+    if decision == .continue, foldGate.revealIfFolded() { return }
     busy = true
     Task {
       defer { busy = false }
-      if decision == .continue, !(await AppLock.mayAllow()) { return }
+      if decision == .continue {
+        guard await AppLock.mayAllow(), model.isOpenEntry("\(entry.id):rollout") else { return }
+      }
       do {
         try await model.host.client.answerSshRollout(model.id, entryId: entry.id, decision: decision)
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
@@ -1181,12 +1345,15 @@ struct SshAlertCard: View {
   let hostName: String
 
   var body: some View {
-    switch entry.alertKind {
-    case .hostKeyMismatch:
-      SshHostKeyMismatchCard(entry: entry, hostName: hostName)
-    case .unverifiedHost:
-      SshUnverifiedHostCard(entry: entry, hostName: hostName)
+    Group {
+      switch entry.alertKind {
+      case .hostKeyMismatch:
+        SshHostKeyMismatchCard(entry: entry, hostName: hostName)
+      case .unverifiedHost:
+        SshUnverifiedHostCard(entry: entry, hostName: hostName)
+      }
     }
+    .yuyuProtectedSurface()
   }
 }
 
@@ -1321,6 +1488,7 @@ struct SshAccessDock<Trail: View>: View {
   let computer: String
   @ViewBuilder let trail: Trail
   @Binding var answered: Int
+  @State private var foldGate = RequestFoldGate()
 
   private var durationBinding: Binding<Int> {
     Binding(
@@ -1339,12 +1507,12 @@ struct SshAccessDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             SshAccessLevelPill(level: entry.requestedLevel)
             if let group = entry.groupLabel, !group.isEmpty {
-              KindTag(Text(verbatim: group))
+              KindTag(Text(verbatim: VisibleText.marked(group)))
             }
             if entry.hasProduction {
               Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
@@ -1352,13 +1520,13 @@ struct SshAccessDock<Trail: View>: View {
           }
 
           if !entry.reason.isEmpty {
-            Text(verbatim: entry.reason)
+            Text("The agent says: \(VisibleText.marked(entry.reason))")
               .font(Typography.scaled(13, relativeTo: .footnote))
               .foregroundStyle(Palette.ink2)
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          SshTargetListView(targets: entry.targets)
+          SshTargetListView(targets: entry.targets, foldId: "ssh-targets:\(entry.id)")
 
           if entry.hasProduction {
             Banner(tone: .bad, icon: .shield) {
@@ -1382,26 +1550,23 @@ struct SshAccessDock<Trail: View>: View {
         .padding(.vertical, 2)
       }
     } actions: {
-      DockActions {
-        Button {
-          submit(.allow)
-        } label: {
-          Label("Allow access", image: .check)
-        }
-        .buttonStyle(.dock(.primary))
-        .tint(Palette.primaryInk)
-      } others: {
-        Button {
-          submit(.deny)
-        } label: {
-          Label {
-            Text("Deny")
-          } icon: {
-            Image(icon: .close).foregroundStyle(Palette.dangerStrong)
+      VStack(spacing: 8) {
+        DockActions(steps: true) {
+          Button {
+            submit(.allow)
+          } label: {
+            Label("Allow access", image: .check)
           }
+          .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
+        } others: {
+          Button {
+            submit(.deny)
+          } label: {
+            Label("Deny", image: .close)
+          }
+          .buttonStyle(.dock(.deny))
         }
-        .buttonStyle(.dock(.secondary))
-        .tint(Palette.ink)
 
         if entry.requestedLevel == .exec {
           Button {
@@ -1415,12 +1580,16 @@ struct SshAccessDock<Trail: View>: View {
           }
           .buttonStyle(.dock(.secondary))
           .tint(Palette.ink)
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
   }
 
   private func submit(_ decision: SshAccessDecision) {
+    if decision != .deny, foldGate.revealIfFolded() { return }
     answered += 1
     let duration = drafts.sshAccessDuration(for: entry)
     answerer.sshAccess(entry.id, decision: decision, durationMinutes: decision == .deny ? nil : duration)
@@ -1434,6 +1603,8 @@ struct SshExecDock<Trail: View>: View {
   let answerer: RequestAnswerer
   @ViewBuilder let trail: Trail
   @Binding var answered: Int
+  @State private var shownSubject: OpenedSubject?
+  @State private var foldGate = RequestFoldGate()
 
   private var canaryEnabledBinding: Binding<Bool> {
     Binding(
@@ -1456,7 +1627,7 @@ struct SshExecDock<Trail: View>: View {
     }
     if useCanary {
       let alias = canaryAliasBinding.wrappedValue
-      return String(localized: "Run canary on \(alias)")
+      return String(localized: "Run canary on \(VisibleText.marked(alias))")
     }
     return String(localized: "Run on all \(entry.targets.count) servers")
   }
@@ -1471,7 +1642,7 @@ struct SshExecDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           if entry.isHighRisk || entry.hasProduction || entry.fullAccessOverride {
             WrapLayout(spacing: 5, lineSpacing: 5) {
@@ -1485,9 +1656,10 @@ struct SshExecDock<Trail: View>: View {
             SshHighRiskBanner(matches: entry.highRiskMatches)
           }
 
-          SshCommandBlock(command: entry.command, cwd: entry.cwd, maxHeight: 110)
+          SshCommandBlock(
+            command: entry.command, cwd: entry.cwd, lines: 6, spotId: AskedSpot.sshExecId(entry.id))
 
-          SshTargetListView(targets: entry.targets)
+          SshTargetListView(targets: entry.targets, foldId: "ssh-targets:\(entry.id)")
 
           if entry.supportsCanary {
             SshCanaryPickerBox(
@@ -1500,33 +1672,73 @@ struct SshExecDock<Trail: View>: View {
         .padding(.vertical, 2)
       }
     } actions: {
-      let primaryKind: YuyuButtonStyle.Kind = entry.isHighRisk ? .danger : .primary
-      DockActions {
+      DockActions(steps: true) {
         Button {
-          submit(.run)
+          runTapped()
         } label: {
           Label {
             Text(verbatim: primaryTitle)
           } icon: {
-            Image(icon: entry.isHighRisk ? .alert : .check)
+            Image(icon: .check)
           }
         }
-        .buttonStyle(.dock(primaryKind))
-        .tint(entry.isHighRisk ? Palette.danger : Palette.primaryInk)
+        .buttonStyle(.dock(entry.isHighRisk ? .allowOutline : .allow))
+        .disabled(foldGate.hasUnscrolledOverflow)
       } others: {
         Button {
           submit(.deny)
         } label: {
-          Label {
-            Text("Cancel")
-          } icon: {
-            Image(icon: .close).foregroundStyle(Palette.dangerStrong)
-          }
+          Label("Cancel", image: .close)
         }
-        .buttonStyle(.dock(.secondary))
-        .tint(Palette.ink)
+        .buttonStyle(.dock(.deny))
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in
+      foldGate.reset(keeping: currentId)
+      if let shownSubject, !shownSubject.matches(currentRequestKey: currentId) {
+        self.shownSubject = nil
+      }
+    }
+    .drawer(item: $shownSubject) { opened in
+      let liveAnswers =
+        opened.matches(currentRequestKey: entry.id)
+        ? drawerAnswers.guarded(for: opened, currentKey: { entry.id }, dismiss: { shownSubject = nil })
+        : []
+      SubjectDrawer(
+        subject: opened.subject,
+        answers: liveAnswers,
+        stillCurrent: { opened.matches(currentRequestKey: entry.id) },
+        onStale: { shownSubject = nil }
+      ) {
+        shownSubject = nil
+      }
+    }
+  }
+
+  private var drawerAnswers: [RequestAnswer] {
+    let subject = AskedSubject(command: entry.command)
+    return [
+      RequestAnswer(
+        id: "run", title: Text(verbatim: primaryTitle), icon: .check, role: .main,
+        outlined: entry.isHighRisk, allows: true, missing: subject.isIncomplete ? subject : nil
+      ) {
+        submit(.run)
+      },
+      RequestAnswer(id: "deny", title: Text("Cancel"), icon: .close, role: .decline) {
+        submit(.deny)
+      },
+    ]
+  }
+
+  private func runTapped() {
+    if foldGate.revealIfFolded() { return }
+    let subject = AskedSubject(command: entry.command)
+    if !subject.allowsInOneStep(lineFits: false, cardShown: AskedSpot.isShown(AskedSpot.sshExecId(entry.id))) {
+      shownSubject = OpenedSubject(requestKey: entry.id, subject: subject, answered: true)
+      return
+    }
+    submit(.run)
   }
 
   private func submit(_ decision: SshExecDecision) {
@@ -1547,11 +1759,12 @@ struct SshRolloutDock<Trail: View>: View {
   let answerer: RequestAnswerer
   @ViewBuilder let trail: Trail
   @Binding var answered: Int
+  @State private var foldGate = RequestFoldGate()
 
   private var canary: SshExecNodeOutcome? { entry.canaryResult }
   private var failed: Bool { entry.canaryFailed }
   private var remainingCount: Int { entry.remainingAfterCanary }
-  private var alias: String { canary?.alias ?? entry.resolvedCanaryAlias }
+  private var alias: String { VisibleText.marked(canary?.alias ?? entry.resolvedCanaryAlias) }
   private var preview: String { SshSessionCopy.nodeOutputPreview(canary) }
 
   var body: some View {
@@ -1572,8 +1785,11 @@ struct SshRolloutDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
+          if !entry.targets.isEmpty {
+            SshTargetListView(targets: entry.targets, foldId: "ssh-rollout-targets:\(entry.id)")
+          }
           Text("exit \(codeText) · \(msText) ms · \(remainingCount) remaining")
             .font(Typography.mono(11.5, relativeTo: .caption2))
             .foregroundStyle(Palette.ink3)
@@ -1616,16 +1832,15 @@ struct SshRolloutDock<Trail: View>: View {
           } label: {
             Label("Abort rollout", image: .stopCircle)
           }
-          .buttonStyle(.dock(.primary))
-          .tint(Palette.primaryInk)
+          .buttonStyle(.dock(.deny))
         } others: {
           Button {
             submit(.continue)
           } label: {
             Label("Continue anyway (^[\(remainingCount) server](inflect: true))", image: .play)
           }
-          .buttonStyle(.dock(.danger))
-          .tint(Palette.danger)
+          .buttonStyle(.dock(.allowOutline))
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       } else {
         DockActions {
@@ -1634,26 +1849,24 @@ struct SshRolloutDock<Trail: View>: View {
           } label: {
             Label("Continue on remaining \(remainingCount)", image: .check)
           }
-          .buttonStyle(.dock(.primary))
-          .tint(Palette.primaryInk)
+          .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
         } others: {
           Button {
             submit(.stop)
           } label: {
-            Label {
-              Text("Abort (\(remainingCount) skipped)")
-            } icon: {
-              Image(icon: .close).foregroundStyle(Palette.dangerStrong)
-            }
+            Label("Abort (\(remainingCount) skipped)", image: .close)
           }
-          .buttonStyle(.dock(.secondary))
-          .tint(Palette.ink)
+          .buttonStyle(.dock(.deny))
         }
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
   }
 
   private func submit(_ decision: SshRolloutDecision) {
+    if decision == .continue, foldGate.revealIfFolded() { return }
     answered += 1
     answerer.sshRollout(entry.id, decision: decision)
   }

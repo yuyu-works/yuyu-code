@@ -28,6 +28,12 @@ export const LOG_LIMITS = {
   messageChars: 64 * 1024,
 }
 
+/**
+ * The field of a record's data for what stays on this computer, such as the name of the relay a
+ * device came over: a problem report goes without it.
+ */
+export const LOCAL_ONLY = 'local'
+
 /** Detailed records, which hold agents' messages, are in files named with this prefix. */
 export const VERBOSE_PREFIX = 'verbose-'
 
@@ -187,6 +193,11 @@ export function removeLogSecret(value: string): void {
 export function addLogSecretSource(source: () => Iterable<string>): () => void {
   secretSources.add(source)
   return () => void secretSources.delete(source)
+}
+
+/** The values masked in this process's log now, for a redactor of text that is shown elsewhere. */
+export function logSecrets(): Iterable<string> {
+  return heldSecrets()
 }
 
 /** Text masked as this process masks its log, with the secrets it holds now. */

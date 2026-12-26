@@ -3,6 +3,7 @@
 // few sizes, so the relay learns only those. A message too long for one frame spans several.
 
 import { MAX_NOISE_MESSAGE, type TransportCiphers } from './noise'
+import { wholeJson } from '../whole-text'
 
 /** The longest message, joined from its frames or inflated. */
 export const MAX_MESSAGE = 32 * 1024 * 1024
@@ -45,8 +46,8 @@ export interface ChannelHandlers {
   /** Takes each transport message to send, in order. */
   write: (frame: Uint8Array) => void
   message: (message: ChannelMessage) => void
-  /** A frame came of a message longer than one. */
-  part?: () => void
+  /** A frame came of a message longer than one; `long` once as much came as a full one carries. */
+  part?: (long: boolean) => void
   /** The channel has ended for good, for the caller to close its connection. */
   end: (error: Error) => void
 }
@@ -114,7 +115,7 @@ function encode(message: ChannelMessage): { kind: number; body: Uint8Array } {
   if (message.kind === 'json') {
     const json = JSON.stringify(message.value) as string | undefined
     if (json === undefined) throw new TypeError('Channel message is not JSON')
-    const body = new TextEncoder().encode(json)
+    const body = new TextEncoder().encode(wholeJson(json))
     checkLength(body.length)
     return { kind: JSON_KIND, body }
   }
@@ -343,12 +344,13 @@ export class Channel {
     partial.length += end - HEADER
     if (partial.length > MAX_MESSAGE) throw new Error('Channel message is longer than 32 MiB')
     partial.parts.push(frame.subarray(HEADER, end))
+    const long = partial.length >= BYTES_PER_FRAME
     if (flags & MORE) {
       this.partial = partial
-      this.handlers.part?.()
+      this.handlers.part?.(long)
       return
     }
-    if (this.partial) this.handlers.part?.()
+    if (this.partial) this.handlers.part?.(long)
     this.partial = null
     this.handlers.message(await decode(kind, concat(partial.parts, partial.length)))
   }

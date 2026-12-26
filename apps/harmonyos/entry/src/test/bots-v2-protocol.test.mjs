@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { openApp } from './app-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
@@ -591,11 +593,11 @@ test('AppStore coordinates BotScreens visibility, optimistic unread clearing, an
   const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
+    'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
+    { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];
@@ -796,7 +798,7 @@ test('BotProtocol & LiveSessions support webhook auth modes, MCP tool grants, re
 });
 
 test('a message longer than the host takes as text goes whole as content', () => {
-  const host = readFileSync(new URL('../../../../../src/agent-host/validate.ts', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../../../../../src/agent-host/validate/fields.ts', import.meta.url), 'utf8');
   const limit = Number(/const TEXT_CHARS = ([\d_]+)/.exec(host)[1].replaceAll('_', ''));
   const wire = new LiveSessions();
   const file = { id: 'att-1', name: 'quote.pdf', type: 'application/pdf' };
@@ -821,14 +823,15 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
-  const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
+  const Store = factory({ snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
+    { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];
@@ -906,4 +909,511 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   rejectFallback = true;
   await store.resolvePermission('h1/s-work', 'p-1', 'allow');
   assert.equal(store.isBotWorkDirectRestricted('h1/s-work'), true);
+});
+
+test('AppStore resolves cross-host bot_work homeHostId without confusing duplicate Bot IDs or forwarding unknown approvals', async () => {
+  const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
+    .replace(/^@Observed\r?\n/gm, ''))
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  const factory = new Function('notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+    'buildGlobalNeedItems', 'collectWaitingBotWork', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
+    'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER', 'effectiveAppLanguageTag', 'relayRegions',
+    'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
+  const Store = factory({ snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    buildGlobalNeedItems, collectWaitingBotWork, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
+    'hostFilter', 'homeBotOrder', () => 'en', { knownRegionRows: () => [] },
+    { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
+
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const DEVICE_A = '11111111111111111111111111111111';
+  const DEVICE_UNKNOWN = '99999999999999999999999999999999';
+
+  const store = new Store();
+  const calls = [];
+  const wireA = new LiveSessions(HOST_A, 'Studio A');
+  const wireB = new LiveSessions(HOST_B, 'Laptop B');
+  store.hosts = [
+    { id: HOST_A, name: 'Studio A', connection: 'direct', signal: 'connected' },
+    { id: HOST_B, name: 'Laptop B', connection: 'direct', signal: 'connected' },
+  ];
+  store.clients.set(HOST_A, {
+    wire: wireA,
+    close() { wireA.reset(); },
+    async call(req) {
+      calls.push({ hostId: HOST_A, req });
+      return wireA.receive({ type: 'response', id: req.id, result: null });
+    },
+  });
+  store.clients.set(HOST_B, {
+    wire: wireB,
+    close() { wireB.reset(); },
+    async call(req) {
+      calls.push({ hostId: HOST_B, req });
+      if (req.method === 'permissions.respond') {
+        const err = new Error('restricted');
+        err.code = 'restricted';
+        throw err;
+      }
+      return wireB.receive({ type: 'response', id: req.id, result: null });
+    },
+  });
+
+  // Both computers have a synced Bot with the same raw ID 'bot-dev'.
+  store.bots = [
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a', chats: [] }), HOST_A),
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Beta Bot', mainSessionId: 's-main-b', chats: [] }), HOST_B),
+  ];
+  store.botRequests = [
+    {
+      id: 'req-from-a', hostId: HOST_A, botId: 'bot-dev', title: 'Fix CI', prompt: '',
+      source: { kind: 'main', sessionId: 's-main-a' },
+      targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
+      projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
+      scope: { level: 'commands', web: false }, worktree: false,
+      sessionId: 's-work-from-a', status: 'waiting_user', createdAt: 1, updatedAt: 2,
+    },
+  ];
+  const crossFromA = {
+    id: `${HOST_B}/s-work-from-a`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Fix CI', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, requestId: 'req-from-a', botName: 'Snapshot A' },
+    phase: 'needs_you', status: 'running', updatedAt: 2, unread: false, pendingRequestCount: 1,
+  };
+  const crossNoReq = {
+    id: `${HOST_B}/s-work-old`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Old work', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, botName: 'Snapshot A' },
+    phase: 'idle', status: 'idle', updatedAt: 1, unread: false, pendingRequestCount: 0,
+  };
+  const crossUnknown = {
+    id: `${HOST_B}/s-work-unknown`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Mystery work', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_UNKNOWN, requestId: 'req-unknown', botName: 'Third Bot' },
+    phase: 'needs_you', status: 'running', updatedAt: 3, unread: false, pendingRequestCount: 1,
+  };
+  store.sessions = [crossFromA, crossNoReq, crossUnknown];
+  store.botSessions = [crossFromA, crossNoReq, crossUnknown];
+  const makeThread = (sid) => ({
+    sessionId: sid, hostId: HOST_B, fullSessionId: `${HOST_B}/${sid}`, seq: 1, hasOlder: false,
+    origin: 'bot_work',
+    entries: [{
+      id: `perm-${sid}`, kind: 'permission', createdAt: 1,
+      permission: {
+        requestId: `p-${sid}`, sessionId: sid, actionKind: 'execute', title: 'Run tests', summary: 'npm test',
+        options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once', tone: 'primary' }],
+      },
+    }],
+  });
+  store.threads[`${HOST_B}/s-work-from-a`] = makeThread('s-work-from-a');
+  store.threads[`${HOST_B}/s-work-unknown`] = makeThread('s-work-unknown');
+
+  // 1. Resolves DEVICE_A -> HOST_A via A's Bot + request (and sibling session without requestId).
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossFromA.bot), HOST_A);
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossNoReq.bot), HOST_A);
+  assert.equal(store.botById(store.resolveBotHomeHost(HOST_B, crossFromA.bot), 'bot-dev')?.name, 'Alpha Bot');
+
+  // Restricted direct approval on s-work-from-a falls back to HOST_A/s-main-a, NEVER HOST_B/s-main-b.
+  await store.resolvePermission(`${HOST_B}/s-work-from-a`, 'p-s-work-from-a', 'allow');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].hostId, HOST_B);
+  assert.equal(calls[0].req.params.sessionId, 's-work-from-a');
+  assert.equal(calls[1].hostId, HOST_A);
+  assert.equal(calls[1].req.params.sessionId, 's-main-a');
+
+  // 2. When requests are gone, twoWayHostId from remote.changed still resolves DEVICE_A -> HOST_A.
+  store.botRequests = [];
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossNoReq.bot), DEVICE_A);
+  store.receiveUpdate(HOST_B, {
+    remoteChanged: {
+      state: 'on', hostName: 'Laptop B', online: [DEVICE_A],
+      devices: [{ id: DEVICE_A, name: 'Studio A', platform: 'macOS', kind: 'desktop', twoWayHostId: HOST_A }],
+      relay: { state: 'off' },
+    },
+  });
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossNoReq.bot), HOST_A);
+
+  // 3. Unrecognized DEVICE_UNKNOWN stays as-is, never hijacks HOST_B's same-ID Beta Bot,
+  //    and restricted approval does NOT forward to HOST_B/s-main-b or HOST_A/s-main-a.
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossUnknown.bot), DEVICE_UNKNOWN);
+  assert.equal(store.hasPairedHost(DEVICE_UNKNOWN), false);
+  assert.equal(store.botById(DEVICE_UNKNOWN, 'bot-dev'), undefined);
+  calls.length = 0;
+  await store.resolvePermission(`${HOST_B}/s-work-unknown`, 'p-s-work-unknown', 'allow');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].hostId, HOST_B);
+  assert.equal(calls[0].req.params.sessionId, 's-work-unknown');
+  assert.equal(store.isBotWorkDirectRestricted(`${HOST_B}/s-work-unknown`), true);
+
+  // 4. collectWaitingBotWork & buildGlobalNeedItems keep duplicate Bot IDs and unknown senders distinct.
+  const waiting = store.waitingBotWorkItems(store.bots);
+  const forA = waiting.find((w) => w.fullSessionId === `${HOST_B}/s-work-from-a`);
+  assert.ok(forA);
+  assert.equal(forA.homeHostId, HOST_A);
+  assert.equal(forA.botName, 'Alpha Bot');
+  assert.equal(waiting.find((w) => w.fullSessionId === `${HOST_B}/s-work-unknown`), undefined);
+
+  const needs = store.globalNeedItems();
+  const needFromA = needs.find((n) => n.sessionId === `${HOST_B}/s-work-from-a`);
+  const needUnknown = needs.find((n) => n.sessionId === `${HOST_B}/s-work-unknown`);
+  assert.ok(needFromA);
+  assert.equal(needFromA.botHomeHostId, HOST_A);
+  assert.equal(needFromA.botName, 'Alpha Bot');
+  assert.ok(needUnknown);
+  assert.equal(needUnknown.botHomeHostId, DEVICE_UNKNOWN);
+  assert.equal(needUnknown.botName, 'Third Bot');
+
+  // 5. Same-host refs (absent/blank homeHostId) never build host snapshots, and batch callers
+  //    (waitingBotWorkItems / globalNeedItems) build snapshots at most once per pass.
+  const origSnapshots = store.botHomeHostSnapshots.bind(store);
+  let snapshotBuilds = 0;
+  store.botHomeHostSnapshots = () => {
+    snapshotBuilds++;
+    return origSnapshots();
+  };
+  assert.equal(store.resolveBotHomeHost(HOST_B, undefined), HOST_B);
+  assert.equal(store.resolveBotHomeHost(HOST_B, { botId: 'bot-dev', role: 'work' }), HOST_B);
+  assert.equal(store.resolveBotHomeHost(HOST_B, { botId: 'bot-dev', role: 'work', homeHostId: '  ' }), HOST_B);
+  assert.equal(store.resolveBotForSession(HOST_B, { botId: 'bot-dev', role: 'work' })?.name, 'Beta Bot');
+  assert.equal(snapshotBuilds, 0, 'empty homeHostId must skip botHomeHostSnapshots');
+
+  // Batch helpers skip building completely when all sessions are same-host.
+  const sameHostWork = {
+    id: `${HOST_B}/s-work-local`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Local work', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', botName: 'Beta Bot' },
+    phase: 'needs_you', status: 'running', updatedAt: 4, unread: false, pendingRequestCount: 1,
+  };
+  store.sessions = [sameHostWork];
+  store.botSessions = [sameHostWork];
+  store.waitingBotWorkItems(store.bots);
+  store.globalNeedItems();
+  assert.equal(snapshotBuilds, 0, 'same-host batch aggregation must not build host snapshots');
+
+  // Batch helpers build snapshots only once when multiple cross-host sessions are resolved in one pass.
+  store.sessions = [crossFromA, crossNoReq, crossUnknown];
+  store.botSessions = [crossFromA, crossNoReq, crossUnknown];
+  store.globalNeedItems();
+  assert.equal(snapshotBuilds, 1, 'globalNeedItems should build host snapshots at most once per pass');
+});
+
+test('AppStore excludes computer-unpaired hosts from Bot home resolution and clears remoteAccessStatusByHost', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const DEVICE_A = '11111111111111111111111111111111';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'connected');
+  store.showHost(savedB, 'connected');
+  store.bots = [
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a', chats: [] }), HOST_A),
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Beta Bot', mainSessionId: 's-main-b', chats: [] }), HOST_B),
+  ];
+  store.receiveUpdate(HOST_B, {
+    remoteChanged: {
+      state: 'on', hostName: 'Laptop B', online: [DEVICE_A],
+      devices: [{ id: DEVICE_A, name: 'Studio A', platform: 'macOS', kind: 'desktop', twoWayHostId: HOST_A }],
+      relay: { state: 'off' },
+    },
+  });
+  const crossRef = { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, botName: 'Snapshot A' };
+  const directHostARef = { botId: 'bot-dev', role: 'work', homeHostId: HOST_A, botName: 'Snapshot A' };
+
+  // Ordinary disconnect keeps A recognized as paired Bot home host.
+  store.showHost(savedA, 'offline', 'stopping');
+  assert.equal(store.hasPairedHost(HOST_A), true);
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossRef), HOST_A);
+  assert.equal(store.resolveBotForSession(HOST_B, crossRef)?.name, 'Alpha Bot');
+
+  // Unpaired by computer (removed / rejected / other_account) excludes A even while A stays in hosts list.
+  for (const reason of ['removed', 'rejected', 'other_account']) {
+    store.showHost(savedA, 'offline', reason);
+    assert.equal(store.hasPairedHost(HOST_A), false, reason);
+    assert.equal(store.resolveBotHomeHost(HOST_B, crossRef), DEVICE_A, reason);
+    assert.equal(store.resolveBotForSession(HOST_B, crossRef), undefined, reason);
+    assert.equal(store.resolveBotForSession(HOST_B, directHostARef), undefined, reason);
+  }
+
+  // When B itself is unpaired by the computer, its cached remoteAccessStatusByHost is cleared.
+  assert.ok(store.remoteAccessStatusByHost[HOST_B]);
+  store.showHost(savedB, 'offline', 'removed');
+  assert.equal(store.remoteAccessStatusByHost[HOST_B], undefined);
+});
+
+test('AppStore emitTurnCompletions targets home host for paired Bot links and session host when home host is unpaired', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const DEVICE_A = '11111111111111111111111111111111';
+  const DEVICE_UNKNOWN = '99999999999999999999999999999999';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'connected');
+  store.showHost(savedB, 'connected');
+  store.personalAgentSupportedByHost = { [HOST_A]: true, [HOST_B]: true };
+  store.bots = [
+    parseBotView(sampleBotWire({
+      id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a',
+      chats: [{ id: 'c-a', kind: 'user', sessionId: 's-chat-a', title: 'Alpha Chat', archived: false, createdAt: 1, updatedAt: 1 }],
+    }), HOST_A),
+    parseBotView(sampleBotWire({
+      id: 'bot-dev', name: 'Beta Bot', mainSessionId: 's-main-b',
+      chats: [{ id: 'c-b', kind: 'user', sessionId: 's-chat-b', title: 'Beta Chat', archived: false, createdAt: 1, updatedAt: 1 }],
+    }), HOST_B),
+  ];
+  store.botRequests = [
+    {
+      id: 'req-a1', hostId: HOST_A, botId: 'bot-dev', title: 'Deploy', prompt: '',
+      source: { kind: 'main', sessionId: 's-chat-a' },
+      targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
+      projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
+      scope: { level: 'commands', web: false }, worktree: false,
+      sessionId: 's-work-a', status: 'running', createdAt: 1, updatedAt: 2,
+    },
+  ];
+  store.receiveUpdate(HOST_B, {
+    remoteChanged: {
+      state: 'on', hostName: 'Laptop B', online: [DEVICE_A],
+      devices: [{ id: DEVICE_A, name: 'Studio A', platform: 'macOS', kind: 'desktop', twoWayHostId: HOST_A }],
+      relay: { state: 'off' },
+    },
+  });
+
+  const emitted = [];
+  store.onTurnCompleted = (ev) => emitted.push(ev);
+
+  const runningFromA = {
+    id: `${HOST_B}/s-work-a`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Deploy', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, requestId: 'req-a1', botName: 'Snapshot A' },
+    phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
+  };
+  const runningFromUnknown = {
+    id: `${HOST_B}/s-work-unknown`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Other job', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_UNKNOWN, requestId: 'req-u1', botName: 'Unknown Bot' },
+    phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
+  };
+
+  store.emitTurnCompletions(
+    HOST_B,
+    [runningFromA, runningFromUnknown],
+    [
+      { ...runningFromA, phase: 'error', lastTurnReason: 'error', updatedAt: 20 },
+      { ...runningFromUnknown, phase: 'error', lastTurnReason: 'error', updatedAt: 20 },
+    ],
+  );
+
+  assert.equal(emitted.length, 2);
+
+  // 1. Paired home host A: session stays on HOST_B, Bot deep link targets HOST_A.
+  const evA = emitted.find((e) => e.sessionId === `${HOST_B}/s-work-a`);
+  assert.ok(evA);
+  assert.equal(evA.hostId, HOST_B);
+  assert.equal(evA.botHomeHostId, HOST_A);
+  assert.equal(evA.botId, 'bot-dev');
+  assert.equal(evA.chatId, 'c-a');
+  const specA = kit.buildPersonalAgentNotificationSpec(
+    { ...evA, supportsPersonalAgent: true },
+    true,
+    false,
+    3001,
+  );
+  assert.equal(specA.primaryLink.kind, 'bot');
+  assert.equal(specA.primaryLink.hostId, HOST_A);
+
+  // 2. Unpaired sender: session stays on HOST_B, NO Bot link to HOST_B is generated.
+  const evUnknown = emitted.find((e) => e.sessionId === `${HOST_B}/s-work-unknown`);
+  assert.ok(evUnknown);
+  assert.equal(evUnknown.hostId, HOST_B);
+  assert.equal(evUnknown.botHomeHostId, null);
+  assert.equal(evUnknown.botId, undefined);
+  const specUnknown = kit.buildPersonalAgentNotificationSpec(
+    { ...evUnknown, supportsPersonalAgent: true },
+    true,
+    false,
+    3002,
+  );
+  assert.equal(specUnknown.primaryLink.kind, 'session');
+  assert.equal(specUnknown.primaryLink.hostId, HOST_B);
+  assert.equal(specUnknown.primaryLink.sessionId, `${HOST_B}/s-work-unknown`);
+});
+
+test('webhook and external channel grant pickers cap selectable levels at commands', () => {
+  assert.deepEqual(kit.BOT_EXTERNAL_GRANT_LEVELS, ['read', 'write', 'commands']);
+  assert.equal(kit.BOT_EXTERNAL_GRANT_LEVELS.includes('full'), false);
+  assert.deepEqual(kit.botExternalGrantLevels(), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('read'), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('write'), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('commands'), ['read', 'write', 'commands']);
+  // Legacy full selection stays visible only while still set to full; switching away removes it.
+  assert.deepEqual(kit.botExternalGrantLevels('full'), ['read', 'write', 'commands', 'full']);
+  assert.equal(kit.botExternalGrantLevels('commands').includes('full'), false);
+
+  const webhookPage = readFileSync(new URL('../main/ets/pages/BotWebhookDetailPage.ets', import.meta.url), 'utf8');
+  assert.doesNotMatch(webhookPage, /ForEach\(BOT_GRANT_LEVELS\b/);
+  assert.match(webhookPage, /ForEach\(BOT_EXTERNAL_GRANT_LEVELS,/);
+  assert.match(webhookPage, /ForEach\(botExternalGrantLevels\(this\.maxLevelDraft\),/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) \{ this\.maxLevelDraft = lvl; \}/);
+
+  const channelPage = readFileSync(new URL('../main/ets/pages/BotChannelEntryPage.ets', import.meta.url), 'utf8');
+  assert.doesNotMatch(channelPage, /ForEach\(BOT_GRANT_LEVELS\b/);
+  assert.match(channelPage, /ForEach\(botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
+  assert.match(channelPage, /if \(lvl !== 'full'\) \{ void this\.patchBinding\(\{ maxLevel: lvl \}\); \}/);
+});
+
+test('extractPendingAsk requires clean allow_once and blocks destructive, incomplete, takesNote, and plan requests', () => {
+  const askOf = (permission) => extractPendingAsk('h1', 's-work', {
+    sessionId: 's-work',
+    hostId: 'h1',
+    fullSessionId: 'h1/s-work',
+    seq: 1,
+    hasOlder: false,
+    entries: [{
+      id: 'p-1',
+      kind: 'permission',
+      createdAt: 1,
+      permission: {
+        requestId: 'req-1',
+        sessionId: 's-work',
+        actionKind: 'execute',
+        toolKind: 'execute',
+        title: 'Run command',
+        command: 'npm test',
+        summary: '',
+        options: [
+          { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+          { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+        ],
+        ...permission,
+      },
+    }],
+  });
+
+  // Only allow_always with tone primary -> must NOT return approveOptionId.
+  const alwaysOnly = askOf({
+    options: [
+      { optionId: 'always', label: 'Always allow', kind: 'allow_always', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(alwaysOnly?.approveOptionId, undefined);
+
+  // Only non-danger reject option -> must NOT fall back via tone !== 'danger'.
+  const rejectNonDanger = askOf({
+    options: [{ optionId: 'cancel', label: 'Cancel', kind: 'reject_once', tone: 'secondary' }],
+  });
+  assert.equal(rejectNonDanger?.approveOptionId, undefined);
+
+  // allow_once with takesNote -> must NOT return approveOptionId.
+  const noteOpt = askOf({
+    options: [
+      { optionId: 'once-note', label: 'Allow with note', kind: 'allow_once', takesNote: true, tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(noteOpt?.approveOptionId, undefined);
+
+  // Destructive permission -> must block BOTH approveOptionId and botMcpOptionId.
+  const destructive = askOf({
+    risk: 'destructive',
+    command: 'rm -rf /tmp/demo',
+    options: [
+      { optionId: kit.KETTU_ALLOW_BOT_MCP_OPTION_ID, label: 'Always allow for this Bot', kind: 'allow_always', tone: 'primary' },
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(destructive?.approveOptionId, undefined);
+  assert.equal(destructive?.botMcpOptionId, undefined);
+  assert.equal(destructive?.declineOptionId, 'deny');
+
+  // Incomplete permission (cut short by host) -> must block quick approval.
+  const cutShort = askOf({
+    command: undefined,
+    rawInput: undefined,
+    rawInputDigest: { kind: 'cut', bytes: 80000, sha256: 'abc', preview: 'echo ...' },
+  });
+  assert.equal(cutShort?.approveOptionId, undefined);
+
+  // Plan permission -> must block quick approval.
+  const planAsk = askOf({
+    plan: { markdown: '# Plan' },
+  });
+  assert.equal(planAsk?.approveOptionId, undefined);
+});
+
+test('AppStore botWorkApprovalRouteFor ignores stale Bot and running request on other_account home host', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'offline', 'other_account');
+  store.showHost(savedB, 'connected');
+
+  // Stale Bot and running request remain cached from before HOST_A switched accounts.
+  store.bots = [
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a', chats: [] }), HOST_A),
+  ];
+  store.botRequests = [
+    {
+      id: 'req-from-a', hostId: HOST_A, botId: 'bot-dev', title: 'Fix CI', prompt: '',
+      source: { kind: 'main', sessionId: 's-main-a' },
+      targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
+      projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
+      scope: { level: 'commands', web: false }, worktree: false,
+      sessionId: 's-work-1', status: 'running',
+      escalatedSessionId: 's-main-a', createdAt: 1, updatedAt: 2,
+    },
+  ];
+  const workOnB = {
+    id: `${HOST_B}/s-work-1`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Fix CI', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: HOST_A, requestId: 'req-from-a', botName: 'Alpha Bot' },
+    phase: 'needs_you', status: 'awaiting_permission', updatedAt: 3, unread: false, pendingRequestCount: 1,
+  };
+  store.sessions = [workOnB];
+  store.botSessions = [workOnB];
+
+  // Offline other_account home host: direct to session host B with no fallback target.
+  const offlineRoute = store.botWorkApprovalRouteFor(`${HOST_B}/s-work-1`, 'permission');
+  assert.deepEqual(offlineRoute, {
+    kind: 'direct',
+    targetHostId: HOST_B,
+    targetSessionId: 's-work-1',
+    fallbackHostId: undefined,
+    fallbackSessionId: undefined,
+  });
+
+  // Even after direct approval is restricted, stale Bot/request on other_account host must not supply targetSessionId.
+  store.botWorkRestrictedSessions = { [`${HOST_B}/s-work-1`]: true };
+  const restrictedRoute = store.botWorkApprovalRouteFor(`${HOST_B}/s-work-1`, 'permission');
+  assert.equal(restrictedRoute?.kind, 'fallback_banner');
+  assert.equal(restrictedRoute?.targetSessionId, '');
+  store.botWorkRestrictedSessions = {};
+
 });

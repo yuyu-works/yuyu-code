@@ -124,13 +124,29 @@ private struct DiffBody: View {
   var body: some View {
     switch changes.diffs[file.path] {
     case .ready(let document):
+      if document.isPartialPatch {
+        Text("File exceeds 1 MB — showing changed hunks only.", tableName: "Yuyu")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
+          .background(Palette.subtle)
+      }
       UnifiedDiffRows(document: document, revealed: changes.revealed[file.path] ?? []) {
         changes.reveal($0, in: file.path)
       }
     case .binary:
       message(Text("A binary file's change is not shown."))
-    case .tooLarge:
-      message(Text("One side of this change is over 1 MB, so it is only described here."))
+    case .tooLarge(let reason):
+      switch reason {
+      case .diffTooLarge:
+        message(Text("The diff exceeds the 256 KB preview limit.", tableName: "Yuyu"))
+      case .longLines:
+        message(Text("This change includes lines over 4,000 characters, such as a minified file.", tableName: "Yuyu"))
+      case .fileTooLarge:
+        message(Text("One side of this change is over 1 MB, so it is only described here."))
+      }
     case .failed(let text):
       message(Text(verbatim: String(localized: "Couldn't show this change") + ": " + text))
     case .loading, nil:
@@ -155,12 +171,18 @@ struct UnifiedDiffRows: View {
   let revealed: Set<Int>
   let reveal: (Int) -> Void
 
+  /// Lines shown per batch so very long patches never lay out every row at once.
+  static let batchSize = 200
+  @State private var lineLimit = Self.batchSize
+
   private enum Row: Identifiable {
     case empty
     case hunk(Int, header: String)
     case line(Int)
     /// Hidden unchanged lines: above a hunk, or below the last one.
     case gap(Int, count: Int)
+    /// Remaining lines held back until the user expands the next batch.
+    case more(remaining: Int)
 
     var id: String {
       switch self {
@@ -168,8 +190,18 @@ struct UnifiedDiffRows: View {
       case .hunk(let index, _): "h\(index)"
       case .line(let index): "l\(index)"
       case .gap(let index, _): "g\(index)"
+      case .more: "more"
       }
     }
+  }
+
+  private var numberWidth: CGFloat {
+    let digits = String(document.diff.maxLineNumber).count
+    return digits <= 4 ? 26 : CGFloat(digits) * 7
+  }
+
+  private var gutterWidth: CGFloat {
+    numberWidth * 2 + 15
   }
 
   var body: some View {
@@ -180,24 +212,33 @@ struct UnifiedDiffRows: View {
     let diff = document.diff
     guard !diff.hunks.isEmpty else { return [.empty] }
     var rows: [Row] = []
-    func lines(_ range: Range<Int>) {
-      for index in range { rows.append(.line(index)) }
+    var emittedLines = 0
+    var totalLines = 0
+    func appendLines(_ range: Range<Int>) {
+      totalLines += range.count
+      for index in range where emittedLines < lineLimit {
+        rows.append(.line(index))
+        emittedLines += 1
+      }
     }
     for (index, hunk) in diff.hunks.enumerated() {
       let gap = diff.gap(before: index)
       if revealed.contains(index) {
-        lines(gap)
+        appendLines(gap)
       } else {
-        if !gap.isEmpty { rows.append(.gap(index, count: gap.count)) }
-        rows.append(.hunk(index, header: hunk.header))
+        if !gap.isEmpty && emittedLines < lineLimit { rows.append(.gap(index, count: gap.count)) }
+        if emittedLines < lineLimit { rows.append(.hunk(index, header: hunk.header)) }
       }
-      lines(hunk.range)
+      appendLines(hunk.range)
     }
     let rest = diff.trailingGap
     if revealed.contains(diff.hunks.count) {
-      lines(rest)
-    } else if !rest.isEmpty {
+      appendLines(rest)
+    } else if !rest.isEmpty && emittedLines < lineLimit {
       rows.append(.gap(diff.hunks.count, count: rest.count))
+    }
+    if totalLines > emittedLines {
+      rows.append(.more(remaining: totalLines - emittedLines))
     }
     return rows
   }
@@ -216,11 +257,15 @@ struct UnifiedDiffRows: View {
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
         .lineLimit(1)
-        .padding(.leading, DiffLineRow.gutter)
+        .padding(.leading, gutterWidth)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(Palette.subtle)
     case .line(let index):
-      DiffLineRow(line: document.diff.lines[index], text: document.text(index))
+      DiffLineRow(
+        line: document.diff.lines[index],
+        text: document.text(index),
+        numberWidth: numberWidth
+      )
     case .gap(let index, let count):
       Button {
         reveal(index)
@@ -231,9 +276,21 @@ struct UnifiedDiffRows: View {
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
-        .padding(.leading, DiffLineRow.gutter)
+        .padding(.leading, gutterWidth)
         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
         .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    case .more(let remaining):
+      Button {
+        lineLimit += Self.batchSize
+      } label: {
+        Text("Show more (\(remaining) lines left)", tableName: "Yuyu")
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(Palette.control)
+          .frame(maxWidth: .infinity, minHeight: 38, alignment: .center)
+          .background(Palette.subtle)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
     }
@@ -245,6 +302,7 @@ struct UnifiedDiffRows: View {
 private struct DiffLineRow: View {
   let line: DiffLine
   let text: AttributedString
+  var numberWidth: CGFloat = 26
 
   /// Where the code starts: the edge, two number columns and the sign.
   static let gutter: CGFloat = 67
@@ -252,16 +310,25 @@ private struct DiffLineRow: View {
   private var color: Color { line.kind == .added ? Palette.ghOpen : Palette.ghClosed }
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 0) {
-      Text(verbatim: line.oldNumber.map(String.init) ?? "").frame(width: 26, alignment: .trailing)
-      Text(verbatim: line.newNumber.map(String.init) ?? "").frame(width: 26, alignment: .trailing)
-      Text(verbatim: line.kind == .added ? "+" : line.kind == .removed ? "\u{2212}" : " ")
-        .foregroundStyle(line.kind == .context ? AnyShapeStyle(.tertiary) : AnyShapeStyle(color))
-        .frame(width: 15, alignment: .trailing)
-      Text(text.characters.isEmpty ? AttributedString(" ") : text)
-        .font(.system(size: 12, design: .monospaced))
-        .padding(.leading, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .firstTextBaseline, spacing: 0) {
+        Text(verbatim: line.oldNumber.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
+        Text(verbatim: line.newNumber.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
+        Text(verbatim: line.kind == .added ? "+" : line.kind == .removed ? "\u{2212}" : " ")
+          .foregroundStyle(line.kind == .context ? AnyShapeStyle(.tertiary) : AnyShapeStyle(color))
+          .frame(width: 15, alignment: .trailing)
+        Text(text.characters.isEmpty ? AttributedString(" ") : text)
+          .font(.system(size: 12, design: .monospaced))
+          .padding(.leading, 5)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if line.noNewlineAtEndOfFile {
+        Text(verbatim: "\\ No newline at end of file")
+          .font(.system(size: 10.5, design: .monospaced))
+          .foregroundStyle(.tertiary)
+          .padding(.leading, numberWidth * 2 + 20)
+          .padding(.top, 1)
+      }
     }
     .font(.system(size: 10.5, design: .monospaced))
     .foregroundStyle(.tertiary)

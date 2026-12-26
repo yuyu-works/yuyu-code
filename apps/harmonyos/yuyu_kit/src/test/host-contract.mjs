@@ -80,7 +80,7 @@ const merge = (left, right) => new Map([...left, ...right]);
 function readTypes(sharedSources) {
   const declared = new Map();
   for (const source of sharedSources.map(blankComments)) {
-    for (const found of source.matchAll(/^export interface (\w+)(?: extends ([\w\s,]+?))? \{/gm)) {
+    for (const found of source.matchAll(/^export interface (\w+)(?:\s+extends\s+([\w\s,]+?))?\s*\{/gm)) {
       const open = found.index + found[0].length - 1;
       const body = source.slice(open, closing(source, open) + 1);
       const type = [body, ...(found[2] ?? '').split(',').map((name) => name.trim()).filter(Boolean)].join(' & ');
@@ -102,6 +102,22 @@ const members = (body) => split(body.slice(1, -1), ';\n', true).flatMap((member)
   const found = /^(?:readonly )?['"]?([\w.-]+)['"]?(\?)?\s*:([\s\S]*)$/.exec(member);
   return found ? [{ name: found[1], required: !found[2], type: found[3].trim() }] : [];
 });
+
+/** Members of a declared interface or intersection, following `extends` chains recursively. */
+function typeMembers(written, declared, seen = new Set()) {
+  if (!written) return [];
+  const out = [];
+  for (const part of split(written.trim(), '&', true)) {
+    if (part.startsWith('{') && closing(part, 0) === part.length - 1) {
+      out.push(...members(part));
+    } else if (declared.has(part) && !seen.has(part)) {
+      const next = new Set(seen);
+      next.add(part);
+      out.push(...typeMembers(declared.get(part), declared, next));
+    }
+  }
+  return out;
+}
 
 /** The texts one of the host's types may have. */
 export const choicesOf = (name, sharedSources) =>
@@ -125,7 +141,7 @@ export function sampleOf(name, sharedSources) {
     if (type.startsWith("'")) return type.slice(1, -1);
     if (type.endsWith('[]')) return [fill(type.slice(0, -2), path)];
     const field = /^(\w+)\['(\w+)'\]$/.exec(type);
-    if (field) return fill(members(declared.get(field[1])).find(({ name }) => name === field[2]).type, path);
+    if (field) return fill(typeMembers(declared.get(field[1]), declared).find(({ name }) => name === field[2]).type, path);
     if (type.startsWith('{')) {
       return Object.fromEntries(members(type).filter(({ required }) => required)
         .map((member) => [member.name, fill(member.type, [path, member.name].filter(Boolean).join('.'))]));
@@ -175,7 +191,7 @@ export function readHostContract(sharedSources, contracts) {
   };
 
   const contract = new Map();
-  for (const method of contracts.flatMap((name) => members(declared.get(name)))) {
+  for (const method of contracts.flatMap((name) => typeMembers(declared.get(name), declared))) {
     const params = members(method.type).find((member) => member.name === 'params');
     if (!contract.has(method.name)) contract.set(method.name, params ? shapes(params.type) : null);
   }

@@ -17,10 +17,12 @@ import {
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { spawnArguments, type SpawnImpl } from './agent-process'
+import { failureLine } from './failure-output'
 import { deleteEnv, needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t, tYuyu } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
+import { redactCredentialsInText } from './proxy-resolve'
 import { TextRing } from './ring'
 import {
   DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
@@ -550,14 +552,31 @@ export function runNpm(options: NpmOptions): Promise<NpmRun> {
   return runProgram({ ...rest, program: npm })
 }
 
-/** npm's own error lines, else the last lines of any tool's output. */
+const STACK_FRAME = /^\s*at\s+(?:async\s+)?(?:\S+\s+\(|.*:\d+)/
+
+/** npm's own error lines, else the line that names the error, else the last lines of the output. */
 export function npmFailure(output: TextRing): string {
   const lines = output.lastLines(40)
   const errors = lines.filter((line) => /^npm (error|ERR!)/.test(line))
+  if (errors.length > 0) return redactCredentialsInText(errors.slice(-3).join(' '))
   // yuyu: What a program says is wrong comes before its advice, which may push it out of the end.
   const said = lines.slice(0, -3).findIndex((line) => line.startsWith('Error:'))
-  if (errors.length === 0 && said >= 0) return lines.slice(said, said + 2).join(' ')
-  return (errors.length > 0 ? errors.slice(-3) : lines.slice(-3)).join(' ')
+  const first = said >= 0 ? lines[said] : undefined
+  if (first !== undefined) {
+    const next = lines[said + 1]
+    const detail = next && !STACK_FRAME.test(next) ? `${first} ${next}` : first
+    return redactCredentialsInText(detail)
+  }
+  if (
+    lines.length <= 3 &&
+    lines[0]?.startsWith('Error:') &&
+    lines.slice(1).every((line) => !STACK_FRAME.test(line))
+  ) {
+    return redactCredentialsInText(lines.join(' '))
+  }
+  return redactCredentialsInText(
+    failureLine(output.lastLines(Infinity)) ?? lines.slice(-3).join(' '),
+  )
 }
 
 /** Why a run did not succeed, or null when it exited with 0; the tool's part stays in English. */

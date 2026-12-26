@@ -44,7 +44,7 @@ private struct StepCall {
   let result: JSONObject
 
   init(_ tool: ToolEntry) {
-    input = tool.rawInput.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)).objectValue } ?? [:]
+    input = tool.rawInput.flatMap { try? JSONValue(parsing: Data($0.utf8)).objectValue } ?? [:]
     result = tool.structured?.objectValue ?? [:]
     if case .bool(let accepted) = result["accepted"] {
       self.accepted = accepted
@@ -147,7 +147,8 @@ struct StepCheckCard: View {
     let outcome = call.text("outcome")
     let lines =
       StepCall.lines(call.result["checks"])?.filter { !($0.ok && $0.check == "step_open") }
-      .map { ($0.ok, reportText($0, outcome: outcome)) } ?? call.listed
+      .map { ($0.ok, reportText($0, outcome: outcome)) }
+      ?? call.listed.map { ($0.0, host.formatProviderChoicesInText($0.1)) }
     return StepCheckShell(
       title: outcome.map { String(localized: "Report · \($0)") } ?? String(localized: "Report"),
       accepted: call.accepted, next: nextLine(call, retry: .report), answer: call.answer
@@ -157,7 +158,7 @@ struct StepCheckCard: View {
   }
 
   private func reportText(_ line: CheckLine, outcome: String?) -> String {
-    if !line.ok, let detail = line.shownDetail { return detail }
+    if !line.ok, let detail = line.shownDetail { return host.formatProviderChoicesInText(detail) }
     switch line.check {
     case "step_open": return String(localized: "The step was open for its report")
     case "outcome":
@@ -220,7 +221,7 @@ struct StepCheckCard: View {
           }
         }
       }
-      if checks == nil { StepCheckList(lines: call.listed) }
+      if checks == nil { StepCheckList(lines: call.listed.map { ($0.0, host.formatProviderChoicesInText($0.1)) }) }
     }
   }
 
@@ -247,7 +248,7 @@ struct StepCheckCard: View {
   }
 
   private func pickText(_ line: CheckLine, _ item: Pick) -> String {
-    if !line.ok, let detail = line.shownDetail { return detail }
+    if !line.ok, let detail = line.shownDetail { return host.formatProviderChoicesInText(detail) }
     let who = host.agentName(item.pick.agentId)
     let names = host.pickNames(item.pick)
     switch line.check {

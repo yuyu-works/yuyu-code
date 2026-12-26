@@ -1,11 +1,29 @@
 // The GitHub repositories the skills catalog reads, as the app ships them, and how one repository's
-// tarball becomes its skills: each SKILL.md under the folders it lists, named by its frontmatter,
+// tarball or file tree becomes its skills: each SKILL.md under the folders it lists, named by its frontmatter,
 // with its license and the tools it lets the agent use without asking.
 
-import { SKILL_NAME, type SkillCategory, type SkillTrust } from '@shared/marketplace'
+import {
+  SKILL_NAME,
+  resolveSkillName,
+  skillNameProblem,
+  type ResolvedSkillName,
+  type SkillCategory,
+  type SkillSize,
+  type SkillTrust,
+} from '@shared/marketplace'
 import { frontmatter, frontmatterLists } from './frontmatter'
 import { LocalizedError, logText } from '../localized-error'
-import { folderFiles, type FolderLimits, type TarFile, type Tarball } from './tarball'
+import type { RepositoryTree, TreeFile } from './github-tree'
+import {
+  folderEntries,
+  folderFiles,
+  limitMessage,
+  overLimit,
+  type FolderLimits,
+  type OverLimit,
+  type TarFile,
+  type Tarball,
+} from './tarball'
 
 export interface SkillRepositorySpec {
   owner: string
@@ -26,6 +44,12 @@ export interface SkillRepositorySpec {
   skip?: readonly string[]
   /** What the repository says its license is, when it holds no license file. */
   license?: string
+  /**
+   * Read from the repository's file tree instead of its archive, for one that holds a few skills
+   * beside a large project: the catalog takes each SKILL.md, and the rest of a skill's folder is
+   * read when its page is opened or it is installed.
+   */
+  byFolder?: true
 }
 
 /**
@@ -94,6 +118,39 @@ export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
   repo('jakubkrehel/skills', 'Jakub Krehel', 'community', 'design', ['skills']),
   repo('blader/humanizer', 'Siqi Chen', 'community', 'documents', ['']),
   repo('coreyhaines31/marketingskills', 'Corey Haines', 'community', 'documents', ['skills']),
+  repo('heygen-com/hyperframes', 'HeyGen', 'official', 'design', ['skills'], { byFolder: true }),
+  repo('upstash/context7', 'Upstash', 'official', 'development', ['skills'], {
+    branch: 'master',
+    byFolder: true,
+  }),
+  repo('shadcn-ui/ui', 'shadcn', 'official', 'frontend', ['skills'], { byFolder: true }),
+  repo('aws/agent-toolkit-for-aws', 'AWS', 'official', 'cloud', ['skills/core-skills'], {
+    byFolder: true,
+  }),
+  repo('microsoft/azure-skills', 'Microsoft', 'official', 'cloud', ['skills'], { byFolder: true }),
+  repo('alibaba/open-code-review', 'Alibaba', 'official', 'development', ['skills'], {
+    byFolder: true,
+  }),
+  repo('vercel-labs/agent-browser', 'Vercel Labs', 'official', 'automation', ['skills'], {
+    byFolder: true,
+  }),
+  repo('Leonxlnx/taste-skill', 'Leonxlnx', 'community', 'design', ['skills'], { byFolder: true }),
+  repo('tt-a1i/archify', 'tt-a1i', 'community', 'design', [''], { byFolder: true }),
+  repo('pbakaus/impeccable', 'Paul Bakaus', 'community', 'design', ['plugin/skills'], {
+    byFolder: true,
+  }),
+  repo('cathrynlavery/diagram-design', 'Cathryn Lavery', 'community', 'design', ['skills'], {
+    byFolder: true,
+  }),
+  repo('mvanhorn/last30days-skill', 'Matt Van Horn', 'community', 'research', ['skills'], {
+    byFolder: true,
+  }),
+  repo('DietrichGebert/ponytail', 'Dietrich Gebert', 'community', 'development', ['skills'], {
+    byFolder: true,
+  }),
+  repo('JuliusBrussee/caveman', 'Julius Brussee', 'community', 'development', ['skills'], {
+    byFolder: true,
+  }),
 ]
 
 function repo(
@@ -102,7 +159,7 @@ function repo(
   trust: SkillTrust,
   category: SkillCategory,
   read: string[],
-  more: Partial<Pick<SkillRepositorySpec, 'branch' | 'skip' | 'license'>> = {},
+  more: Partial<Pick<SkillRepositorySpec, 'branch' | 'skip' | 'license' | 'byFolder'>> = {},
 ): SkillRepositorySpec {
   const [owner, name] = id.split('/') as [string, string]
   return { owner, repo: name, branch: 'main', publisher, trust, category, read, ...more }
@@ -190,7 +247,18 @@ export interface CatalogEntry {
   path: string
   license: string | null
   allowedTools: string[]
+  /** The limit its folder is over: it is listed, but cannot be installed. */
+  over?: OverLimit
+  /** What its folder holds in all; only for one read by folder. */
+  size?: SkillSize
 }
+
+/** The limits of a skill whose files are held in memory: from an archive, a folder or a listing. */
+export const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
+/** Those of a skill read file by file from GitHub, each written to the disk as it comes. */
+export const TREE_SKILL_LIMITS: FolderLimits = { files: 5_000, bytes: 250 * 1024 * 1024 }
+export const limitsOf = (spec: SkillRepositorySpec): FolderLimits =>
+  spec.byFolder ? TREE_SKILL_LIMITS : SKILL_LIMITS
 
 /** Whether a folder's path is a pattern's folder or inside it; `*` stands for any part of a name. */
 function within(pattern: string, folder: string): boolean {
@@ -207,8 +275,11 @@ function globPart(part: string): RegExp {
 }
 
 /** The folder of each skill the repository's listed folders hold, outermost first, once each. */
-export function listedSkillDirs(tarball: Tarball, spec: SkillRepositorySpec): string[] {
-  const dirs = tarball.files
+export function listedSkillDirs(
+  archive: { files: readonly { path: string }[] },
+  spec: SkillRepositorySpec,
+): string[] {
+  const dirs = archive.files
     .map((file) => file.path)
     .filter((file) => file === SKILL_FILE || file.endsWith(`/${SKILL_FILE}`))
     .map((file) => file.slice(0, Math.max(0, file.length - SKILL_FILE.length - 1)))
@@ -226,18 +297,41 @@ export function listedSkillDirs(tarball: Tarball, spec: SkillRepositorySpec): st
   return dirs.filter((dir, i) => !dirs.slice(0, i).some((outer) => dir.startsWith(`${outer}/`)))
 }
 
-/** A skill's name and description from its SKILL.md, or why it is not one Kettu keeps. */
+/**
+ * A skill's name and description from its SKILL.md, or why it is not one Kettu keeps. The name has
+ * to be valid as it stands, as in a plugin and a listing; a skill the user adds goes through
+ * `importedSkillFields`, and the catalog's through `namedSkills`.
+ */
 export function skillFields(text: string, fallback: string): { name: string; description: string } {
   const fields = frontmatter(text)
   const name = (fields.name ?? fallback).trim()
-  const description = (fields.description ?? '').replace(/\s+/g, ' ').trim()
   if (!SKILL_NAME.test(name)) {
     throw new LocalizedError({ key: 'marketSkills.badName', params: { name } })
   }
+  return { name, description: skillDescription(fields.description, name) }
+}
+
+function skillDescription(text: string | undefined, name: string): string {
+  const description = (text ?? '').replace(/\s+/g, ' ').trim()
   if (description === '') {
     throw new LocalizedError({ key: 'marketSkills.noDescription', params: { name } })
   }
-  return { name, description: description.slice(0, DESCRIPTION_CHARS) }
+  return description.slice(0, DESCRIPTION_CHARS)
+}
+
+export interface ImportedSkillFields extends ResolvedSkillName {
+  /** The name the SKILL.md gives, or the folder's without one. */
+  declared: string
+  description: string
+}
+
+/** A SKILL.md's fields for a skill the user adds, under a name made for it when its own is not valid. */
+export function importedSkillFields(text: string, folder: string): ImportedSkillFields {
+  const fields = frontmatter(text)
+  const declared = fields.name?.trim() || folder.trim()
+  const resolved = resolveSkillName(declared, folder)
+  const description = skillDescription(fields.description, resolved.displayName ?? declared)
+  return { ...resolved, declared, description }
 }
 
 /**
@@ -245,20 +339,23 @@ export function skillFields(text: string, fallback: string): { name: string; des
  * spaces outside parentheses, since a rule such as `Bash(npx expo *)` holds spaces.
  */
 export function allowedTools(text: string): string[] {
+  return toolsNamed(text)
+    .filter((tool) => tool.length <= TOOL_CHARS)
+    .slice(0, TOOLS)
+}
+
+/** The same, however many and long they are. */
+export function toolsNamed(text: string): string[] {
   const list = frontmatterLists(text)['allowed-tools']
   const line = frontmatter(text)['allowed-tools']
   const items = list ?? (line === undefined ? [] : splitTools(line))
-  const out: string[] = []
-  for (const item of items) {
-    const tool = item
+  const tools = items.map((item) =>
+    item
       .trim()
       .replace(/^(['"])(.*)\1$/, '$2')
-      .trim()
-    if (tool === '' || tool.length > TOOL_CHARS || out.includes(tool)) continue
-    out.push(tool)
-    if (out.length === TOOLS) break
-  }
-  return out
+      .trim(),
+  )
+  return [...new Set(tools)].filter((tool) => tool !== '')
 }
 
 function splitTools(line: string): string[] {
@@ -341,50 +438,197 @@ export function skillLicense(
   return file ?? repository
 }
 
-/** A skill of a repository read from its tarball, with its files by their paths in its folder. */
+/** A skill of a repository, with its files by their paths in its folder. */
 export interface RepositorySkill {
   entry: CatalogEntry
   files: TarFile[]
+  /** Every file of its folder, by the same paths, when `files` holds only some of them. */
+  pending?: TreeFile[]
+}
+
+export interface RepositorySkills {
+  skills: RepositorySkill[]
+  /** What is left out, with the reason. */
+  left: { path: string; reason: string }[]
+}
+
+/** A skill's folder in a repository, before it has its name. */
+interface FoundSkill {
+  dir: string
+  files: TarFile[]
+  over?: OverLimit
+  pending?: TreeFile[]
+  size?: SkillSize
+}
+
+/** The names the skills of a repository's copy before had, by their folders. */
+export type NamesBefore = ReadonlyMap<string, string>
+
+/**
+ * Names the skills found in a repository. A valid name in a SKILL.md stays, for the first by path
+ * of any two with it. Of any other the part after its `namespace::` is taken, or the folder's name
+ * when that part is not valid or not the only one; what such a skill was named before stays, since
+ * installed skills are known by it. The SKILL.md itself is not changed.
+ */
+function namedSkills(
+  found: readonly FoundSkill[],
+  repository: string | null,
+  spec: SkillRepositorySpec,
+  before: NamesBefore,
+): RepositorySkills {
+  const left: RepositorySkills['left'] = []
+  const read = found.flatMap((item) => {
+    const text = item.files
+      .find((file) => file.path === SKILL_FILE)!
+      .data.subarray(0, SKILL_MD_BYTES)
+      .toString('utf8')
+    const fields = frontmatter(text)
+    const folder = item.dir.split('/').pop() || spec.repo
+    const declared = (fields.name ?? folder).trim()
+    const own = SKILL_NAME.test(declared)
+    const short = declared.includes('::') ? declared.split('::').pop()!.trim() : ''
+    const names = own ? [declared] : [short, folder].filter((name) => !skillNameProblem(name))
+    try {
+      const description = skillDescription(fields.description, declared)
+      if (names.length === 0) {
+        throw new LocalizedError({ key: 'marketSkills.badName', params: { name: declared } })
+      }
+      return [{ ...item, text, description, own, short, names }]
+    } catch (error) {
+      left.push({ path: item.dir, reason: logText(error) })
+      return []
+    }
+  })
+  type Read = (typeof read)[number]
+  const named = new Map<string, Read>()
+  const take = (item: Read, name: string | undefined): void => {
+    if (name === undefined || !item.names.includes(name) || named.has(name)) return
+    if (![...named.values()].includes(item)) named.set(name, item)
+  }
+  const shared = (item: Read) =>
+    read.some((other) => other !== item && !other.own && other.short === item.short)
+  const others = read.filter((item) => !item.own)
+  for (const item of read) if (item.own) take(item, item.names[0])
+  for (const item of others) take(item, before.get(item.dir))
+  for (const item of others) if (!shared(item)) take(item, item.short)
+  for (const item of others) for (const name of item.names.toReversed()) take(item, name)
+
+  const nameOf = new Map([...named].map(([name, item]) => [item, name]))
+  const skills = read.flatMap((item): RepositorySkill[] => {
+    const { dir, files, over, pending, size, text, description } = item
+    const name = nameOf.get(item)
+    if (name === undefined) {
+      const taken = item.names[0]!
+      const same = new LocalizedError({
+        key: 'marketSkills.sameName',
+        params: { path: named.get(taken)!.dir, name: taken },
+      })
+      left.push({ path: dir, reason: logText(same) })
+      return []
+    }
+    const entry: CatalogEntry = {
+      name,
+      description,
+      path: dir,
+      license: skillLicense(text, files, repository),
+      allowedTools: allowedTools(text),
+      ...(over && { over }),
+      ...(size && { size }),
+    }
+    return [{ entry, files, ...(pending && { pending }) }]
+  })
+  return { skills, left }
+}
+
+/** Whether the catalog shows a skill by the file: its SKILL.md and the license files beside it. */
+export const isShownFile = (file: string): boolean => file === SKILL_FILE || LICENSE_FILE.test(file)
+
+/** Those files of a skill, which are held in memory however large the skill may be. */
+function shownFiles<F extends { path: string }>(
+  files: readonly F[],
+  size: (file: F) => number,
+): F[] {
+  const shown = files.filter((file) => isShownFile(file.path))
+  const over = overLimit(shown, SKILL_LIMITS, size)
+  if (over) throw new LocalizedError(limitMessage(over, SKILL_LIMITS))
+  return shown
 }
 
 /**
- * The skills of a repository's tarball: one for each SKILL.md under its listed folders, the first
- * by path of any two with one name. What is left out comes back with the reason.
+ * The skills of a repository's tarball: one for each SKILL.md under its listed folders, named as
+ * `namedSkills` says. One over the limits comes with the files it is shown by alone.
  */
 export function repositorySkills(
   tarball: Tarball,
   spec: SkillRepositorySpec,
   limits: FolderLimits,
-): { skills: RepositorySkill[]; left: { path: string; reason: string }[] } {
-  const repository = repositoryLicense(tarball, spec)
-  const skills: RepositorySkill[] = []
-  const left: { path: string; reason: string }[] = []
+  before: NamesBefore = new Map(),
+): RepositorySkills {
+  const found: FoundSkill[] = []
+  const left: RepositorySkills['left'] = []
   for (const dir of listedSkillDirs(tarball, spec)) {
     try {
-      const files = folderFiles(tarball, dir, limits)
-      const text = files
-        .find((file) => file.path === SKILL_FILE)!
-        .data.subarray(0, SKILL_MD_BYTES)
-        .toString('utf8')
-      const { name, description } = skillFields(text, dir.split('/').pop() || spec.repo)
-      const same = skills.find((skill) => skill.entry.name === name)
-      if (same) {
-        throw new LocalizedError({
-          key: 'marketSkills.sameName',
-          params: { path: same.entry.path, name },
-        })
-      }
-      const entry: CatalogEntry = {
-        name,
-        description,
-        path: dir,
-        license: skillLicense(text, files, repository),
-        allowedTools: allowedTools(text),
-      }
-      skills.push({ entry, files })
+      const files = folderFiles(tarball, dir, null)
+      const size = (file: TarFile) => file.data.length
+      const over = overLimit(files, limits, size)
+      found.push(over ? { dir, files: shownFiles(files, size), over } : { dir, files })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
   }
-  return { skills, left }
+  const named = namedSkills(found, repositoryLicense(tarball, spec), spec, before)
+  return { skills: named.skills, left: [...left, ...named.left] }
+}
+
+/** The files of one folder of a repository's tree, refused as `folderFiles` refuses an archive's. */
+export function treeFolder(
+  tree: RepositoryTree,
+  folder: string,
+  limits: FolderLimits | null,
+): TreeFile[] {
+  const unsafe = tree.unsafe.find((path) => folder === '' || path.startsWith(`${folder}/`))
+  if (unsafe !== undefined) {
+    throw new LocalizedError({ key: 'marketSkills.github.unsafePath', params: { path: unsafe } })
+  }
+  return folderEntries(tree, folder, limits, (file) => file.size)
+}
+
+/**
+ * As `repositorySkills`, from a repository's file tree: `read` is asked once, for each SKILL.md and
+ * the license files beside them and at the repository's top. A read that fails fails them all.
+ */
+export async function treeSkills(
+  tree: RepositoryTree,
+  spec: SkillRepositorySpec,
+  limits: FolderLimits,
+  read: (files: TreeFile[]) => Promise<Map<string, Buffer>>,
+  before: NamesBefore = new Map(),
+): Promise<RepositorySkills> {
+  const left: RepositorySkills['left'] = []
+  const folders: { dir: string; files: TreeFile[]; first: TreeFile[]; over?: OverLimit }[] = []
+  for (const dir of listedSkillDirs(tree, spec)) {
+    try {
+      const files = treeFolder(tree, dir, null)
+      const size = (file: TreeFile) => file.size
+      const over = overLimit(files, limits, size)
+      folders.push({ dir, files, first: shownFiles(files, size), ...(over && { over }) })
+    } catch (error) {
+      left.push({ path: dir, reason: logText(error) })
+    }
+  }
+  const top = tree.files.filter((file) => LICENSE_FILE.test(file.path)).slice(0, 1)
+  const inRepository = ({ dir, first }: (typeof folders)[number]) =>
+    first.map((file) => ({ ...file, path: dir === '' ? file.path : `${dir}/${file.path}` }))
+  const data = await read([...top, ...folders.flatMap(inRepository)])
+  const withData = (files: TreeFile[]): TarFile[] =>
+    files.map(({ path, sha, mode }) => ({ path, mode, data: data.get(sha)! }))
+  const repository = licenseFile(withData(top)) ?? spec.license ?? null
+  const found = folders.map(({ dir, files, first, over }) => ({
+    dir,
+    files: withData(first),
+    size: { files: files.length, bytes: files.reduce((sum, file) => sum + file.size, 0) },
+    ...(over ? { over } : first.length < files.length && { pending: files }),
+  }))
+  const named = namedSkills(found, repository, spec, before)
+  return { skills: named.skills, left: [...left, ...named.left] }
 }

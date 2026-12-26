@@ -10,6 +10,7 @@ import {
   normalizeAccessCode,
   parseAccessCode,
 } from '@shared/sharing'
+import { forgetUnread, retryUnread } from '../unread-files'
 import { Sharing } from './index'
 import { samePublishedPage, SharingStore, type PublishedPage } from './store'
 
@@ -116,7 +117,8 @@ async function savedAuto(sharing: Sharing): Promise<Record<string, unknown>> {
 
 /** Waits out the work a timer started, which reads and writes real files. */
 async function settle(done: () => boolean = () => true): Promise<void> {
-  for (let i = 0; i < 50 || (!done() && i < 10_000); i++) {
+  const deadline = performance.now() + 10_000
+  for (let i = 0; i < 50 || (!done() && performance.now() < deadline); i++) {
     await new Promise((resolve) => setImmediate(resolve))
   }
 }
@@ -203,6 +205,50 @@ it('keeps cloud sharing out of settings and the network until available, even af
   expect(cf.calls).toHaveLength(4)
   expect(cf.calls.every(({ url }) => new URL(url).hostname === 'api.cloudflare.com')).toBe(true)
   await cf.sharing.flush()
+})
+
+describe('while the record of the published pages cannot be read', () => {
+  const record = () => join(dir, 'published-artifacts.json')
+  const account = { accountId: 'a'.repeat(32), subdomain: 'demo', token: 'cf', plainText: false }
+  afterEach(() => forgetUnread(record()))
+
+  it('publishes nothing anywhere, and does again once it reads', async () => {
+    vi.useRealTimers()
+    // A folder in its place stands for a file that is there and cannot be read.
+    await mkdir(record())
+    const answers: Answer[] = [{ body: { success: true, result: { subdomain: 'demo' } } }]
+    const { sharing, calls } = await sharingWith(answers)
+    // Connected again, since the account of the record is not known either.
+    await sharing.connect('cf-token', account.accountId)
+    calls.length = 0
+    for (const target of ['cloudflare', 'kettu'] as const) {
+      expect(await sharing.publish(ARTIFACT, 1, target, 'public')).toEqual({
+        failed: 'record_unread',
+        message: expect.any(String),
+      })
+    }
+    expect(calls).toEqual([])
+    expect(sharing.status().published).toEqual([])
+
+    const kept = { version: 3, account, published: [], auto: null }
+    await rm(record(), { recursive: true })
+    await writeFile(record(), JSON.stringify(kept))
+    expect(await retryUnread()).toEqual([])
+    answers.push(
+      { body: { success: true, result: { jwt: 'done', buckets: [] } } },
+      { body: { success: true, result: {} } },
+      { body: { success: true, result: {} } },
+    )
+    expect(await sharing.publish(ARTIFACT, 1, 'cloudflare', 'public')).toMatchObject({
+      status: { published: [{ id: ARTIFACT, target: 'cloudflare', version: 1 }] },
+    })
+    expect(calls).toHaveLength(3)
+    await sharing.flush()
+    expect(JSON.parse(await readFile(record(), 'utf8'))).toMatchObject({
+      account: { accountId: account.accountId },
+      published: [{ id: ARTIFACT, target: 'cloudflare' }],
+    })
+  })
 })
 
 describe('Publishing on its own', () => {

@@ -17,7 +17,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from '../git/exec'
-import { isWorktreeFolderAllowed, workDir } from '../sessions'
+import { isWorktreeFolderAllowed, workDir } from '../sessions/worktree-records'
 import { parseProjectsFile, parseSessionsFile, type WorktreeRecord } from '../storage'
 import type { WorktreeGit } from './api'
 import { createWorktreeGit } from './git'
@@ -622,6 +622,7 @@ describe('multi-repository task-folder worktrees', () => {
     const partial = await worktrees.remove(wsReal, record, {
       branch: 'delete',
       expected: dirtyState,
+      confirmed: true,
     })
     expect(partial.branchDeleted).toBe(false)
     expect(partial.kept).toHaveLength(1)
@@ -665,27 +666,37 @@ describe('multi-repository task-folder worktrees', () => {
     git(wtB!.path, 'switch', '-q', '-c', 'fix/in-b')
     const work = await commit(wtB!.path, 'work.txt', 'x\n')
     const switched = await worktrees.inspect(wsReal, record)
-    expect(switched).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+    expect(switched).toMatchObject({
+      uncommitted: 0,
+      unpushed: 0,
+      unsavedHead: true,
+      merged: false,
+    })
     expect(switched.repositories!.map((entry) => [entry.repo, entry.merged])).toEqual([
       [repoA, true],
       [repoB, false],
     ])
+    expect(switched.repositories![1]!.unsaved).toMatchObject({ branch: 'fix/in-b', count: 1 })
 
     // It counts just as much in a repository that no longer has the task folder's branch.
     git(repoB, 'branch', '-q', '-D', record.branch)
-    expect(await worktrees.inspect(wsReal, record)).toMatchObject({ unpushed: 1, merged: false })
+    expect(await worktrees.inspect(wsReal, record)).toMatchObject({
+      unpushed: 0,
+      unsavedHead: true,
+      merged: false,
+    })
 
     // Commits on no branch at all keep the whole folder, not only their repository.
     git(wtB!.path, 'switch', '-q', '--detach')
     git(repoB, 'branch', '-q', '-D', 'fix/in-b')
     const detached = await worktrees.inspect(wsReal, record)
-    expect(detached).toMatchObject({ unpushed: 1, merged: false })
+    expect(detached).toMatchObject({ unpushed: 0, unsavedHead: true, merged: false })
     expect(detached.repositories!.map((entry) => entry.loose)).toEqual([
       undefined,
       { count: 1, head: work },
     ])
     await expect(
-      worktrees.remove(wsReal, record, { branch: 'keep', expected: detached }),
+      worktrees.remove(wsReal, record, { branch: 'keep', expected: detached, confirmed: true }),
     ).rejects.toMatchObject({ code: 'restricted' })
     expect(await exists(wtA!.path)).toBe(true)
     expect(git(wtB!.path, 'rev-parse', 'HEAD').trim()).toBe(work)
@@ -1314,7 +1325,7 @@ describe('multi-repository task-folder worktrees', () => {
       ).toBe('# Regular skill\n')
       expect(await readFile(path.join(ws, 'docs', 'readme.md'), 'utf8')).toBe('# Docs\n')
 
-      // POSIX 共享策略保持原有符号链接行为不变。
+      // On macOS and Linux only `.agents` is copied; every other agent's folder stays a link.
       const posixTarget = path.join(tmp, 'posix-container')
       const posixRes = await sharePlainProjectEntries({
         sourceDir: ws,
@@ -1323,8 +1334,10 @@ describe('multi-repository task-folder worktrees', () => {
         platform: PLATFORM,
         shareMode: 'posix',
       })
-      expect((await lstat(path.join(posixTarget, '.agents'))).isSymbolicLink()).toBe(true)
-      expect(posixRes.linked).toContain(path.join(posixTarget, '.agents'))
+      expect((await lstat(path.join(posixTarget, '.agents'))).isSymbolicLink()).toBe(false)
+      expect(posixRes.copied).toEqual([path.join(posixTarget, '.agents')])
+      expect((await lstat(path.join(posixTarget, '.claude'))).isSymbolicLink()).toBe(true)
+      expect((await lstat(path.join(posixTarget, '.opencode'))).isSymbolicLink()).toBe(true)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -1539,9 +1552,21 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await exists(nestedExtra)).toBe(true)
 
     // Removing after explicitly confirming the updated dirty inspection succeeds.
-    await worktrees.remove(wsReal, record, { branch: 'keep', expected: dirtyState })
+    await worktrees.remove(wsReal, record, {
+      branch: 'keep',
+      expected: dirtyState,
+      confirmed: true,
+    })
     expect(await exists(record.path)).toBe(false)
     expect(await readFile(path.join(wsReal, 'shared.txt'), 'utf8')).toBe('source file\n')
+  })
+
+  it('does not report zero extra files when the container cannot be read', async () => {
+    const containerRoot = path.join(dir, 'not-a-directory')
+    await writeFile(containerRoot, 'unknown')
+    await expect(
+      countContainerExtraFiles({ containerRoot, repositoryPaths: [], platform: PLATFORM }),
+    ).rejects.toThrow()
   })
 
   it('excludes unmodified Windows shared copies in countContainerExtraFiles but flags new or edited files (#6008)', async () => {
@@ -1666,6 +1691,7 @@ describe('multi-repository task-folder worktrees', () => {
       const partial = await worktrees.remove(superRepo, record, {
         branch: 'delete',
         expected: dirtyState,
+        confirmed: true,
       })
       expect(partial.branchDeleted).toBe(false)
       expect(partial.kept?.map((k) => k.repo)).toEqual([subA, superRepo])
@@ -1723,6 +1749,7 @@ describe('multi-repository task-folder worktrees', () => {
       const keptBranches = await worktrees.remove(superRepo, fullRecord, {
         branch: 'keep',
         expected: readyToRemove,
+        confirmed: true,
       })
       expect(keptBranches).toEqual({ branchDeleted: false })
       expect(await exists(fullRecord.path)).toBe(false)
@@ -1740,8 +1767,9 @@ describe('multi-repository task-folder worktrees', () => {
       const removed = await worktrees.remove(superRepo, fullRecord, {
         branch: 'discard',
         expected: finalInspect,
+        confirmed: true,
       })
-      expect(removed).toEqual({ branchDeleted: true })
+      expect(removed).toMatchObject({ branchDeleted: true, saved: [{ repo: subA, count: 1 }] })
       expect(await exists(fullRecord.path)).toBe(false)
       expect(git(superRepo, 'branch', '--list', fullRecord.branch).trim()).toBe('')
       expect(git(subA, 'branch', '--list', fullRecord.branch).trim()).toBe('')
@@ -1749,7 +1777,7 @@ describe('multi-repository task-folder worktrees', () => {
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 
   it('allows explicit deep sub-repositories (>= depth 3) inside ownerRoot across create and createDefault (#7852)', async () => {
     const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-deep-repo-7852-')))

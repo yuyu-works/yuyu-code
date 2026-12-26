@@ -158,6 +158,7 @@ struct FilePreview: View {
           self.fileSize = written.size
           Task { await rerender(text: savedText, size: written.size) }
         }
+        .progressViewStyle(.dots)
       }
       .failureAlert($downloadError)
       .navigationDestination(isPresented: $showingChanges) {
@@ -538,13 +539,20 @@ struct FilePreview: View {
       diff = try? await host.client.fileDiff(projectPath, path: path, oldPath: nil)
     }
     let old = diff?.oldText
+    let patch = diff?.tooLarge == true ? diff?.patch : nil
     let isNew = change?.isNew == true
     let markdown = Self.isMarkdown(path)
     // Syntax highlighting, Myers diff, and Markdown parsing run off the main actor.
     let (code, changes, parsedBlocks) = await Task.detached(priority: .userInitiated) {
       let code = CodeLines(text, language: CodeLanguage(path: path))
-      let changes: CodeChanges? =
-        isNew || old != nil ? CodeChanges(LineDiff(old: old, new: text), lineCount: code.lines.count) : nil
+      let changes: CodeChanges?
+      if isNew || old != nil {
+        changes = CodeChanges(LineDiff(old: old, new: text), lineCount: code.lines.count)
+      } else if let patch, let parsed = LineDiff(unifiedPatch: patch) {
+        changes = CodeChanges(parsed, lineCount: code.lines.count)
+      } else {
+        changes = nil
+      }
       let blocks = markdown ? MarkdownBlock.parse(text) : nil
       return (code, changes, blocks)
     }.value

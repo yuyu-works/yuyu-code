@@ -8,13 +8,22 @@ import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
 import { toast } from '@renderer/components/ui/toast'
 import { buildBotFirstPromptContent } from '@renderer/features/bots/bot-first-prompt'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
-import { errorMessage } from '@renderer/lib/host'
+import { rawBotId } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useAttachmentsStore, type DraftAttachment } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
 import { migratePromptStashScope } from '@renderer/stores/prompt-stash'
-import { clearNewSessionBot, openBot, useViewStore } from '@renderer/stores/view'
+import {
+  clearNewSessionBot,
+  openBot,
+  paneViewOf,
+  placeOf,
+  useViewStore,
+} from '@renderer/stores/view'
 import { draftArtifactAttachments, type AttachedArtifact } from '../composer/artifact-attachments'
 import { draftBrowserAnnotations } from '../composer/browser-annotations'
+import { draftDelegateTarget } from '../composer/delegation'
+import { draftSend, keepDraftSend } from '../composer/draft-send'
 import { draftQuotes } from '../composer/draft-quotes'
 import { draftModelMentions } from '../composer/model-mentions'
 import { draftMentions } from '../composer/plugin-mentions'
@@ -88,6 +97,13 @@ export async function startNewSessionBotChat(
   const hostId = resolveBotHomeHost(botId, botsState.homes)
 
   // Step 1: create (or reuse empty) Bot chat on the Bot's home host.
+  const currentDraftView = () => {
+    const state = useViewStore.getState()
+    const place = placeOf(state)
+    if (place.kind !== 'new' || (paneId && state.layout.focus !== paneId)) return
+    return paneId ? paneViewOf(paneId) : place
+  }
+  const from = currentDraftView()
   const chatId = await botsState.newChat(botId)
   payload = checkedPayload()
   if (payload.content.length === 0) return null
@@ -117,12 +133,26 @@ export async function startNewSessionBotChat(
   onDraftMoved?.()
 
   // Step 3: send the first message (synchronously marks pendingChat[chatId] before awaiting RPC)
-  // and transition immediately to the Bot workbench so the user sees the pending turn without lag.
+  // and show the pending turn only if the user stayed on the draft that started it.
+  const made = draftSend(
+    botChatDraftKey,
+    rawBotId(botId),
+    {
+      prompt: liveText,
+      held: attachments,
+      artifacts,
+      browserAnnotations: draftBrowserAnnotations(botChatDraftKey),
+      delegateTarget: draftDelegateTarget(botChatDraftKey),
+    },
+    [chatId, null],
+  )
   const sendPromise = useBotsStore.getState().sendChat(botId, chatId, payload.text, {
     content: payload.content,
+    requestId: made.pending.requestId,
   })
+  const stillHere = from && currentDraftView() === from
   clearNewSessionBot(paneId)
-  openBot(botId)
+  if (stillHere) openBot(botId)
 
   try {
     const res = await sendPromise
@@ -144,7 +174,8 @@ export async function startNewSessionBotChat(
     }
     return { chatId, sessionId: createdSessionId }
   } catch (error) {
-    toast(errorMessage(error), undefined, { tone: 'warning' })
+    if (moved.transferred) keepDraftSend(botChatDraftKey, hostId, made, error)
+    toast(sendErrorMessage(error), undefined, { tone: 'warning' })
     throw error
   }
 }

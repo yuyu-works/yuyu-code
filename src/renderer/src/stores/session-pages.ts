@@ -107,6 +107,7 @@ function asks(entry: ThreadEntry): boolean {
     case 'task_delivery':
     case 'remote_delegation':
     case 'plugin_denial':
+    case 'plugin_approval':
     case 'bot_dispatch':
     case 'bot_handoff':
     case 'bot_receipt':
@@ -159,6 +160,9 @@ export function shownPage(page: SessionSnapshot, summary?: SessionSummary): Sess
       pendingInterSession: [],
       mcpChanged: [],
       projectConfigSkipped: null,
+      restartHint: false,
+      restart: null,
+      thinkingTokens: null,
       computer: null,
       background: [],
       waitingBackground: false,

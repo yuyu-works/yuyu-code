@@ -51,6 +51,22 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
 }
 
 @Suite struct LiveActivityStates {
+  @Test func liveCardsAndLocalSyncEnforceExecuteOnlyAndWholeLineGuard() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let liveCards = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Surfaces/Cards/LiveCards.swift"), encoding: .utf8)
+    #expect(liveCards.contains("shown.facts.actionKind == \"execute\""))
+    #expect(liveCards.contains("PushNotice.allowsRemoteQuickApproval(command)"))
+
+    let liveSync = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Notifications/LiveActivitySync.swift"), encoding: .utf8)
+    #expect(liveSync.contains("LiveActivityShown.allowsLocalInlineApproval(for: tool, folder: latest.folder)"))
+    #expect(!liveSync.contains("permissionQuickOptionsJSON"))
+    #expect(liveSync.contains("if !blockQuestionOptions, let quick = questionQuickOptionsJSON"))
+  }
+
   @Test func showsUnavailableInsteadOfRequestsWhenTheStateDoesNotOpen() {
     let shown = LiveActivityShown(nil)
     #expect(shown.kind == .unavailable)
@@ -62,7 +78,7 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     let waiting = try #require(
       content([
         "kind": "waiting", "count": 2, "sessionId": "s-1", "title": "Fix the login form", "body": "Run pnpm test",
-        "since": 1_762_559_940_000, "requestId": "r-1",
+        "actionKind": "execute", "since": 1_762_559_940_000, "requestId": "r-1",
         "actions": ["allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"]],
       ]))
     let shown = LiveActivityShown(waiting)
@@ -93,6 +109,117 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(zeroWaiting.text == nil)
     #expect(zeroWaiting.answer == nil)
     #expect(!zeroWaiting.hasContent)
+  }
+
+  @Test func stripsAllowForRedactedTruncatedChainedEditAndUnknownActionKinds() throws {
+    let actions: JSONValue = [
+      "allow": ["optionId": "allow", "label": "Allow"],
+      "deny": ["optionId": "deny", "label": "Deny"],
+    ]
+
+    let cases: [(name: String, fields: [String: JSONValue])] = [
+      (
+        "redacted",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run pnpm test", "actionKind": "execute", "redacted": true, "actions": actions,
+        ]
+      ),
+      (
+        "truncated-ellipsis",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run pnpm test …", "actionKind": "execute", "actions": actions,
+        ]
+      ),
+      (
+        "chained-and",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run echo ok && rm -rf /", "actionKind": "execute", "actions": actions,
+        ]
+      ),
+      (
+        "chained-pipe",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run echo a | sh", "actionKind": "execute", "actions": actions,
+        ]
+      ),
+      (
+        "hidden-rlo",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run ls \u{202E}txt", "actionKind": "execute", "actions": actions,
+        ]
+      ),
+      (
+        "missing-action-kind",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run pnpm test", "actions": actions,
+        ]
+      ),
+      (
+        "edit-action-kind",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Edit App.swift", "actionKind": "edit", "actions": actions,
+        ]
+      ),
+      (
+        "review-action-kind",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "body": "Run pnpm test", "actionKind": "review", "actions": actions,
+        ]
+      ),
+      (
+        "missing-body-tier-drop",
+        [
+          "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+          "actionKind": "execute", "actions": actions,
+        ]
+      ),
+    ]
+
+    for (name, fields) in cases {
+      let shown = LiveActivityShown(try #require(content(fields)))
+      #expect(shown.answer?.allow == nil, "Expected allow stripped for case: \(name)")
+      #expect(shown.answer?.deny == "deny", "Expected deny preserved for case: \(name)")
+    }
+
+    // Local inline approval excludes file edits, extra access, and allow_always-only permissions.
+    let editTool: ToolEntry = try JSONValue.object([
+      "id": "t-edit", "status": "pending", "title": "Edit", "toolKind": "edit",
+      "locations": [["path": "/repo/App.swift"]],
+      "content": [["type": "diff", "path": "/repo/App.swift", "oldText": "a", "newText": "b"]],
+      "permission": [
+        "requestId": "r-edit", "risk": "safe",
+        "options": [["id": "allow", "name": "Allow once", "kind": "allow_once"]],
+      ],
+    ]).decode()
+    #expect(!LiveActivityShown.allowsLocalInlineApproval(for: editTool, folder: "/repo"))
+
+    let execTool: ToolEntry = try JSONValue.object([
+      "id": "t-exec", "status": "pending", "title": "Run", "toolKind": "execute",
+      "rawInput": "pnpm test", "locations": [], "content": [],
+      "permission": [
+        "requestId": "r-exec", "risk": "safe",
+        "options": [["id": "allow", "name": "Allow once", "kind": "allow_once"]],
+      ],
+    ]).decode()
+    #expect(LiveActivityShown.allowsLocalInlineApproval(for: execTool, folder: "/repo"))
+
+    let alwaysOnlyExec: ToolEntry = try JSONValue.object([
+      "id": "t-always", "status": "pending", "title": "Run", "toolKind": "execute",
+      "rawInput": "pnpm test", "locations": [], "content": [],
+      "permission": [
+        "requestId": "r-always", "risk": "safe",
+        "options": [["id": "always", "name": "Always allow", "kind": "allow_always"]],
+      ],
+    ]).decode()
+    #expect(!LiveActivityShown.allowsLocalInlineApproval(for: alwaysOnlyExec, folder: "/repo"))
   }
 
   @Test func parsesQuickOptionsForQuestionsAndCapsAtThree() throws {
@@ -879,6 +1006,68 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
       !LiveActivitySessionPicker.isPreferred(
         candidatePriority: 3, candidateFocused: true, candidateTimestamp: 500,
         overPriority: 1, currentFocused: false, currentTimestamp: 50))
+  }
+
+  /// The states of one session as a computer pushes them to an app that registered with version 3.
+  @Test func showsPushedBackgroundTasksThenDoneOrRunning() throws {
+    let device = NoiseKeyPair()
+    let signer = Curve25519.Signing.PrivateKey()
+    let hostKey = Data(signer.publicKey.rawRepresentation)
+    let id = Relay.hostId(publicKey: hostKey)
+    let opener = PushHosts(hosts: [.init(id: id, key: hostKey, appId: "studio", name: "Studio")])
+      .opener(deviceKey: device)
+    func pushed(_ fields: [String: JSONValue]) throws -> LiveActivityShown {
+      var json: [String: JSONValue] = [
+        "v": 1, "host": .string(id), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "activity",
+        "sessionId": "s-1",
+      ]
+      json.merge(fields) { _, new in new }
+      let sealed = try Self.seal(.object(json), to: device.publicKey, signedBy: signer)
+      return LiveActivityShown(try #require(opener.open(sealed)))
+    }
+    let reply: [String: JSONValue] = [
+      "kind": "turn-ended", "title": "Build it", "body": "Started the build", "agentId": "claude-code",
+    ]
+
+    let counted = try pushed(reply.merging(["waitsOnBackground": true, "backgroundTasks": 2]) { $1 })
+    #expect(counted.kind == .background)
+    #expect(counted.facts.backgroundTasks == 2)
+    #expect(counted.title == "Build it")
+    #expect(counted.text == "Started the build")
+    #expect(!counted.facts.redacted)
+    #expect(counted.hasContent)
+
+    let uncounted = try pushed(reply.merging(["waitsOnBackground": true]) { $1 })
+    #expect(uncounted.kind == .background)
+    #expect(uncounted.facts.backgroundTasks == nil)
+    #expect(uncounted.hasContent)
+
+    // With details off only the state and the count are sent.
+    let hidden = try pushed([
+      "kind": "turn-ended", "waitsOnBackground": true, "backgroundTasks": 2, "redacted": true,
+    ])
+    #expect(hidden.kind == .background)
+    #expect(hidden.facts.redacted)
+    #expect(hidden.facts.backgroundTasks == 2)
+    #expect(hidden.title == nil)
+    #expect(hidden.text == nil)
+    #expect(hidden.facts.agentId == nil)
+    #expect(hidden.hasContent)
+
+    // The last task ended.
+    let done = try pushed(reply)
+    #expect(done.kind == .ended)
+    #expect(done.facts.backgroundTasks == nil)
+    #expect(done.hasContent)
+
+    // A task woke the agent instead.
+    let woken = try pushed([
+      "kind": "running", "title": "Build it", "agentId": "claude-code", "turnStartedAt": 1_795_800_000_000,
+      "runningCount": 1,
+    ])
+    #expect(woken.kind == .running)
+    #expect(!woken.facts.waitsOnBackground)
+    #expect(woken.hasContent)
   }
 
   private static func seal(

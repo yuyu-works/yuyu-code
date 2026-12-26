@@ -3,6 +3,7 @@ import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/rea
 import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { accountBalances } from '@shared/account-balances'
 import type { AgentStatus, ProviderBalance } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
@@ -24,6 +25,7 @@ import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -47,6 +49,7 @@ import {
   resolveShownSessionId,
   type ShownAgentTarget,
 } from '@renderer/lib/plan-ring-agent'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -80,8 +83,9 @@ import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { movePlanCard, usePlanOrderStore } from '@renderer/stores/plan-order'
+import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useShownProviderStore } from '@renderer/stores/shown-provider'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
@@ -115,6 +119,7 @@ import {
   type RingCardRef,
 } from './model'
 import { PlanLimitCard, PlanLimitCardDetails } from './plan-limit-card'
+import { UsageButton } from './usage-button'
 
 /**
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
@@ -198,7 +203,7 @@ function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
     const withLimits = accountAgents(shown, readings).filter(
       (a) =>
         a.limits.length > 0 ||
-        (a.agent.balances?.length ?? 0) > 0 ||
+        accountBalances(a.agent).length > 0 ||
         (a.agent.providers?.some((p) => (p.usage?.limits.length ?? 0) > 0) ?? false),
     )
     return focusUnidentifiedAccounts(withLimits, targetHost)
@@ -455,6 +460,7 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
     a.agentId === b.agentId &&
     a.email === b.email &&
     a.providerId === b.providerId &&
+    a.accountId === b.accountId &&
     Boolean(a.external) === Boolean(b.external)
   )
 }
@@ -496,6 +502,7 @@ function useReconciledPlanCards(
       harnessId: card.harnessId,
       name: card.name,
       email: card.account?.email ?? emailByKey.get(card.key) ?? null,
+      accountId: card.account?.id,
       hostId: card.hostId,
       limits: card.limits,
       balances: card.balances,
@@ -573,7 +580,10 @@ function useReconciledPlanCards(
   }, [accounts, windowHosts, byHost, ringSources, now])
 }
 
-/** The current account's plan windows or balance, with a popover for all accounts. */
+/**
+ * The current account's plan windows or balance, with a popover for all accounts; without either,
+ * the way to Usage while the sidebar hides its page.
+ */
 export function PlanRing({
   placement = 'footer',
   tabIndex,
@@ -708,10 +718,20 @@ export function PlanRing({
   const exhaustedSecondary = activeRingSummary?.exhaustedSecondary ?? card?.exhaustedSecondary ?? []
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
+  const pending = useAgentsStore(
+    (s) =>
+      shownAgent !== null &&
+      !activeProvider &&
+      agentsOn(s, shownAgent.hostId).byId[shownAgent.agentId]?.limitsPending === true,
+  )
+  // With Usage out of the sidebar, the ring's place still leads there. Not before the agents are
+  // known, or the button would flash where the ring is about to be.
+  const usageHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden.includes('usage'))
+  const agentsLoaded = useAgentsStore((s) => s.loaded)
   // An agent without limits of its own, such as one on an API key, keeps an empty ring that opens
   // the panel while other accounts have limits.
   const bare =
-    card === null && hasAgent && shownAgent && shownStatus && cards.some(hasRingDisplay)
+    !pending && card === null && hasAgent && shownAgent && shownStatus && cards.some(hasRingDisplay)
       ? bareCard(shownAgent.hostId, shownStatus)
       : null
   const ringCard =
@@ -720,7 +740,21 @@ export function PlanRing({
       : bare
   if (!ringCard && open) setOpen(false)
   if (!ringCard && hoverOpen) setHoverOpen(false)
-  if (!ringCard) return null
+  if (!ringCard) {
+    // The agent was switched to an account whose limits are not read yet.
+    return pending ? (
+      <span
+        role="status"
+        aria-label={t('usage:limits.reading')}
+        title={t('usage:limits.reading')}
+        className={inBar ? 'kettu-ab-btn kettu-ab-ring' : 'ui-as-icon-btn ui-as-user-action'}
+      >
+        <Spinner aria-hidden className="size-4" />
+      </span>
+    ) : usageHidden && agentsLoaded ? (
+      <UsageButton placement={placement} tabIndex={tabIndex} />
+    ) : null
+  }
 
   const accountLabel =
     windowHost.kind === 'all' && ringCard.hostScoped
@@ -857,7 +891,7 @@ export function PlanRing({
           side={inBar ? 'right' : 'top'}
           align={inBar ? 'end' : 'center'}
           alignOffset={0}
-          sideOffset={inBar ? 10 : 8}
+          sideOffset={inBar ? 10 * uiScale() : 8}
           collisionPadding={8}
           className="w-77 max-w-[calc(100vw-16px)] p-3"
         >
@@ -905,7 +939,7 @@ export function PlanPopover({
   const { nativeCards: accounts, externalSections } = useReconciledPlanCards(now)
   const cards = api ? [api, ...accounts] : accounts
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const order = usePlanOrderStore((s) => s.order)
+  const order = usePlanCardOrder(useShownHostAgents())
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const wide = fullWidthCards(shown)

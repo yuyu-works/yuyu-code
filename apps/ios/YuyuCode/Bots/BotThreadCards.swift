@@ -1,9 +1,99 @@
 import SwiftUI
 import YuyuKit
 
-/// Dispatch card inside a Bot's main conversation tracking a local or cross-computer work session.
-/// Merges live updates from `host.botRequests`, surfaces offline-queued and failure details, and
-/// exposes direct actions to open, retry, or move eligible sessions to regular project sessions.
+// MARK: - Work handed out
+
+/// One job a Bot handed out: what runs it, its name, where, and how it goes at the end. Its live
+/// state wins over what the thread wrote down.
+struct BotJobRow: View {
+  let host: HostModel
+  let requestId: String
+  let title: String
+  let agentId: String
+  let place: String
+  let written: BotRequestStatus
+  var opens = true
+
+  private var live: BotRequest? { host.botRequests.first { $0.id == requestId } }
+  private var status: BotRequestStatus { live?.status ?? written }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      BotRowTile(raised: true) { AgentMark(agentId, size: 16) }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: title).threadFont(15, .medium, relativeTo: .subheadline).foregroundStyle(Palette.ink)
+          .lineLimit(2)
+        if !place.isEmpty {
+          Text(verbatim: place).threadFont(13, relativeTo: .footnote).foregroundStyle(Palette.ink3).lineLimit(1)
+        }
+      }
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      state.threadFont(13, relativeTo: .footnote).fixedSize()
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private var state: some View {
+    switch status {
+    case .running:
+      HStack(spacing: 5) {
+        DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
+        Text(verbatim: since).monospacedDigit().foregroundStyle(Palette.ink3)
+      }
+      .accessibilityLabel(Text("Working, \(since)"))
+    case .waitingUser:
+      Text(live?.isInterruptedWaiting == true ? "Interrupted" : "Needs you").foregroundStyle(Palette.att)
+    case .approvalTimeout: Text("Needs you").foregroundStyle(Palette.att)
+    case .delivered:
+      Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.success)
+        .accessibilityLabel("Done")
+    case .failed: Text("Failed").foregroundStyle(Palette.danger)
+    case .waitingHost: Text("Offline").foregroundStyle(Palette.ink3)
+    default: Text(verbatim: BotV2Labels.requestStatusLabel(status, of: live).text).foregroundStyle(Palette.ink3)
+    }
+  }
+
+  /// "now", "2 min", "3 h".
+  private var since: String {
+    guard let at = live?.startedAt ?? live?.createdAt, at > 0 else { return String(localized: "now") }
+    let minutes = Int((Date.now.timeIntervalSince1970 - at / 1000) / 60)
+    if minutes < 1 { return String(localized: "now") }
+    return minutes < 60 ? String(localized: "\(minutes) min") : String(localized: "\(minutes / 60) h")
+  }
+}
+
+/// The card work is handed out on: how many, then a row each.
+struct BotJobsCard<Rows: View>: View {
+  let title: Text
+  /// The card's edge, when something about it needs the user.
+  var edge: Color?
+  @ViewBuilder let rows: Rows
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        Image(icon: .taskDaily).font(Typography.icon(14))
+        title.threadFont(13.5, relativeTo: .footnote)
+      }
+      .foregroundStyle(Palette.ink3)
+      .padding(.horizontal, 14)
+      .padding(.top, 12)
+      .padding(.bottom, 1)
+      rows
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background { Color.clear.raised(.card, in: shape) }
+    .overlay { if let edge { shape.strokeBorder(edge, lineWidth: 1) } }
+    .padding(.vertical, 2)
+  }
+}
+
+/// One job handed out from a chat, with what can be done about it when it did not start.
 struct BotDispatchCard: View {
   let entry: BotDispatchEntry
   let model: SessionModel
@@ -33,13 +123,6 @@ struct BotDispatchCard: View {
     let staticErr = entry.error?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let staticErr, !staticErr.isEmpty { return staticErr }
     return nil
-  }
-  private var sourceKind: BotRequestSourceKind? { liveRequest?.source.kind ?? entry.sourceKind }
-  private var sourceBadgeLabel: String? { liveRequest?.source.badgeLabel ?? entry.sourceLabel }
-  private var repliedAt: Double? { liveRequest?.source.repliedAt ?? entry.repliedAt }
-  private var branchName: String? {
-    let value = (liveRequest?.branch ?? entry.branch)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return value?.isEmpty == false ? value : nil
   }
   private var targetHostName: String {
     let live = liveRequest?.targetHostName ?? ""
@@ -78,209 +161,70 @@ struct BotDispatchCard: View {
     isInterrupted || status == .waitingHost || status == .failed
   }
   private var isInterrupted: Bool { liveRequest?.isInterruptedWaiting == true }
-  private var showsActionBar: Bool {
-    canOpenSession || canDetachToRegularSession || canRetry
-  }
   private var isBusy: Bool { busyAction != nil }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
-    let needsApproval = status == .waitingUser
-    let borderColor: Color =
-      if needsApproval {
-        Palette.attRing
-      } else if status == .waitingHost {
-        Palette.warning.opacity(0.45)
-      } else if status == .failed {
-        Palette.dangerBorder
-      } else {
-        Palette.line
-      }
-    let borderWidth: CGFloat = (needsApproval || status == .waitingHost || status == .failed) ? 1 : 0.5
-
-    VStack(alignment: .leading, spacing: 8) {
+    BotJobsCard(
+      title: Text("Handed out \(1)"),
+      edge: status == .waitingUser ? Palette.attRing : status == .failed ? Palette.dangerBorder : nil
+    ) {
       Button(action: openWorkSession) {
-        VStack(alignment: .leading, spacing: 5) {
-          HStack(alignment: .center, spacing: 6) {
-            if let sourceKind, sourceKind.isExternal {
-              BotSourceBadge(kind: sourceKind, label: sourceBadgeLabel, compact: true)
-            }
-            Text(verbatim: entry.title.isEmpty ? projectName : entry.title)
-              .threadFont(14.5, .semibold, relativeTo: .subheadline)
-              .foregroundStyle(Palette.ink)
-              .lineLimit(2)
-              .multilineTextAlignment(.leading)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            BotRequestStatusPill(status: status, interrupted: isInterrupted)
-          }
-
-          Text(verbatim: metaLine)
-            .threadFont(12.5, relativeTo: .footnote)
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .contentShape(Rectangle())
+        BotJobRow(
+          host: model.host, requestId: entry.requestId, title: entry.title.isEmpty ? projectName : entry.title,
+          agentId: entry.agentId, place: placeLine, written: entry.status)
       }
       .buttonStyle(.plain)
       .disabled(!canOpenSession)
-
-      if status == .waitingHost {
-        HStack(alignment: .top, spacing: 7) {
-          Image(icon: .wifiOff)
-            .font(Typography.icon(13))
-            .foregroundStyle(Palette.warning)
-            .padding(.top, 1)
-          Text(verbatim: offlineNote)
-            .threadFont(12.5, relativeTo: .footnote)
-            .foregroundStyle(Palette.warning)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      if let note {
+        Text(verbatim: note.text)
+          .threadFont(13.5, relativeTo: .footnote)
+          .foregroundStyle(note.bad ? Palette.danger : Palette.ink2)
+          .lineLimit(4)
+          .padding(.leading, 56)
+          .padding(.trailing, 14)
+          .padding(.bottom, 10)
       }
-
-      if let failure = actionError ?? errorText {
-        HStack(alignment: .top, spacing: 7) {
-          Image(icon: .alertCircle)
-            .font(Typography.icon(13))
-            .foregroundStyle(Palette.dangerStrong)
-            .padding(.top, 1)
-          Text(verbatim: failure)
-            .threadFont(12.5, relativeTo: .footnote)
-            .foregroundStyle(Palette.danger)
-            .lineLimit(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-      }
-
-      if let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
-        !summary.isEmpty,
-        status != .waitingHost,
-        summary != errorText
-      {
-        Text(verbatim: summary)
-          .threadFont(12.5, relativeTo: .footnote)
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(2)
-      }
-
-      if detachedLocally {
-        HStack(spacing: 5) {
-          Image(icon: .checkCircle)
-            .font(Typography.icon(12))
-            .foregroundStyle(Palette.ok)
-          Text("Moved to regular sessions")
-            .font(Typography.scaled(12, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.success)
-        }
-      }
-
-      if showsActionBar {
-        BotChipFlow(spacing: 7) {
-          if canOpenSession {
-            if needsApproval && !isInterrupted {
-              Button(action: openWorkSession) {
-                Label("Open session", image: .external)
-              }
-              .buttonStyle(.primary(.small))
-            } else {
-              Button(action: openWorkSession) {
-                Label("Open session", image: .external)
-              }
-              .buttonStyle(.secondary(.small))
-            }
-          }
-
-          if canDetachToRegularSession {
-            Button {
-              confirmingDetach = true
-            } label: {
-              if busyAction == .detach {
-                ProgressView().controlSize(.mini)
-              } else {
-                Label("Move to regular session", image: .unlink)
-              }
-            }
-            .buttonStyle(.quiet(.small))
-            .disabled(!model.host.state.isConnected || isBusy)
-          }
-
+      if canRetry || canDetachToRegularSession && status != .running {
+        HStack(spacing: 8) {
           if canRetry {
-            if isInterrupted || status == .waitingHost {
-              Button(action: retryRequest) {
-                if busyAction == .retry {
-                  ProgressView().controlSize(.mini)
-                } else {
-                  Label(isInterrupted ? "Resume" : "Dispatch now", image: .play)
-                }
-              }
-              .buttonStyle(.primary(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
+            if isInterrupted {
+              Button(action: retryRequest) { Label("Resume", image: .play) }.buttonStyle(.primary(.small))
             } else {
-              Button(action: retryRequest) {
-                if busyAction == .retry {
-                  ProgressView().controlSize(.mini)
-                } else {
-                  Label("Retry", image: .refresh)
-                }
-              }
-              .buttonStyle(.secondary(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
+              Button(action: retryRequest) { Label("Try again", image: .refresh) }.buttonStyle(.secondary(.small))
             }
           }
+          if canDetachToRegularSession && status != .running {
+            Button("Make it my session") { confirmingDetach = true }.buttonStyle(.ghost(.small))
+          }
+          if isBusy { DotMatrix(phase: .chase, size: 11, tint: Palette.ink3) }
         }
-        .padding(.top, 2)
+        .disabled(!model.host.state.isConnected || isBusy)
+        .padding(.leading, 56)
+        .padding(.bottom, 12)
       }
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Palette.card, in: shape)
-    .overlay {
-      shape.strokeBorder(borderColor, lineWidth: borderWidth)
-    }
-    .shadow(color: needsApproval ? Palette.attDot.opacity(0.08) : .black.opacity(0.03), radius: 6, y: 2)
     .contextMenu { contextMenuItems }
-    .confirmationDialog(
-      "Move to regular session?",
-      isPresented: $confirmingDetach,
-      titleVisibility: .visible
-    ) {
-      Button("Move to regular session") {
-        if let sid = sessionId { detach(sessionId: sid) }
-      }
+    .alert("Make it your session?", isPresented: $confirmingDetach) {
+      Button("Make it mine") { if let sessionId { detach(sessionId: sessionId) } }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("Removes Bot ownership and moves this session into your regular project list.")
+      Text("It leaves the Bot and goes on in its project, among your own sessions.")
     }
-    .padding(.vertical, 2)
   }
 
-  private var offlineNote: String {
-    if let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-      return summary
+  /// What came of it, or why it has not started.
+  private var note: (text: String, bad: Bool)? {
+    if let failure = actionError ?? errorText { return (failure, true) }
+    if status == .waitingHost { return (String(localized: "It starts when \(targetHostName) is back."), false) }
+    if detachedLocally { return (String(localized: "Among your own sessions now."), false) }
+    guard let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else {
+      return nil
     }
-    return String(
-      localized: "Saved locally on \(model.host.displayName). Dispatch once \(targetHostName) is back online."
-    )
+    return (summary, false)
   }
 
-  private var metaLine: String {
-    var parts: [String] = []
-    if !targetHostName.isEmpty { parts.append(targetHostName) }
-    if !projectName.isEmpty { parts.append(projectName) }
-    let agent = resolvedTargetHost?.agentName(entry.agentId) ?? model.host.agentName(entry.agentId)
-    if !agent.isEmpty { parts.append(agent) }
-    if let branchName { parts.append(branchName) }
-    if repliedAt != nil { parts.append(String(localized: "Replied")) }
-    return parts.joined(separator: " · ")
+  private var placeLine: String {
+    [projectName, targetHostName].filter { !$0.isEmpty }.joined(separator: " · ")
   }
 
   @ViewBuilder private var contextMenuItems: some View {
@@ -293,7 +237,7 @@ struct BotDispatchCard: View {
       Button {
         confirmingDetach = true
       } label: {
-        Label("Move to regular session", image: .unlink)
+        Label("Make it my session", image: .unlink)
       }
       .disabled(!model.host.state.isConnected || isBusy)
     }
@@ -302,7 +246,7 @@ struct BotDispatchCard: View {
         if isInterrupted {
           Label("Resume", image: .play)
         } else {
-          Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
+          Label("Try again", image: .refresh)
         }
       }
       .disabled(!model.host.state.isConnected || isBusy)
@@ -311,7 +255,7 @@ struct BotDispatchCard: View {
       Button(role: .destructive) {
         cancelRequest()
       } label: {
-        Label("Cancel request", image: .stopCircle)
+        Label("Stop", image: .stop)
       }
       .destructiveMenuIcon()
       .disabled(!model.host.state.isConnected || isBusy)
@@ -331,7 +275,7 @@ struct BotDispatchCard: View {
         let ok = try await model.host.detachBotSessionThrowing(sessionId)
         if ok {
           detachedLocally = true
-          app.toast = Toast(message: String(localized: "Moved to regular sessions")) {}
+          app.toast = Toast(message: String(localized: "Among your own sessions now")) {}
         } else {
           actionError = String(localized: "This session is no longer managed by the Bot.")
         }
@@ -482,6 +426,7 @@ struct BotChangeCard: View {
   @Environment(AppModel.self) private var app
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy: String?
+  @State private var foldGate = RequestFoldGate()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -491,13 +436,13 @@ struct BotChangeCard: View {
           title
             .threadFont(15.5, .semibold, relativeTo: .callout)
             .foregroundStyle(Palette.ink)
-          Text(verbatim: "\(entry.bot.name) · @\(entry.bot.handle)")
+          Text(verbatim: "\(VisibleText.singleLine(entry.bot.name)) · @\(VisibleText.singleLine(entry.bot.handle))")
             .threadFont(13.5, relativeTo: .footnote)
             .foregroundStyle(Palette.threadMuted)
             .lineLimit(1)
           if let proposerName = entry.proposer?.botName, !proposerName.isEmpty {
-            Text("Proposed by \(proposerName)")
-              .font(Typography.scaled(11.5, relativeTo: .caption2))
+            Text("Proposed by \(VisibleText.singleLine(proposerName))")
+              .yuyuFont(.scaled(11.5, relativeTo: .caption2))
               .foregroundStyle(Palette.ink3)
           }
         }
@@ -507,40 +452,13 @@ struct BotChangeCard: View {
       .padding(.top, 13)
       .padding(.bottom, answersInDock ? 14 : 10)
 
-      if let grants = entry.bot.grants, !grants.isEmpty {
-        let widerSet = Set(entry.proposer?.widerGrantIndices ?? [])
-        VStack(alignment: .leading, spacing: 4) {
-          ForEach(Array(grants.enumerated()), id: \.offset) { idx, grant in
-            HStack(spacing: 6) {
-              Text(verbatim: grant.displayName)
-                .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-              Spacer(minLength: 4)
-              if widerSet.contains(idx) {
-                Text("Wider than proposer")
-                  .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
-                  .foregroundStyle(Palette.att)
-                  .padding(.horizontal, 6)
-                  .padding(.vertical, 2)
-                  .background(Palette.attTint, in: Capsule())
-              }
-              switch grant {
-              case .ssh(_, _, let lvl):
-                BotSshLevelPill(level: lvl)
-              case .mcpTool:
-                BotMiniTag("Always allow")
-              case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
-                BotGrantLevelPill(level: lvl, compact: true)
-              }
-            }
-          }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
+      if answersInDock {
+        BotChangeGrantsSection(entry: entry, host: model.host, indent: 0)
+          .padding(.horizontal, 14)
+          .padding(.bottom, 10)
       }
 
-      if entry.action == .create {
+      if entry.action == .create && !entry.hasUnshownChanges && !entry.diff.hasToolChanges {
         Button {
           app.open(
             .newBot(
@@ -557,13 +475,14 @@ struct BotChangeCard: View {
                   grants: entry.bot.grants ?? [],
                   roleMarkdown: entry.bot.roleMarkdown ?? "",
                   limits: entry.bot.limits,
+                  sourceHostId: model.host.id,
                   sourceSessionId: model.id,
                   sourceEntryId: entry.id
                 )
               )))
         } label: {
           Label("Edit first", image: .edit)
-            .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+            .yuyuFont(.scaled(13, .semibold, relativeTo: .footnote))
             .foregroundStyle(Palette.primaryInk)
         }
         .buttonStyle(.plain)
@@ -577,6 +496,7 @@ struct BotChangeCard: View {
           .padding(.bottom, 12)
         CardRule()
         AnswerButtons(answers: answers, busy: busy) { item in
+          if item.id == "confirm", foldGate.revealIfFolded() { return }
           busy = item.id
           Task {
             await model.answerBotChange(
@@ -590,6 +510,8 @@ struct BotChangeCard: View {
         .padding(10)
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
     .requestCard()
     .waitingCard(true)
     .accessibilityElement(children: .contain)
@@ -606,6 +528,9 @@ struct BotChangeCard: View {
   }
 
   private var answers: [AnswerButtons.Answer] {
+    if entry.hasUnshownChanges {
+      return [.init(id: "decline", title: String(localized: "Don’t"), look: .deny)]
+    }
     let confirmTitle: String =
       switch entry.action {
       case .create: String(localized: "Create")
@@ -620,29 +545,480 @@ struct BotChangeCard: View {
   }
 }
 
-/// Structured fields shown inside the approval dock or card for a `bot_change` entry.
+/// Renders a Bot change request's grants (diffed against `before` on update), skill & MCP tool
+/// additions/removals, installed-tools switch changes, role markdown, and unshown-fields warnings,
+/// all wired into `RequestFoldGate`.
+struct BotChangeGrantsSection: View {
+  let entry: BotChangeEntry
+  let host: HostModel
+  var indent: CGFloat = 0
+  @Environment(AppModel.self) private var app: AppModel?
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
+  @State private var showsAllGrants = false
+  @State private var showsAllTools = false
+
+  private var diff: BotChangeDiff { entry.diff }
+  private var grants: [BotGrant] { entry.bot.grants ?? [] }
+  private var grantRowCount: Int { diff.isUpdate ? diff.grantChanges.count : grants.count }
+  private var foldsGrants: Bool { grantRowCount > 6 }
+  private var grantsWhole: Bool { !foldsGrants || showsAllGrants }
+  private var grantsFoldId: String { "bot-grants:\(entry.id)" }
+  private var hasSshGrants: Bool {
+    if grants.contains(where: { if case .ssh = $0 { true } else { false } }) { return true }
+    return diff.grantChanges.contains { change in
+      switch change {
+      case .added(let g), .removed(let g):
+        if case .ssh = g { true } else { false }
+      case .changed(let from, let to):
+        if case .ssh = from { true } else if case .ssh = to { true } else { false }
+      }
+    }
+  }
+
+  private var toolRowCount: Int { diff.addedTools.count + diff.removedTools.count }
+  private var foldsTools: Bool { toolRowCount > 6 }
+  private var toolsWhole: Bool { !foldsTools || showsAllTools }
+  private var toolsFoldId: String { "bot-tools:\(entry.id)" }
+
+  private var roleMarkdown: String? {
+    if diff.isUpdate && !diff.roleMarkdownChanged { return nil }
+    let trimmed = entry.bot.roleMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? nil : entry.bot.roleMarkdown
+  }
+
+  private var roleMarkdownCleared: Bool {
+    diff.isUpdate && diff.roleMarkdownChanged && roleMarkdown == nil
+  }
+
+  var body: some View {
+    let widerSet = Set(entry.proposer?.widerGrantIndices ?? [])
+    VStack(alignment: .leading, spacing: 8) {
+      if diff.hasUnshownDifferences {
+        Banner(tone: .warn, icon: .alert) {
+          Text(
+            "This change includes details that can’t be fully shown on this phone. Review it on your computer.",
+            tableName: "Yuyu"
+          )
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, indent)
+      }
+
+      if diff.isUpdate {
+        if !diff.grantChanges.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(diff.grantChanges.prefix(grantsWhole ? diff.grantChanges.count : 6))) { change in
+              grantChangeRow(change, widerSet: widerSet)
+            }
+            if foldsGrants {
+              Button {
+                withAnimation(.snappy(duration: 0.22)) { showsAllGrants.toggle() }
+              } label: {
+                showsAllGrants ? Text("Show less") : Text("Show all \(diff.grantChanges.count)")
+              }
+              .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.control)
+              .buttonStyle(.plain)
+            }
+          }
+          .padding(.leading, indent)
+          .padding(.top, indent > 0 ? 7 : 0)
+        }
+      } else if !grants.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(Array(grants.prefix(grantsWhole ? grants.count : 6).enumerated()), id: \.offset) { idx, grant in
+            grantRow(grant, wider: widerSet.contains(idx))
+          }
+          if foldsGrants {
+            Button {
+              withAnimation(.snappy(duration: 0.22)) { showsAllGrants.toggle() }
+            } label: {
+              showsAllGrants ? Text("Show less") : Text("Show all \(grants.count)")
+            }
+            .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.control)
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.leading, indent)
+        .padding(.top, indent > 0 ? 7 : 0)
+      }
+
+      if toolRowCount > 0 || diff.installedToolsChanged {
+        toolsSection
+          .padding(.leading, indent)
+          .padding(.top, indent > 0 ? 4 : 0)
+      }
+
+      if let roleMarkdown {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Role")
+            .yuyuFont(.scaled(12, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .padding(.leading, indent)
+            .padding(.top, 4)
+          AskCode(text: roleMarkdown, lines: 4, size: 12.5, indent: indent, foldId: "bot-role:\(entry.id)")
+        }
+      } else if roleMarkdownCleared {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            Text("Role")
+              .yuyuFont(.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+            Text("Cleared", tableName: "Yuyu")
+              .yuyuFont(.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.danger)
+          }
+          if let prior = entry.before?.roleMarkdown,
+            !prior.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          {
+            Text(verbatim: VisibleText.marked(prior))
+              .strikethrough(color: Palette.ink3)
+              .yuyuFont(.scaled(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .padding(.leading, indent)
+        .padding(.top, 4)
+      }
+    }
+    .onChange(of: grantsFoldId) { old, new in
+      foldGate?.remove(old, owner: foldOwner)
+      showsAllGrants = false
+      foldGate?.report(new, owner: foldOwner, whole: !foldsGrants) {
+        withAnimation(.snappy(duration: 0.22)) { showsAllGrants = true }
+      }
+    }
+    .onChange(of: grantsWhole, initial: true) { _, next in
+      foldGate?.report(grantsFoldId, owner: foldOwner, whole: next) {
+        withAnimation(.snappy(duration: 0.22)) { showsAllGrants = true }
+      }
+    }
+    .onChange(of: toolsFoldId) { old, new in
+      foldGate?.remove(old, owner: foldOwner)
+      showsAllTools = false
+      foldGate?.report(new, owner: foldOwner, whole: !foldsTools) {
+        withAnimation(.snappy(duration: 0.22)) { showsAllTools = true }
+      }
+    }
+    .onChange(of: toolsWhole, initial: true) { _, next in
+      foldGate?.report(toolsFoldId, owner: foldOwner, whole: next) {
+        withAnimation(.snappy(duration: 0.22)) { showsAllTools = true }
+      }
+    }
+    .task(id: "\(host.id)/\(host.state.isConnected)") {
+      guard host.state.isConnected else { return }
+      if host.botTargets.isEmpty { await host.refreshBotTargets() }
+      if hasSshGrants && host.sshServers.isEmpty { await host.refreshSshServers() }
+    }
+    .onDisappear {
+      foldGate?.remove(grantsFoldId, owner: foldOwner)
+      foldGate?.remove(toolsFoldId, owner: foldOwner)
+    }
+  }
+
+  @ViewBuilder private var toolsSection: some View {
+    let allEntries: [(added: Bool, item: BotChangeEntry.ToolItem)] =
+      diff.addedTools.map { (true, $0) } + diff.removedTools.map { (false, $0) }
+    let shownEntries = toolsWhole ? allEntries : Array(allEntries.prefix(6))
+    VStack(alignment: .leading, spacing: 5) {
+      Text("Skills & MCP", tableName: "Yuyu")
+        .yuyuFont(.scaled(12, .medium, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+      if diff.installedToolsChanged {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text("Computer’s installed skills & MCP", tableName: "Yuyu")
+            .yuyuFont(.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 4)
+          if diff.isUpdate, let before = entry.before {
+            let wasOn = before.installedTools != false
+            let nowOn = entry.bot.installedTools != false
+            HStack(spacing: 4) {
+              Text(wasOn ? "On" : "Off").strikethrough(color: Palette.ink3).foregroundStyle(Palette.ink3)
+              Text(verbatim: "→").foregroundStyle(Palette.ink3)
+              Text(nowOn ? "On" : "Off").fontWeight(.medium).foregroundStyle(Palette.ink)
+            }
+            .yuyuFont(.scaled(12.5, relativeTo: .caption))
+          } else {
+            Text(entry.bot.installedTools == false ? "Off" : "On")
+              .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.ink)
+          }
+        }
+      }
+      ForEach(Array(shownEntries.enumerated()), id: \.offset) { _, row in
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verbatim: row.added ? "+" : "−")
+              .yuyuFont(.mono(12.5, relativeTo: .caption, weight: .semibold))
+              .foregroundStyle(row.added ? Palette.ok : Palette.danger)
+            Text(verbatim: VisibleText.marked(row.item.displayTitle))
+              .strikethrough(!row.added, color: Palette.ink3)
+              .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+              .foregroundStyle(row.added ? Palette.ink : Palette.ink2)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Text(row.item.kind == .skill ? "Skill" : "MCP")
+              .yuyuFont(.scaled(11, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize()
+          }
+          if !row.added {
+            Text("Will be uninstalled from the computer", tableName: "Yuyu")
+              .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.danger)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.leading, 14)
+          }
+        }
+      }
+      if foldsTools {
+        Button {
+          withAnimation(.snappy(duration: 0.22)) { showsAllTools.toggle() }
+        } label: {
+          showsAllTools ? Text("Show less") : Text("Show all \(toolRowCount)")
+        }
+        .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+        .foregroundStyle(Palette.control)
+        .buttonStyle(.plain)
+      }
+    }
+  }
+
+  @ViewBuilder private func grantChangeRow(_ change: BotChangeDiff.GrantChange, widerSet: Set<Int>) -> some View {
+    switch change {
+    case .added(let grant):
+      let idx = grants.firstIndex(of: grant)
+      HStack(alignment: .top, spacing: 6) {
+        Text(verbatim: "+")
+          .yuyuFont(.mono(12.5, relativeTo: .caption, weight: .semibold))
+          .foregroundStyle(Palette.ok)
+        grantRow(grant, wider: idx.map { widerSet.contains($0) } ?? false)
+      }
+    case .removed(let grant):
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 6) {
+          Text(verbatim: "−")
+            .yuyuFont(.mono(12.5, relativeTo: .caption, weight: .semibold))
+            .foregroundStyle(Palette.danger)
+          Text(verbatim: BotPlaces.cardTitle(grant, on: host, app: app))
+            .strikethrough(color: Palette.ink3)
+            .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 4)
+          grantLevelPill(grant)
+            .opacity(0.65)
+            .fixedSize()
+        }
+        if let detail = BotPlaces.cardDetail(grant, on: host, app: app) {
+          Text(verbatim: detail)
+            .font(Typography.mono(11.5, relativeTo: .caption2, protected: true))
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 14)
+        }
+      }
+    case .changed(let from, let to):
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: BotPlaces.cardTitle(to, on: host, app: app))
+          .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        grantLevelChangeRow(from: from, to: to)
+        if let detail = BotPlaces.cardDetail(to, on: host, app: app) {
+          Text(verbatim: detail)
+            .font(Typography.mono(11.5, relativeTo: .caption2, protected: true))
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func grantLevelChangeRow(from: BotGrant, to: BotGrant) -> some View {
+    let fromLabel = Text(verbatim: grantLevelLabel(from))
+      .strikethrough(color: Palette.ink3)
+      .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+      .foregroundStyle(Palette.ink3)
+    let isProdSsh: Bool = {
+      if case .ssh(let serverId, _, _) = to {
+        return host.sshServers.first(where: { $0.id == serverId })?.tier == .production
+      }
+      return false
+    }()
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 5) {
+        fromLabel.fixedSize()
+        Text(verbatim: "→")
+          .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+        if isProdSsh {
+          Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
+        }
+        grantLevelPill(to)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        fromLabel.fixedSize(horizontal: false, vertical: true)
+        BotChipFlow(spacing: 5) {
+          Text(verbatim: "→")
+            .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+          if isProdSsh {
+            Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
+          }
+          grantLevelPill(to)
+        }
+      }
+    }
+  }
+
+  private func grantLevelLabel(_ grant: BotGrant) -> String {
+    switch grant {
+    case .ssh(_, _, let lvl): BotV2Labels.sshLevelTitle(lvl)
+    case .mcpTool: String(localized: "Always allow")
+    case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
+      BotV2Labels.grantLevelTitle(lvl)
+    case .unsupported:
+      String(localized: "Unrecognized grant", table: "Yuyu")
+    }
+  }
+
+  @ViewBuilder private func grantLevelPill(_ grant: BotGrant) -> some View {
+    switch grant {
+    case .ssh(_, _, let lvl):
+      BotSshLevelPill(level: lvl)
+    case .mcpTool:
+      BotMiniTag("Always allow")
+    case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
+      BotGrantLevelPill(level: lvl, compact: true)
+    case .unsupported:
+      BotMiniTag(verbatim: String(localized: "Unrecognized grant", table: "Yuyu"))
+    }
+  }
+
+  @ViewBuilder private func grantRow(_ grant: BotGrant, wider: Bool) -> some View {
+    let title = Text(verbatim: BotPlaces.cardTitle(grant, on: host, app: app))
+      .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+      .foregroundStyle(Palette.ink)
+    let isProdSsh: Bool = {
+      if case .ssh(let serverId, _, _) = grant {
+        return host.sshServers.first(where: { $0.id == serverId })?.tier == .production
+      }
+      return false
+    }()
+    VStack(alignment: .leading, spacing: 2) {
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .top, spacing: 6) {
+          title.fixedSize()
+          Spacer(minLength: 4)
+          HStack(spacing: 4) {
+            grantRowBadges(grant, wider: wider, isProdSsh: isProdSsh)
+          }
+          .fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 3) {
+          title.fixedSize(horizontal: false, vertical: true)
+          BotChipFlow(spacing: 4) {
+            grantRowBadges(grant, wider: wider, isProdSsh: isProdSsh)
+          }
+        }
+      }
+      if let detail = BotPlaces.cardDetail(grant, on: host, app: app) {
+        Text(verbatim: detail)
+          .font(Typography.mono(11.5, relativeTo: .caption2, protected: true))
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  @ViewBuilder private func grantRowBadges(_ grant: BotGrant, wider: Bool, isProdSsh: Bool) -> some View {
+    if wider {
+      Text("Wider than proposer")
+        .yuyuFont(.scaled(10.5, .semibold, relativeTo: .caption2))
+        .foregroundStyle(Palette.att)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Palette.attTint, in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if isProdSsh {
+      Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
+    }
+    grantLevelPill(grant)
+  }
+}
+
+/// Structured fields shown inside the approval dock or card for a `bot_change` entry: on update,
+/// lists only fields that differ between `before` and `bot` as `before → after`.
 struct BotChangeDock: View {
   let entry: BotChangeEntry
   let host: HostModel
 
+  private var diff: BotChangeDiff { entry.diff }
+
+  private var hasGrantsOrToolsSection: Bool {
+    if diff.hasUnshownDifferences || diff.hasToolChanges { return true }
+    if diff.isUpdate {
+      return !diff.grantChanges.isEmpty || diff.roleMarkdownChanged
+    }
+    return !(entry.bot.grants ?? []).isEmpty
+      || !(entry.bot.roleMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+  }
+
   var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if diff.isUpdate, let before = entry.before {
+        updateFacts(before: before, after: entry.bot)
+      } else {
+        fullFacts
+      }
+      if hasGrantsOrToolsSection {
+        BotChangeGrantsSection(entry: entry, host: host, indent: 0)
+          .padding(12)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .kitCard(padding: nil, radius: 14)
+      }
+    }
+  }
+
+  @ViewBuilder private var fullFacts: some View {
     DockFacts {
       DockFact(label: Text("Bot")) {
-        Text(verbatim: "\(entry.bot.name) (@\(entry.bot.handle))").fontWeight(.medium)
+        Text(verbatim: "\(VisibleText.singleLine(entry.bot.name)) (@\(VisibleText.singleLine(entry.bot.handle)))")
+          .fontWeight(.medium)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let proposer = entry.proposer?.botName, !proposer.isEmpty {
+        DockFact(label: Text("Proposed by")) {
+          Text(verbatim: VisibleText.singleLine(proposer)).fixedSize(horizontal: false, vertical: true)
+        }
       }
       DockFact(label: Text("Agent")) {
         HStack(spacing: 5) {
           AgentMark(entry.bot.agentId, size: 14)
-          Text(verbatim: host.agentName(entry.bot.agentId))
+          Text(verbatim: agentSummary(entry.bot))
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
       if !entry.bot.description.isEmpty {
         DockFact(label: Text("About"), compact: true) {
-          Text(verbatim: entry.bot.description).lineLimit(3)
+          AskCode(text: entry.bot.description, lines: 3, size: 13, indent: 0, foldId: "bot-desc:\(entry.id)")
+            .padding(.top, -7)
         }
       }
       DockFact(label: Text("Limits")) {
-        Text(verbatim: Self.limitsSummary(entry.bot.limits))
+        Text(verbatim: Self.limitsSummary(entry.bot.limits)).fixedSize(horizontal: false, vertical: true)
+      }
+      if let showInProjects = entry.bot.showWorkInProjects {
+        DockFact(label: Text("Show work in Projects", tableName: "Yuyu")) {
+          Text(showInProjects ? "On" : "Off")
+        }
       }
       if entry.action == .delete, let sessions = entry.sessions, sessions > 0 {
         DockFact(label: Text("Sessions")) {
@@ -654,6 +1030,93 @@ struct BotChangeDock: View {
         }
       }
     }
+  }
+
+  @ViewBuilder private func updateFacts(
+    before: BotChangeEntry.CardFields, after: BotChangeEntry.CardFields
+  ) -> some View {
+    let hasFieldRows =
+      diff.nameChanged || diff.handleChanged || diff.descriptionChanged || diff.agentChanged
+      || diff.modelChanged || diff.effortChanged || diff.limitsChanged || diff.showWorkInProjectsChanged
+      || diff.avatarChanged || (entry.proposer?.botName?.isEmpty == false)
+    if hasFieldRows {
+      DockFacts {
+        if let proposer = entry.proposer?.botName, !proposer.isEmpty {
+          DockFact(label: Text("Proposed by")) {
+            Text(verbatim: VisibleText.singleLine(proposer)).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        if diff.nameChanged {
+          DockFact(label: Text("Name")) {
+            diffText(VisibleText.singleLine(before.name), VisibleText.singleLine(after.name))
+          }
+        }
+        if diff.handleChanged {
+          DockFact(label: Text("Handle")) {
+            diffText(VisibleText.singleLine("@\(before.handle)"), VisibleText.singleLine("@\(after.handle)"))
+          }
+        }
+        if diff.agentChanged || diff.modelChanged || diff.effortChanged {
+          DockFact(label: Text("Agent")) {
+            diffText(agentSummary(before), agentSummary(after))
+          }
+        }
+        if diff.limitsChanged {
+          DockFact(label: Text("Limits")) {
+            diffText(Self.limitsSummary(before.limits), Self.limitsSummary(after.limits))
+          }
+        }
+        if diff.showWorkInProjectsChanged {
+          DockFact(label: Text("Show work in Projects", tableName: "Yuyu")) {
+            diffText(
+              before.showWorkInProjects == true ? String(localized: "On") : String(localized: "Off"),
+              after.showWorkInProjects == true ? String(localized: "On") : String(localized: "Off"))
+          }
+        }
+        if diff.descriptionChanged {
+          DockFact(label: Text("About"), compact: true) {
+            VStack(alignment: .leading, spacing: 4) {
+              if !before.description.isEmpty {
+                Text(verbatim: VisibleText.marked(before.description))
+                  .strikethrough(color: Palette.ink3)
+                  .foregroundStyle(Palette.ink3)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              if !after.description.isEmpty {
+                AskCode(text: after.description, lines: 3, size: 13, indent: 0, foldId: "bot-desc:\(entry.id)")
+                  .padding(.top, -7)
+              }
+            }
+          }
+        }
+        if diff.avatarChanged {
+          DockFact(label: Text("Avatar", tableName: "Yuyu")) {
+            Text("Updated", tableName: "Yuyu")
+          }
+        }
+      }
+    }
+  }
+
+  private func diffText(_ from: String, _ to: String) -> some View {
+    let oldText = Text(verbatim: from).strikethrough(color: Palette.ink3).foregroundStyle(Palette.ink3)
+    let arrow = Text(verbatim: " → ").foregroundStyle(Palette.ink3)
+    let newText = Text(verbatim: to).fontWeight(.medium).foregroundStyle(Palette.ink)
+    return Text("\(oldText)\(arrow)\(newText)")
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func agentSummary(_ fields: BotChangeEntry.CardFields) -> String {
+    var parts = [host.agentName(fields.agentId)]
+    if let model = host.formatModelChoiceLabel(agentId: fields.agentId, model: fields.model), !model.isEmpty {
+      parts.append(VisibleText.marked(model))
+    }
+    if let effort = host.formatEffortChoiceLabel(
+      agentId: fields.agentId, model: fields.model, effort: fields.effort), !effort.isEmpty
+    {
+      parts.append(VisibleText.marked(effort))
+    }
+    return parts.joined(separator: " · ")
   }
 
   /// 将可选的 4 项限额拼成紧凑摘要；全为 `nil` 时显示“无限制”。
@@ -670,6 +1133,9 @@ struct BotChangeDock: View {
     }
     if let maxUnattendedRounds = limits.maxUnattendedRounds {
       parts.append(String(localized: "\(maxUnattendedRounds) unattended rounds"))
+    }
+    if let inactivityLimitMinutes = limits.inactivityLimitMinutes {
+      parts.append(String(localized: "Idle \(inactivityLimitMinutes) min", table: "Yuyu"))
     }
     return parts.isEmpty ? String(localized: "Unlimited") : parts.joined(separator: " · ")
   }
@@ -706,7 +1172,8 @@ struct BotChangeLine: View {
   }
 
   private var words: Text {
-    let name = Text(verbatim: entry.bot.name).fontWeight(.medium).foregroundStyle(Palette.threadText)
+    let name = Text(verbatim: VisibleText.singleLine(entry.bot.name)).fontWeight(.medium).foregroundStyle(
+      Palette.threadText)
     switch entry.outcome {
     case .done?:
       switch entry.action {

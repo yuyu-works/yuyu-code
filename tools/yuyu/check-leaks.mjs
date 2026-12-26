@@ -47,9 +47,12 @@ function isText(buffer) {
   return !buffer.subarray(0, 8000).includes(0)
 }
 
+// Kept intact so third-party plugins written against @kettuai/plugin-api keep working.
+const ALLOWED_PLUGIN_API_PKG = /@kettuai\/plugin-api(?![\w.-])/g
+
 /** The matches in one file and how often each comes. */
 function matches(text, counts = {}) {
-  for (const [match] of text.matchAll(PATTERN)) {
+  for (const [match] of text.replace(ALLOWED_PLUGIN_API_PKG, '').matchAll(PATTERN)) {
     const key = match.toLowerCase()
     counts[key] = (counts[key] ?? 0) + 1
   }

@@ -153,11 +153,8 @@ private struct RemoteDelegationStartedRow: View {
   private func statusBadge(_ status: BadgeState) -> some View {
     switch status {
     case .needsApproval:
-      HStack(spacing: 4) {
-        Circle().fill(Palette.attDot).frame(width: 6, height: 6)
-        Text("Needs you")
-      }
-      .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+      Text("Needs you")
+        .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
       .foregroundStyle(Palette.att)
       .padding(.horizontal, 7)
       .padding(.vertical, 3)

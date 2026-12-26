@@ -166,15 +166,16 @@ export struct BotQuickDispatchSheet {
   }
 
   private modelChoices(agentId: string): ConfigChoice[] {
-    const options = (this.store.agentOptionsByHost[this.resolvedModelHostId()] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
-    const modelOpt = options?.config.find((c): boolean => c.category === 'model');
-    return modelOpt?.choices ?? [];
+    return this.store.selectableModelChoices(
+      this.resolvedModelHostId(),
+      agentId,
+      agentId === this.customAgentId ? this.customModel : undefined,
+    );
   }
 
-  private resolvedModelName(agentId: string, model: string): string {
-    const found = this.modelChoices(agentId).find((c: ConfigChoice): boolean => c.value === model);
-    return found !== undefined ? found.name : model;
+  private resolvedModelName(agentId: string, model: string, targetHostId?: string): string {
+    const hostId = targetHostId ?? this.resolvedModelHostId();
+    return this.store.formatModelChoiceLabel(hostId, agentId, model) ?? model;
   }
 
   private agentSelectionLabel(): string {
@@ -183,7 +184,7 @@ export struct BotQuickDispatchSheet {
     if (this.customAgentId.length === 0) {
       const agentName = this.store.agentNameForHost(this.hostId, lb.agentId);
       if (lb.model !== undefined && lb.model.length > 0) {
-        const ml = this.resolvedModelName(lb.agentId, lb.model);
+        const ml = this.resolvedModelName(lb.agentId, lb.model, this.hostId);
         return this.lang === 'zh-CN' ? `Bot 默认 (${ml})` : `Bot default (${ml})`;
       }
       return this.lang === 'zh-CN' ? `Bot 默认 (${agentName})` : `Bot default (${agentName})`;
@@ -408,7 +409,7 @@ export struct BotQuickDispatchSheet {
           botHostId: this.hostId,
           botId: this.liveBot().id,
           botUpdatedAt: this.liveBot().updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot().id}`] ?? '',
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot().id),
           palette: this.palette,
           isDark: this.isDark,
           interactive: true,
@@ -592,18 +593,11 @@ export struct BotQuickDispatchSheet {
                     .fontColor(this.palette.ink3);
                   Blank();
                   if (this.selectedHost() !== undefined) {
-                    Row({ space: 5 }) {
-                      Column()
-                        .width(6)
-                        .height(6)
-                        .borderRadius(3)
-                        .backgroundColor(this.selectedHost()!.online ? this.palette.online : this.palette.warning);
-                      Text(this.selectedHost()!.online
-                        ? botStrings(this.lang).online : botStrings(this.lang).offlineQueuesLocally)
-                        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.selectedHost()!.online ? this.palette.success : this.palette.warning);
-                    }
+                    Text(this.selectedHost()!.online
+                      ? botStrings(this.lang).online : botStrings(this.lang).offlineQueuesLocally)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.selectedHost()!.online ? this.palette.success : this.palette.warning);
                   }
                 }
                 .width('100%');
@@ -631,17 +625,10 @@ export struct BotQuickDispatchSheet {
                             });
                           }
                         }
-                        Row({ space: 4 }) {
-                          Column()
-                            .width(5.5)
-                            .height(5.5)
-                            .borderRadius(3)
-                            .backgroundColor(target.online ? this.palette.online : this.palette.warning);
-                          Text(this.computerChipSubtitle(target))
-                            .fontSize(scaledFont(11, this.store.textSizeIndex))
-                            .fontColor(target.online ? this.palette.ink3 : this.palette.warning)
-                            .maxLines(1);
-                        }
+                        Text(this.computerChipSubtitle(target))
+                          .fontSize(scaledFont(11, this.store.textSizeIndex))
+                          .fontColor(target.online ? this.palette.ink3 : this.palette.warning)
+                          .maxLines(1);
                       }
                       .alignItems(HorizontalAlign.Start);
                     }

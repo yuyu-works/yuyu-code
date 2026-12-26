@@ -3,7 +3,7 @@
 // session starts with. 1:1 port of Kettu for iOS ConfigOption/EffortLevels (Session.swift,
 // EffortLevels.swift, ComposerParts.swift).
 
-import type { ConfigChoice, SessionConfig } from './DomainModels';
+import type { ConfigChoice, PendingConfig, PendingConfigWait, SessionConfig } from './DomainModels';
 
 export interface EffortStop {
   value: string;
@@ -39,7 +39,8 @@ export function isBooleanOn(option: SessionConfig): boolean {
   return booleanConfigValue(option) === true;
 }
 
-function isDefaultChoice(choice: ConfigChoice): boolean {
+/** Whether the choice is the agent's own Default, which menus with a row for it leave out. */
+export function isDefaultChoice(choice: ConfigChoice): boolean {
   return choice.value.toLowerCase() === 'default' || /^default\b/i.test(choice.name);
 }
 
@@ -115,9 +116,62 @@ function isUltrafastSpeed(value: string): boolean {
   return /ultra[\s_-]*fast/i.test(value);
 }
 
+/** Normalizes a host-reported pending wait kind, treating unknown values as waiting for the current turn. */
+export function normalizePendingConfigWait(raw: unknown): PendingConfigWait {
+  if (typeof raw !== 'string') return 'turn';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'background' || normalized === 'restarting' || normalized === 'turn') {
+    return normalized;
+  }
+  return 'turn';
+}
+
+/** Parses an optional host-reported pending config switch payload, ignoring absent or malformed values. */
+export function parsePendingConfig(raw: unknown): PendingConfig | undefined {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record.value !== 'string' || record.value.trim().length === 0) {
+    return undefined;
+  }
+  return {
+    value: record.value,
+    wait: normalizePendingConfigWait(record.wait),
+  };
+}
+
 export function activeChoice(option: SessionConfig): ConfigChoice | undefined {
   if (typeof option.value !== 'string') return undefined;
-  return option.choices.find((choice: ConfigChoice): boolean => choice.value === option.value);
+  return choiceForValue(option, option.value);
+}
+
+/** The choice matching `value`, if any. */
+export function choiceForValue(option: SessionConfig, value: string): ConfigChoice | undefined {
+  return option.choices.find((choice: ConfigChoice): boolean => choice.value === value);
+}
+
+/** The host's own name for `value`, or `value` itself when no choice names it. */
+export function choiceNameForValue(option: SessionConfig, value: string): string {
+  return choiceForValue(option, value)?.name ?? value;
+}
+
+/** Whether `value` matches the host-reported pending target value. */
+export function matchesPendingConfig(option: SessionConfig, value: string | boolean): boolean {
+  return option.pending !== undefined && typeof value === 'string' && option.pending.value === value;
+}
+
+export type ModeMenuPickAction = 'dismiss_pending' | 'pick';
+
+/** Resolves whether tapping `choiceValue` in the permission mode menu sends a pick or only closes the menu. */
+export function modeMenuPickAction(option: SessionConfig, choiceValue: string): ModeMenuPickAction {
+  return matchesPendingConfig(option, choiceValue) ? 'dismiss_pending' : 'pick';
+}
+
+/** Value to send when cancelling a pending switch (re-sending the current active value), or undefined during restart. */
+export function cancelPendingConfigValue(option: SessionConfig): string | boolean | undefined {
+  if (option.pending === undefined || option.pending.wait === 'restarting') return undefined;
+  return option.value;
 }
 
 /** The active non-standard speed tier of one option, or null when standard/off. */
@@ -189,10 +243,17 @@ function cloneConfigWithValue(option: SessionConfig, value: string | boolean): S
   };
 }
 
+/** Applies an optimistic local pick: keeps host state when matching `pending`, otherwise overrides value and clears stale `pending`. */
+export function applyOptimisticConfigPick(option: SessionConfig, pick: string | boolean): SessionConfig {
+  if (matchesPendingConfig(option, pick)) return option;
+  return cloneConfigWithValue(option, pick);
+}
+
 /**
- * Resolves the config options shown when `picks` are selected before the agent responds:
- * - Hides `thought_level` when the active model is in `noLevels` (avoiding stale fallback to default model).
- * - Restores `thought_level` from `levels[activeModel]` when switching from a no-level default to a supported model.
+ * Resolves the config options shown when `picks` are selected before the agent responds. While another
+ * model is picked, `thought_level` is the one that model offered when last seen (`levels`), or hidden
+ * when it is in `noLevels`. For the model in use the options hold the computer's own answer, which what
+ * was last seen, and may be long out of date, never replaces.
  * 1:1 port of Kettu for iOS `[ConfigOption].showing(picks:levels:noLevels:)`.
  */
 export function showingConfigOptions(
@@ -205,14 +266,13 @@ export function showingConfigOptions(
   let pickedModel: string | undefined;
   if (modelOption !== undefined) {
     const pick = picks.get(modelOption.id);
-    if (typeof pick === 'string' && optionTakes(modelOption, pick)) {
+    if (typeof pick === 'string' && pick !== modelOption.value && optionTakes(modelOption, pick)) {
       pickedModel = pick;
     }
   }
-  const activeModel = pickedModel ?? (typeof modelOption?.value === 'string' ? modelOption.value : undefined);
-  const hidesLevel = activeModel !== undefined && noLevels.includes(activeModel);
+  const hidesLevel = pickedModel !== undefined && noLevels.includes(pickedModel);
   const hasLevel = config.some((option: SessionConfig): boolean => option.category === 'thought_level');
-  const addedLevel = !hasLevel && !hidesLevel && activeModel !== undefined ? levels[activeModel] : undefined;
+  const addedLevel = !hasLevel && !hidesLevel && pickedModel !== undefined ? levels[pickedModel] : undefined;
 
   const resolved: SessionConfig[] = [];
   for (const raw of config) {
@@ -221,13 +281,13 @@ export function showingConfigOptions(
       if (hidesLevel) {
         continue;
       }
-      if (activeModel !== undefined && levels[activeModel] !== undefined) {
-        option = levels[activeModel];
+      if (pickedModel !== undefined && levels[pickedModel] !== undefined) {
+        option = levels[pickedModel];
       }
     }
     const pick = picks.get(option.id);
     if (pick !== undefined && optionTakes(option, pick)) {
-      resolved.push(cloneConfigWithValue(option, pick));
+      resolved.push(applyOptimisticConfigPick(option, pick));
     } else {
       resolved.push(option);
     }
@@ -333,18 +393,24 @@ export function resolveDraftSessionConfig(
   if (preparedConfig.length === 0) {
     return startConfigOptions(knownConfig, picks, levels, noLevels, remembered, startMode);
   }
-  let source = preparedConfig;
   if (!hasSelectModelChoices(preparedConfig) && hasSelectModelChoices(knownConfig)) {
     const fallback = startConfigOptions(knownConfig, picks, levels, noLevels, remembered, startMode);
     const model = fallback.find((opt: SessionConfig): boolean =>
       opt.category === 'model' && !isBooleanOption(opt) && opt.choices.length > 0);
     if (model !== undefined) {
-      // Keep the prepared permission mode and other live settings intact.
-      source = preparedConfig.filter((opt: SessionConfig): boolean =>
-        opt.category !== 'model' && opt.id !== model.id).concat(model);
+      // Keep the prepared permission mode and other live settings intact. Its effort is the one of the
+      // model it opened with, so it only stands while no other is picked.
+      const opened = startConfigOptions(knownConfig, new Map(), levels, noLevels, remembered, startMode)
+        .find((opt: SessionConfig): boolean => opt.id === model.id);
+      const hasLevel = preparedConfig.some((opt: SessionConfig): boolean => opt.category === 'thought_level');
+      const takesLevel = !hasLevel || opened?.value !== model.value;
+      const own = preparedConfig.filter((opt: SessionConfig): boolean =>
+        opt.category !== 'model' && opt.id !== model.id && !(takesLevel && opt.category === 'thought_level'));
+      const level = takesLevel ? fallback.filter((opt: SessionConfig): boolean => opt.category === 'thought_level') : [];
+      return showingConfigOptions(own, picks).concat(model, level);
     }
   }
-  return showingConfigOptions(source, picks, levels, noLevels);
+  return showingConfigOptions(preparedConfig, picks, levels, noLevels);
 }
 
 /** Only forward explicit picks still supported by the current agent and model. */

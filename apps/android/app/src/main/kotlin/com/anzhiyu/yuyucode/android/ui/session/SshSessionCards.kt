@@ -22,7 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -74,6 +75,15 @@ import com.anzhiyu.yuyucode.kit.model.SshExecOutcome
 import com.anzhiyu.yuyucode.kit.model.SshExecPhase
 import com.anzhiyu.yuyucode.kit.model.SshServerTier
 import kotlin.math.roundToInt
+import com.anzhiyu.yuyucode.android.ui.requests.ExpandableRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RegisterRequestFold
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
+import com.anzhiyu.yuyucode.android.ui.requests.namedSshServerLabel
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
 // ============================================================================
 // 普通会话托管 SSH（Managed SSH）三类卡片与底部 RequestDock 交互体
@@ -108,11 +118,22 @@ internal fun sshLeaseDurationLabel(minutes: Int): String =
         YuyuStrings.tf("%lld min", minutes)
     }
 
+internal fun SshEntryTarget.accessLabel(includeAliasEndpoint: Boolean): String {
+    val displayName = name?.takeIf { it.isNotBlank() && endpoint.isNotBlank() }
+    if (displayName != null) return namedSshServerLabel(displayName, endpoint)
+    val title = alias.ifBlank { endpoint }
+    return if (includeAliasEndpoint && endpoint.isNotBlank() && endpoint != title) {
+        visibleRequestSingleLine("$title ($endpoint)")
+    } else {
+        visibleRequestSingleLine(title)
+    }
+}
+
 /** 供 RequestDock 头部及待办列表使用的 `ssh_access` 标题。 */
 internal fun sshAccessHeadline(entry: SshAccessEntry, hostName: String? = null): String {
     val count = entry.targets.size
     return if (count == 1) {
-        val alias = entry.targets.first().alias.ifBlank { entry.targets.first().endpoint }
+        val alias = entry.targets.first().accessLabel(includeAliasEndpoint = false)
         if (alias.isNotBlank()) {
             YuyuStrings.tf("SSH access · %@", alias)
         } else {
@@ -350,7 +371,12 @@ internal fun SshAccessDockBody(
     var duration by remember(entry.id) {
         mutableIntStateOf(normalizeSshLeaseDuration(entry.defaultDurationMinutes))
     }
+    val folds = LocalRequestFolds.current ?: remember(entry.id) { RequestFolds() }
+    val guardedAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        if (!folds.interceptAllow(decision != "deny")) onAnswer(decision, payload)
+    }
 
+    RequestFoldsScope(folds) {
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
         // 权限级别、分组与生产标识
         FlowRow(
@@ -423,7 +449,28 @@ internal fun SshAccessDockBody(
 
         // 操作按钮：仅当 requestedLevel == exec 时额外展示「仅允许只读」
         val allowPayload = mapOf<String, Any?>("durationMinutes" to duration)
-        if (entry.requestedLevel == SshAccessLevel.EXEC) {
+        if (folds.any) {
+            AnswerRow {
+                YuyuButton(
+                    text = YuyuStrings.t("Deny"),
+                    icon = YuyuIcon.Close,
+                    style = YuyuButtonStyle.Subtle,
+                    compact = compact,
+                    enabled = enabled,
+                    onClick = { guardedAnswer("deny", emptyMap()) },
+                    modifier = Modifier.weight(1f),
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Show all"),
+                    icon = YuyuIcon.ChevronDown,
+                    style = YuyuButtonStyle.Primary,
+                    compact = compact,
+                    enabled = true,
+                    onClick = { guardedAnswer("allow", allowPayload) },
+                    modifier = Modifier.weight(1.3f),
+                )
+            }
+        } else if (entry.requestedLevel == SshAccessLevel.EXEC) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 YuyuButton(
                     text = YuyuStrings.t("Allow access"),
@@ -431,20 +478,17 @@ internal fun SshAccessDockBody(
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
                     enabled = enabled,
-                    onClick = { onAnswer("allow", allowPayload) },
+                    onClick = { guardedAnswer("allow", allowPayload) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     YuyuButton(
                         text = YuyuStrings.t("Deny"),
                         icon = YuyuIcon.Close,
                         style = YuyuButtonStyle.Subtle,
                         compact = true,
                         enabled = enabled,
-                        onClick = { onAnswer("deny", emptyMap()) },
+                        onClick = { guardedAnswer("deny", emptyMap()) },
                         modifier = Modifier.weight(1f),
                     )
                     YuyuButton(
@@ -452,23 +496,20 @@ internal fun SshAccessDockBody(
                         style = YuyuButtonStyle.Subtle,
                         compact = true,
                         enabled = enabled,
-                        onClick = { onAnswer("allow_readonly", allowPayload) },
+                        onClick = { guardedAnswer("allow_readonly", allowPayload) },
                         modifier = Modifier.weight(1.2f),
                     )
                 }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Deny"),
                     icon = YuyuIcon.Close,
                     style = YuyuButtonStyle.Subtle,
                     compact = compact,
                     enabled = enabled,
-                    onClick = { onAnswer("deny", emptyMap()) },
+                    onClick = { guardedAnswer("deny", emptyMap()) },
                     modifier = Modifier.weight(1f),
                 )
                 YuyuButton(
@@ -477,11 +518,12 @@ internal fun SshAccessDockBody(
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
                     enabled = enabled,
-                    onClick = { onAnswer("allow", allowPayload) },
+                    onClick = { guardedAnswer("allow", allowPayload) },
                     modifier = Modifier.weight(1.3f),
                 )
             }
         }
+    }
     }
 }
 
@@ -616,13 +658,9 @@ fun SshAccessLine(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 entry.targets.forEach { target ->
-                    val label = if (target.endpoint.isNotBlank()) {
-                        "${target.alias} (${target.endpoint})"
-                    } else {
-                        target.alias
-                    }
                     SshMiniBadge(
-                        text = label,
+                        text = target.accessLabel(includeAliasEndpoint = true),
+                        wrap = true,
                         fg = colors.ink2,
                         bg = colors.subtle,
                         mono = true,
@@ -838,7 +876,12 @@ internal fun SshExecDockBody(
         entry.targets.size > 1 -> YuyuStrings.tf("Run on all %lld servers", entry.targets.size)
         else -> YuyuStrings.t("Run SSH command action")
     }
+    val folds = LocalRequestFolds.current ?: remember(entry.id) { RequestFolds() }
+    val guardedAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        if (!folds.interceptAllow(decision == "run")) onAnswer(decision, payload)
+    }
 
+    RequestFoldsScope(folds) {
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
         SshExecBadgesRow(entry = entry, hostName = hostName)
 
@@ -849,7 +892,7 @@ internal fun SshExecDockBody(
         SshCommandCodeBlock(
             command = entry.command,
             cwd = entry.cwd,
-            maxHeightDp = if (compact) 110 else 150,
+            maxLines = if (compact) 6 else 8,
             onCopied = { onToast?.invoke(YuyuStrings.t("Command copied.")) },
         )
 
@@ -977,25 +1020,23 @@ internal fun SshExecDockBody(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        val showingAll = folds.any
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Cancel"),
                 icon = YuyuIcon.Close,
                 style = YuyuButtonStyle.Subtle,
                 compact = compact,
                 enabled = enabled,
-                onClick = { onAnswer("deny", emptyMap()) },
+                onClick = { guardedAnswer("deny", emptyMap()) },
                 modifier = Modifier.weight(0.9f),
             )
             YuyuButton(
-                text = primaryLabel,
-                icon = YuyuIcon.Check,
-                style = if (isHighRisk) YuyuButtonStyle.Danger else YuyuButtonStyle.Primary,
+                text = if (showingAll) YuyuStrings.t("Show all") else primaryLabel,
+                icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
+                style = if (showingAll) YuyuButtonStyle.Primary else if (isHighRisk) YuyuButtonStyle.Danger else YuyuButtonStyle.Primary,
                 compact = compact,
-                enabled = enabled,
+                enabled = showingAll || enabled,
                 onClick = {
                     val payload = if (canCanary) {
                         mapOf<String, Any?>(
@@ -1005,11 +1046,12 @@ internal fun SshExecDockBody(
                     } else {
                         emptyMap()
                     }
-                    onAnswer("run", payload)
+                    guardedAnswer("run", payload)
                 },
                 modifier = Modifier.weight(1.4f),
             )
         }
+    }
     }
 }
 
@@ -1066,7 +1108,7 @@ fun SshExecRunningCard(
                     )
                     if (entry.command.isNotBlank()) {
                         Text(
-                            text = entry.command.lineSequence().firstOrNull().orEmpty(),
+                            text = visibleRequestLine(entry.command),
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.threadMuted,
                             maxLines = 1,
@@ -1189,7 +1231,12 @@ internal fun SshRolloutDockBody(
     val canary = entry.canaryResult
     val failed = isSshCanaryFailed(canary)
     val remainingCount = (entry.targets.size - 1).coerceAtLeast(0)
+    val folds = LocalRequestFolds.current ?: remember(entry.id) { RequestFolds() }
+    val guardedAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        if (!folds.interceptAllow(decision == "continue")) onAnswer(decision, payload)
+    }
 
+    RequestFoldsScope(folds) {
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
         SshRolloutHeaderRow(
             entry = entry,
@@ -1198,12 +1245,16 @@ internal fun SshRolloutDockBody(
             remainingCount = remainingCount,
         )
 
+        // What Continue runs on the remaining servers.
+        SshCommandCodeBlock(command = entry.command, cwd = entry.cwd, maxLines = if (compact) 6 else 8)
+
         SshRolloutOutputPreview(
             canary = canary,
             failed = failed,
             maxHeightDp = if (compact) 110 else 160,
         )
 
+        val showingAll = folds.any
         // 失败时按钮安全反转：默认主按钮为「中止全量执行」，警示次按钮为「忽略失败并继续」
         if (failed) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1213,27 +1264,36 @@ internal fun SshRolloutDockBody(
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
                     enabled = enabled,
-                    onClick = { onAnswer("stop", emptyMap()) },
+                    onClick = { guardedAnswer("stop", emptyMap()) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 YuyuButton(
-                    text = YuyuStrings.tf("Continue anyway (^[%lld server](inflect: true))", remainingCount),
-                    style = YuyuButtonStyle.Danger,
+                    text = if (showingAll) {
+                        YuyuStrings.t("Show all")
+                    } else {
+                        YuyuStrings.tf("Continue anyway (^[%lld server](inflect: true))", remainingCount)
+                    },
+                    icon = if (showingAll) YuyuIcon.ChevronDown else null,
+                    style = if (showingAll) YuyuButtonStyle.Subtle else YuyuButtonStyle.Danger,
                     compact = true,
-                    enabled = enabled,
-                    onClick = { onAnswer("continue", emptyMap()) },
+                    enabled = showingAll || enabled,
+                    onClick = { guardedAnswer("continue", emptyMap()) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 YuyuButton(
-                    text = YuyuStrings.tf("Continue on remaining ^[%lld server](inflect: true)", remainingCount),
-                    icon = YuyuIcon.Check,
+                    text = if (showingAll) {
+                        YuyuStrings.t("Show all")
+                    } else {
+                        YuyuStrings.tf("Continue on remaining ^[%lld server](inflect: true)", remainingCount)
+                    },
+                    icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
-                    enabled = enabled,
-                    onClick = { onAnswer("continue", emptyMap()) },
+                    enabled = showingAll || enabled,
+                    onClick = { guardedAnswer("continue", emptyMap()) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 YuyuButton(
@@ -1242,11 +1302,12 @@ internal fun SshRolloutDockBody(
                     style = YuyuButtonStyle.Subtle,
                     compact = true,
                     enabled = enabled,
-                    onClick = { onAnswer("stop", emptyMap()) },
+                    onClick = { guardedAnswer("stop", emptyMap()) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
+    }
     }
 }
 
@@ -1451,7 +1512,7 @@ fun SshExecSettledLine(
                 )
                 if (entry.command.isNotBlank()) {
                     Text(
-                        text = entry.command.lineSequence().firstOrNull().orEmpty(),
+                        text = visibleRequestLine(entry.command),
                         style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                         color = colors.ink,
                         maxLines = 1,
@@ -1781,6 +1842,7 @@ private fun SshMiniBadge(
     bg: Color,
     border: Color? = null,
     mono: Boolean = false,
+    wrap: Boolean = false,
 ) {
     val shape = RoundedCornerShape(6.dp)
     Box(
@@ -1798,7 +1860,7 @@ private fun SshMiniBadge(
                 fontFamily = if (mono) YuyuMonoFont else YuyuType.tag.fontFamily,
             ),
             color = fg,
-            maxLines = 1,
+            maxLines = if (wrap) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1943,7 +2005,7 @@ private fun SshExecBadgesRow(
 private fun SshCommandCodeBlock(
     command: String,
     cwd: String?,
-    maxHeightDp: Int = 150,
+    maxLines: Int = 8,
     onCopied: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -1966,20 +2028,19 @@ private fun SshCommandCodeBlock(
             .border(0.5.dp, colors.lineSubtle, shape),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
+            // Not a scroll box: one that is cut must say so. The copy button takes the text as sent.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxHeightDp.dp)
-                    .verticalScroll(rememberScrollState())
                     .padding(start = 10.dp, top = 9.dp, end = 36.dp, bottom = 9.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = command,
-                        style = YuyuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = colors.ink,
-                    )
-                }
+                ExpandableRequestText(
+                    text = command,
+                    maxLines = maxLines,
+                    style = YuyuType.code.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                    color = colors.ink,
+                    offersCopy = false,
+                )
             }
             Box(
                 modifier = Modifier
@@ -2017,11 +2078,9 @@ private fun SshCommandCodeBlock(
                     color = colors.ink3,
                 )
                 Text(
-                    text = cwd,
+                    text = visibleRequestText(cwd),
                     style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                     color = colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -2038,6 +2097,8 @@ private fun SshTargetChipList(
 ) {
     val colors = Palette.colors
     var expanded by remember(targets) { mutableStateOf(false) }
+    var textCut by remember(targets) { mutableStateOf(false) }
+    RegisterRequestFold(folded = (targets.size > collapsedLimit || textCut) && !expanded) { expanded = true }
     val shown = if (expanded || targets.size <= collapsedLimit) targets else targets.take(collapsedLimit)
     val hiddenCount = (targets.size - shown.size).coerceAtLeast(0)
 
@@ -2049,7 +2110,7 @@ private fun SshTargetChipList(
             shown.forEach { target ->
                 val isProd = target.tier == SshServerTier.PRODUCTION
                 val chipShape = RoundedCornerShape(8.dp)
-                Row(
+                Column(
                     modifier = Modifier
                         .clip(chipShape)
                         .background(if (isProd) colors.dangerTint else colors.subtle)
@@ -2059,34 +2120,33 @@ private fun SshTargetChipList(
                             shape = chipShape,
                         )
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = target.alias.ifBlank { target.endpoint },
+                        text = if (showEndpoint) {
+                            target.accessLabel(includeAliasEndpoint = true)
+                        } else {
+                            visibleRequestSingleLine(target.alias.ifBlank { target.endpoint })
+                        },
                         style = YuyuType.tag.copy(
                             fontFamily = YuyuMonoFont,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = if (showEndpoint || expanded) Int.MAX_VALUE else 1,
+                        overflow = if (showEndpoint || expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        onTextLayout = { if (!expanded && it.hasVisualOverflow) textCut = true },
+                        softWrap = true,
                     )
-                    if (showEndpoint && target.endpoint.isNotBlank() && target.endpoint != target.alias) {
-                        Text(
-                            text = target.endpoint,
-                            style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     if (showEndpoint && !target.jumpAlias.isNullOrBlank()) {
                         Text(
-                            text = YuyuStrings.tf("via %@", target.jumpAlias!!),
+                            text = YuyuStrings.tf("via %@", visibleRequestSingleLine(target.jumpAlias!!)),
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
-                            maxLines = 1,
+                            maxLines = if (expanded) Int.MAX_VALUE else 1,
+                            overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded && it.hasVisualOverflow) textCut = true },
+                            softWrap = true,
                         )
                     }
                     if (isProd) {
@@ -2103,7 +2163,7 @@ private fun SshTargetChipList(
             }
         }
 
-        if (targets.size > collapsedLimit) {
+        if (targets.size > collapsedLimit || textCut || expanded) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -2120,8 +2180,10 @@ private fun SshTargetChipList(
                 Text(
                     text = if (expanded) {
                         YuyuStrings.t("Show fewer")
-                    } else {
+                    } else if (hiddenCount > 0) {
                         YuyuStrings.tf("Show ^[%lld more server](inflect: true)", hiddenCount)
+                    } else {
+                        YuyuStrings.t("Show all")
                     },
                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink2,

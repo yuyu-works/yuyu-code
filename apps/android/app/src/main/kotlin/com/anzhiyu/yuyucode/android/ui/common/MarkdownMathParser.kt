@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.common
 
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.parseThreadRefLink
 import kotlin.math.abs
 
 /**
@@ -1222,10 +1223,15 @@ private fun findLabelEnd(text: String, openBracket: Int): Int {
     return -1
 }
 
-private fun matchMarkdownLink(text: String, openBracket: Int): LinkMatch? {
+/** The link at [openBracket]. One without words counts only when it names a session or request. */
+private fun matchMarkdownLink(text: String, openBracket: Int): LinkMatch? =
+    matchLinkWithOptionalLabel(text, openBracket)
+        ?.takeIf { it.label.isNotEmpty() || parseThreadRefLink(it.url) != null }
+
+private fun matchLinkWithOptionalLabel(text: String, openBracket: Int): LinkMatch? {
     val len = text.length
     val closeBracket = findLabelEnd(text, openBracket)
-    if (closeBracket <= openBracket + 1 || closeBracket + 1 >= len || text[closeBracket + 1] != '(') {
+    if (closeBracket <= openBracket || closeBracket + 1 >= len || text[closeBracket + 1] != '(') {
         return null
     }
     val rawLabel = text.substring(openBracket + 1, closeBracket)
@@ -1359,7 +1365,7 @@ internal fun parsePlainTextLinks(text: String): List<InlineMdNode> {
         val ch = text[i]
         if (ch == '[') {
             val link = matchMarkdownLink(text, i)
-            if (link != null && isClickablePlainLinkDestination(link.url)) {
+            if (link != null && link.label.isNotEmpty() && isClickablePlainLinkDestination(link.url)) {
                 flushPlain()
                 out.add(InlineMdNode.Link(link.label, link.url))
                 i = link.endExclusive

@@ -254,7 +254,8 @@ struct FileAccessFallbackCard: View {
 
   private var fileLabel: String {
     let inferredHome = FileAccessPathClassifier.inferHomeDir(from: entry.paths)
-    let first = entry.paths.first.map { FileAccessPathClassifier.describeFileAccessPath($0, homeDir: inferredHome).name }
+    let first =
+      entry.paths.first.map { FileAccessPathClassifier.describeFileAccessPath($0, homeDir: inferredHome).name }
       ?? String(localized: "file")
     if entry.paths.count > 1 {
       return String(localized: "\(first) and \(entry.paths.count - 1) more")

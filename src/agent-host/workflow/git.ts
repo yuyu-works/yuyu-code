@@ -8,6 +8,7 @@ import type { ErrorTemplate } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import {
   commandFailureText,
+  execBaseEnv,
   failureText,
   GIT_TIMEOUT_MS,
   type Exec,
@@ -15,7 +16,9 @@ import {
 } from '../git/exec'
 import { t } from '../i18n'
 import { canonicalizePath, samePath } from '../paths'
-import { exists, parseWorktreeList, stoppedMidway } from '../worktrees/git'
+import { exists, stoppedMidway } from '../worktrees/git'
+import { createWorktreeLister } from '../worktrees/list'
+import { identityArgs } from '../git/identity'
 
 const MERGE_TIMEOUT_MS = 120_000
 const SNAPSHOT_TIMEOUT_MS = 120_000
@@ -85,6 +88,17 @@ function ok(result: ExecResult): boolean {
 export function createTaskGit(exec: Exec): TaskGit {
   const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS, signal?: AbortSignal) =>
     exec('git', args, { cwd, timeoutMs, ...(signal ? { signal } : {}) })
+
+  const platform = process.platform as Platform
+  const canonical = (value: string) =>
+    canonicalizePath(value, platform, realpath).catch(() => value)
+  const listWorktrees = createWorktreeLister({
+    git: (cwd, args, signal) => git(cwd, args, GIT_TIMEOUT_MS, signal),
+    canonical,
+    platform,
+    env: () => execBaseEnv(exec) ?? process.env,
+    now: Date.now,
+  })
 
   const conflicts = async (cwd: string, options?: GitCallOptions): Promise<string[]> => {
     const result = await git(
@@ -186,9 +200,13 @@ export function createTaskGit(exec: Exec): TaskGit {
     async merge(cwd, branch, message, options) {
       // Only branches Kettu named and commit ids reach here, and none of them starts with a dash.
       const signal = options?.signal
+      const identity = await identityArgs(exec, cwd, {
+        timeoutMs: GIT_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
+      })
       const result = await git(
         cwd,
-        ['merge', '--no-ff', '--no-edit', '-m', message, branch],
+        [...identity, 'merge', '--no-ff', '--no-edit', '-m', message, branch],
         MERGE_TIMEOUT_MS,
         signal,
       )
@@ -210,20 +228,11 @@ export function createTaskGit(exec: Exec): TaskGit {
       return ok(result)
     },
     async checkedOut(cwd, worktreePath, options) {
-      const platform = process.platform as Platform
-      const canonical = (value: string) =>
-        canonicalizePath(value, platform, realpath).catch(() => value)
-      const result = await git(
-        cwd,
-        ['worktree', 'list', '--porcelain', '-z'],
-        GIT_TIMEOUT_MS,
-        options?.signal,
-      )
-      if (!ok(result)) throw new Error(commandFailureText('git worktree list', result))
+      const listed = await listWorktrees(cwd, { signal: options?.signal, purpose: 'checkout' })
       const wanted = await canonical(worktreePath)
       const folderThere = await exists(worktreePath)
-      for (const entry of parseWorktreeList(result.stdout)) {
-        if (!samePath(await canonical(entry.path), wanted, platform)) continue
+      for (const entry of listed) {
+        if (!samePath(entry.path, wanted, platform)) continue
         if (entry.detached && folderThere && (await stoppedMidway(wanted, platform))) {
           throw new Error(t('worktree.stoppedMidway', { path: worktreePath }))
         }

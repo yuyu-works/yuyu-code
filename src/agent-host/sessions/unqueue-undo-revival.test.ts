@@ -8,7 +8,8 @@ import type { AgentConnection, PromptResult, SessionTarget } from '../connection
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 interface Deferred<T> {
@@ -114,7 +115,15 @@ async function createUndoHarness() {
     } as unknown as Projects,
     scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
     attachments: {
-      sent: { use: () => {}, sessionsRemoved: async () => {} },
+      sent: {
+        use: () => {},
+        sessionsRemoved: async () => {},
+        sessionsLeft: () => {},
+        keepSession: () => {},
+        keepHashes: () => {},
+        keepAllUntilSweep: () => {},
+        trackKeep: () => {},
+      },
       view: (id: string) => ({
         id,
         name: 'note.txt',

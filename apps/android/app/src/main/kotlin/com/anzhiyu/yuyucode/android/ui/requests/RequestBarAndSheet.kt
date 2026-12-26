@@ -39,6 +39,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AskTarget
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -87,6 +89,11 @@ import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
 import com.anzhiyu.yuyucode.android.ui.bots.isBotWorkHostRestricted
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
+import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -96,8 +103,11 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SegmentStepState
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
+import com.anzhiyu.yuyucode.android.ui.common.entersByItself
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
@@ -118,6 +128,7 @@ internal fun RequestStoreObserver(
     app: AppModel,
     isMainPhase: Boolean,
     readingRequests: Boolean,
+    overviewShown: Boolean = false,
 ) {
     val appState by app.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
@@ -130,27 +141,59 @@ internal fun RequestStoreObserver(
         app.requests.syncRoutineHosts(hosts)
     }
 
-    val askTargets = remember(effectiveReadingRequests, hosts, hostStates, requestSnapshot.routinesByHost) {
-        if (effectiveReadingRequests) app.requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
-    }
-    val taskTargets = remember(effectiveReadingRequests, hosts, hostStates) {
-        if (effectiveReadingRequests) app.requests.collectTaskTargets(hosts, hostStates) else emptyList()
-    }
-    // A computer that is still connecting answers nothing, so what waits there is read once it is online.
-    val askKey = askTargets.filter { it.first.isOnline }.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
-    val taskKey = taskTargets.filter { it.first.isOnline }.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
+    WaitingRequestReads(
+        requests = app.requests,
+        hosts = hosts,
+        hostStates = hostStates,
+        reading = effectiveReadingRequests,
+        overviewShown = isMainPhase && overviewShown,
+        sheetShown = isMainPhase && requestSnapshot.sheetOpen,
+    )
+}
 
-    LaunchedEffect(effectiveReadingRequests, askKey) {
-        if (effectiveReadingRequests && askTargets.isNotEmpty()) {
-            app.requests.refreshSessionAsks(askTargets)
-        }
+/**
+ * Reads what each waiting session and task asks for while [reading], when it changes and when its
+ * computer comes online. After a cold start the items come from the cache before any connection.
+ * Overview and "Needs you" have it all read again as they come up.
+ */
+@Composable
+internal fun WaitingRequestReads(
+    requests: RequestStore,
+    hosts: List<HostModel>,
+    hostStates: Map<String, HostUiState>,
+    reading: Boolean,
+    overviewShown: Boolean = false,
+    sheetShown: Boolean = false,
+) {
+    val requestSnapshot by requests.state.collectAsState()
+    val askTargets = remember(reading, hosts, hostStates, requestSnapshot.routinesByHost) {
+        if (reading) requests.collectAskTargets(hosts, hostStates, requestSnapshot) else emptyList()
     }
-    LaunchedEffect(effectiveReadingRequests, taskKey) {
-        if (effectiveReadingRequests && taskTargets.isNotEmpty()) {
-            app.requests.refreshTaskViews(taskTargets)
-        }
+    val taskTargets = remember(reading, hosts, hostStates) {
+        if (reading) requests.collectTaskTargets(hosts, hostStates) else emptyList()
+    }
+
+    LaunchedEffect(overviewShown) {
+        if (overviewShown) requests.rereadSessionAsks(askTargets)
+    }
+    LaunchedEffect(sheetShown) {
+        if (sheetShown) requests.rereadSessionAsks(askTargets)
+    }
+    LaunchedEffect(reading, waitingReadKey(askTargets, hostStates)) {
+        requests.refreshSessionAsks(askTargets)
+    }
+    LaunchedEffect(reading, waitingReadKey(taskTargets.map { (host, id, stamp) -> AskTarget(host, id, stamp) }, hostStates)) {
+        requests.refreshTaskViews(taskTargets)
     }
 }
+
+/** Changes when a target on an online computer changes, and when a computer with targets comes online. */
+private fun waitingReadKey(
+    targets: List<AskTarget>,
+    hostStates: Map<String, HostUiState>,
+): String = targets.mapNotNull { (host, id, stamp, waiting) ->
+    hostStates[host.id]?.onlineEpoch?.let { epoch -> "${host.id}#$epoch/$id@$stamp*$waiting" }
+}.joinToString("|")
 
 /** Collects the global live [NeedItem] list across every paired host (ignoring hostFilter). */
 @Composable
@@ -189,6 +232,14 @@ internal fun rememberGlobalWaitingEntries(app: AppModel): Pair<List<WaitingReque
     }
     return entries to hostStates
 }
+
+/** The entry as a page that can answer it sees it. */
+internal fun WaitingRequestEntry.answerable(id: String = this.id): AnswerableItem = AnswerableItem(
+    id = id,
+    group = needItem.id,
+    loading = isPlaceholder,
+    answeredHere = ::answeredHere,
+)
 
 /** Orders sheet entries according to an optional Inbox order, dropping any entries no longer waiting. */
 internal fun orderSheetEntries(
@@ -457,6 +508,16 @@ internal fun RequestSheetHost(
             }
         }
 
+        // When the list changes the pager finds the shown entry again only once it is laid out.
+        val pause = remember { AnswerPause() }
+        var pagedIds by remember { mutableStateOf(entryIds) }
+        val shownEntry = entries.firstOrNull { it.id == shownId }.takeIf { pagedIds != entryIds }
+            ?: entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
+        SideEffect { pagedIds = entryIds }
+        pause.show(shownEntry.answerable(), waiting = entryIds)
+        val pauseView = pause.view()
+        AnnounceItemByItself(pauseView, waitingEntrySummaryLine(shownEntry, requestSnapshot))
+
         ModalBottomSheet(
             onDismissRequest = { app.requests.closeSheet() },
             sheetState = sheetState,
@@ -507,25 +568,27 @@ internal fun RequestSheetHost(
                     modifier = Modifier.fillMaxWidth(),
                 ) { page ->
                     val entry = entries.getOrNull(page) ?: return@HorizontalPager
-                    RequestSheetPage(
-                        app = app,
-                        entry = entry,
-                        hostStates = hostStates,
-                        activeHostFilter = appState.hostFilter,
-                        snapshot = requestSnapshot,
-                        onOpen = {
-                            app.requests.closeSheet()
-                            onNavigate(entry.needItem.openRoute(hostStates))
-                        },
-                        onOpenRoutine = { routineId ->
-                            app.requests.closeSheet()
-                            onNavigate(AppRoute.RoutineDetail(entry.host.id, routineId))
-                        },
-                        onAnswered = {
-                            entry.sessionId?.let { app.requests.invalidateSession(entry.host.id, it) }
-                            entry.host.scheduleRefresh()
-                        },
-                    )
+                    AnswerPauseScope(pauseView) {
+                        RequestSheetPage(
+                            app = app,
+                            entry = entry,
+                            hostStates = hostStates,
+                            activeHostFilter = appState.hostFilter,
+                            snapshot = requestSnapshot,
+                            onOpen = {
+                                app.requests.closeSheet()
+                                onNavigate(entry.needItem.openRoute(hostStates))
+                            },
+                            onOpenRoutine = { routineId ->
+                                app.requests.closeSheet()
+                                onNavigate(AppRoute.RoutineDetail(entry.host.id, routineId))
+                            },
+                            onAnswered = {
+                                entry.sessionId?.let { app.requests.invalidateSession(entry.host.id, it) }
+                                entry.host.scheduleRefresh()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -555,7 +618,7 @@ private fun RequestSheetPage(
     // Load last agent message on demand when showing a permission request.
     val isPermissionRequest = entry.request is ThreadRequest.Permission
     val permissionSessionId = entry.sessionId
-    LaunchedEffect(isPermissionRequest, item.host.id, permissionSessionId, entry.askedAt) {
+    LaunchedEffect(isPermissionRequest, item.host.id, permissionSessionId, entry.askedAt, connected) {
         if (isPermissionRequest && permissionSessionId != null) {
             app.requests.ensureLastAgentText(item.host, permissionSessionId, entry.askedAt)
         }
@@ -598,6 +661,7 @@ private fun RequestSheetPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .entersByItself()
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -823,6 +887,7 @@ private fun RequestSheetPage(
             border = BorderStroke(0.5.dp, colors.line),
             modifier = Modifier
                 .fillMaxWidth()
+                .dropsPausedTaps()
                 .alpha(if (connected) 1f else 0.6f),
         ) {
             Column(
@@ -858,11 +923,11 @@ private fun RequestSheetPage(
                             request = explicitRequest,
                             needBot = bot,
                         )
-                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.pairedBotHomeHostById(it) }
                         val botHomeState = botHomeHost?.state?.collectAsState()?.value
                         val matchingWorkReq = if (isBotWorkSession) {
                             findBotWorkRequest(
-                                requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                                requests = botHomeState?.botRequests.orEmpty(),
                                 workSessionId = item.sessionId!!,
                                 explicitRequestId = sessionSummary?.bot?.requestId,
                             )
@@ -907,7 +972,7 @@ private fun RequestSheetPage(
                                 item.host
                             }
                             val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
-                                if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                                if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                             }
                             val targetConnected = if (targetHost.id != item.host.id) {
                                 targetHost.isOnline
@@ -919,6 +984,7 @@ private fun RequestSheetPage(
                                 host = targetHost,
                                 failure = effectiveFailure,
                                 hostState = item.hostState,
+                                sessionId = item.sessionId,
                                 connected = targetConnected,
                                 onAnswer = { decision, payload ->
                                     if (!targetConnected) return@SheetThreadRequestBody
@@ -971,10 +1037,7 @@ private fun RequestSheetPage(
 
                         when (need) {
                             is TaskNeed.Review -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                AnswerRow {
                                     YuyuButton(
                                         text = YuyuStrings.t("Approve"),
                                         style = YuyuButtonStyle.Primary,
@@ -983,23 +1046,25 @@ private fun RequestSheetPage(
                                             busy = true
                                             taskError = null
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.reviewRound(
-                                                        taskId = kind.task.id,
-                                                        roundId = need.roundId,
-                                                        approve = true,
-                                                        note = null,
-                                                    )
-                                                }.onSuccess {
+                                                item.host.answers.verifiedGivenHere(entry.id, allows = true) {
+                                                    runCatching {
+                                                        item.host.client.reviewRound(
+                                                            taskId = kind.task.id,
+                                                            roundId = need.roundId,
+                                                            approve = true,
+                                                            note = null,
+                                                        )
+                                                    }
+                                                }?.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
-                                                }.onFailure {
+                                                }?.onFailure {
                                                     taskError = it.message ?: YuyuStrings.t("Could not approve step")
                                                 }
                                                 busy = false
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.mainAnswer().weight(1f),
                                     )
                                     YuyuButton(
                                         text = YuyuStrings.t("Open task"),
@@ -1010,10 +1075,7 @@ private fun RequestSheetPage(
                                 }
                             }
                             is TaskNeed.Stuck -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                AnswerRow {
                                     YuyuButton(
                                         text = YuyuStrings.t("Retry step"),
                                         style = YuyuButtonStyle.Primary,
@@ -1022,12 +1084,14 @@ private fun RequestSheetPage(
                                             busy = true
                                             taskError = null
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.retryStep(
-                                                        taskId = kind.task.id,
-                                                        stepId = need.stepId,
-                                                        note = null,
-                                                    )
+                                                item.host.answers.givenHere(entry.id) {
+                                                    runCatching {
+                                                        item.host.client.retryStep(
+                                                            taskId = kind.task.id,
+                                                            stepId = need.stepId,
+                                                            note = null,
+                                                        )
+                                                    }
                                                 }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onAnswered()
@@ -1037,7 +1101,7 @@ private fun RequestSheetPage(
                                                 busy = false
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.mainAnswer().weight(1f),
                                     )
                                     YuyuButton(
                                         text = YuyuStrings.t("Open task"),
@@ -1197,12 +1261,14 @@ private fun SheetThreadRequestBody(
     host: HostModel,
     failure: String?,
     hostState: HostUiState,
+    sessionId: String?,
     connected: Boolean,
     onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
     onOpenSession: () -> Unit,
     onOpenRoutine: (String) -> Unit,
 ) {
     val colors = Palette.colors
+    val sessionAgentName = resolveSessionAgentName(hostState, sessionId)
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1218,7 +1284,7 @@ private fun SheetThreadRequestBody(
             YuyuIconView(icon = requestIcon(request), size = 13.dp, tint = colors.attDot)
         }
         Text(
-            text = formatRequestHeaderHeadline(requestHeader(request, hostState.name)),
+            text = formatRequestHeaderHeadline(requestHeader(request, hostState.name, sessionAgentName)),
             style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
             color = colors.ink,
             maxLines = REQUEST_HEADER_MAX_LINES,
@@ -1238,6 +1304,7 @@ private fun SheetThreadRequestBody(
         onOpenSession = onOpenSession,
         hostState = hostState,
         onOpenRoutine = onOpenRoutine,
+        sessionId = sessionId,
     )
 
     if (failure != null) {
@@ -1253,12 +1320,19 @@ internal fun NeedItemMark(
     size: Dp = 30.dp,
 ) {
     val colors = Palette.colors
-    if (bot != null && bot.bot != null) {
+    val avatarHost = bot?.let {
+        if (it.hostId == item.host.id) {
+            item.host.takeIf { h -> h.isPairedBotHomeHost }
+        } else {
+            item.host.app?.pairedBotHomeHostById(it.hostId)
+        }
+    }
+    if (bot != null && bot.bot != null && avatarHost != null) {
         BotAvatarView(
             avatar = bot.bot.avatar,
             name = bot.name,
             size = size,
-            host = item.host,
+            host = avatarHost,
             botId = bot.botId,
         )
     } else {

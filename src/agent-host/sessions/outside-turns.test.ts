@@ -1,0 +1,1422 @@
+// The level a message from outside runs at in a chat other people write in: each one gets a turn at
+// its sender's own permission, and the session's own mode is only the owner's.
+
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
+import type { BotTurnAccess } from '@shared/bot-channel-roles'
+import type { BotGrantLevel } from '@shared/bots'
+import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import { Diagnostics } from '../diagnostics'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import type { SessionEvents } from './deps'
+import { levelOfPrompt, mayShareTurn, type LevelPrompt, type TurnSender } from './outside-turns'
+
+const FULL = 'bypassPermissions'
+const ASK = 'default'
+const CHAT = 'group'
+const ACP = 'acp-group'
+/** A command of the owner's, which adds a skill and an MCP server to its session. */
+const DEPLOY: CommandRun = { name: 'deploy', origin: { kind: 'user' }, sent: 'Expanded steps' }
+const EVERY_MODE = ['plan', ASK, 'acceptEdits', 'auto', FULL]
+const CODEX_MODES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
+
+let dir: string
+let repo: string
+const managers: SessionManager[] = []
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-outside-turns-'))
+  repo = path.join(dir, 'repo')
+  await mkdir(repo)
+})
+
+afterEach(async () => {
+  for (const manager of managers.splice(0)) {
+    manager.shutdown()
+    await manager.flush()
+  }
+  await rm(dir, { recursive: true, force: true })
+})
+
+/** A group's chat whose own mode is `mode`, over an agent that answers once `finish` is called. */
+async function setup(
+  mode = FULL,
+  over: Partial<SessionRecord> = {},
+  modes = ['plan', ASK, 'acceptEdits', FULL],
+  ceiling?: (sender: TurnSender | null) => BotGrantLevel,
+  chatLevel: BotGrantLevel = 'full',
+  chatCeiling = chatLevel,
+) {
+  const store = sessionsFile(dir, () => {})
+  store.save({
+    version: 1,
+    sessions: [
+      {
+        id: CHAT,
+        agentId: 'claude-code',
+        acpSessionId: ACP,
+        projectPath: repo,
+        title: 'Release group',
+        createdAt: 100,
+        updatedAt: 200,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'bot_main',
+        description: null,
+        branch: null,
+        config: { mode },
+        botModeChosen: true,
+        bot: { botId: 'bot-1', role: 'main', sourceKind: 'channel' },
+        ...over,
+      },
+    ],
+  })
+  await store.flush()
+  const agent = {
+    mode,
+    /** Every mode it was set to. */
+    modes: [] as string[],
+    /** Modes the agent does not take. */
+    refuses: [] as string[],
+    /** What its next start waits for. */
+    starting: null as Promise<void> | null,
+    /** What it waits for before it is in the next mode it is set to. */
+    setting: null as Promise<void> | null,
+    prompts: [] as { text: string; mode: string }[],
+    steered: [] as string[],
+    /** What becomes of a message sent into its turn, when it does not just take it. */
+    steers: null as (() => Promise<'promptRequired'>) | null,
+    end: null as (() => void) | null,
+    /** Has its provider turn the prompt away for now, so it is sent again. */
+    busy: null as (() => void) | null,
+    target: null as {
+      update: (update: SessionUpdate) => void
+      requestPermission: (request: unknown, signal: AbortSignal) => Promise<unknown>
+    } | null,
+  }
+  const configOf = (): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: agent.mode,
+      choices: modes.map((value) => ({ value, name: value })),
+    },
+  ]
+  const textOf = (blocks: { text?: string }[]) => blocks.map((block) => block.text ?? '').join('')
+  const reopened = async () => {
+    await agent.starting
+    return { config: configOf(), commands: [] }
+  }
+  const connection = {
+    isClosed: false,
+    closed: new Promise<void>(() => {}),
+    register: (_id: string, target: never) => void (agent.target = target),
+    unregister: () => {},
+    reopen: () => {},
+    rootOf: (id: string) => id,
+    newSession: async () => ({ sessionId: 'acp-next', ...(await reopened()) }),
+    resumeSession: reopened,
+    loadSession: reopened,
+    setConfigOption: async (_id: string, _option: string, value: string) => {
+      if (agent.refuses.includes(value)) throw new Error('not now')
+      agent.modes.push(value)
+      await agent.setting
+      agent.mode = value
+      return configOf()
+    },
+    prompt: (_id: string, blocks: { text?: string }[]) =>
+      new Promise((resolve, reject) => {
+        agent.prompts.push({ text: textOf(blocks), mode: agent.mode })
+        agent.end = () => resolve({ stopReason: 'end_turn' as const, tokens: null, models: [] })
+        agent.busy = () => reject(new Error('Too many concurrent requests'))
+      }),
+    steer: async (_id: string, blocks: { text?: string }[]) => {
+      if (agent.steers) return agent.steers()
+      agent.steered.push(textOf(blocks))
+      return 'injected' as const
+    },
+    cancel: async () => {},
+    closeSession: async () => {},
+  }
+  const capabilities = {
+    loadSession: true,
+    resumeSession: true,
+    steering: true,
+    prompt: { image: false, audio: false, embeddedContext: false },
+  }
+  const runtime = { init: { capabilities }, connection }
+  const sessions = new SessionManager({
+    platform: 'darwin',
+    agents: {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      offersFullAccess: () => true,
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({ capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      name: () => 'Agent',
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    } as unknown as AgentManager,
+    projects: {
+      list: () => [],
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => false,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+    settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
+    timings: { concurrencyRetryBackoffMs: 0 },
+    commands: {
+      expand: async (text) =>
+        text.startsWith('/deploy')
+          ? { run: DEPLOY, needs: { skills: ['release'], mcp: ['cloud'] } }
+          : null,
+      extra: (_agentId, needs) => needs,
+    },
+    botChatCeiling: () => chatCeiling,
+    botChatLevel: () => chatLevel,
+    ...(ceiling ? { botTurnCeiling: (_id, sender) => ceiling(sender) } : {}),
+  })
+  managers.push(sessions)
+  await sessions.load()
+
+  const content = (text: string) => [{ type: 'text' as const, text }]
+  /** Someone's message from the group, at the level Kettu gave them. */
+  const hear = (text: string, access: BotTurnAccess, more: Partial<FromChannel> = {}) =>
+    sessions.queue(CHAT, content(text), undefined, undefined, undefined, {
+      channel: {
+        channelKey: 'plugin:chat:main',
+        title: 'Chat',
+        chatTitle: 'Release',
+        access,
+        ...more,
+      },
+    })
+  const type = (text: string) => sessions.queue(CHAT, content(text))
+  const report = (text: string, from: Partial<FromSession> = {}) =>
+    sessions.sendFromTool(
+      CHAT,
+      text,
+      { sessionId: 'work', title: 'Work', report: false, ...from },
+      false,
+    )
+  const reached = (text: string) =>
+    vi.waitFor(() => expect(agent.prompts.some((prompt) => prompt.text.includes(text))).toBe(true))
+  const modeFor = (text: string) => agent.prompts.find((item) => item.text.includes(text))?.mode
+  const finish = () => {
+    const { end } = agent
+    agent.end = null
+    end!()
+  }
+  const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
+  const inside = sessions as unknown as {
+    live: Map<
+      string,
+      {
+        record: SessionRecord
+        routineScope: unknown
+        outsideTurn: unknown
+        turn: { markReadOnEnd?: boolean } | null
+        thread: { session: { waitingBackground?: boolean } }
+      }
+    >
+    workingSubagents(live: unknown): { child: { id: string } }[]
+    refreshRelease(live: unknown): void
+    detachStale(live: unknown): Promise<void>
+  }
+  /** A subagent of the agent's that works from now on; ends once the answer is called. */
+  const helper = (id: string) => {
+    const before = inside.workingSubagents(inside.live.get(CHAT)!)
+    const spy = vi.spyOn(inside, 'workingSubagents').mockReturnValue([...before, { child: { id } }])
+    return () => {
+      spy.mockReturnValue(before)
+      inside.refreshRelease(inside.live.get(CHAT)!)
+    }
+  }
+  /** Lets the agent's process go, so the next message has it start again. */
+  const release = () => inside.detachStale(inside.live.get(CHAT)!)
+  let asks = 0
+  /** A command the agent asks about, or what `rawInput` and `file` say, and what it was told by now. */
+  const ask = (toolKind = 'execute', rawInput?: string, file?: string) => {
+    const id = ++asks
+    const entry = {
+      kind: 'tool',
+      id: `tool-${id}`,
+      at: 100,
+      title: 'make deploy',
+      toolKind,
+      status: 'pending',
+      content: [],
+      ...(rawInput === undefined ? {} : { rawInput }),
+      locations: file === undefined ? [] : [{ path: file }],
+      permission: null,
+      permissionResult: null,
+    }
+    const abort = new AbortController()
+    const asked = { told: null as unknown, stop: () => abort.abort() }
+    const options = [
+      { id: 'once', name: 'Allow', kind: 'allow_once' },
+      { id: 'no', name: 'Reject', kind: 'reject_once' },
+    ]
+    const output = { patches: [{ op: 'entry.add', entry }], effects: [] }
+    const request = { toolCallId: `call-${id}`, toolEntryId: `tool-${id}`, options, output }
+    agent
+      .target!.requestPermission(request, abort.signal)
+      .then((told) => (asked.told = told))
+      .catch(() => {})
+    return asked
+  }
+  return {
+    sessions,
+    inside,
+    agent,
+    hear,
+    type,
+    report,
+    reached,
+    modeFor,
+    finish,
+    idle,
+    helper,
+    release,
+    ask,
+  }
+}
+
+/** Long enough for what must not happen to have happened. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 60))
+
+type Host = Awaited<ReturnType<typeof setup>>
+
+describe('the level of a message', () => {
+  const work = (sourceKind: 'webhook' | 'channel') => ({
+    origin: 'bot_work' as const,
+    bot: { botId: 'bot-1', role: 'work' as const, sourceKind },
+  })
+  const from = (over: Partial<FromSession>): FromSession => ({
+    sessionId: '',
+    title: 'Deploys',
+    report: false,
+    ...over,
+  })
+  const bot = (level: 'read' | 'write' | 'full') => ({ id: 'bot-1', name: 'Dev', level })
+
+  it("never goes further than what the project's grant leaves the Bot", () => {
+    const call = { from: from({ outside: true, bot: bot('write') }) }
+    expect(levelOfPrompt(work('webhook'), call)).toBe('write')
+    const comment = (access: BotTurnAccess, level: 'write' | 'full') =>
+      levelOfPrompt(work('channel'), { from: from({ access, bot: bot(level) }) })
+    expect(comment('act', 'full')).toBe('full')
+    expect(comment('act', 'write')).toBe('write')
+    expect(comment('ask', 'write')).toBe('read')
+  })
+
+  it("is the session's own for the owner, and in a session nobody outside wrote in", () => {
+    expect(levelOfPrompt({ ...work('webhook'), turnLevel: 'read' }, {})).toBeNull()
+    expect(levelOfPrompt({ ...work('webhook'), turnLevel: 'own' }, { kettu: true })).toBeNull()
+    expect(levelOfPrompt({ origin: 'user' }, { from: from({ bot: bot('read') }) })).toBeNull()
+  })
+})
+
+describe('a turn someone outside starts', () => {
+  it.each([
+    ['ask', FULL, ASK],
+    ['act', ASK, FULL],
+  ] as const)('runs at %s in a chat whose own mode is %s', async (access, own, during) => {
+    const h = await setup(own, { botModeChosen: undefined })
+    await h.hear('Ship it', access)
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(during)
+    expect(h.sessions.turnLevel(CHAT)).toBe(access === 'act' ? 'full' : 'read')
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(own))
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+  })
+
+  it('gives each of several waiting messages a turn at its own level', async () => {
+    const h = await setup()
+    await h.hear('first', 'act')
+    await h.reached('first')
+    await h.hear('second', 'ask')
+    await h.hear('third', 'act')
+    await h.type('mine')
+    for (const text of ['first', 'second', 'third', 'mine']) {
+      await h.reached(text)
+      h.finish()
+    }
+    await h.idle()
+    expect(h.agent.prompts.map((prompt) => prompt.mode)).toEqual([FULL, ASK, FULL, FULL])
+    expect(h.agent.steered).toEqual([])
+  })
+
+  it('never reaches the agent when its mode cannot be narrowed', async () => {
+    const h = await setup()
+    h.agent.refuses = [ASK]
+    await h.hear('Ship it', 'ask')
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
+    expect(h.agent.prompts).toEqual([])
+  })
+
+  it('still runs, asking first, when its mode cannot be widened', async () => {
+    const h = await setup(ASK)
+    h.agent.refuses = [FULL]
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(ASK)
+  })
+
+  it('leaves what carries it on at its level, until the owner writes', async () => {
+    const h = await setup()
+    await h.hear('Look into it', 'ask')
+    await h.reached('Look into it')
+    h.finish()
+    await h.idle()
+    for (const [send, text, mode] of [
+      [h.report, 'Work is done', ASK],
+      [(text: string) => h.report(text, { access: 'act' }), 'Asked by a maintainer', FULL],
+      [h.type, 'Thanks', FULL],
+      [h.report, 'My work is done', FULL],
+    ] as const) {
+      await send(text)
+      await h.reached(text)
+      expect([text, h.modeFor(text)]).toEqual([text, mode])
+      h.finish()
+      await h.idle()
+    }
+  })
+
+  it('treats a chat from before levels were kept as asking', async () => {
+    const h = await setup()
+    await h.report('Work is done')
+    await h.reached('Work is done')
+    expect(h.modeFor('Work is done')).toBe(ASK)
+  })
+
+  it('keeps its level while background work it left can wake the agent', async () => {
+    const h = await setup()
+    await h.hear('Watch the build', 'ask')
+    await h.reached('Watch the build')
+    const live = (h.sessions as unknown as { live: Map<string, { background: boolean }> }).live
+    live.get(CHAT)!.background = true
+    h.finish()
+    await h.idle()
+    expect(h.agent.mode).toBe(ASK)
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    await h.type('And now?')
+    await h.reached('And now?')
+    expect(h.modeFor('And now?')).toBe(FULL)
+  })
+
+  it("puts the owner's mode back after a stop in the middle", async () => {
+    const h = await setup(ASK, {
+      turnLevel: 'read',
+      botTurnRestore: { optionId: 'mode', value: FULL, applied: ASK },
+    })
+    await h.type('Carry on')
+    await h.reached('Carry on')
+    expect(h.modeFor('Carry on')).toBe(FULL)
+  })
+})
+
+describe('a level the owner sets while their mode is still to come back', () => {
+  const left = (value: string, applied: string): Partial<SessionRecord> => ({
+    turnLevel: 'read',
+    botTurnRestore: { optionId: 'mode', value, applied },
+  })
+
+  it.each([
+    ['lower the group', (h: Host) => h.sessions.setBotChatLevel(CHAT, 'read')],
+    ['pick a mode that asks', (h: Host) => h.sessions.setConfigOption(CHAT, 'mode', ASK)],
+  ] as const)('is what turns run at after a restart when they %s', async (_what, lower) => {
+    const h = await setup(ASK, left(FULL, ASK), EVERY_MODE)
+    await lower(h)
+    await h.type('Carry on')
+    await h.reached('Carry on')
+    h.finish()
+    await h.idle()
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    expect(h.agent.prompts.map(({ mode }) => mode)).toEqual([ASK, ASK])
+    expect(h.agent.modes).not.toContain(FULL)
+  })
+
+  it.each([
+    ['their own message', (h: Host) => h.type('Ship it')],
+    ['a message of one who may act', (h: Host) => h.hear('Ship it', 'act')],
+  ] as const)('counts as it comes back for %s', async (_what, send) => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    await send(h)
+    let arrive!: () => void
+    h.agent.setting = new Promise((resolve) => (arrive = resolve))
+    h.finish()
+    await vi.waitFor(() => expect(h.agent.modes).toContain(FULL))
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await settled()
+    arrive()
+    await lowered
+    await h.reached('Ship it')
+    expect(h.agent.mode).toBe(ASK)
+    h.finish()
+    await h.idle()
+    await h.type('And now?')
+    await h.reached('And now?')
+    expect(h.modeFor('And now?')).toBe(ASK)
+  })
+
+  it('comes before the next turn when the agent does not take it at once', async () => {
+    const h = await setup(FULL, left('plan', FULL), EVERY_MODE)
+    h.agent.refuses.push(ASK)
+    await expect(h.sessions.setBotChatLevel(CHAT, 'commands')).rejects.toThrow()
+    h.agent.refuses.length = 0
+    await h.type('Carry on')
+    await h.reached('Carry on')
+    expect(h.modeFor('Carry on')).toBe(ASK)
+  })
+
+  it('is what another agent takes over at', async () => {
+    const over = { ...left('auto', ASK), agentId: 'pi' as const }
+    const h = await setup(ASK, over, EVERY_MODE, undefined, 'read', 'commands')
+    const content = [{ type: 'text' as const, text: 'Take over' }]
+    await h.sessions.switchAgent({ sessionId: CHAT, agentId: 'claude-code', content })
+    await h.reached('Take over')
+    expect(h.modeFor('Take over')).toBe(ASK)
+  })
+})
+
+describe('helpers someone outside left at work', () => {
+  it.each([
+    ['the owner', (h: Host) => h.type('Mine now')],
+    ['someone at full access', (h: Host) => h.hear('Mine now', 'act')],
+    ['a report for them', (h: Host) => h.report('Mine now', { access: 'act' })],
+  ])('never take the wider mode of a message from %s', async (_who, send) => {
+    const h = await setup()
+    await h.hear('Look into it', 'ask')
+    await h.reached('Look into it')
+    const end = h.helper('helper-1')
+    h.finish()
+    await h.idle()
+    await send(h)
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
+    expect(h.modeFor('Mine now')).toBeUndefined()
+    end()
+    await h.reached('Mine now')
+    expect(h.modeFor('Mine now')).toBe(FULL)
+  })
+
+  it('hold up nobody who may do no more, nor anyone for helpers of the owner', async () => {
+    const h = await setup()
+    await h.type('Start two')
+    await h.reached('Start two')
+    h.helper('mine')
+    h.finish()
+    await h.idle()
+    for (const [send, text, mode] of [
+      [(text: string) => h.hear(text, 'ask'), 'What is this?', ASK],
+      [(text: string) => h.hear(text, 'ask'), 'And that?', ASK],
+      [h.type, 'Go on', FULL],
+    ] as const) {
+      await send(text)
+      await h.reached(text)
+      expect([text, h.modeFor(text)]).toEqual([text, mode])
+      h.finish()
+      await h.idle()
+    }
+  })
+})
+
+describe('what the owner sets while someone outside is answered', () => {
+  it('is for their own messages, and approves nothing before', async () => {
+    const h = await setup(ASK)
+    await h.hear('Ship it', 'ask')
+    await h.reached('Ship it')
+    const asked = h.ask()
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await settled()
+    expect([h.agent.mode, asked.told, h.sessions.turnLevel(CHAT)]).toEqual([ASK, null, 'read'])
+    const shown = (await h.sessions.snapshot(CHAT)).session.config[0]
+    expect(shown?.pending).toEqual({ value: FULL, wait: 'turn' })
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+    expect((await h.sessions.snapshot(CHAT)).session.config[0]?.pending).toBeUndefined()
+    await h.hear('Once more', 'ask')
+    await h.reached('Once more')
+    expect(h.modeFor('Once more')).toBe(ASK)
+  })
+
+  it('answers no request of theirs, where the agent has no mode that asks', async () => {
+    const agentId = 'cline'
+    const policy = { source: 'explicit', level: 'full-access' } as const
+    const h = await setup('act', { agentId, permissionPolicy: policy }, ['plan', 'act'])
+    await h.hear('Ship it', 'ask')
+    await h.reached('Ship it')
+    const asked = h.ask()
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    expect(asked.told).toBeNull()
+    expect(h.sessions.surfaceAccessOf(CHAT).fullAccess).toBe(false)
+  })
+})
+
+describe('MCP server checks in a Bot chat', () => {
+  it('respects the sender even in a Full access chat', async () => {
+    const h = await setup()
+    await h.hear('Look', 'ask')
+    await h.reached('Look')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(false)
+    h.finish()
+    await h.idle()
+    await h.type('Check')
+    await h.reached('Check')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(true)
+  })
+
+  it('respects a read-only Bot even when the native mode only asks', async () => {
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, undefined, 'read')
+    await h.type('Check')
+    await h.reached('Check')
+    expect(h.sessions.canCheckMcpServer(CHAT)).toBe(false)
+  })
+})
+
+describe('messages of different people', () => {
+  const channel = (role: string, chatId = 'room') =>
+    ({ channel: { channelKey: 'c', title: 'Chat', access: 'act', role, chatId } }) as const
+
+  it('share a turn only with the same access, role and chat', () => {
+    const record = { origin: 'bot_main' } as const
+    const share = (a: LevelPrompt, b: LevelPrompt) => mayShareTurn(record, a, b)
+    expect(share(channel('member'), channel('member'))).toBe(true)
+    expect(share(channel('member'), channel('maintainer'))).toBe(false)
+    expect(share(channel('member'), channel('member', 'other'))).toBe(false)
+    const report = (access: BotTurnAccess, role: string): LevelPrompt => ({
+      from: { sessionId: 'work', title: 'Work', report: false, access, role },
+    })
+    expect(share(report('act', 'member'), report('act', 'member'))).toBe(true)
+    expect(share(report('act', 'member'), report('act', 'maintainer'))).toBe(false)
+    expect(share(report('act', 'member'), report('ask', 'member'))).toBe(false)
+  })
+
+  it('take over a turn that only waits for commands, each as who they are', async () => {
+    const h = await setup()
+    await h.hear('Watch it', 'act', { role: 'member' })
+    await h.reached('Watch it')
+    const live = h.inside.live.get(CHAT)!
+    live.thread.session.waitingBackground = true
+    await h.hear('Anything new?', 'act', { role: 'maintainer' })
+    expect(h.agent.steered.join()).toContain('Anything new?')
+    expect(h.sessions.turnRole(CHAT)).toBe('maintainer')
+  })
+
+  it('run at the level each of them has by then', async () => {
+    let member: BotGrantLevel = 'full'
+    const ceiling = (sender: TurnSender | null) => (sender?.role === 'member' ? member : 'full')
+    const h = await setup(ASK, { botModeChosen: undefined }, undefined, ceiling)
+    await h.type('Wait a moment')
+    await h.reached('Wait a moment')
+    const ended = { reason: 'end_turn' } as unknown as FromSession['ended']
+    await h.report('Done for a member', { access: 'act', role: 'member', ended })
+    await h.report('Done for a maintainer', { access: 'act', role: 'maintainer', ended })
+    member = 'read'
+    h.finish()
+    await h.reached('Done for a member')
+    expect(h.modeFor('Done for a member')).toBe(ASK)
+    h.finish()
+    await h.reached('Done for a maintainer')
+    expect(h.modeFor('Done for a maintainer')).toBe(FULL)
+    expect(h.sessions.turnRole(CHAT)).toBe('maintainer')
+  })
+})
+
+describe('a mode the owner picked for a group', () => {
+  it.each(['plan', ASK, 'acceptEdits', 'auto'])(
+    'holds whoever may act there to what the owner is asked in %s',
+    async (own) => {
+      const h = await setup(own, {}, EVERY_MODE)
+      await h.hear('Ship it', 'act')
+      await h.reached('Ship it')
+      expect(h.modeFor('Ship it')).toBe(own)
+      expect(h.sessions.turnLevel(CHAT)).toBe('full')
+      expect(h.inside.live.get(CHAT)!.routineScope).toBeNull()
+      const asked = [h.ask('execute', 'npm test'), h.ask('fetch', 'https://example.com')]
+      await settled()
+      expect(asked.map(({ told }) => told)).toEqual([null, null])
+    },
+  )
+
+  it.each([
+    ['plan', 'plan'],
+    ['acceptEdits', ASK],
+  ])('keeps those who only ask in a %s group to reading', async (own, during) => {
+    const h = await setup(own, {}, EVERY_MODE)
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(during)
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    const file = path.join(repo, 'a.ts')
+    const asked = [
+      h.ask('edit', JSON.stringify({ file_path: file }), file),
+      h.ask('fetch', 'https://example.com'),
+    ]
+    await settled()
+    expect(asked.map(({ told }) => told)).toEqual([null, null])
+  })
+
+  it('leaves a group nobody picked one for at the level of its sender', async () => {
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => 'commands')
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    const asked = h.ask('execute', 'npm test')
+    await vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
+  })
+
+  it('takes who may act, and still nobody who only asks, where reading cannot be held', async () => {
+    const h = await setup(ASK, { agentId: 'opencode' }, [ASK, 'plan', 'full-access'])
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(ASK)
+    h.finish()
+    await h.idle()
+    await expect(h.hear('What is new?', 'ask')).rejects.toMatchObject({
+      data: { reason: 'no_mode' },
+    })
+  })
+
+  it.each([
+    ['act', 'plan'],
+    ['act', ASK],
+    ['ask', 'plan'],
+  ] as const)('is taken at once in a turn of one who may %s: %s', async (access, stricter) => {
+    const h = await setup()
+    await h.hear('Ship it', access)
+    await h.reached('Ship it')
+    await h.sessions.setConfigOption(CHAT, 'mode', stricter)
+    expect(h.agent.mode).toBe(stricter)
+    expect(h.inside.live.get(CHAT)!.routineScope).toBeNull()
+    const asked = h.ask('execute', 'npm test')
+    await settled()
+    expect(asked.told).toBeNull()
+    h.finish()
+    await settled()
+    expect(h.agent.mode).toBe(stricter)
+  })
+})
+
+describe("a channel's level the owner sets after they picked a mode for its group", () => {
+  const edit = (h: Host) => {
+    const file = path.join(repo, 'a.ts')
+    return h.ask('edit', JSON.stringify({ file_path: file }), file)
+  }
+  const command = (h: Host) => h.ask('execute', 'npm publish')
+  const approved = (asked: { told: unknown }) =>
+    vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
+
+  it.each([
+    [ASK, 'write', edit],
+    ['plan', 'commands', command],
+    ['auto', 'commands', command],
+  ] as const)('approves nothing for those who only ask: %s, then %s', async (own, level, act) => {
+    const h = await setup(own, {}, EVERY_MODE)
+    await h.sessions.setBotChatLevel(CHAT, level)
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    const asked = act(h)
+    await settled()
+    expect(asked.told).toBeNull()
+    asked.stop()
+    h.finish()
+    await h.idle()
+    await h.type('Ship it')
+    await h.reached('Ship it')
+    await approved(act(h))
+  })
+
+  it('approves nothing for them once another agent took over at that level', async () => {
+    const h = await setup('plan', { agentId: 'pi' }, EVERY_MODE, undefined, 'commands')
+    const content = [{ type: 'text' as const, text: 'Take over' }]
+    await h.sessions.switchAgent({ sessionId: CHAT, agentId: 'claude-code', content })
+    await h.reached('Take over')
+    await approved(command(h))
+    h.finish()
+    await h.idle()
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+  })
+
+  it.each([
+    ['claude-code', ASK, 'full'],
+    ['codex', 'read-only', 'commands'],
+    ['codex', 'read-only', 'full'],
+  ] as const)(
+    'holds those who only ask to reading once raised as %s starts in %s: %s',
+    async (agentId, own, level) => {
+      const h = await setup(own, { agentId }, agentId === 'codex' ? CODEX_MODES : EVERY_MODE)
+      // Only an agent that was connected before says which modes it has as it starts again.
+      await h.type('Build it')
+      await h.reached('Build it')
+      h.finish()
+      await h.idle()
+      await h.release()
+      let start!: () => void
+      h.agent.starting = new Promise((resolve) => (start = resolve))
+      const heard = h.hear('What is new?', 'ask')
+      await vi.waitFor(() => expect(h.inside.live.get(CHAT)!.outsideTurn).toBeTruthy())
+      await h.sessions.setBotChatLevel(CHAT, level)
+      start()
+      await heard
+      await h.reached('What is new?')
+      expect(h.modeFor('What is new?')).toBe(own)
+      const asked = command(h)
+      await settled()
+      expect(asked.told).toBeNull()
+      asked.stop()
+      h.finish()
+      await h.idle()
+      await h.type('Ship it')
+      await h.reached('Ship it')
+      expect(h.modeFor('Ship it')).not.toBe(own)
+    },
+  )
+
+  it.each([
+    ['sets it to reading', 'read', (h: Host) => h.sessions.setBotChatLevel(CHAT, 'read')],
+    ['sets it to edits', 'write', (h: Host) => h.sessions.setBotChatLevel(CHAT, 'write')],
+    ['lets them only ask', 'read', (h: Host) => h.sessions.capBotChat(CHAT)],
+  ] as const)('stops approving commands in a turn once the owner %s', async (_what, to, change) => {
+    let member: BotGrantLevel = 'commands'
+    const h = await setup(ASK, {}, EVERY_MODE, () => member)
+    await h.sessions.setBotChatLevel(CHAT, 'commands')
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    await approved(command(h))
+    member = to
+    await change(h)
+    expect(h.sessions.turnLevel(CHAT)).toBe(to)
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+  })
+
+  it('holds those who only ask to reading when raised before it is sent again', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    await h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    await h.sessions.setBotChatLevel(CHAT, 'full')
+    h.agent.busy!()
+    await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+    expect(h.agent.prompts.map(({ mode }) => mode)).toEqual([ASK, ASK])
+  })
+
+  it.each([
+    ['claude-code', 'acceptEdits', null, 'read', ASK, FULL],
+    ['claude-code', ASK, 'commands', 'write', ASK, FULL],
+    ['codex', 'read-only', 'commands', 'read', 'read-only', 'agent-full-access'],
+  ] as const)(
+    'is held to in an open turn once lowered, and not once raised again: %s in %s at %s, then %s',
+    async (agentId, own, level, to, during, after) => {
+      const modes = agentId === 'codex' ? CODEX_MODES : EVERY_MODE
+      const h = await setup(own, { agentId }, modes, () => 'commands')
+      if (level) await h.sessions.setBotChatLevel(CHAT, level)
+      await h.hear('Ship it', 'act')
+      await h.reached('Ship it')
+      if (level) await approved(command(h))
+      for (const next of [to, 'full'] as const) {
+        await h.sessions.setBotChatLevel(CHAT, next)
+        expect(h.agent.mode).toBe(during)
+        const asked = command(h)
+        await settled()
+        expect(asked.told).toBeNull()
+        asked.stop()
+      }
+      h.finish()
+      await h.idle()
+      await vi.waitFor(() => expect(h.agent.mode).toBe(after))
+    },
+  )
+
+  it('waits for the open turn to end once raised', async () => {
+    const h = await setup('read-only', { agentId: 'codex' }, CODEX_MODES)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    await h.sessions.setBotChatLevel(CHAT, 'commands')
+    expect(h.agent.mode).toBe('read-only')
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+    asked.stop()
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe('workspace-write'))
+  })
+
+  it('approves no more in an open turn, also when the channel is lowered after it', async () => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, {}, EVERY_MODE, () => member)
+    await h.sessions.setBotChatLevel(CHAT, 'write')
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    await approved(edit(h))
+    await h.sessions.setBotChatLevel(CHAT, 'commands')
+    member = 'commands'
+    await h.sessions.capBotChat(CHAT)
+    expect(h.sessions.turnLevel(CHAT)).toBe('commands')
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+  })
+})
+
+describe("the owner's commands", () => {
+  const typed = '/deploy to production'
+  const untouched = (h: Host) => {
+    expect([...h.agent.prompts.map(({ text }) => text), ...h.agent.steered].join()).not.toContain(
+      DEPLOY.sent,
+    )
+    expect(h.sessions.sessionCommandTools(CHAT)).toBeNull()
+  }
+
+  it.each([
+    ['a member who asks', 'ask', { role: 'member' }],
+    ['a member who acts', 'act', { role: 'maintainer' }],
+    ['the owner in a group', 'act', { role: 'owner' }],
+    ['the owner in private', 'act', { role: 'owner', direct: true }],
+  ] as const)('stay as typed in a message from a channel by %s', async (_who, access, more) => {
+    const h = await setup()
+    await h.hear(typed, access, more)
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message that waits for a turn', async () => {
+    const h = await setup()
+    await h.type('Wait a moment')
+    await h.reached('Wait a moment')
+    await h.hear(typed, 'ask')
+    h.finish()
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message that joins an open turn', async () => {
+    const h = await setup()
+    await h.hear('Watch it', 'act')
+    await h.reached('Watch it')
+    h.inside.live.get(CHAT)!.thread.session.waitingBackground = true
+    await h.hear(typed, 'act')
+    expect(h.agent.steered.join()).toContain(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message kept over a restart', async () => {
+    const channel = { channelKey: 'c', title: 'Chat', access: 'ask' } as const
+    const content = [{ type: 'text' as const, text: typed, command: DEPLOY }]
+    const h = await setup(FULL, { queue: [{ id: 'q-1', at: 100, content, channel }] })
+    await h.sessions.resumeQueue(CHAT)
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it.each([
+    [
+      'a webhook call',
+      { outside: true, webhookCall: 'call-1' },
+      ASK,
+      {
+        origin: 'bot_work' as const,
+        bot: { botId: 'bot-1', role: 'work' as const, sourceKind: 'webhook' as const },
+        botWorkPermission: { level: 'read' as const },
+        botOutsideOnly: true as const,
+      },
+    ],
+    ["a shared app's work", { access: 'ask', role: 'member' }, FULL, {}],
+  ] as const)('stay as typed in %s', async (_what, over, mode, sessionOver) => {
+    const h = await setup(mode, sessionOver)
+    const from = { sessionId: '', title: 'Deploys', report: false, ...over } as const
+    const content = [{ type: 'text' as const, text: typed }]
+    await h.sessions.queue(CHAT, content, undefined, undefined, undefined, { from })
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('still expand in what the owner writes in Kettu', async () => {
+    const h = await setup()
+    await h.type(typed)
+    await h.reached(DEPLOY.sent)
+    expect(h.sessions.sessionCommandTools(CHAT)).toEqual({ skills: ['release'], mcp: ['cloud'] })
+  })
+})
+
+describe('a mode a stopped turn left lowered', () => {
+  /** The owner's turn waits for an answer in a session whose own mode is still to come back. */
+  const lowered = async () => {
+    const h = await setup(ASK)
+    await h.type('Build it')
+    await h.reached('Build it')
+    const asked = h.ask('read')
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    const { record } = h.inside.live.get(CHAT)!
+    delete record.botModeChosen
+    record.botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    return { ...h, asked, record }
+  }
+
+  it('does not come back for a channel message', async () => {
+    const h = await lowered()
+    await h.hear('Ship it', 'ask')
+    await settled()
+    expect(h.asked.told).toBeNull()
+    expect(h.agent.modes).toEqual([])
+    expect(h.record.botTurnRestore).toMatchObject({ value: FULL })
+    expect(h.record.botModeChosen).toBeUndefined()
+  })
+
+  it('is never widened on the way to a channel message after a restart', async () => {
+    const h = await setup(ASK, {
+      turnLevel: 'read',
+      botTurnRestore: { optionId: 'mode', value: FULL, applied: ASK },
+    })
+    await h.hear('Ship it', 'ask')
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(ASK)
+    expect(h.agent.modes).not.toContain(FULL)
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+  })
+
+  it("comes back for the owner's message, as no choice and no answer of theirs", async () => {
+    const h = await lowered()
+    await h.type('And then ship it')
+    await settled()
+    expect(h.asked.told).toBeNull()
+    expect(h.agent.mode).toBe(FULL)
+    expect(h.record.botTurnRestore).toBeUndefined()
+    expect(h.record.botModeChosen).toBeUndefined()
+  })
+})
+
+describe('what only a message of the owner does', () => {
+  it('leaves a session whose worktree is gone as it is for a channel message', async () => {
+    const at = { path: path.join(dir, 'gone'), branch: 'b', base: 'main', baseOid: 'a'.repeat(40) }
+    const h = await setup(FULL, { worktree: { ...at, removed: 'branch' } })
+    await expect(h.hear('Ship it', 'act')).rejects.toMatchObject({ data: { worktreeGone: true } })
+  })
+
+  it('keeps a turn that ends as read so for a channel message', async () => {
+    const h = await setup()
+    await h.type('Build it')
+    await h.reached('Build it')
+    const turn = h.inside.live.get(CHAT)!.turn!
+    turn.markReadOnEnd = true
+    await h.hear('Ship it', 'ask')
+    expect(turn.markReadOnEnd).toBe(true)
+    await h.type('Thanks')
+    expect(turn.markReadOnEnd).toBe(false)
+  })
+})
+
+describe('an outside message joining a Bot work turn of the owner', () => {
+  const workOver = (over: Partial<SessionRecord> = {}): Partial<SessionRecord> => ({
+    origin: 'bot_work',
+    bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' },
+    botWorkPermission: { level: 'write' },
+    ...over,
+  })
+  const outsideFrom = (over: Partial<FromSession> = {}): FromSession => ({
+    sessionId: 'ext',
+    title: 'Ext',
+    report: false,
+    outside: true,
+    ceiling: 'write',
+    ...over,
+  })
+
+  /** The same by who may act, or only ask, in a channel that goes to `level`. */
+  const askedBy = (access: BotTurnAccess, level: BotGrantLevel) =>
+    outsideFrom({
+      access,
+      ceiling: level,
+      role: 'member',
+      bot: { id: 'bot-1', name: 'Dev', level },
+    })
+
+  it.each([
+    [ASK, 'act', 'full', ASK],
+    [ASK, 'act', 'commands', ASK],
+    ['plan', 'act', 'full', 'plan'],
+    ['acceptEdits', 'act', 'full', 'acceptEdits'],
+    ['acceptEdits', 'act', 'write', 'acceptEdits'],
+    ['auto', 'act', 'commands', 'auto'],
+    ['acceptEdits', 'ask', 'full', ASK],
+    ['auto', 'ask', 'commands', ASK],
+  ] as const)(
+    'starts a turn in idle %s work that goes no further for one who may %s up to %s',
+    async (own, access, level, during) => {
+      const h = await setup(own, workOver({ botWorkPermission: undefined }), EVERY_MODE)
+      await h.sessions.sendFromTool(CHAT, 'Go on', askedBy(access, level), false)
+      await h.reached('Go on')
+      expect(h.modeFor('Go on')).toBe(during)
+      const file = path.join(repo, '.claude/settings.json')
+      const asked = [
+        h.ask('execute', 'npm test'),
+        h.ask('edit', JSON.stringify({ file_path: file }), file),
+        ...(own === 'auto' ? [] : [h.ask('fetch', 'https://example.com')]),
+      ]
+      await settled()
+      expect(asked.map(({ told }) => told)).toEqual(asked.map(() => null))
+      asked.forEach(({ stop }) => stop())
+      h.finish()
+      await h.idle()
+      await vi.waitFor(() => expect(h.agent.mode).toBe(own))
+      expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    },
+  )
+
+  it('takes who may act in work of an agent that cannot be held to reading', async () => {
+    const over = workOver({ agentId: 'opencode', botWorkPermission: { level: 'read' } })
+    const h = await setup(ASK, over, [ASK, 'plan', 'full-access'])
+    await h.sessions.sendFromTool(CHAT, 'Go on', askedBy('act', 'full'), false)
+    await h.reached('Go on')
+    expect(h.modeFor('Go on')).toBe(ASK)
+    const asked = h.ask('execute', 'npm test')
+    await settled()
+    expect(asked.told).toBeNull()
+    asked.stop()
+    h.finish()
+    await h.idle()
+    const more = h.sessions.sendFromTool(CHAT, 'What is new?', askedBy('ask', 'full'), false)
+    await expect(more).rejects.toMatchObject({ data: { reason: 'no_mode' } })
+  })
+
+  it.each([
+    ['a mode the owner picked there', true, null],
+    ['its level where they picked none', undefined, { optionId: 'once' }],
+  ] as const)("holds a group's work to %s", async (_what, botModeChosen, told) => {
+    const given = { botModeChosen, botWorkPermission: { level: 'commands' as const } }
+    const h = await setup(ASK, workOver(given), EVERY_MODE, () => 'commands')
+    await h.sessions.sendFromTool(CHAT, 'Go on', askedBy('act', 'commands'), false)
+    await h.reached('Go on')
+    const asked = h.ask('execute', 'npm test')
+    await settled()
+    expect(asked.told).toEqual(told)
+  })
+
+  it("leaves the owner's prompt to go out in work that cannot be held to reading", async () => {
+    const over = workOver({ agentId: 'opencode', botWorkPermission: { level: 'read' } })
+    const h = await setup(ASK, over, [ASK, 'plan', 'full-access'])
+    const { outsideTurns } = h.sessions as unknown as {
+      outsideTurns: {
+        join(live: unknown, prompt: LevelPrompt): Promise<boolean>
+        apply(live: unknown): Promise<unknown>
+      }
+    }
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT)!
+    expect(await outsideTurns.join(live, { from: askedBy('act', 'full') })).toBe(true)
+    expect(live.outsideTurn).toMatchObject({ level: 'read', asOwn: true })
+    expect(await outsideTurns.apply(live)).toBeNull()
+  })
+
+  it('opens an outside turn on steer, defers widening, and cleans up after the turn', async () => {
+    const h = await setup('acceptEdits', workOver())
+    const turns = (
+      h.sessions as unknown as {
+        outsideTurns: {
+          isHeld(l: unknown): boolean
+          capRank(l: unknown, rank: number | null): number | null
+        }
+      }
+    ).outsideTurns
+
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT) as unknown as {
+      record: SessionRecord
+      outsideTurn: { level: BotGrantLevel } | null
+    }
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(h.agent.modes).toEqual([])
+
+    const res = await h.sessions.sendFromTool(CHAT, 'Outside follow-up', outsideFrom(), true)
+    expect(res).toEqual({ delivered: 'steered' })
+    // Mode stays as-is without an extra setConfigOption call.
+    expect(h.agent.modes).toEqual([])
+    expect(h.sessions.turnLevel(CHAT)).toBe('write')
+    expect(live.record.turnLevel).toBe('write')
+    expect(live.outsideTurn?.level).toBe('write')
+    expect(turns.isHeld(live)).toBe(true)
+    expect(turns.capRank(live, 4)).toBe(2)
+
+    // Widening to Full access is deferred until the joined turn ends, and pending requests still ask.
+    const asked = h.ask()
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await settled()
+    expect(h.agent.mode).toBe('acceptEdits')
+    expect(h.agent.modes).toEqual([])
+    expect(asked.told).toBeNull()
+    const pendingBeforeEnd = (await h.sessions.snapshot(CHAT)).session.config[0]?.pending
+    expect(pendingBeforeEnd).toEqual({ value: FULL, wait: 'turn' })
+
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+    expect((await h.sessions.snapshot(CHAT)).session.config[0]?.pending).toBeUndefined()
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.outsideTurn).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+  })
+
+  const joinedIn = async (own: string, level: BotGrantLevel) => {
+    const h = await setup(own, workOver({ botWorkPermission: { level } }), EVERY_MODE)
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT)!
+    const before = live.routineScope
+    const from = outsideFrom({ ceiling: level })
+    expect(await h.sessions.sendFromTool(CHAT, 'Outside follow-up', from, true)).toEqual({
+      delivered: 'steered',
+    })
+    return { h, live, before }
+  }
+
+  it.each([
+    ['auto', 'commands', 'execute', 'make deploy'],
+    ['acceptEdits', 'write', 'edit', '.claude/settings.json'],
+  ] as const)('leaves what the agent asks in %s to the owner', async (own, level, kind, what) => {
+    const { h, live, before } = await joinedIn(own, level)
+    expect(before).toBeNull()
+    expect(live.routineScope).toBeNull()
+    const file = kind === 'edit' ? path.join(repo, what) : undefined
+    const asked = h.ask(kind, file ? JSON.stringify({ file_path: file }) : what, file)
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    await settled()
+    expect(asked.told).toBeNull()
+
+    // The next thing the owner says runs as it did before the message.
+    h.finish()
+    await h.idle()
+    await h.type('Go on')
+    await h.reached('Go on')
+    expect(h.modeFor('Go on')).toBe(own)
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.routineScope).toBe(before)
+  })
+
+  it.each([
+    ['takes none', async () => 'promptRequired' as const],
+    ['fails', () => Promise.reject(new Error('the turn is over'))],
+  ])("leaves the turn the owner's when the agent %s", async (_what, steer) => {
+    const h = await setup(
+      'auto',
+      workOver({ botWorkPermission: { level: 'commands' } }),
+      EVERY_MODE,
+    )
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    h.agent.steers = steer
+    const live = h.inside.live.get(CHAT)! as unknown as {
+      record: SessionRecord
+      outsideTurn: unknown
+    }
+    const from = outsideFrom({ ceiling: 'commands', role: 'member' })
+    await h.sessions.sendFromTool(CHAT, 'Outside follow-up', from, true).catch(() => {})
+    await settled()
+    expect(h.agent.steered).toEqual([])
+    expect(live.outsideTurn).toBeNull()
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+    expect(live.record.turnRole).toBeUndefined()
+  })
+
+  it('leaves a turn theirs that another of their messages joined as well', async () => {
+    const { h, live } = await joinedIn('auto', 'commands')
+    const { outsideTurns: turns } = h.sessions as unknown as {
+      outsideTurns: {
+        join(l: unknown, prompt: LevelPrompt): Promise<boolean>
+        unjoin(l: unknown, before: null): void
+      }
+    }
+    expect(await turns.join(live, { from: outsideFrom({ ceiling: 'commands' }) })).toBe(true)
+    turns.unjoin(live, null)
+    expect(h.sessions.turnLevel(CHAT)).toBe('commands')
+  })
+
+  it.each(['plan', ASK])('takes a stricter mode the owner picks at once: %s', async (stricter) => {
+    const { h, live } = await joinedIn('auto', 'commands')
+    await h.sessions.setConfigOption(CHAT, 'mode', stricter)
+    expect(h.agent.mode).toBe(stricter)
+    expect(live.routineScope).toBeNull()
+    h.finish()
+    await h.idle()
+    await settled()
+    expect(h.agent.mode).toBe(stricter)
+  })
+
+  it('can be lowered mid-turn and restores cleanly when the turn ends', async () => {
+    let cap: BotGrantLevel = 'write'
+    const h = await setup('acceptEdits', workOver(), undefined, () => cap)
+    const turns = (h.sessions as unknown as { outsideTurns: { lower(l: unknown): Promise<void> } })
+      .outsideTurns
+
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT) as unknown as {
+      record: SessionRecord
+      outsideTurn: { level: BotGrantLevel } | null
+    }
+    const res = await h.sessions.sendFromTool(CHAT, 'Outside follow-up', outsideFrom(), true)
+    expect(res).toEqual({ delivered: 'steered' })
+    expect(h.agent.modes).toEqual([])
+
+    cap = 'read'
+    await turns.lower(live)
+    expect(h.agent.mode).toBe(ASK)
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    expect(live.record.turnLevel).toBe('read')
+
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe('acceptEdits'))
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.outsideTurn).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+  })
+
+  it('waits for helpers started during the joined turn before applying a wider mode', async () => {
+    const h = await setup('acceptEdits', workOver())
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT) as unknown as {
+      record: SessionRecord
+      outsideTurn: { level: BotGrantLevel } | null
+    }
+    const res = await h.sessions.sendFromTool(CHAT, 'Outside follow-up', outsideFrom(), true)
+    expect(res).toEqual({ delivered: 'steered' })
+    const endHelper = h.helper('helper-after-outside')
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    h.finish()
+    await h.idle()
+    await h.type('Owner follow-up')
+    await settled()
+    expect(h.agent.mode).toBe('acceptEdits')
+    expect(h.modeFor('Owner follow-up')).toBeUndefined()
+
+    endHelper()
+    await h.reached('Owner follow-up')
+    expect(h.modeFor('Owner follow-up')).toBe(FULL)
+    expect(live.outsideTurn).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+    h.finish()
+    await h.idle()
+  })
+
+  it('caps joined turn at ask-every-step level so edits ask, then restores', async () => {
+    const h = await setup(ASK, {
+      origin: 'bot_work',
+      bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' },
+      botModeChosen: true,
+    })
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const live = h.inside.live.get(CHAT) as unknown as {
+      record: SessionRecord
+      outsideTurn: { level: BotGrantLevel } | null
+      routineScope: unknown
+    }
+    expect(live.routineScope).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+    expect(live.record.turnRole).toBeUndefined()
+
+    const from = outsideFrom({ ceiling: 'write', role: 'member' })
+    const res = await h.sessions.sendFromTool(CHAT, 'Outside edit-capped note', from, true)
+    expect(res).toEqual({ delivered: 'steered' })
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    expect(live.outsideTurn?.level).toBe('read')
+    expect(live.record.turnLevel).toBe('read')
+    expect(live.record.turnRole).toBe('member')
+
+    // Edit permission must still ask the user rather than being auto-allowed by the wider ceiling.
+    const asked = h.ask('edit')
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    await settled()
+    expect(asked.told).toBeNull()
+
+    h.finish()
+    await h.idle()
+    expect(h.agent.mode).toBe(ASK)
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.outsideTurn).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+    expect(live.record.turnRole).toBeUndefined()
+    expect(live.routineScope).toBeNull()
+  })
+
+  it('caps joined turn at commands when a full-ceiling outside message joins', async () => {
+    const h = await setup('auto', workOver({ botWorkPermission: { level: 'commands' } }), [
+      'plan',
+      ASK,
+      'acceptEdits',
+      'auto',
+      FULL,
+    ])
+    const turns = (
+      h.sessions as unknown as {
+        outsideTurns: { isHeld(l: unknown): boolean }
+      }
+    ).outsideTurns
+
+    await h.type('Start commands work')
+    await h.reached('Start commands work')
+    const live = h.inside.live.get(CHAT) as unknown as {
+      record: SessionRecord
+      outsideTurn: { level: BotGrantLevel } | null
+    }
+
+    const from = outsideFrom({ ceiling: 'full' })
+    const res = await h.sessions.sendFromTool(CHAT, 'Outside full-capped note', from, true)
+    expect(res).toEqual({ delivered: 'steered' })
+    expect(h.sessions.turnLevel(CHAT)).toBe('commands')
+    expect(live.outsideTurn?.level).toBe('commands')
+    expect(live.record.turnLevel).toBe('commands')
+    expect(turns.isHeld(live)).toBe(true)
+
+    h.finish()
+    await h.idle()
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(live.outsideTurn).toBeNull()
+    expect(live.record.turnLevel).toBeUndefined()
+  })
+})

@@ -8,7 +8,7 @@ import {
 } from './utility-host-core'
 
 type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
-type FromChild = { type: 'ready' } | { type: 'stopped' }
+type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' }
 
 class FakeChild extends EventEmitter {
   pid = 1234
@@ -430,22 +430,35 @@ describe('UtilityHost ready timeout', () => {
 
   it('gives up on a process that keeps hanging, but not in what it was given to run', async () => {
     vi.useFakeTimers()
-    const { runtime, children } = createFakeRuntime()
-    const host = new UtilityHostCore<ToChild, FromChild>(config, runtime)
-    host.start()
-    const hang = async (blameless: boolean): Promise<void> => {
-      const child = children.at(-1)!
-      child.pid = 0 // The signal must reach no real process.
-      child.emitReady()
-      host.kill(blameless)
-      child.emit('exit', 1)
-      await vi.advanceTimersToNextTimerAsync()
+    // An unrelated interval in a shared worker must not be mistaken for the restart timer.
+    const unrelated = setInterval(() => {}, 1_000)
+    try {
+      const { runtime, children } = createFakeRuntime()
+      const host = new UtilityHostCore<ToChild, FromChild>(config, runtime)
+      host.start()
+      const hang = async (blameless: boolean): Promise<void> => {
+        const before = children.length
+        const child = children.at(-1)!
+        child.pid = 0 // The signal must reach no real process.
+        child.emitReady()
+        host.kill(blameless)
+        child.emit('exit', 1)
+        for (
+          let step = 0;
+          step < 100 && host.state === 'waiting' && children.length === before;
+          step++
+        ) {
+          await vi.advanceTimersToNextTimerAsync()
+        }
+      }
+      for (let time = 0; time < 6; time++) await hang(true)
+      expect(host.state).toBe('starting')
+      for (let time = 0; time < 5; time++) await hang(false)
+      expect(host.state).toBe('failed')
+      expect(children.every((child) => child.killed)).toBe(true)
+    } finally {
+      clearInterval(unrelated)
     }
-    for (let time = 0; time < 6; time++) await hang(true)
-    expect(host.state).toBe('starting')
-    for (let time = 0; time < 5; time++) await hang(false)
-    expect(host.state).toBe('failed')
-    expect(children.every((child) => child.killed)).toBe(true)
   })
 
   it('kills a process that is not ready after 20 s', async () => {
@@ -468,5 +481,112 @@ describe('UtilityHost ready timeout', () => {
     await vi.advanceTimersByTimeAsync(31_000)
     expect(children[0]!.killed).toBe(true)
     expect(hint).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('UtilityHost that starts itself again', () => {
+  function start() {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'agent-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        renewingType: 'renewing',
+        slowStartType: 'slow',
+        stuckType: 'stuck',
+        onMessage: () => {},
+      },
+      runtime,
+    )
+    host.start()
+    return { host, children }
+  }
+
+  it('gets another process at once, and one that dies on the way is a crash', async () => {
+    const { host, children } = start()
+    children[0]!.emitReady()
+    children[0]!.emit('message', { type: 'renewing' })
+    children[0]!.emitCleanExit()
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+    children[1]!.emitReady()
+    // Said once, it does not cover a later exit.
+    children[1]!.emit('exit', 1)
+    expect(children).toHaveLength(2)
+    expect(host.state).not.toBe('ready')
+  })
+
+  it('has longer to be ready when it says that it works first', async () => {
+    const { host, children } = start()
+    children[0]!.emit('message', { type: 'slow' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(children[0]!.killed).toBe(false)
+  })
+
+  it('tells the pages why it stays down, until it runs again', async () => {
+    const { host, children } = start()
+    const sent: unknown[] = []
+    const page = {
+      id: 1,
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      once: () => {},
+      postMessage: () => {},
+      send: (_channel: string, event: unknown) => sent.push(event),
+    }
+    host.connect(page as never)
+    for (let n = 0; n < 5; n++) {
+      children.at(-1)!.emit('message', { type: 'stuck', message: 'projects.json is locked' })
+      children.at(-1)!.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    expect(host.state).toBe('failed')
+    expect(sent.at(-1)).toEqual({ failed: true, reason: 'projects.json is locked' })
+    host.restart()
+    expect(sent.at(-1)).toEqual({ failed: false })
+  })
+})
+
+describe('UtilityHost confirms what it took', () => {
+  it('answers a mark in any state, and hands it to nobody', () => {
+    const { runtime, children } = createFakeRuntime()
+    const onMessage = vi.fn()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage,
+      },
+      runtime,
+    )
+    host.start()
+    const child = children[0]!
+    const answers = (): unknown[] =>
+      child.posted.map(({ message }) => message).filter((message) => 'count' in (message as object))
+    child.emit('message', { type: 'flow:mark', count: 64 })
+    child.emitReady()
+    child.emit('message', { type: 'flow:mark', count: 128 })
+    void host.stop()
+    child.emit('message', { type: 'flow:mark', count: 192 })
+    expect(answers()).toEqual([64, 128, 192].map((count) => ({ type: 'flow:ack', count })))
+    expect(onMessage).not.toHaveBeenCalled()
+    child.emitCleanExit()
   })
 })

@@ -21,6 +21,7 @@ import {
   type SkippedItem,
 } from '@shared/migration-contract'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
@@ -39,6 +40,8 @@ import {
   clearMigrationProgress,
   closeMigrationWizard,
   detectMigration,
+  migrationAvailability,
+  migrationHostKey,
   migrationProgressKey,
   useMigrationStore,
   type MigrationWizardState,
@@ -108,15 +111,20 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     ]
   }, [receipt, t])
 
-  /** A count's text, with how many were not imported and how many Kettu already had. */
-  const receiptValue = (imported: string, failed: number, existing: number): string =>
+  /** A count's text, with how many were not imported, Kettu already had and came up again. */
+  const receiptValue = (imported: string, failed: number, existing: number, repeated = 0): string =>
     [
       imported,
       failed > 0 ? t('settings:migration.wizard.receiptNotImported', { count: failed }) : null,
       existing > 0 ? t('settings:migration.wizard.receiptExisting', { count: existing }) : null,
+      repeated > 0 ? t('settings:migration.wizard.receiptRepeated', { count: repeated }) : null,
     ]
       .filter((part) => part !== null)
       .join(' · ')
+
+  const canRetry =
+    useMigrationStore((s) => migrationAvailability(s.byHost[migrationHostKey(hostId)])) !==
+      'unavailable' || request.kind === 'offline'
 
   const activeScanRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
@@ -164,6 +172,8 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
         if (!mountedRef.current || activeScanRef.current !== scanId) return
         activeScanRef.current = null
         setScanError(errorMessage(error))
+        // The host may have changed since the wizard was offered; no retry helps one that cannot.
+        if (request.kind === 'source') void detectMigration(hostId, true)
       },
     )
 
@@ -297,15 +307,11 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
               {t('settings:migration.wizard.preparingSubtitle')}
             </SettingsDialogHeader>
             <SettingsDialogBody>
-              <div
-                className="k-mig-progress-track"
-                role="progressbar"
-                aria-valuenow={stepStates.percent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="k-mig-progress-fill" style={{ width: `${stepStates.percent}%` }} />
-              </div>
+              <Bar
+                className="k-mig-progress"
+                value={stepStates.percent}
+                label={t('settings:migration.wizard.preparingTitle', { tool: toolLabel })}
+              />
 
               <RowGroup>
                 <div className="k-mig-steps">
@@ -342,9 +348,11 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                   variant="error"
                   title={t('settings:migration.wizard.scanFailedTitle')}
                   action={
-                    <SetButton icon={<Icon icon={RefreshIcon} size={14} />} onClick={handleRetry}>
-                      {t('common:actions.retry')}
-                    </SetButton>
+                    canRetry ? (
+                      <SetButton icon={<Icon icon={RefreshIcon} size={14} />} onClick={handleRetry}>
+                        {t('common:actions.retry')}
+                      </SetButton>
+                    ) : undefined
                   }
                 >
                   {scanError}
@@ -422,6 +430,13 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                                         <span className="k-mig-wizard__inline-note">
                                           {t('settings:migration.wizard.projectsAlreadyAdded', {
                                             count: preview.summary.projectsAlreadyAdded,
+                                          })}
+                                        </span>
+                                      )}
+                                      {(preview.summary.projectsRepeated ?? 0) > 0 && (
+                                        <span className="k-mig-wizard__inline-note">
+                                          {t('settings:migration.wizard.projectsRepeated', {
+                                            count: preview.summary.projectsRepeated,
                                           })}
                                         </span>
                                       )}
@@ -672,6 +687,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                       receipt.projectsFailed ?? 0,
                       // An older host counts projects it could not find among these.
                       receipt.projectsFailed === undefined ? 0 : receipt.projectsSkipped,
+                      receipt.projectsRepeated,
                     )}
                   </span>
                 </div>

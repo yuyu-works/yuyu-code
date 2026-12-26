@@ -16,9 +16,9 @@ struct SheetHeader<Trail: View>: View {
   var body: some View {
     HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 1) {
-        title.font(Typography.navTitle).foregroundStyle(Palette.ink)
+        title.yuyuFont(.navTitle).foregroundStyle(Palette.ink)
         if let note {
-          note.font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(noteLines)
+          note.yuyuFont(.facts).foregroundStyle(Palette.ink3).lineLimit(noteLines)
             .fixedSize(horizontal: false, vertical: noteLines > 1)
         }
       }
@@ -89,14 +89,13 @@ struct SheetFooter<Content: View>: View {
 
 extension View {
   /// The kit's sheet look: its own ground, the white card or the gray desk for a grouped one,
-  /// with the system's grabber. A link in it is asked about over it, and its spinners are the dots
-  /// also where the window itself presents it.
+  /// with the system's grabber. Links ask for confirmation over the sheet.
   func yuyuSheet(desk: Bool = false) -> some View {
-    presentationBackground(desk ? Palette.desk : Palette.card)
+    popHost()
+      .presentationBackground(desk ? Palette.desk : Palette.card)
       .presentationDragIndicator(.visible)
       // iOS 26 适配大圆角浮动卡片风格，iOS 18 贴边面板采用更协调的 24pt 圆角。
       .presentationCornerRadius(yuyuSheetCornerRadius)
-      .progressViewStyle(.dots)
       .linkConfirmation()
   }
 }
@@ -120,7 +119,7 @@ struct AnswerDock<Head: View, Content: View, Actions: View>: View {
     let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
     VStack(alignment: .leading, spacing: 0) {
       head
-        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .yuyuFont(.scaled(15, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink2)
         .lineLimit(1)
         .padding(.horizontal, 6)
@@ -138,6 +137,7 @@ struct AnswerDock<Head: View, Content: View, Actions: View>: View {
       if waiting { shape.strokeBorder(Palette.attRing, lineWidth: 1) }
     }
     .padding(.horizontal, 8)
+    .yuyuProtectedSurface()
   }
 }
 

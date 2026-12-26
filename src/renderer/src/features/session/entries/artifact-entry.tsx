@@ -32,9 +32,9 @@ import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { artifactRefOf, botHost, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
-import { botChatOfSession } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
+import { useBotOfChatSession } from '@renderer/stores/bot-pages'
 import { openBotArtifactPreview } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
@@ -247,10 +247,7 @@ function EntryCard({
   // The frame the open viewer's pill is at, which this card rings while it shows the artifact.
   const walkAt = useArtifactWalk((s) => (pressed ? (s.at[entry.artifactId] ?? null) : null))
   const dark = useDark()
-  const ownerBotId = useBotsStore(
-    (s) =>
-      Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null)?.id ?? null,
-  )
+  const ownerBotId = useBotOfChatSession(sessionId)?.id ?? null
   const ownerBotHome = useBotsStore((s) =>
     ownerBotId ? (s.homes[ownerBotId] ?? botHost(ownerBotId)) : null,
   )
@@ -441,6 +438,9 @@ function ChangedLine({
       text: `${r.sheet} · ${r.range}`,
       mono: true,
     }))
+  } else if (changes.kind === 'nodes') {
+    label = changesLabel(changes)
+    chips = changes.nodes.map((node) => ({ key: `${node.page}/${node.id}`, text: node.name }))
   } else {
     label = t('artifactEntry.changes.slides', { count: changes.slides.length })
     chips = changes.slides.map((slide) => ({

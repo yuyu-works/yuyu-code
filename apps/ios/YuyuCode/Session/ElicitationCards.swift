@@ -476,7 +476,7 @@ struct ElicitationLinkCard: View {
           VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: ElicitationSite.of(url)).threadFont(14.5, .semibold, relativeTo: .subheadline)
               .foregroundStyle(Palette.ink)
-            Text(verbatim: url).font(Typography.mono(12, relativeTo: .caption)).foregroundStyle(.secondary)
+            Text(verbatim: url).yuyuFont(.mono(12, relativeTo: .caption)).foregroundStyle(.secondary)
               .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
           }
         }

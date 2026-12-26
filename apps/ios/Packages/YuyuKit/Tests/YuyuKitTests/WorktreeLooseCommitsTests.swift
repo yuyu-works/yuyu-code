@@ -5,11 +5,15 @@ import Testing
 @testable import YuyuKit
 
 private final class QueuedWorktreeChannel: HostChannel {
-  private let answers: Mutex<[String: [JSONValue]]>
+  private let answers: Mutex<[String: [Result<JSONValue, HostRequestError>]]>
   private let recorded = Mutex<[(String, JSONValue)]>([])
 
   init(_ answers: [String: [JSONValue]]) {
-    self.answers = Mutex(answers)
+    self.answers = Mutex(answers.mapValues { $0.map(Result.success) })
+  }
+
+  init(results: [String: [Result<JSONValue, HostRequestError>]]) {
+    self.answers = Mutex(results)
   }
 
   var requests: [(method: String, params: JSONValue)] {
@@ -18,12 +22,13 @@ private final class QueuedWorktreeChannel: HostChannel {
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     recorded.withLock { $0.append((method, params)) }
-    return answers.withLock { table in
-      guard var queue = table[method], !queue.isEmpty else { return .null }
-      let next = queue.removeFirst()
+    let next = answers.withLock { table -> Result<JSONValue, HostRequestError>? in
+      guard var queue = table[method], !queue.isEmpty else { return nil }
+      let item = queue.removeFirst()
       table[method] = queue
-      return next
+      return item
     }
+    return try (next ?? .success(.null)).get()
   }
 
   func messages() -> AsyncStream<ChannelMessage> {
@@ -45,6 +50,15 @@ private let sampleGitStatus: JSONValue = [
   "lastFetchedAt": nil,
   "updatedAt": 1,
   "stale": false,
+]
+
+private let removedSession: JSONValue = [
+  "id": "s1", "agentId": "claude-code", "projectPath": "/p", "scratch": false, "title": nil, "status": "ready",
+  "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1, "parentId": nil, "origin": "user",
+  "description": nil, "missing": false, "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+  "worktree": [
+    "path": "/wt/app", "branch": "kettu/x", "base": "main", "baseOid": "o", "state": "removed",
+  ],
 ]
 
 @Suite struct WorktreeLooseCommitsTests {
@@ -91,8 +105,9 @@ private let sampleGitStatus: JSONValue = [
 
   @Test func singleCommitLooseUsesSingularEnglishAndHidesBranchUnpushedWhenAllLoose() {
     let inspected = WorktreeInspection(
-      exists: true, branchExists: false, head: nil, uncommitted: 0, unpushed: 1, merged: false,
-      loose: LooseCommits(count: 1, head: "deadbeef"))
+      state: WorktreeState(
+        exists: true, branchExists: false, head: nil, uncommitted: 0, unpushed: 1, merged: false,
+        loose: LooseCommits(count: 1, head: "deadbeef")))
     #expect(inspected.hasLoose)
     #expect(inspected.choice == .atStake)
     #expect(!inspected.canRemove(conflict: false, busy: false, stopOthers: true))
@@ -203,6 +218,50 @@ private let sampleGitStatus: JSONValue = [
     #expect(inspected.canRemove(conflict: false, busy: false, stopOthers: false))
   }
 
+  @Test func newerHostSeparatesBlockedLooseFromLostAndKeepsDiscardFlow() async throws {
+    let channel = QueuedWorktreeChannel([
+      "worktrees.inspect": [
+        [
+          "exists": true,
+          "branchExists": true,
+          "head": "aaa",
+          "uncommitted": 0,
+          "unpushed": 1,
+          "merged": false,
+          "checkout": "1234567890abcdef",
+          "commits": [["oid": "aaa", "subject": "On branch"]],
+          "unsavedHead": true,
+          "unsaved": [
+            "branch": nil,
+            "count": 2,
+            "commits": [["oid": "1234567890abcdef", "subject": "Loose wip"]],
+          ],
+          "loose": ["count": 2, "head": "1234567890abcdef"],
+          "others": [],
+        ]
+      ]
+    ])
+    let inspected = try await HostClient(channel: channel).inspectWorktree("s1")
+    #expect(inspected.hasLoose)
+    #expect(inspected.choice == .atStake)
+
+    // Keeping branch: loose blocks removal, is excluded from 30-day lost commits, and branch unpushed stays separate.
+    let kept = inspected.commits(droppingBranch: false, blocksLoose: true)
+    #expect(kept.lost == 0)
+    #expect(kept.lostNewest.isEmpty)
+    #expect(kept.onBranch == 1)
+    #expect(!kept.unknown)
+    #expect(inspected.onBranchUnpushed == 1)
+    #expect(!inspected.canRemove(conflict: false, busy: false, stopOthers: false))
+
+    // Discarding branch: lists all commits at stake (kept 30 days) and allows discard once reviewed.
+    let discarded = inspected.commits(droppingBranch: true, blocksLoose: false)
+    #expect(discarded.lost == 3)
+    #expect(discarded.lostNewest.map(\.subject) == ["Loose wip", "On branch"])
+    #expect(discarded.onBranch == 0)
+    #expect(inspected.canRemove(conflict: false, busy: false, stopOthers: false, droppingBranch: true))
+  }
+
   @Test func creatingBranchAndReinspectingUnblocksRemoval() async throws {
     let channel = QueuedWorktreeChannel([
       "worktrees.inspect": [
@@ -245,5 +304,107 @@ private let sampleGitStatus: JSONValue = [
       channel.requests.map(\.method) == ["worktrees.inspect", "git.switchBranch", "worktrees.inspect"])
     #expect(
       channel.requests[1].params == ["projectPath": "/wt/app", "branch": "fix/loose", "create": true])
+  }
+
+  @MainActor
+  @Test func worktreeRemovalModelBlocksLooseCreatesBranchAndReinspectsBeforeRemoving() async throws {
+    let channel = QueuedWorktreeChannel(results: [
+      "worktrees.inspect": [
+        .success([
+          "exists": true,
+          "branchExists": false,
+          "head": nil,
+          "uncommitted": 0,
+          "unpushed": 2,
+          "merged": false,
+          "checkout": "1234567890abcdef",
+          "unsavedHead": true,
+          "loose": ["count": 2, "head": "1234567890abcdef"],
+          "others": [],
+        ]),
+        .success([
+          "exists": true,
+          "branchExists": true,
+          "head": "1234567890abcdef",
+          "uncommitted": 0,
+          "unpushed": 2,
+          "merged": false,
+          "checkout": "1234567890abcdef",
+          "others": [],
+        ]),
+      ],
+      "git.switchBranch": [
+        .failure(HostRequestError(code: "git_error", message: "branch already exists")),
+        .success(["status": sampleGitStatus, "log": ""]),
+      ],
+      "worktrees.remove": [.success(removedSession)],
+    ])
+    let client = HostClient(channel: channel)
+    let removal = WorktreeRemoval {
+      try await client.inspectWorktree("s1")
+    } remove: { shown in
+      let next = try await client.removeWorktree("s1", deleteBranch: false, inspected: shown)
+      return WorktreeRemoved(text: "Removed", saved: next.worktree?.saved ?? [])
+    } createBranch: { path, name in
+      _ = try await client.gitSwitchBranch(path, branch: name, create: true)
+    }
+
+    await removal.read()
+    #expect(removal.inspected?.hasLoose == true)
+
+    // Refuses removal while loose commits remain.
+    await removal.answer()
+    #expect(removal.removed == nil)
+    #expect(!channel.requests.contains { $0.method == "worktrees.remove" })
+
+    // Failed branch creation surfaces error and keeps inspection intact.
+    await removal.createBranch("taken", at: "/wt/app")
+    #expect(removal.failure != nil)
+    #expect(removal.inspected?.hasLoose == true)
+    #expect(!removal.creatingBranch)
+
+    // Successful branch creation re-inspects automatically and unlocks removal.
+    await removal.createBranch("fix/loose", at: "/wt/app")
+    #expect(removal.failure == nil)
+    #expect(removal.inspected?.hasLoose == false)
+    await removal.answer()
+    #expect(removal.removed?.text == "Removed")
+    #expect(
+      channel.requests.map(\.method)
+        == ["worktrees.inspect", "git.switchBranch", "git.switchBranch", "worktrees.inspect", "worktrees.remove"])
+  }
+
+  @MainActor
+  @Test func worktreeRemovalModelAllowsDiscardWhenDroppingBranch() async throws {
+    let channel = QueuedWorktreeChannel([
+      "worktrees.inspect": [
+        [
+          "exists": true,
+          "branchExists": true,
+          "head": "aaa",
+          "uncommitted": 0,
+          "unpushed": 1,
+          "merged": false,
+          "checkout": "1234567890abcdef",
+          "unsavedHead": true,
+          "loose": ["count": 2, "head": "1234567890abcdef"],
+          "others": [],
+        ]
+      ],
+      "worktrees.remove": [removedSession],
+    ])
+    let client = HostClient(channel: channel)
+    let removal = WorktreeRemoval(dropsBranch: true) {
+      try await client.inspectWorktree("s1")
+    } remove: { shown in
+      let next = try await client.removeWorktree("s1", deleteBranch: true, inspected: shown)
+      return WorktreeRemoved(text: "Discarded", saved: next.worktree?.saved ?? [])
+    }
+
+    await removal.read()
+    #expect(removal.inspected?.hasLoose == true)
+    await removal.answer()
+    #expect(removal.removed?.text == "Discarded")
+    #expect(channel.requests.map(\.method) == ["worktrees.inspect", "worktrees.remove"])
   }
 }

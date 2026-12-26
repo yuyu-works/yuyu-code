@@ -18,14 +18,15 @@ import { useTaskView } from '@renderer/features/tasks/use-task'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { LOCAL_SCOPE, hostScope } from '@renderer/stores/host-scope'
 import { publishedStore, useMarketPublishing } from '@renderer/stores/market-published'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
-import { openTask } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -70,7 +71,7 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
         <button
           type="button"
           className="shrink-0 text-link hover:underline"
-          onClick={() => openTask(entry.taskId)}
+          onClick={() => openTaskOn(entry.taskId, hostId)}
         >
           {t('workflow.delivery.openTask')}
         </button>
@@ -145,7 +146,7 @@ function Written({
         await hostAt(hostId, 'tasks.publishWorkflow', { taskId: entry.taskId })
       }
     } catch (caught) {
-      setError(errorMessage(caught))
+      setError(errorMessage(tooOldForTask(caught)))
     } finally {
       setBusy(null)
     }

@@ -1,6 +1,7 @@
 // Merge the six upstream releases using the public commits in upstream-bases.json.
 // status exits 4 when a release is available. merge exits 3 for conflicts to resolve
 // and commit before resuming on the same sync/ branch. Other errors exit 1.
+// merge takes every upstream, or only the ones named after it, such as merge main relay.
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -105,19 +106,33 @@ function readBases(ref) {
   return bases
 }
 
-// Compare raw public commits. A squash or a subtree import need not make them ancestors of HEAD.
+/**
+ * The dev commit a release was squashed from, which its subject names as "promote dev (1a2b3c4)",
+ * or null when it names none, dev does not hold it or its files are not the release's.
+ */
+function promoted(raw) {
+  const [, dev] =
+    /promote dev \(([0-9a-f]{7,40})\)/.exec(git('log', '-1', '--format=%s', raw)) ?? []
+  if (!dev || !gitOk('cat-file', '-e', `${dev}^{commit}`)) return null
+  return gitOk('diff', '--quiet', dev, raw) ? dev : null
+}
+
+// Compare raw public commits. A base may also be a commit of upstream's dev that a release was
+// squashed from later. A squash or a subtree import need not make them ancestors of HEAD.
 function nextRelease(upstream, last) {
   const [latest] = releases(upstream)
   if (!latest) throw new Error(`No release tags found for ${upstream.repo}`)
   const raw = git('rev-parse', `refs/tags/${latest.tag}^{commit}`)
   if (!gitOk('cat-file', '-e', `${last}^{commit}`))
     throw new Error(`Missing ${upstream.repo} commit ${last}. Fetch its full release history.`)
-  if (isAncestor(raw, last)) return null
-  if (!isAncestor(last, raw))
+  const dev = promoted(raw)
+  if (isAncestor(raw, last) || (dev && isAncestor(dev, last))) return null
+  const from = [raw, dev].find((commit) => commit && isAncestor(last, commit))
+  if (!from)
     throw new Error(
       `${latest.tag} does not descend from ${last}. Check ${BASES} and the release history.`,
     )
-  return { tag: latest.tag, raw, ahead: count(`${last}..${raw}`) }
+  return { tag: latest.tag, raw, ahead: count(`${last}..${from}`) }
 }
 
 // Neither snapshot names the upstream commit as a parent, so its history never enters ours.
@@ -158,10 +173,10 @@ function keptFiles(base, tip) {
     .map((line) => line.slice(0, -': merge: ours'.length))
 }
 
-function fetchAll() {
+function fetchReleases(upstreams) {
   git('fetch', '--quiet', '--no-tags', '--no-prune-tags', 'origin')
   const remotes = new Set(git('remote').split('\n'))
-  for (const upstream of UPSTREAMS) {
+  for (const upstream of upstreams) {
     const source = remotes.has(upstream.remote)
       ? upstream.remote
       : `https://github.com/${upstream.repo}.git`
@@ -176,12 +191,14 @@ function fetchAll() {
       '--refmap=',
       source,
       `refs/tags/v*:refs/tags/${upstream.tags}v*`,
+      // Only to place a base taken from dev: a merge still takes releases alone.
+      `+refs/heads/dev:refs/yuyu-upstream/${upstream.name}/dev`,
     )
   }
 }
 
 function status() {
-  fetchAll()
+  fetchReleases(UPSTREAMS)
   const bases = readBases('origin/main')
   let pending = 0
   for (const upstream of UPSTREAMS) {
@@ -241,7 +258,17 @@ function recordKettu(name, raw) {
   writeFileSync(KETTU, after)
 }
 
-function merge() {
+/** The upstreams the arguments name, in the order they merge, or all of them for no argument. */
+function selected(names) {
+  const known = UPSTREAMS.map(({ name }) => name)
+  const unknown = names.filter((name) => !known.includes(name))
+  if (unknown.length)
+    throw new Error(`Unknown upstream ${unknown.join(', ')}. Use ${known.join(', ')}.`)
+  return names.length ? UPSTREAMS.filter(({ name }) => names.includes(name)) : UPSTREAMS
+}
+
+function merge(names) {
+  const upstreams = selected(names)
   if (git('ls-files', '--unmerged')) {
     console.error('A release is under way: resolve it and commit, then run merge again.')
     return 1
@@ -250,7 +277,7 @@ function merge() {
     console.error('The working tree has changes; commit or stash them first.')
     return 1
   }
-  fetchAll()
+  fetchReleases(upstreams)
   let branch = git('branch', '--show-current')
   if (branch === 'main') {
     const day = `sync/${new Date().toISOString().slice(0, 10)}`
@@ -266,7 +293,7 @@ function merge() {
     return 1
   }
   const bases = readBases('HEAD')
-  for (const upstream of UPSTREAMS) {
+  for (const upstream of upstreams) {
     const last = bases[upstream.name]
     const release = nextRelease(upstream, last)
     if (!release) continue
@@ -323,18 +350,19 @@ function merge() {
     }
     git('commit', '--no-edit', '--quiet')
   }
-  console.log(`Merged every new release into ${branch}.`)
+  const scope = names.length ? ` of ${upstreams.map(({ name }) => name).join(', ')}` : ''
+  console.log(`Merged every new release${scope} into ${branch}.`)
   return 0
 }
 
-const command = process.argv[2] ?? 'status'
+const [command = 'status', ...names] = process.argv.slice(2)
 const commands = { status, merge }
-if (!Object.hasOwn(commands, command)) {
-  console.error('Usage: node tools/yuyu/sync-upstream.mjs [status|merge]')
+if (!Object.hasOwn(commands, command) || (command === 'status' && names.length)) {
+  console.error('Usage: node tools/yuyu/sync-upstream.mjs [status|merge [upstream...]]')
   process.exit(1)
 }
 try {
-  process.exit(commands[command]())
+  process.exit(commands[command](names))
 } catch (error) {
   console.error(error.message)
   process.exit(1)

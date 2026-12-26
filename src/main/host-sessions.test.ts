@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { isOtherHostMethod } from '@shared/host-sessions'
@@ -47,6 +48,62 @@ const { HostSessions, MAX_CONCURRENT_MEDIA_READS } = await import('./host-sessio
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+describe.each([true, false])('remote SSH sign-in with direct events %s', (directWindowEvents) => {
+  it('offers the sign-in again when its window goes away and isolates the next claim', () => {
+    const relay = new HostSessions({ directWindowEvents })
+    const [owner, ownerPort] = portPair()
+    const [other, otherPort] = portPair()
+    const [host, hostPort] = portPair()
+    relay.attach(ownerPort)
+    relay.attach(otherPort)
+    relay.opened(HOST_A, hostPort)
+    const askId = 'ask'
+    const offer = { type: 'event', event: { type: 'ssh.signInOffer', askId } }
+    const claim = {
+      hostId: HOST_A,
+      message: { type: 'request', id: 1, method: 'ssh.claimSignIn', params: { askId } },
+    }
+    host.postMessage(offer)
+    owner.postMessage(claim)
+    const { id } = hostPort.sent[0] as { id: number }
+    host.postMessage({ type: 'response', id, result: { taken: true } })
+    other.postMessage({
+      ...claim,
+      message: {
+        ...claim.message,
+        method: 'ssh.answerSignIn',
+        params: { askId, round: 1, answers: null },
+      },
+    })
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: { result: { accepted: false } } })
+    other.postMessage(claim)
+    expect(hostPort.sent).toHaveLength(1)
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: { result: { taken: false } } })
+    const ask = { type: 'event', event: { type: 'ssh.signInAsk', ask: { askId, round: 1 } } }
+    host.postMessage(ask)
+    expect(ownerPort.sent.at(-1)).toMatchObject({ message: ask })
+    expect(otherPort.sent).not.toContainEqual(expect.objectContaining({ message: ask }))
+    ownerPort.close()
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: offer })
+    other.postMessage(claim)
+    host.postMessage(ask)
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: ask })
+    otherPort.close()
+    const [next, reloadedPort] = portPair()
+    relay.attach(reloadedPort)
+    expect(reloadedPort.sent.at(-1)).toMatchObject({ message: offer })
+    next.postMessage(claim)
+    host.postMessage(ask)
+    expect(reloadedPort.sent.at(-1)).toMatchObject({ message: ask })
+    host.postMessage({ type: 'event', event: { type: 'ssh.signInEnded', askId, reason: 'done' } })
+    reloadedPort.close()
+    const [, reloaded] = portPair()
+    relay.attach(reloaded)
+    expect(reloaded.sent).toEqual([{ kind: 'open', hostId: HOST_A }])
+    relay.close()
+  })
+})
 
 describe('HostSessions remote harness update proxy', () => {
   it('allows only the requesting window to return a callback while login is pending', () => {
@@ -122,19 +179,32 @@ describe('HostSessions remote harness update proxy', () => {
       deviceCode: 'DEMO-12345',
     }
     const prompt = { type: 'event', event }
-    host.postMessage({ type: 'event', event: { ...event, signInId: undefined } })
-    host.postMessage({ type: 'event', event: { ...event, signInId: 'stale' } })
-    host.postMessage({ type: 'event', event: { ...event, agentId: 'codex~other' } })
-    host.postMessage(prompt)
-    expect(ownerPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: prompt }])
+    const authorized = {
+      type: 'event',
+      event: {
+        type: 'agents.signInAuthorized',
+        agentId: params.agentId,
+        signInId: params.signInId,
+      },
+    }
+    for (const sent of [prompt, authorized]) {
+      host.postMessage({ type: 'event', event: { ...sent.event, signInId: undefined } })
+      host.postMessage({ type: 'event', event: { ...sent.event, signInId: 'stale' } })
+      host.postMessage({ type: 'event', event: { ...sent.event, agentId: 'codex~other' } })
+      host.postMessage(sent)
+    }
+    expect(ownerPort.sent).toEqual(
+      [prompt, authorized].map((message) => ({ kind: 'message', hostId: HOST_A, message })),
+    )
     host.postMessage({ type: 'response', id, result: null })
     host.postMessage(prompt)
-    expect(ownerPort.sent).toHaveLength(2)
+    host.postMessage(authorized)
+    expect(ownerPort.sent).toHaveLength(3)
     expect(otherPort.sent).toHaveLength(0)
     const next = { type: 'event', event: { ...event, signInId: 'another' } }
     host.postMessage(next)
     expect(otherPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: next }])
-    expect(ownerPort.sent).toHaveLength(2)
+    expect(ownerPort.sent).toHaveLength(3)
     relay.close()
   })
 
@@ -696,4 +766,28 @@ describe('HostSessions remote harness update proxy', () => {
       relay.close()
     },
   )
+})
+
+describe('HostSessions windows', () => {
+  it('keeps one listener on a page that reloads many times', () => {
+    const page = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      postMessage: vi.fn(),
+    })
+    const ports: FakePort[] = []
+    const relay = new HostSessions({
+      channel: () => {
+        const [port1, port2] = portPair()
+        ports.push(port1)
+        return { port1, port2 }
+      },
+    })
+    for (let i = 0; i < 20; i++) {
+      relay.connect(page as unknown as WebContents)
+      expect(page.listenerCount('destroyed')).toBe(1)
+      // The old document's port closes as the page loads again.
+      ports[i]!.close()
+    }
+    expect(page.listenerCount('destroyed')).toBe(0)
+  })
 })

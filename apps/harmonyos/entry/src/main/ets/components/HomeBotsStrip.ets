@@ -10,6 +10,8 @@
 // - Idle 30+ days cleanup banner with Review & Dismiss
 
 import {
+  botDoneTodayCount,
+  botFaceKey,
   botTotalWaitingCount,
   homeBotOrderId,
   isBotIdleEligible,
@@ -109,7 +111,7 @@ export struct HomeBotsStrip {
   }
 
   private botAvatarUrl(bot: BotView): string {
-    return this.store.botAvatars[`${bot.hostId}/${bot.id}`] ?? '';
+    return this.store.botAvatarUrl(bot.hostId, bot.id);
   }
 
   private botDimmed(bot: BotView): boolean {
@@ -161,7 +163,8 @@ export struct HomeBotsStrip {
     if (asks > 0) parts.push(`${asks} ${hs.botPeekWaitingSuffix}`);
     if (bot.activeCount > 0) parts.push(`${hs.botPeekWorking} · ${bot.activeCount}`);
     if (bot.pendingHostCount > 0) parts.push(`${hs.botPeekQueued} · ${bot.pendingHostCount}`);
-    if (bot.todayCount > 0 && parts.length === 0) parts.push(`${hs.botPeekDoneToday} · ${bot.todayCount}`);
+    const doneToday = botDoneTodayCount(this.store.requestsForBot(bot.hostId, bot.id));
+    if (doneToday > 0 && parts.length === 0) parts.push(`${hs.botPeekDoneToday} · ${doneToday}`);
     return parts.length > 0 ? parts.join(' · ') : hs.botPeekNothing;
   }
 
@@ -403,19 +406,11 @@ export struct HomeBotsStrip {
             }
 
             if (this.collapsed && this.totalWaitingBots() > 0) {
-              Row({ space: 4 }) {
-                Column()
-                  .width(6)
-                  .height(6)
-                  .borderRadius(3)
-                  .backgroundColor(this.palette.attDot);
-                Text(homeNewSessionStrings(this.lang).botsWaitingCount.replace('{n}', String(this.totalWaitingBots())))
-                  .fontSize(scaledFont(12.5, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.att);
-              }
-              .alignItems(VerticalAlign.Center)
-              .margin({ left: 4 });
+              Text(homeNewSessionStrings(this.lang).botsWaitingCount.replace('{n}', String(this.totalWaitingBots())))
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.att)
+                .margin({ left: 4 });
             }
           }
           .alignItems(VerticalAlign.Center)
@@ -465,7 +460,7 @@ export struct HomeBotsStrip {
                     this.BotTile(bot);
                   }
                 }, (bot: BotView): string =>
-                  `${homeBotOrderId(bot.hostId, bot.id)}:${bot.status}:${bot.paused ? 1 : 0}:${this.botWaitingCount(bot)}:${bot.activeCount}:${bot.pendingHostCount}:${bot.unread === true ? 1 : 0}:${this.several ? 1 : 0}`)
+                  `${homeBotOrderId(bot.hostId, bot.id)}:${bot.status}:${bot.paused ? 1 : 0}:${this.botWaitingCount(bot)}:${bot.activeCount}:${bot.pendingHostCount}:${bot.unread === true ? 1 : 0}:${this.several ? 1 : 0}:${botFaceKey(bot)}`)
                   .onMove((from: number, to: number): void => {
                     this.store.moveHomeBotByIndex(from, to, this.visibleKeys());
                   });
@@ -475,7 +470,7 @@ export struct HomeBotsStrip {
                     this.BotTile(bot);
                   }
                 }, (bot: BotView): string =>
-                  `${homeBotOrderId(bot.hostId, bot.id)}:${bot.status}:${bot.paused ? 1 : 0}:${this.botWaitingCount(bot)}:${bot.activeCount}:${bot.pendingHostCount}:${bot.unread === true ? 1 : 0}:${this.several ? 1 : 0}`);
+                  `${homeBotOrderId(bot.hostId, bot.id)}:${bot.status}:${bot.paused ? 1 : 0}:${this.botWaitingCount(bot)}:${bot.activeCount}:${bot.pendingHostCount}:${bot.unread === true ? 1 : 0}:${this.several ? 1 : 0}:${botFaceKey(bot)}`);
               }
             }
             .listDirection(Axis.Horizontal)

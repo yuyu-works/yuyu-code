@@ -155,7 +155,6 @@ export interface SystemTabletStrings {
   notifNeedYouCount: string;
   notifHiddenBody: string;
   notifHiddenSummary: string;
-  notifWantsToRun: string;
   notifAsksPrefix: string;
   notifReplyPlaceholder: string;
   notifPairingBody: string;
@@ -381,7 +380,6 @@ const EN_SYSTEM_TABLET: SystemTabletStrings = {
   notifNeedYouCount: '{n} need you',
   notifHiddenBody: 'Waiting for your answer',
   notifHiddenSummary: '{n} need you · Tap to answer in Yuyu Code',
-  notifWantsToRun: 'Wants to run {cmd}',
   notifAsksPrefix: 'Asks: {q}',
   notifReplyPlaceholder: 'Type an answer…',
   notifPairingBody: '{device} wants to connect · Code {code}',
@@ -542,7 +540,7 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   onbNotifRowFinishedTitle: '回合结束',
   onbNotifRowFinishedSub: '当你未停留在该会话页时提醒',
   onbNotifRowErrorsTitle: '运行出错',
-  onbNotifRowErrorsSub: '回合或定时任务执行失败时提醒',
+  onbNotifRowErrorsSub: '一轮对话失败或定时任务没跑成时提醒',
   onbNotifRowLiveTitle: '实时通知摘要',
   onbNotifRowLiveSub: '在通知栏汇总待处理数量与运行状态',
   onbNotifFooterNote: '之后可随时在「设置 › 通知」中按电脑单独调整。',
@@ -603,7 +601,6 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   notifNeedYouCount: '{n} 项等你处理',
   notifHiddenBody: '正在等待你的回复',
   notifHiddenSummary: '{n} 项等你处理 · 点击进入鱼鱼 Code 回复',
-  notifWantsToRun: '请求执行 {cmd}',
   notifAsksPrefix: '提问：{q}',
   notifReplyPlaceholder: '输入回复内容…',
   notifPairingBody: '{device} 请求连接 · 验证码 {code}',

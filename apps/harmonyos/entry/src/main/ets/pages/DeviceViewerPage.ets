@@ -8,7 +8,6 @@
 
 import {
   clampNormalizedCoord,
-  formatDurationMinuteSecond,
   MobileDeviceAckCoalescer,
   MobileDeviceFrameGate,
   MobileDeviceInputQueue,
@@ -23,6 +22,9 @@ import type {
   MobileDeviceInput,
   MobileDeviceScreen,
 } from '@yuyu/kit';
+import { common } from '@kit.AbilityKit';
+import { saveDeviceScreenshot, screenshotIO } from '../yuyu/DeviceScreenshot';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { mediaBytesToDataUrl } from '../state/MediaProtocol';
 import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
@@ -39,6 +41,7 @@ import {
   SurfaceTapGuardBubble,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
 
 let deviceViewerWatchSeq: number = 0;
 
@@ -78,8 +81,7 @@ export struct DeviceViewerPage {
   @State private busy: boolean = false;
   @State private controlBusy: boolean = false;
   @State private tapGuardOpen: boolean = false;
-  @State private recording: boolean = false;
-  @State private recordingSeconds: number = 0;
+  private savingScreenshot: boolean = false;
   @State private showSetupChecklist: boolean = false;
   private stageWidth: number = 280;
   private stageHeight: number = 580;
@@ -87,7 +89,6 @@ export struct DeviceViewerPage {
   private ackCoalescer: MobileDeviceAckCoalescer = new MobileDeviceAckCoalescer();
   private ackTimer: number = -1;
   private pollTimer: number = -1;
-  private recTimer: number = -1;
   private inputQueue: MobileDeviceInputQueue | null = null;
   private deviceListWatchToken: string = '';
   private watchedHostId: string = '';
@@ -146,7 +147,6 @@ export struct DeviceViewerPage {
     if (this.device.id.length > 0) {
       void this.store.deviceUnwatch(this.hostId, this.device.id, this.sessionId);
     }
-    this.stopRecording(false);
     this.device = this.initialDevice;
     this.frameDataUrl = '';
     this.tapGuardOpen = false;
@@ -161,7 +161,6 @@ export struct DeviceViewerPage {
     this.releaseDeviceListWatch();
     clearTimeout(this.ackTimer);
     clearInterval(this.pollTimer);
-    clearInterval(this.recTimer);
     this.inputQueue?.clear();
     if (this.unsub !== null) {
       this.unsub();
@@ -181,29 +180,6 @@ export struct DeviceViewerPage {
   private resolvedHostName(): string {
     if (this.hostName.length > 0) return this.hostName;
     return this.store.hostById(this.hostId)?.name ?? this.copy().computerTitle;
-  }
-
-  private toggleRecording(): void {
-    if (this.recording) {
-      this.stopRecording(true);
-    } else {
-      this.recording = true;
-      this.recordingSeconds = 0;
-      clearInterval(this.recTimer);
-      this.recTimer = setInterval((): void => {
-        this.recordingSeconds += 1;
-      }, 1000);
-    }
-  }
-
-  private stopRecording(toast: boolean): void {
-    clearInterval(this.recTimer);
-    this.recTimer = -1;
-    if (this.recording && toast) {
-      this.store.showToast(this.copy().recordingSaved);
-    }
-    this.recording = false;
-    this.recordingSeconds = 0;
   }
 
   private async handleStopTurn(): Promise<void> {
@@ -401,14 +377,25 @@ export struct DeviceViewerPage {
   }
 
   private async captureScreenshot(): Promise<void> {
+    if (this.savingScreenshot) return;
+    this.savingScreenshot = true;
+    const deviceName = this.device.name;
     try {
-      const png = await this.store.deviceScreenshot(this.hostId, this.device.id, this.sessionId);
-      if (png !== null) {
-        this.frameDataUrl = mediaBytesToDataUrl(png, 'image/png');
-        this.store.showToast(this.copy().screenshotSaved);
+      const png = await this.store.deviceScreenshot(this.hostId, this.device.id, this.sessionId)
+        .catch((): null => null);
+      if (!png) {
+        this.store.showToast(yuyuUiCopy(this.language).screenshotUnavailable);
+        return;
       }
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const result = await saveDeviceScreenshot(png, deviceName, screenshotIO(context));
+      const copy = yuyuUiCopy(this.language);
+      this.store.showToast(result === 'saved' ? copy.screenshotSaved :
+        result === 'declined' ? copy.screenshotDeclined : copy.screenshotFailed);
+    } catch {
+      this.store.showToast(yuyuUiCopy(this.language).screenshotFailed);
+    } finally {
+      this.savingScreenshot = false;
     }
   }
 
@@ -428,10 +415,6 @@ export struct DeviceViewerPage {
   private moreMenu(): MenuElement[] {
     const items: MenuElement[] = [
       { value: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
-      {
-        value: this.recording ? this.copy().stopRecording : this.copy().record,
-        action: (): void => this.toggleRecording(),
-      },
       { value: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
     ];
     if (this.device.input) {
@@ -484,7 +467,7 @@ export struct DeviceViewerPage {
       // Top navigation bar (compact action strip when embedded inside SurfacesPage)
       if (!this.embedded) {
         Row({ space: 10 }) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
           Column({ space: 1 }) {
@@ -618,30 +601,7 @@ export struct DeviceViewerPage {
             .onClick((): void => { this.tapGuardOpen = false; });
           }
 
-          // Floating bottom bars (Recording pill + Unified Operator Card)
           Column({ space: 8 }) {
-            if (this.recording) {
-              Row({ space: 10 }) {
-                Column().width(9).height(9).borderRadius(4.5).backgroundColor(this.palette.dangerStrong);
-                Text(`${this.copy().recording} · ${formatDurationMinuteSecond(this.recordingSeconds)}`)
-                  .fontSize(13).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-                Button(this.copy().stopTurn)
-                  .height(30).fontSize(12.5).fontWeight(600).fontColor('#FFFFFF')
-                  .backgroundColor(this.palette.dangerStrong).borderRadius(999)
-                  .onClick((): void => this.stopRecording(true));
-              }
-              .width('94%')
-              .padding({ left: 14, right: 10, top: 8, bottom: 8 })
-              .borderRadius(999)
-              .alignItems(VerticalAlign.Center)
-              .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
-                colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-                policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-                inactiveColor: this.palette.card,
-              })
-              .border({ width: 0.75, color: this.palette.dangerBorder });
-            }
-
             if (this.agentOperating() || this.userTookOver()) {
               SurfaceOperatorCard({
                 mode: this.agentOperating() ? 'agent' : 'you',

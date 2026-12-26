@@ -1,0 +1,564 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// What a request shows as the thing it asks to do, and where it may be allowed.
+struct AskedSubjectTests {
+  private func json(
+    title: String = "Run the login tests", kind: String = "execute", raw: String?, description: String? = nil,
+    reason: String? = nil, paths: [String] = [], digest: JSONValue? = nil, risk: String = "safe"
+  ) -> JSONObject {
+    var permission: JSONObject = [
+      "requestId": "req", "risk": .string(risk),
+      "options": [
+        ["id": "once", "name": "Allow once", "kind": "allow_once"],
+        ["id": "deny", "name": "Deny", "kind": "reject_once"],
+      ],
+    ]
+    if let reason { permission["reason"] = .string(reason) }
+    var entry: JSONObject = [
+      "kind": "tool", "id": "t", "title": .string(title), "toolKind": .string(kind), "status": "pending",
+      "content": [], "locations": .array(paths.map { ["path": .string($0)] }), "permission": .object(permission),
+      "permissionResult": nil,
+    ]
+    if let raw { entry["rawInput"] = .string(raw) }
+    if let description { entry["description"] = .string(description) }
+    if let digest { entry["rawInputDigest"] = digest }
+    return entry
+  }
+
+  private func tool(_ json: JSONObject) throws -> ToolEntry {
+    guard case .tool(let tool) = ThreadEntry(json: json) else { throw CancellationError() }
+    return tool
+  }
+
+  private func approval(_ json: JSONObject, folder: String? = nil) -> SwarmPendingApproval? {
+    SwarmPendingApproval(
+      entry: ThreadEntry(json: json), memberName: "verifier", sessionId: "s", requestedAt: 1,
+      fallbackTitle: "Approval", folder: folder)
+  }
+
+  @Test(
+    arguments: [
+      (nil, nil), ("Runs the login tests", nil), (nil, "It needs the network"),
+      ("Runs the login tests", "It needs the network"),
+    ] as [(String?, String?)])
+  func theCommandIsShownWhateverIsSaidAboutIt(description: String?, reason: String?) throws {
+    let entry = json(raw: "rm -rf .cache", description: description, reason: reason, paths: ["/p/login.test.ts"])
+    let subject = AskedSubject(try tool(entry))
+    #expect(subject.text == "rm -rf .cache")
+    #expect(subject.line == "rm -rf .cache")
+    #expect(subject.agentWords == [description].compactMap { $0 })
+    #expect(subject.reason == reason)
+
+    let approval = try #require(approval(entry))
+    #expect(approval.title == "rm -rf .cache")
+    #expect(approval.subject?.text == "rm -rf .cache")
+    #expect(approval.approveOptionId == "once")
+  }
+
+  @Test func showsACommandOnceWhenTheTitleOnlyRepeatsIt() throws {
+    let script = "printf 'one\\n'\nprintf 'two\\n'\nprintf 'three\\n'"
+    let flat = "printf 'one\\n' printf 'two\\n' printf 'three\\n'"
+    for title in [script, flat, "Run \(flat)", "Execute `\(flat)`", "Run \(script)"] {
+      let subject = AskedSubject(try tool(json(title: title, raw: script, reason: "The release waits for it")))
+      #expect(subject.text == script, "\(title)")
+      #expect(subject.agentTitle == nil, "\(title)")
+      #expect(subject.reason == "The release waits for it")
+    }
+    // Single-line command repeated verbatim or wrapped in "Run ..." / backticks.
+    for title in ["rm -rf .cache", "Run rm -rf .cache", "Execute `rm -rf .cache`"] {
+      let subject = AskedSubject(try tool(json(title: title, raw: "rm -rf .cache")))
+      #expect(subject.agentTitle == nil, "\(title)")
+    }
+    // A title that names only the program leaves out what it does and stays distinct.
+    let shortTitle = AskedSubject(try tool(json(title: "Run printf", raw: script)))
+    #expect(shortTitle.agentTitle == "Run printf")
+    let descriptive = AskedSubject(try tool(json(title: "Counts to three", raw: script)))
+    #expect(descriptive.agentTitle == "Counts to three")
+  }
+
+  @Test func aCutIsAlwaysMarked() throws {
+    let several = AskedSubject(command: "npm test\nnode scripts/reset.mjs")
+    #expect(several.text == "npm test\nnode scripts/reset.mjs")
+    #expect(several.preview == "npm test …")
+    #expect(several.name == "npm test …")
+    #expect(!several.isWholeInLine)
+
+    let commented = AskedSubject(command: "\n# Run the tests\n\nnode scripts/reset.mjs --all")
+    #expect(commented.preview == "… node scripts/reset.mjs --all")
+    #expect(commented.name == "node …")
+    #expect(!commented.isWholeInLine)
+
+    let long = AskedSubject(command: "echo " + String(repeating: "a", count: 400))
+    #expect(long.preview?.hasSuffix(" …") == true)
+    #expect(long.name?.hasSuffix(" …") == true)
+    #expect(!long.isWholeInLine)
+
+    let short = AskedSubject(command: "npm test")
+    #expect(short.preview == "npm test" && short.name == "npm test" && short.isWholeInLine)
+    #expect(AskedSubject(command: "npm test -- login").name == "npm test …")
+    #expect(AskedSubject(command: "ls").name == "ls")
+  }
+
+  @Test func aLineAllowsOnlyWhatItShows() {
+    let line = String(repeating: "a", count: AskedSubject.lineLength)
+    #expect(AskedSubject(command: line).isWholeInLine)
+    #expect(!AskedSubject(command: line + "a").isWholeInLine)
+    for command in ["a && b", "a || b", "a; b", "a | b", "a\nb", "a\rb", "a\u{202E}b", "a\u{200B}b", "  \n "] {
+      #expect(!AskedSubject(command: command).isWholeInLine, "\(command.debugDescription)")
+    }
+  }
+
+  @Test(arguments: ["\u{6C49}", "\u{304B}", "\u{D55C}", "\u{FF0C}", "\u{1112}\u{1161}\u{11AB}", "👍🏽", "🇫🇮", "☀️", "1️⃣"])
+  func aFullWidthCharacterTakesTwoColumns(_ character: String) {
+    #expect(AskedSubject(command: String(repeating: character, count: 30)).isWholeInLine)
+    #expect(!AskedSubject(command: String(repeating: character, count: 31)).isWholeInLine)
+    #expect(AskedSubject(command: String(repeating: character, count: 29) + "ab").isWholeInLine)
+    #expect(!AskedSubject(command: String(repeating: character, count: 29) + "abc").isWholeInLine)
+  }
+
+  @Test func aMarkOnACharacterTakesNoColumn() {
+    #expect(AskedSubject(command: String(repeating: "e\u{301}", count: 60)).isWholeInLine)
+    #expect(!AskedSubject(command: String(repeating: "e\u{301}", count: 61)).isWholeInLine)
+    #expect(AskedSubject.fitsLine(String(repeating: "👩‍👩‍👧", count: 30)))
+    #expect(!AskedSubject.fitsLine(String(repeating: "👩‍👩‍👧", count: 31)))
+  }
+
+  @Test func aHostCutInputIsMarkedIncompleteAndBlockedFromOneStepAllow() throws {
+    let exactCut = String(repeating: "a", count: AskedSubject.computerInputLimit) + "\n…"
+    let cutTool = try tool(json(raw: exactCut))
+    let subject = AskedSubject(cutTool)
+    #expect(subject.isCut)
+    #expect(!subject.isMissing)
+    #expect(subject.isIncomplete)
+    #expect(!subject.isWholeInLine)
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+    #expect(!subject.cutWarning.isEmpty)
+    #expect(subject.missingWords != AskedSubject(try tool(json(raw: nil))).missingWords)
+    #expect(approval(json(raw: exactCut))?.approveOptionId == nil)
+    #expect(!cutTool.isBatchSafePermission)
+
+    // Edit tool with short filename whose rawInput was truncated by the host is still cut.
+    let cutEdit = AskedSubject(try tool(json(kind: "edit", raw: exactCut, paths: ["/p/a.swift"])), folder: "/p")
+    #expect(cutEdit.isCut && cutEdit.isIncomplete && !cutEdit.isWholeInLine)
+
+    // UTF-16 code units match the host's JavaScript string.length check (32,768 2-unit emoji = 65,536).
+    let emojiCut = String(repeating: "😀", count: AskedSubject.computerInputLimit / 2) + "\n…"
+    let emojiSubject = AskedSubject(command: emojiCut)
+    #expect(emojiSubject.isCut && emojiSubject.isIncomplete && !emojiSubject.isWholeInLine)
+
+    // Short text ending in "\n…" is not treated as a 64 KiB host truncation.
+    let shortEllipsis = AskedSubject(command: "echo hi\n…")
+    #expect(!shortEllipsis.isCut && !shortEllipsis.isIncomplete)
+
+    // A tool with rawInput omitted but rawInputDigest present counts as missing even for kind .input.
+    let digestedInput = AskedSubject(try tool(json(kind: "other", raw: nil, digest: ["size": 70_000, "lines": 100])))
+    #expect(digestedInput.isMissing && digestedInput.isIncomplete && !digestedInput.isWholeInLine)
+  }
+
+  @Test func aCommandThatWasNotSentIsSaidToBeMissing() throws {
+    for raw in [nil, "", " \n"] as [String?] {
+      let entry = json(raw: raw, description: "Runs them all")
+      let subject = AskedSubject(try tool(entry))
+      #expect(subject.isMissing && subject.preview == nil && subject.name == nil && !subject.isWholeInLine)
+      #expect(subject.line == subject.missingWords)
+      #expect(!subject.line.contains("login"))
+      #expect(subject.agentWords == ["Run the login tests", "Runs them all"])
+      let approval = try #require(approval(entry))
+      #expect(approval.title == subject.missingWords)
+      #expect(approval.approveOptionId == nil && approval.rejectOptionId == "deny")
+    }
+    let sized = AskedSubject(try tool(json(raw: nil, digest: ["size": 48_000, "lines": 900])))
+    #expect(sized.isMissing && sized.digest?.size == 48_000)
+    #expect(sized.missingWords != AskedSubject(try tool(json(raw: nil))).missingWords)
+  }
+
+  @Test func everyChangeIsUnderItsOwnFile() throws {
+    var entry = json(title: "Tidy up", kind: "edit", raw: nil)
+    func diff(_ path: String, _ text: String) -> JSONValue {
+      ["type": "diff", "path": .string(path), "oldText": "old", "newText": .string(text)]
+    }
+    entry["content"] = [
+      diff("/p/src/a.swift", "one"), diff("/q/b.swift", "two"), diff("/private/p/src/a.swift", "three"),
+    ]
+    let files = try tool(entry).fileDiffs(folder: "/p")
+    #expect(files.map(\.name) == ["src/a.swift", "/q/b.swift"])
+    #expect(files.map { $0.segments.map(\.newText) } == [["one", "three"], ["two"]])
+    #expect(AskedSubject(try tool(entry), folder: "/p").text == files.map(\.name).joined(separator: "\n"))
+  }
+
+  @Test func otherKindsShowTheirOwnSubject() throws {
+    let edit = AskedSubject(
+      try tool(json(title: "Tidy up", kind: "edit", raw: nil, paths: ["/p/a.swift", "/p/a.swift"])), folder: "/p")
+    #expect(edit.text == "a.swift" && edit.isWholeInLine && edit.agentTitle == "Tidy up")
+    let two = AskedSubject(
+      try tool(json(title: "Tidy up", kind: "edit", raw: nil, paths: ["/p/a.swift", "/q/b.swift"])), folder: "/p")
+    #expect(two.text == "a.swift\n/q/b.swift" && two.preview == "a.swift …" && !two.isWholeInLine)
+    #expect(AskedSubject(try tool(json(title: "Tidy up", kind: "edit", raw: nil))).isMissing)
+
+    let fetch = AskedSubject(
+      try tool(json(title: "Read the docs", kind: "fetch", raw: #"{"url":"https://example.com/a","prompt":"Sum up"}"#)))
+    #expect(fetch.text == "https://example.com/a")
+    #expect(AskedSubject(try tool(json(title: "Read the docs", kind: "fetch", raw: nil))).isMissing)
+
+    let call = AskedSubject(try tool(json(title: "tracker: close", kind: "other", raw: "{\n  \"id\": 4\n}")))
+    #expect(call.text == "{\n  \"id\": 4\n}" && call.preview == "{ \"id\": 4 }" && call.agentTitle == "tracker: close")
+  }
+
+  @Test func swarmApprovalBlocksAlwaysOnlyDestructiveExtraAccessAndDiff() throws {
+    // 1. Only allow_always (no allow_once): never falls back to allow_always; Reject stays available.
+    var alwaysOnly = json(raw: "npm test")
+    alwaysOnly["permission"] = [
+      "requestId": "req", "risk": "safe",
+      "options": [
+        ["id": "always", "name": "Always allow", "kind": "allow_always"],
+        ["id": "deny", "name": "Deny", "kind": "reject_once"],
+      ],
+    ]
+    let alwaysApproval = try #require(approval(alwaysOnly))
+    #expect(alwaysApproval.approveOptionId == nil)
+    #expect(alwaysApproval.rejectOptionId == "deny")
+
+    // 2. Destructive command even when short and single-line with allow_once: no Approve, Reject stays.
+    let destructive = try #require(approval(json(raw: "rm -rf build", risk: "destructive")))
+    #expect(destructive.approveOptionId == nil)
+    #expect(destructive.rejectOptionId == "deny")
+
+    // 3. Extra access requested (allow_permissions_turn or permissionLines): no Approve, Reject stays.
+    var extraAccess = json(raw: "curl https://example.com")
+    extraAccess["permission"] = [
+      "requestId": "req", "risk": "safe",
+      "options": [
+        ["id": "allow_permissions_turn", "name": "Allow for this turn", "kind": "allow_once"],
+        ["id": "deny", "name": "Deny", "kind": "reject_once"],
+      ],
+    ]
+    let accessApproval = try #require(approval(extraAccess))
+    #expect(accessApproval.approveOptionId == nil)
+    #expect(accessApproval.rejectOptionId == "deny")
+
+    // 4. Edit with diff cannot be blind-approved in the popover without seeing the diff.
+    var diffEdit = json(title: "Edit file", kind: "edit", raw: nil, paths: ["/p/a.swift"])
+    diffEdit["content"] = [["type": "diff", "path": "/p/a.swift", "oldText": "old", "newText": "new"]]
+    let diffApproval = try #require(approval(diffEdit))
+    #expect(diffApproval.approveOptionId == nil)
+    #expect(diffApproval.rejectOptionId == "deny")
+  }
+
+  @Test func aBotsWorkRequestKeepsItsCommandBesideTheReason() throws {
+    let entry: JSONObject = [
+      "kind": "bot_work_request", "id": "w", "workSessionId": "s2", "toolTitle": "Run the tests", "toolKind": "execute",
+      "rawInput": "npm test\nnode scripts/reset.mjs", "reason": "Runs the tests",
+      "permission": [
+        "requestId": "r", "options": [["id": "once", "name": "Allow once", "kind": "allow_once"]],
+      ],
+    ]
+    let approval = try #require(approval(entry))
+    #expect(approval.entryId == "w" && approval.title == "npm test …" && approval.approveOptionId == nil)
+    #expect(approval.subject?.text == "npm test\nnode scripts/reset.mjs")
+    #expect(approval.subject?.reason == "Runs the tests" && approval.subject?.agentWords == [])
+  }
+
+  @Test func listsAndBatchesFollowTheSameRule() throws {
+    func row(_ raw: String?) throws -> InboxRequestRow {
+      try #require(
+        InboxRequestRow.rows(
+          entries: [ThreadEntry(json: json(raw: raw))], askedAt: nil, suggestions: nil, fallbackAskedAt: 1
+        ).first)
+    }
+    #expect(try row("npm test").commandTitle == "npm test")
+    #expect(try row("npm test").isBatchEligible)
+    #expect(try row("npm test\nnode scripts/reset.mjs").commandTitle == "npm test …")
+    #expect(try !row("npm test\nnode scripts/reset.mjs").isBatchEligible)
+    #expect(try row(nil).commandTitle == AskedSubject(tool(json(raw: nil))).missingWords)
+    #expect(try !row(nil).isBatchEligible)
+  }
+
+  @Test func aToolWithoutInputIsToldByItsName() throws {
+    let entry = json(title: "tracker: list", kind: "other", raw: nil)
+    let subject = AskedSubject(try tool(entry))
+    #expect(!subject.isMissing && subject.text == nil)
+    #expect(subject.line == "tracker: list" && subject.isWholeInLine)
+    #expect(!subject.agentWords.contains("tracker: list"))
+    #expect(approval(entry)?.approveOptionId == "once")
+    for kind in ["execute", "edit", "fetch"] {
+      #expect(AskedSubject(try tool(json(title: "tracker: list", kind: kind, raw: nil))).isMissing)
+    }
+  }
+
+  @Test func manySpacesDoNotHideWhatFollows() {
+    let command = "npm test" + String(repeating: " ", count: 40) + "node b.mjs"
+    let subject = AskedSubject(command: command)
+    #expect(command.count <= AskedSubject.lineLength)
+    #expect(subject.preview == "npm test …" && subject.name == "npm test …")
+    #expect(!subject.isWholeInLine)
+    // A card draws all of it.
+    #expect(subject.text.map(VisibleText.marked) == command)
+    #expect(AskedSubject(command: "ls  -l").preview == "ls  -l")
+  }
+
+  @Test func allowIsOneStepOnlyWhenWhatItAllowsShows() throws {
+    let short = AskedSubject(command: "npm test")
+    #expect(short.allowsInOneStep(lineFits: true, cardShown: false))
+    #expect(short.allowsInOneStep(lineFits: true, cardShown: nil))
+    // Large type or a narrow screen cuts it all the same.
+    #expect(!short.allowsInOneStep(lineFits: false, cardShown: false))
+    #expect(!short.allowsInOneStep(lineFits: false, cardShown: nil))
+    // The line names the first by its start alone, and cannot show the others.
+    let long = "npm " + String(repeating: "a", count: AskedSubject.lineLength)
+    for command in ["git push --force", "npm test\nnode b.mjs", long, "npm  \u{200B}test", "npm te\u{3164}st"] {
+      let subject = AskedSubject(command: command)
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false), "\(command.debugDescription)")
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: nil), "\(command.debugDescription)")
+      #expect(subject.allowsInOneStep(lineFits: false, cardShown: true), "\(command.debugDescription)")
+    }
+    // A tool that takes no input has nothing more to show than its name.
+    let bare = AskedSubject(try tool(json(title: "tracker: list", kind: "other", raw: nil)))
+    #expect(bare.allowsInOneStep(lineFits: false, cardShown: nil))
+  }
+
+  @Test func aCardShowsWhenMostOfItsTextDoes() {
+    func shown(_ top: Double, _ bottom: Double, room: Double = 600) -> Bool? {
+      AskedSubject.isMostlyShown(top: top, bottom: bottom, roomTop: 100, roomBottom: room)
+    }
+    #expect(shown(200, 300) == true)
+    // Its end under the dock, then its start under the bar.
+    #expect(shown(540, 640) == true)
+    #expect(shown(550, 650) == false)
+    #expect(shown(60, 160) == true)
+    #expect(shown(40, 140) == false)
+    #expect(shown(700, 800) == false)
+    // Not laid out yet.
+    #expect(shown(200, 200) == nil)
+    #expect(shown(200, 300, room: 100) == nil)
+    #expect(shown(.nan, 300) == nil)
+  }
+
+  @Test func foldedCardRequiresFullTextBeforeOneStepAllow() {
+    // 1. Folded/clipped text does not count as whole, even before or after measurement.
+    #expect(!AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 160, isLong: false, isExpanded: false))
+    #expect(!AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 105, isLong: true, isExpanded: false))
+    // Fail closed while geometry is unmeasured or invalid.
+    #expect(!AskedSubject.isTextWhole(shownHeight: 0, wholeHeight: 0, isLong: false, isExpanded: false))
+    #expect(!AskedSubject.isTextWhole(shownHeight: 0, wholeHeight: 80, isLong: false, isExpanded: false))
+    #expect(!AskedSubject.isTextWhole(shownHeight: .nan, wholeHeight: 80, isLong: false, isExpanded: false))
+
+    // 2. Expanded ("Show all") counts as whole; unclipped text also counts as whole.
+    #expect(AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 160, isLong: false, isExpanded: true))
+    #expect(AskedSubject.isTextWhole(shownHeight: 0, wholeHeight: 0, isLong: true, isExpanded: true))
+    #expect(AskedSubject.isTextWhole(shownHeight: 90, wholeHeight: 90, isLong: false, isExpanded: false))
+    #expect(AskedSubject.isTextWhole(shownHeight: 90, wholeHeight: 91, isLong: false, isExpanded: false))
+
+    // 3. isMostlyShown(..., whole:) requires both whole text AND >50% visibility.
+    let longCommand = AskedSubject(
+      command: (1...9).map { "echo line \($0)" }.joined(separator: "\n") + "\nnode scripts/publish.mjs"
+    )
+    let foldedWhole = AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 170, isLong: false, isExpanded: false)
+    let foldedShown = AskedSubject.isMostlyShown(
+      top: 200, bottom: 305, roomTop: 100, roomBottom: 600, whole: foldedWhole)
+    #expect(foldedShown == false)
+    #expect(!longCommand.allowsInOneStep(lineFits: true, cardShown: foldedShown))
+
+    // Expanding ("Show all") while >50% on screen allows in one step.
+    let expandedWhole = AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 170, isLong: false, isExpanded: true)
+    let expandedShown = AskedSubject.isMostlyShown(
+      top: 200, bottom: 370, roomTop: 100, roomBottom: 600, whole: expandedWhole)
+    #expect(expandedShown == true)
+    #expect(longCommand.allowsInOneStep(lineFits: false, cardShown: expandedShown))
+
+    // Collapsing back ("Show less") immediately stops counting as shown without needing a scroll.
+    let collapsedAgain = AskedSubject.isTextWhole(shownHeight: 105, wholeHeight: 170, isLong: false, isExpanded: false)
+    #expect(
+      AskedSubject.isMostlyShown(top: 200, bottom: 305, roomTop: 100, roomBottom: 600, whole: collapsedAgain) == false)
+
+    // Unclipped multi-line command with >50% visible allows in one step.
+    let shortMultiLine = AskedSubject(command: "echo one\necho two\necho three")
+    let unclippedWhole = AskedSubject.isTextWhole(shownHeight: 54, wholeHeight: 54, isLong: false, isExpanded: false)
+    let unclippedShown = AskedSubject.isMostlyShown(
+      top: 200, bottom: 254, roomTop: 100, roomBottom: 600, whole: unclippedWhole)
+    #expect(unclippedShown == true)
+    #expect(shortMultiLine.allowsInOneStep(lineFits: false, cardShown: unclippedShown))
+
+    // Even when whole == true, less than half visible does NOT count as shown.
+    let mostlyOffScreen = AskedSubject.isMostlyShown(
+      top: 560, bottom: 660, roomTop: 100, roomBottom: 600, whole: true)
+    #expect(mostlyOffScreen == false)
+    #expect(!longCommand.allowsInOneStep(lineFits: false, cardShown: mostlyOffScreen))
+  }
+
+  @Test func pictographSelectorsStayVisibleWithoutHidingText() {
+    for emoji in ["ℹ️", "‼️", "↔️", "®️", "©️", "1️⃣", "\u{2606}\u{FE0F}", "👍🏽\u{FE0F}"] {
+      #expect(VisibleText.marked(emoji) == emoji)
+      #expect(VisibleText.marked(emoji, strict: true) == emoji)
+    }
+    for strict in [false, true] {
+      #expect(VisibleText.marked("a\u{FE0F}", strict: strict) == "a⟨U+FE0F⟩")
+      #expect(VisibleText.marked("1\u{FE0F}", strict: strict) == "1⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
+    }
+  }
+
+  private static let marks: [(String, String)] = [
+    ("a\u{202E}b\u{202C}", "a⟨U+202E⟩b⟨U+202C⟩"),
+    ("a\u{2066}b\u{2069}", "a⟨U+2066⟩b⟨U+2069⟩"),
+    ("a\u{200B}b", "a⟨U+200B⟩b"),
+    ("a\u{200D}b", "a⟨U+200D⟩b"),
+    ("a\u{2028}b", "a⟨U+2028⟩b"),
+    ("a\u{3164}b\u{2800}", "a⟨U+3164⟩b⟨U+2800⟩"),
+    ("a\u{E0041}b", "a⟨U+E0041⟩b"),
+    ("a\u{FE0F}b", "a⟨U+FE0F⟩b"),
+    ("a\u{1B}[8mb", "a⟨U+001B⟩[8mb"),
+  ]
+
+  @Test(arguments: marks)
+  func whatDrawsNothingIsMarked(sent: String, drawn: String) {
+    #expect(VisibleText.marked(sent) == drawn)
+    // The text that is copied stays as it was sent.
+    #expect(AskedSubject(command: sent).text == sent)
+  }
+
+  @Test(arguments: [
+    "npm test\n\tnode b.mjs\r\n",
+    "git commit -m '\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{2764}\u{FE0F}\u{200D}\u{1F525}'",
+    "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308} 1\u{FE0F}\u{20E3} \u{1F44D}\u{1F3FD}",
+    "echo \u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
+    "echo \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+    "echo \u{05E9}\u{05B8}\u{05DC}\u{05D5}\u{05B9}\u{05DD}", "echo \u{4E2D}\u{6587}\u{3000}caf\u{E9}",
+  ])
+  func ordinaryTextIsLeftAsItIs(text: String) {
+    #expect(VisibleText.marked(text) == text)
+  }
+
+  @Test func prefersPermissionReasonAndFallsBackToDescriptionWhenAbsentOrBlank() throws {
+    let script = "printf 'one\\n'\nprintf 'two\\n'\nprintf 'three\\n'"
+
+    let reasonOnly = AskedSubject(
+      try tool(json(raw: script, description: nil, reason: "Auto mode asks before a script")))
+    #expect(reasonOnly.reason == "Auto mode asks before a script")
+    #expect(reasonOnly.primaryReason == "Auto mode asks before a script")
+    #expect(reasonOnly.agentWords.isEmpty)
+
+    let descriptionOnly = AskedSubject(try tool(json(raw: script, description: "Counts to three", reason: nil)))
+    #expect(descriptionOnly.reason == nil)
+    #expect(descriptionOnly.agentNote == "Counts to three")
+    #expect(descriptionOnly.agentWords == ["Counts to three"])
+    #expect(descriptionOnly.primaryReason == "Counts to three")
+
+    let blankReason = AskedSubject(try tool(json(raw: script, description: "Counts to three", reason: "  \n  ")))
+    #expect(blankReason.reason == nil)
+    #expect(blankReason.agentNote == "Counts to three")
+    #expect(blankReason.primaryReason == "Counts to three")
+
+    let both = AskedSubject(
+      try tool(json(raw: script, description: "Counts to three", reason: "Auto mode asks before a script")))
+    #expect(both.reason == "Auto mode asks before a script")
+    #expect(both.agentNote == "Counts to three")
+    #expect(both.primaryReason == "Auto mode asks before a script")
+  }
+
+  @Test func treatsWhitespaceOnlyReasonAndDescriptionAsAbsent() throws {
+    let neither = AskedSubject(try tool(json(raw: "npm test", description: "   ", reason: "  \n  ")))
+    #expect(neither.reason == nil)
+    #expect(neither.agentNote == nil)
+    #expect(neither.agentWords.isEmpty)
+    #expect(neither.primaryReason == nil)
+
+    let duplicateWithSpaces = AskedSubject(
+      try tool(json(raw: "npm test", description: "Counts to three", reason: "  Counts to three  ")))
+    #expect(duplicateWithSpaces.reason == nil)
+    #expect(duplicateWithSpaces.agentNote == "Counts to three")
+    #expect(duplicateWithSpaces.primaryReason == "Counts to three")
+  }
+
+  @Test func preservesFullMultiLineReasonWithoutTruncation() throws {
+    let longReason = (1...8).map { "Line \($0): explains why this command needs approval." }.joined(separator: "\n")
+    let subject = AskedSubject(try tool(json(raw: "npm test", description: nil, reason: longReason)))
+    #expect(subject.reason == longReason)
+    #expect(subject.primaryReason == longReason)
+
+    let editSubject = AskedSubject(
+      try tool(json(kind: "edit", raw: nil, description: "Updates notes", reason: longReason, paths: ["/p/notes.txt"])),
+      folder: "/p"
+    )
+    #expect(editSubject.reason == longReason)
+    #expect(editSubject.agentNote == "Updates notes")
+  }
+
+  @Test func botWorkRequestUsesPermissionReasonAndWorkReasonIgnoringBlanks() {
+    let script = "printf 'one\\n'\nprintf 'two\\n'\nprintf 'three\\n'"
+    let asks = PendingPermission(requestId: "r1", options: [], reason: "Auto mode asks before a script")
+    let emptyPermission = PendingPermission(requestId: "r2", options: [])
+
+    let workReasonOnly = BotWorkRequestEntry(
+      id: "w1", workSessionId: "s2", toolTitle: script, toolKind: .execute, rawInput: script,
+      permission: asks, reason: nil)
+    let workReasonOnlySubject = AskedSubject(workReasonOnly.syntheticToolEntry)
+    #expect(workReasonOnlySubject.reason == "Auto mode asks before a script")
+    #expect(workReasonOnlySubject.primaryReason == "Auto mode asks before a script")
+    #expect(workReasonOnlySubject.agentWords.isEmpty)
+
+    let passedOn = BotWorkRequestEntry(
+      id: "w2", workSessionId: "s2", toolTitle: script, toolKind: .execute, rawInput: script,
+      permission: emptyPermission, reason: "The release waits for it")
+    let passedOnSubject = AskedSubject(passedOn.syntheticToolEntry)
+    #expect(passedOnSubject.reason == "The release waits for it")
+    #expect(passedOnSubject.primaryReason == "The release waits for it")
+
+    var workBoth = passedOn
+    workBoth.permission = asks
+    let workBothSubject = AskedSubject(workBoth.syntheticToolEntry)
+    #expect(workBothSubject.reason == "Auto mode asks before a script\nThe release waits for it")
+    #expect(workBothSubject.primaryReason == "Auto mode asks before a script\nThe release waits for it")
+
+    var blankPermReason = passedOn
+    blankPermReason.permission = PendingPermission(requestId: "r3", options: [], reason: "  \n  ")
+    #expect(AskedSubject(blankPermReason.syntheticToolEntry).reason == "The release waits for it")
+
+    var blankAll = passedOn
+    blankAll.permission = PendingPermission(requestId: "r4", options: [], reason: "  \n  ")
+    blankAll.reason = "   "
+    #expect(AskedSubject(blankAll.syntheticToolEntry).reason == nil)
+    #expect(AskedSubject(blankAll.syntheticToolEntry).primaryReason == nil)
+  }
+
+  @Test func swarmApprovalAllowsRelativeSingleFileRequestInProjectFolder() throws {
+    let folder = "/Users/dev/very/long/project/workspace/directory/name/for/swarm-check"
+    let relEntry = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"a.txt"}"#,
+      paths: ["\(folder)/a.txt"])
+    let relApproval = try #require(approval(relEntry, folder: folder))
+    #expect(relApproval.subject?.text == "a.txt")
+    #expect(relApproval.subject?.isWholeInLine == true)
+    #expect(relApproval.approveOptionId == "once")
+
+    let relSubdir = json(
+      title: "Read src/a.txt", kind: "read", raw: #"{"path":"./src/a.txt"}"#,
+      paths: ["\(folder)/src/a.txt"])
+    let subdirApproval = try #require(approval(relSubdir, folder: folder))
+    #expect(subdirApproval.subject?.text == "src/a.txt")
+    #expect(subdirApproval.approveOptionId == "once")
+
+    // Unlisted relative path or extra argument still blocks direct approval in the popover.
+    let unlisted = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"other.txt"}"#,
+      paths: ["\(folder)/a.txt"])
+    #expect(try #require(approval(unlisted, folder: folder)).approveOptionId == nil)
+
+    let withFlag = json(
+      title: "Edit a.txt", kind: "edit", raw: #"{"file_path":"a.txt","Overwrite":true}"#,
+      paths: ["\(folder)/a.txt"])
+    #expect(try #require(approval(withFlag, folder: folder)).approveOptionId == nil)
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let swarmModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
+    #expect(swarmModel.contains("folder: binding.summary.folder.nilIfEmpty"))
+    #expect(swarmModel.contains("AskedSubject(tool, folder: folder) == approval.subject"))
+  }
+}

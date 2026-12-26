@@ -14,7 +14,8 @@ import {
   readExternalMcpToken,
   rotateExternalMcpToken,
 } from '../external-mcp-token'
-import { SessionTools, type SessionToolsDeps, type ToolSession } from '../session-tools'
+import { SessionTools } from '../session-tools'
+import type { SessionToolsDeps, ToolSession } from '../session-tools/types'
 import { ArtifactService, type ArtifactServiceDeps } from './service'
 
 const services: ArtifactService[] = []
@@ -252,6 +253,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     expect(names.has('browser_ask_user')).toBe(false)
     expect(names.has('browser_upload_file')).toBe(false)
     expect(names.has('change_settings')).toBe(false)
+    expect(names.has('assign_workflow_steps')).toBe(false)
     expect(names.has('add_mcp_server')).toBe(false)
     expect(names.has('install_extension')).toBe(false)
     expect(names.has('switch_extension')).toBe(false)
@@ -261,6 +263,11 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     await expect(client.callTool({ name: 'change_settings', arguments: {} })).rejects.toThrow(
       /not available over external Yuyu Code MCP/,
     )
+
+    expect([...names].filter((name) => /merge/i.test(name))).toEqual([])
+    for (const name of ['git.mergePullRequest', 'merge_pull_request']) {
+      await expect(client.callTool({ name, arguments: {} })).rejects.toThrow(name)
+    }
 
     // 4. 正常调用工具（list_skills）
     const skillsRes = await client.callTool({ name: 'list_skills', arguments: {} })

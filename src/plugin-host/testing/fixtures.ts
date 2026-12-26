@@ -1,9 +1,19 @@
 // JSON-only fixtures for the Marketplace harness's settings, clock, media and fake services.
 // No address, agent or credential ever resolves against the developer's machine.
+import { harnessOf, isAgentId } from '@shared/agents'
+import {
+  isRankedHarness,
+  permissionModeRank,
+  RANKED_HARNESSES,
+  rankedModesOf,
+  type ModeRank,
+  type RankedHarness,
+} from '@shared/permission-modes'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { PluginCallError, type PluginCallErrorCode } from '@shared/plugin-host'
 import { effectiveSetting, PLUGIN_API_VERSIONS } from '@shared/plugins'
-import type { TestFixtures } from '../../../packages/plugin-api/testing'
+import type { AgentId } from '@shared/thread'
+import type { TestFixtures } from '../../../packages/plugin-api/testing-fixtures'
 import {
   madeInAction,
   missingPermission,
@@ -24,11 +34,7 @@ import {
 } from '../../agent-host/plugin-runtime/network'
 import { ownCalls } from '../../agent-host/plugin-runtime/own-api'
 import { profileCalls } from '../../agent-host/plugin-runtime/profiles-api'
-import {
-  isAnyPluginStartMode,
-  parseSessionStartOptions,
-  validatePluginStartMode,
-} from '../../agent-host/plugin-runtime/session-params'
+import { sessions as sessionChecks } from '../../agent-host/plugin-runtime/args'
 import type { PluginSessionInfo } from '../../agent-host/plugin-runtime/sessions-api'
 import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
 import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
@@ -47,6 +53,49 @@ export interface TestStats {
   bytes: number
   elapsedMs: number
   lastError?: PluginCallErrorCode
+}
+
+const FIXTURE_STARTED_MAX: ModeRank = 3
+
+function isRankedFixtureStartMode(harness: RankedHarness, mode: string): boolean {
+  if (mode === 'plan') return false
+  if (!rankedModesOf(harness).includes(mode)) return false
+  const rank = permissionModeRank(harness, mode)
+  return rank !== null && rank <= FIXTURE_STARTED_MAX
+}
+
+function parseFixtureSessionStart(input: unknown) {
+  let parsed: ReturnType<(typeof sessionChecks)['sessions.start']>
+  try {
+    parsed = sessionChecks['sessions.start'](input)
+  } catch (error) {
+    throw new PluginCallError('invalid_params', (error as Error).message)
+  }
+  let agent: AgentId | undefined
+  if (parsed.agent !== undefined) {
+    if (!isAgentId(parsed.agent))
+      throw new PluginCallError('invalid_params', 'agent must be an agent id')
+    agent = parsed.agent
+  }
+  if (parsed.mode !== undefined) {
+    if (agent !== undefined) {
+      const harness = harnessOf(agent)
+      if (!isRankedHarness(harness) || !isRankedFixtureStartMode(harness, parsed.mode)) {
+        throw new PluginCallError(
+          'invalid_params',
+          `${agent} has no mode ${parsed.mode} that a plugin can start a session in`,
+        )
+      }
+    } else if (
+      !RANKED_HARNESSES.some((harness) => isRankedFixtureStartMode(harness, parsed.mode!))
+    ) {
+      throw new PluginCallError(
+        'invalid_params',
+        `fake-agent has no mode ${parsed.mode} that a plugin can start a session in`,
+      )
+    }
+  }
+  return { ...parsed, agent }
 }
 
 function offline(): never {
@@ -119,29 +168,34 @@ export function fixtureCalls(
       permission: 'sessions.start',
       run: (_, [input]): Omit<PluginSessionInfo, 'agent'> & { agent: string } => {
         if (fixtures.agent !== true) throw new PluginCallError('unavailable', 'No fake agent')
-        const parsed = parseSessionStartOptions(input)
-        if (parsed.mode !== undefined) {
-          if (parsed.agent !== undefined) {
-            validatePluginStartMode(parsed.mode, parsed.agent)
-          } else if (!isAnyPluginStartMode(parsed.mode)) {
-            throw new PluginCallError(
-              'invalid_params',
-              `fake-agent has no mode ${parsed.mode} that a plugin can start a session in`,
-            )
-          }
-        }
+        const parsed = parseFixtureSessionStart(input)
         const now = fixtures.now ?? Date.now()
         return {
           id: 'fixture-' + ++sessions,
           agent: parsed.agent ?? 'fake-agent',
           title: parsed.title ?? null,
           project: parsed.project ?? '',
+          projectKey: null,
+          projectName: null,
           parentId: null,
           createdAt: now,
           updatedAt: now,
           archived: false,
           state: 'ready',
           doing: null,
+          origin: 'user',
+          model: null,
+          effort: null,
+          mode: parsed.mode ?? null,
+          branch: null,
+          pullRequests: [],
+          attention: 'none',
+          waiting: 0,
+          activity: null,
+          plan: null,
+          background: null,
+          turnStartedAt: null,
+          lastTurn: null,
         }
       },
     },

@@ -1,6 +1,7 @@
 // The thread database: every session's entries in one SQLite file, read a page at a time.
 // node:sqlite is synchronous, so this runs in the thread worker, never on the host's event loop.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
 import path from 'node:path'
@@ -23,6 +24,7 @@ import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { LEGACY_BOT_CONTEXT } from '@shared/bot-prompts'
 import { OUTLINE_TEXT } from '@shared/outline'
+import { cutText } from '@shared/whole-text'
 import {
   isRoutineRun,
   RECENT_RUNS,
@@ -849,11 +851,21 @@ function listing(row: Row): ArtifactListing {
   }
 }
 
-/** A version's type row, or null for a plain artifact's version. */
-function typeOf(row: Row | undefined): ArtifactTypeInfo | null {
+/**
+ * A version's type row, or null for a plain artifact's version. A type a newer Kettu wrote is
+ * refused: taken for a plain page, the artifact would lose it with the next version.
+ */
+function typeOf(id: string, row: Row | undefined): ArtifactTypeInfo | null {
   if (!row) return null
   const name = String(row.type)
-  if (!isArtifactTypeName(name)) throw new Error(`Unknown artifact type ${name}`)
+  if (!isArtifactTypeName(name)) {
+    throw new ThreadDbError(
+      `${id} is a ${name}, which this version of ${PRODUCT_NAME} does not know`,
+      'invalid',
+      undefined,
+      { key: 'artifacts.newerType', params: { id } },
+    )
+  }
   return { name, format: Number(row.format) }
 }
 
@@ -947,6 +959,9 @@ function prepareAll(db: DatabaseSync) {
       WHERE session_id = ? AND pos >= ? AND pos < ?
         AND kind IN ('user', 'agent', 'tool', 'thought', 'genui', 'decision')
       ORDER BY pos`),
+    writtenAt: sql(
+      "SELECT pos FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind IN ('user', 'agent')",
+    ),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
     storedThreads: sql('SELECT count(*) AS n FROM threads'),
@@ -1227,6 +1242,7 @@ function prepareAll(db: DatabaseSync) {
       SELECT t.artifact_id, t.type FROM artifact_types t
       JOIN artifacts a ON a.id = t.artifact_id AND t.n = a.head`),
     runSeq: sql('SELECT seq FROM routine_runs WHERE run_id = ?'),
+    runJson: sql('SELECT json FROM routine_runs WHERE run_id = ?'),
     lastSeq: sql('SELECT MAX(seq) AS seq FROM routine_runs WHERE routine_id = ?'),
     insertRun: sql(
       'INSERT INTO routine_runs (routine_id, seq, run_id, session_id, status, json) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1940,7 +1956,7 @@ export class ThreadDb {
         .all(LEGACY_BOT_CONTEXT, OUTLINE_TEXT, sessionId)
         .map((row) => {
           const rawText = optionalText(row.text)
-          const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+          const text = rawText !== null ? cutText(stripLegacyBotContext(rawText), OUTLINE_TEXT) : ''
           const rawTitle = optionalText(row.title)
           const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
           const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
@@ -2005,6 +2021,14 @@ export class ThreadDb {
     }, [])
   }
 
+  /** Where the messages of the user and the agent lie in a stored thread. */
+  writtenAt(sessionId: string): Set<number> {
+    return this.guard(
+      (sql) => new Set(sql.writtenAt.all(sessionId).map((row) => Number(row.pos))),
+      new Set<number>(),
+    )
+  }
+
   /** What the session made, from its stored thread; null without one. */
   outputs(sessionId: string, accountId: string | null = null): StoredOutputs | null {
     return this.guard((sql) => {
@@ -2065,7 +2089,7 @@ export class ThreadDb {
         }
         const markdown = this.replyMarkdownOf(row)
         if (markdown !== null && markdown.trim() !== '') {
-          reply = markdown.slice(0, OUTPUT_REPLY)
+          reply = cutText(markdown, OUTPUT_REPLY)
           break
         }
       }
@@ -2787,6 +2811,11 @@ export class ThreadDb {
     return this.must((_sql, db) => sentRefsPage(db, after))
   }
 
+  /** The sent copies of attachments these sessions refer to. */
+  sentRefsOf(sessionIds: readonly string[]): string[] {
+    return this.must((_sql, db) => sentRefsOf(db, sessionIds))
+  }
+
   /**
    * Drops the threads of these sessions, with their images, and returns the space. Answers the
    * sent copies of attachments they referred to.
@@ -2940,11 +2969,15 @@ export class ThreadDb {
           : params.deleted
             ? sql.listedDeleted.all(accountId)
             : sql.listed.all(accountId)
-      const types = new Map(sql.headTypes.all().map((row) => [String(row.artifact_id), row]))
-      return rows.map((row) => ({
-        ...listing(row),
-        type: typeOf(types.get(String(row.id)))?.name ?? null,
-      }))
+      const types = new Map(
+        sql.headTypes.all().map((row) => [String(row.artifact_id), String(row.type)]),
+      )
+      return rows.flatMap((row) => {
+        const type = types.get(String(row.id)) ?? null
+        // One a newer Kettu made has no viewer here; it is left out and the rest are listed.
+        if (type !== null && !isArtifactTypeName(type)) return []
+        return [{ ...listing(row), type }]
+      })
     })
   }
 
@@ -2968,7 +3001,7 @@ export class ThreadDb {
         artifact,
         version: versionRecord(row),
         files: sql.files.all(id, n).map(storedFile),
-        type: typeOf(sql.versionType.get(id, n)),
+        type: typeOf(id, sql.versionType.get(id, n)),
       }
     })
   }
@@ -3046,7 +3079,7 @@ export class ThreadDb {
           else if (!files.delete(path)) throw new Error(`${artifact.id} has no file ${path}`)
         }
         // A type is the artifact's for good: every version of a typed one names it, of a plain none.
-        const was = typeOf(sql.versionType.get(artifact.id, artifact.head))
+        const was = typeOf(artifact.id, sql.versionType.get(artifact.id, artifact.head))
         const type = params.type ?? null
         if (was?.name !== type?.name) {
           const kind = (of: ArtifactTypeInfo | null) => (of ? `a ${of.name}` : 'plain')
@@ -3664,24 +3697,45 @@ export class ThreadDb {
     )
   }
 
-  routineMarkSeen({ routineId }: RoutineCalls['markSeen']['params']): null {
-    this.must((sql, db) =>
+  routineMarkSeen({
+    routineId,
+    sessionId,
+  }: RoutineCalls['markSeen']['params']): RoutineCalls['markSeen']['result'] {
+    return this.must((sql, db) =>
       this.transaction(db, () => {
         const rows = sql.unseenRuns.all(routineId) as {
           seq: number
           run_id: string
           json: string
         }[]
+        const marked: RoutineRun[] = []
         for (const row of rows) {
           const run = this.runOf(row.json)
           if (!run || run.seen) continue
+          if (sessionId !== undefined && run.sessionId !== sessionId) continue
           const next: RoutineRun = { ...run, seen: true }
           sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
+          marked.push(next)
         }
-        return null
+        return marked
       }),
     )
-    return null
+  }
+
+  routineDeliver({
+    runId,
+    delivery,
+  }: RoutineCalls['deliver']['params']): RoutineCalls['deliver']['result'] {
+    return this.must((sql, db) =>
+      this.transaction(db, () => {
+        const row = sql.runJson.get(runId) as { json: string } | undefined
+        const run = row ? this.runOf(row.json) : null
+        if (!run) return null
+        const next: RoutineRun = { ...run, delivery }
+        sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
+        return next
+      }),
+    )
   }
 
   routineRemove({ routineId }: RoutineCalls['remove']['params']): null {
@@ -3710,6 +3764,8 @@ export class ThreadDb {
         return this.routineClearSession(call.params)
       case 'markSeen':
         return this.routineMarkSeen(call.params)
+      case 'deliver':
+        return this.routineDeliver(call.params)
       case 'remove':
         return this.routineRemove(call.params)
     }

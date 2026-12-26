@@ -948,6 +948,10 @@ data class SessionWorktree(
     /** 例如 `ready`、`setup`、`setup-failed`、`missing`、`removed`、`gone`。 */
     val state: String,
     val failure: WorktreeFailure? = null,
+    /** The repositories the last removal left on disk, and why; null when it left none. */
+    val kept: List<WorktreeKeptRepository>? = null,
+    /** The commits its removal left no branch for; null when there are none and from older hosts. */
+    val saved: List<WorktreeSavedCommits>? = null,
 ) {
     /** Worktree 是否仍存活在磁盘上。 */
     val isLive: Boolean get() = path.isNotEmpty() && state != "removed" && state != "gone"
@@ -1010,6 +1014,21 @@ data class SessionInterrupted(
     /** Previous host app version when interrupted by an update restart. */
     val fromVersion: String? = null,
 )
+
+/** Reads a summary's `phase` down to whether it is `waiting_background`. */
+internal object WaitsOnBackgroundSerializer : KSerializer<Boolean> {
+    private const val WAITING_BACKGROUND = "waiting_background"
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("WaitsOnBackground", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: Boolean) =
+        encoder.encodeString(if (value) WAITING_BACKGROUND else "")
+
+    override fun deserialize(decoder: Decoder): Boolean {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement() ?: return decoder.decodeString() == WAITING_BACKGROUND
+        return (element as? JsonPrimitive)?.content == WAITING_BACKGROUND
+    }
+}
 
 /**
  * Backward- and forward-compatible serializer for `interrupted` fields on session models:
@@ -1113,6 +1132,16 @@ data class SessionSummary(
     /** Older hosts ignore switchAgent on Bot retries. Require explicit support from this session's host. */
     val canRetryBotWorkWithAgent: Boolean = false,
     val botWorkBackup: BotWorkBackup? = null,
+    /**
+     * True while the running turn only waits on background work. Every other phase reads as false,
+     * so that a turn's many phase changes do not make a new summary of it.
+     */
+    @SerialName("phase")
+    @Serializable(with = WaitsOnBackgroundSerializer::class)
+    val waitsOnBackground: Boolean = false,
+    /** What runs in the background; null when the host is too old to tell. */
+    @Serializable(with = StillRunningSerializer::class)
+    val stillRunning: StillRunning? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -2017,7 +2046,12 @@ fun orderStartOptionIds(
     return ids.sortedBy(::rank)
 }
 
-/** Overlays pending local picks onto current options and aligns per-model effort levels and cross-form speed picks. */
+/**
+ * Overlays pending local picks onto current options and aligns per-model effort levels and cross-form
+ * speed picks. While another model is picked, the level is the one that model offered when last seen;
+ * for the model in use these options hold the host's own answer, which [levels] and [noLevels], long
+ * out of date as they may be, never replace.
+ */
 fun List<ConfigOption>.showing(
     picks: Map<String, ConfigValue>,
     levels: Map<String, ConfigOption> = emptyMap(),
@@ -2026,12 +2060,11 @@ fun List<ConfigOption>.showing(
     val modelOption = firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     val pickedModel = modelOption?.let { opt ->
         val chosen = picks[opt.id] as? ConfigValue.Text
-        if (chosen != null && opt.takes(chosen)) chosen.value else null
+        chosen?.value?.takeIf { it != opt.stringValue && opt.takes(chosen) }
     }
-    val activeModel = pickedModel ?: modelOption?.stringValue
-    val hidesLevel = activeModel != null && activeModel in noLevels
+    val hidesLevel = pickedModel != null && pickedModel in noLevels
     val hasLevel = any { it.category == ConfigOption.Category.THOUGHT_LEVEL }
-    val addedLevel = if (!hasLevel && !hidesLevel && activeModel != null) levels[activeModel] else null
+    val addedLevel = if (!hasLevel && !hidesLevel && pickedModel != null) levels[pickedModel] else null
 
     fun applyPick(raw: ConfigOption): ConfigOption {
         val directPick = picks[raw.id]
@@ -2052,10 +2085,10 @@ fun List<ConfigOption>.showing(
     for (raw in this) {
         var option = raw
         if (option.category == ConfigOption.Category.THOUGHT_LEVEL) {
-            // Hide thought_level when the active model is known not to offer effort levels.
+            // Hide thought_level when the picked model is known not to offer effort levels.
             if (hidesLevel) continue
-            if (activeModel != null) {
-                levels[activeModel]?.let { option = it }
+            if (pickedModel != null) {
+                levels[pickedModel]?.let { option = it }
             }
         }
         resolved.add(applyPick(option))
@@ -3188,6 +3221,8 @@ data class OutputSpeed(
     val recent: List<Reading> = emptyList(),
     val turn: Totals,
     val session: Totals,
+    /** The session's waits for a first token; null until a request that streamed gives one. */
+    val firstToken: FirstTokenTotals? = null,
 ) {
     @Serializable
     data class Sample(
@@ -3196,7 +3231,15 @@ data class OutputSpeed(
         val ms: Double,
         val approx: Boolean = false,
         val firstTokenMs: Double? = null,
-    )
+        @Serializable(with = FlexibleLongSerializer::class)
+        val streamedTokens: Long? = null,
+    ) {
+        /**
+         * Output speed from the first token on, in tokens a second; null when streamed tokens or
+         * time are missing, below the threshold, or slower than the overall rate.
+         */
+        fun generationSpeed(): Double? = OutputSpeed.generationSpeed(this)
+    }
 
     @Serializable
     data class Reading(
@@ -3217,6 +3260,38 @@ data class OutputSpeed(
         val since: Double? = null,
     ) {
         val rate: Double get() = if (ms > 0.0) tokens.toDouble() * 1000.0 / ms else 0.0
+    }
+
+    /** The session's waits for a first token across requests that streamed. */
+    @Serializable
+    data class FirstTokenTotals(
+        val ms: Double,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val requests: Long,
+    ) {
+        /** Average wait for the first token in milliseconds; null when no requests were timed. */
+        val averageMs: Double? get() = if (requests > 0L) ms / requests.toDouble() else null
+    }
+
+    companion object {
+        const val MIN_TOKENS: Long = 50L
+        const val MIN_MS: Double = 500.0
+
+        /**
+         * A request's speed from its first token on, matching `src/shared/output-speed.ts`'s
+         * `generationSpeed`: returns null when fewer than 50 tokens streamed, streaming lasted
+         * less than 500 ms, or the rate is slower than with the first-token wait included.
+         */
+        fun generationSpeed(sample: Sample): Double? {
+            val firstTokenMs = sample.firstTokenMs ?: return null
+            val streamedMs = sample.ms - firstTokenMs
+            if (streamedMs < MIN_MS) return null
+            val streamedTokens = sample.streamedTokens ?: return null
+            if (streamedTokens < MIN_TOKENS) return null
+            val rate = streamedTokens.toDouble() * 1000.0 / streamedMs
+            val overall = if (sample.ms > 0.0) sample.tokens.toDouble() * 1000.0 / sample.ms else 0.0
+            return if (rate < overall) null else rate
+        }
     }
 }
 
@@ -3559,129 +3634,6 @@ data class SessionViewer(
             return sessionId to viewers
         }
     }
-}
-
-/** Commits a worktree has checked out that are on no branch, tag or remote branch. */
-@Serializable
-data class LooseCommits(
-    val count: Int,
-    val head: String,
-)
-
-/** Per-repository inspection details for a task-folder worktree. */
-@Serializable
-data class WorktreeRepositoryInspection(
-    val repo: String,
-    val path: String,
-    val exists: Boolean = true,
-    val branchExists: Boolean = false,
-    val head: String? = null,
-    val uncommitted: Int = 0,
-    val unpushed: Int = 0,
-    val merged: Boolean = false,
-    val loose: LooseCommits? = null,
-)
-
-/** Commits on no branch, with the folder git has them checked out in. */
-data class LooseWorktreeCommits(
-    val path: String,
-    val count: Int,
-    val head: String,
-    val repoName: String? = null,
-) {
-    val shortHead: String
-        get() = if (head.isEmpty()) "HEAD" else head.take(7)
-}
-
-/** 移除 Worktree 前的安全性检查结果。 */
-@Serializable
-data class WorktreeInspection(
-    val exists: Boolean,
-    val branchExists: Boolean,
-    val head: String? = null,
-    val uncommitted: Int = 0,
-    val unpushed: Int = 0,
-    val merged: Boolean = false,
-    val others: List<String> = emptyList(),
-    val loose: LooseCommits? = null,
-    val repositories: List<WorktreeRepositoryInspection>? = null,
-) {
-    enum class Choice {
-        /** 移除 Worktree 及其已合并分支，无数据丢失。 */
-        BRANCH,
-        /** 仅移除目录，保留分支，无数据丢失。 */
-        WORKTREE,
-        /** 存在未提交或未推送变更，移除会丢失内容。 */
-        AT_STAKE,
-    }
-
-    /** Whether any repository in this worktree has commits checked out on no branch. */
-    val hasLoose: Boolean
-        get() = if (repositories != null) {
-            repositories.any { (it.loose?.count ?: 0) > 0 }
-        } else {
-            (loose?.count ?: 0) > 0
-        }
-
-    /** Loose commits per repository for a task folder, or for the single worktree folder. */
-    fun looseEntries(worktreePath: String): List<LooseWorktreeCommits> {
-        if (repositories != null) {
-            return repositories.mapNotNull { part ->
-                val partLoose = part.loose?.takeIf { it.count > 0 } ?: return@mapNotNull null
-                val folder = folderName(part.path.ifEmpty { part.repo })
-                LooseWorktreeCommits(
-                    path = part.path,
-                    count = partLoose.count,
-                    head = partLoose.head,
-                    repoName = folder.ifEmpty { null },
-                )
-            }
-        }
-        val own = loose?.takeIf { it.count > 0 } ?: return emptyList()
-        return listOf(LooseWorktreeCommits(path = worktreePath, count = own.count, head = own.head, repoName = null))
-    }
-
-    /** Unpushed commits that stay on a branch, excluding loose commits that have no branch. */
-    val onBranchUnpushed: Int
-        get() {
-            val looseCount = if (repositories != null) {
-                repositories.sumOf { maxOf(0, it.loose?.count ?: 0) }
-            } else {
-                maxOf(0, loose?.count ?: 0)
-            }
-            return maxOf(0, unpushed - looseCount)
-        }
-
-    /** Whether removal can proceed now: never while loose commits exist. */
-    fun canRemove(worktreeCanRemove: Boolean, removing: Boolean): Boolean =
-        worktreeCanRemove && !removing && !hasLoose
-
-    /** 根据检查结果判定默认移除选项（与桌面端一致）。 */
-    val choice: Choice
-        get() {
-            val clean = uncommitted == 0 && (unpushed == 0 || merged)
-            if (!clean || hasLoose) return Choice.AT_STAKE
-            return if (merged && branchExists) Choice.BRANCH else Choice.WORKTREE
-        }
-
-    companion object {
-        private fun folderName(path: String): String {
-            val trimmed = path.trimEnd('/', '\\')
-            if (trimmed.isEmpty()) return ""
-            val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
-            return if (idx >= 0) trimmed.substring(idx + 1) else trimmed
-        }
-    }
-
-    /** 构造 `worktrees.remove` 乐观锁校验的 `expected` 对象。 */
-    fun expectedJson(): JsonObject = jsonObjNullable(
-        "exists" to exists,
-        "branchExists" to branchExists,
-        "head" to head,
-        "uncommitted" to uncommitted,
-        "unpushed" to unpushed,
-        "merged" to merged,
-    )
 }
 
 /** 会话大纲条目（对应一条用户消息）。 */

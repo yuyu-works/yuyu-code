@@ -54,6 +54,7 @@ import {
 import { parsePairingLink } from '@shared/remote/pairing'
 import { PUSH_URL } from '@shared/remote/push'
 import {
+  parseApprover,
   parsePairGroup,
   parseReverseHost,
   type DiscoveredHosts,
@@ -397,7 +398,7 @@ export function startRemoteHost(
 ): StartedRemoteHost {
   installNodeRemoteRuntime()
   const send = (message: RemoteHostToMain): void => control.send(message)
-  const log: LogFn = (level, message) => writeLog(level, 'host', message)
+  const log: LogFn = (level, message, data) => writeLog(level, 'host', message, data)
   let running: Promise<void> | null = null
   let init: Init | null = null
   // Serving starts and stops in the order main asks, each after the one before.
@@ -1194,6 +1195,7 @@ export function startRemoteHost(
         platform,
         version: appVersion,
         ...(systemName ? { systemName } : {}),
+        ...(clientDeviceId ? { deviceId: clientDeviceId } : {}),
       },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
@@ -1302,6 +1304,16 @@ export function startRemoteHost(
             }
           : {}),
         seen: (deviceId: string) => regions?.seen(deviceId),
+        forget: (deviceId: string) => regions?.forget(deviceId),
+        relayNode: (origin: string) => {
+          const own = ownRelays.find(({ url }) => relayOrigin(url) === origin)
+          if (own) {
+            const legs = ownSwitches.get(own.id ?? 'default')?.switch.current?.legs()
+            return { name: own.name ?? 'own relay', rtt: legs?.[0]?.hostRtt ?? null }
+          }
+          const name = regions?.regionName(origin) ?? regions?.regionId(origin)
+          return { name: name ?? 'unlisted relay', rtt: regions?.regionRtt(origin) ?? null }
+        },
       },
       notifications: () => notifications,
     })
@@ -1783,6 +1795,7 @@ export function startRemoteHost(
       client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
       ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
+      disconnected: Array.isArray(init!.disconnectedHosts) ? init!.disconnectedHosts : [],
       account: () => account,
       ownKey,
       openMainPort: deps.openMainPort,
@@ -2146,6 +2159,12 @@ export function startRemoteHost(
           unavailable()
         break
       }
+      case 'remote-host:disconnect-device':
+        if (typeof message.id === 'string') {
+          userForwards.closeDevice(message.id)
+          withServing(({ server }) => server.disconnectDevice(message.id))
+        }
+        break
       case 'remote-host:direct':
         withServing(({ direct }) => direct.apply(message.direct))
         break
@@ -2191,11 +2210,13 @@ export function startRemoteHost(
         withServing(applyDiscovery)
         break
       case 'remote-host:discovery-answer': {
-        const { requestId, discoveryId, by } = message
+        const { requestId, discoveryId } = message
+        const by = message.by === null ? null : parseApprover(message.by)
         if (!Number.isSafeInteger(requestId)) break
         const reply = (counted: boolean): void =>
           send({ type: 'remote-host:discovery-answer', requestId, counted })
-        if (!Number.isSafeInteger(discoveryId)) {
+        // One that cannot be read is never taken for the host's own.
+        if (!Number.isSafeInteger(discoveryId) || (message.by !== null && by === null)) {
           reply(false)
           break
         }
@@ -2206,7 +2227,7 @@ export function startRemoteHost(
                 discoveryId,
                 message.add === true,
                 typeof message.name === 'string' ? message.name : '',
-                typeof by === 'string' && by.length > 0 ? by.slice(0, 100) : null,
+                by,
               ),
             ),
           () => reply(false),
@@ -2995,6 +3016,9 @@ export function startRemoteHost(
             return c.remove(message.id)
           })
         }
+        break
+      case 'remote-host:disconnect-host':
+        if (typeof message.id === 'string') withClient((c) => c.disconnect(message.id))
         break
       case 'remote-host:manage-ssh': {
         const { requestId, id } = message

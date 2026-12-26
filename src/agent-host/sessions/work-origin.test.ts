@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import type { BackgroundTaskView, FromChannel, FromSession, Patch, ToolEntry } from '@shared/thread'
 import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
@@ -22,7 +23,8 @@ import type { OutsideReader, SessionHolder } from '../outside-sessions'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
@@ -112,7 +114,7 @@ type Deps = ConstructorParameters<typeof SessionManager>[0]
 /** A manager over `records`, or over what the last one left; its agent answers once told to. */
 async function setup(
   records: readonly SessionRecord[],
-  over: Partial<Pick<Deps, 'outside' | 'botWorkReceived' | 'threads'>> = {},
+  over: Partial<Pick<Deps, 'outside' | 'botWorkReceived' | 'threads' | 'plugins'>> = {},
 ) {
   await close()
   if (records.length > 0) {
@@ -180,15 +182,21 @@ async function setup(
       return { setup: { config: [], commands: [] }, branches }
     },
   }
-  const capabilities = {
+  const capabilitiesOf = (agentId: string) => ({
     loadSession: true,
     resumeSession: true,
     rewind: true,
     branches: true,
     steering: true,
+    ...(agentId === 'claude-code' || agentId === 'codex' || agentId === 'opencode'
+      ? { stepSteering: true }
+      : {}),
     prompt: { image: false, audio: false, embeddedContext: false },
-  }
-  const runtime = { init: { capabilities }, connection }
+  })
+  const runtimeOf = (agentId: string) => ({
+    init: { capabilities: capabilitiesOf(agentId) },
+    connection,
+  })
   const file = sessionsFile(dir, () => {})
   const sessions = new SessionManager({
     platform: 'darwin',
@@ -199,10 +207,10 @@ async function setup(
       runningConfig: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
-      status: () => ({ capabilities, limits: [] }),
+      status: (agentId: string) => ({ capabilities: capabilitiesOf(agentId), limits: [] }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
-      runtime: () => runtime,
-      ensureReady: async () => runtime,
+      runtime: (agentId: string) => runtimeOf(agentId),
+      ensureReady: async (agentId: string) => runtimeOf(agentId),
       name: () => 'Agent',
       signedIn: () => {},
       authRequired: () => {},
@@ -551,7 +559,10 @@ describe('what a session sends out', () => {
       // Nor once another session had a part in what it went on with.
       h.waits(true)
       h.waits(false, 'activity')
+      const beforeTell = h.got.length
       await h.tell('own', from('owner'))
+      h.waits(true)
+      await vi.waitFor(() => expect(h.got).toHaveLength(beforeTell + 1), PATIENT)
       h.waits(true)
       expect(await writes()).toEqual(['continued', true])
       await h.ended('own')
@@ -596,7 +607,12 @@ describe('what a session sends out', () => {
         const h = await start()
         h.waits(true)
         h.waits(false, 'activity')
-        if (sender) await h.tell('own', sender)
+        if (sender) {
+          const before = h.got.length
+          await h.tell('own', sender)
+          h.waits(true)
+          await vi.waitFor(() => expect(h.got).toHaveLength(before + 1), PATIENT)
+        }
         h.waits(true)
         await h.say('own', 'user', 'And the build?')
         h.runs(false)
@@ -944,6 +960,32 @@ describe('what a session sends out', () => {
       await h.turn('own', () => h.say('own', 'resume'))
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
+      expect(await goesOnAs(h)).toEqual(held)
+    })
+
+    it('but asks once a plugin held what they wrote, until they write again', async () => {
+      let holds = false
+      const plugins = {
+        wants: (event: string) => event === 'session.beforeSend',
+        rewrite: async () => ({
+          ...{ held: holds ? { pluginId: 'p1', plugin: 'Guard', reason: 'No names' } : null },
+          ...{ text: 'Thanks', by: [], attached: [], asked: new Set() },
+        }),
+        ...{ emit: () => {}, attachments: async () => [], mentions: async () => [] },
+        ...{ controls: () => PLUGIN_CONTROLS_DEFAULT, title: (id: string) => id },
+      } as unknown as NonNullable<Deps['plugins']>
+      const h = await setup([record('own')], { plugins })
+      await h.turn('own', () => h.tell('own', outside))
+      holds = true
+      const before = h.got.length
+      await h.say('own', 'user', 'Thanks')
+      const notices = async () =>
+        (await h.sessions.snapshot('own')).entries.filter(({ kind }) => kind === 'notice')
+      await vi.waitFor(async () => expect(await notices()).toHaveLength(1), PATIENT)
+      expect(h.got).toHaveLength(before)
+      holds = false
+      expect(await goesOnAs(h)).toEqual(asks)
+      await h.turn('own', () => h.say('own', 'user', 'Thanks'))
       expect(await goesOnAs(h)).toEqual(held)
     })
 

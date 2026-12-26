@@ -8,7 +8,8 @@
 //   Default project picker, and Routing scopes (bindBotChannel).
 
 import {
-  BOT_GRANT_LEVELS,
+  botExternalGrantLevels,
+  sameBotChannelProject,
   botBindingFor,
   botChannelConnectionFor,
   botChannelConnectionHelp,
@@ -40,6 +41,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import { botStrings } from '../theme/BotStrings';
 import {
   botV2Strings,
   grantLevelTitle,
@@ -51,6 +53,8 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 @Component
 export struct BotChannelEntryPage {
@@ -100,6 +104,40 @@ export struct BotChannelEntryPage {
     const ch = this.channel();
     if (ch === undefined) return undefined;
     return botChannelConnectionFor(ch, this.botId);
+  }
+
+  private connectionStatusLabel(): string {
+    const state = this.connection()?.state;
+    const lang = this.lang();
+    if (state === 'connected') return botV2Strings(lang).channelConnectedStatus;
+    if (state === 'connecting' || state === 'reconnecting') {
+      return botStrings(lang).stateConnecting;
+    }
+    if (state === 'error') {
+      return botStrings(lang).stateError;
+    }
+    return botV2Strings(lang).channelNotConnectedStatus;
+  }
+
+  private connectionStatusInk(): string {
+    const state = this.connection()?.state;
+    if (state === 'connected') return this.palette.success;
+    if (state === 'error') return this.palette.dangerStrong;
+    if (state === 'connecting' || state === 'reconnecting') return this.palette.warning;
+    return this.palette.ink3;
+  }
+
+  private connectionStatusTint(): string {
+    const state = this.connection()?.state;
+    if (state === 'connected') return this.palette.successTint;
+    if (state === 'error') return this.palette.dangerTint;
+    if (state === 'connecting' || state === 'reconnecting') return this.palette.warningTint;
+    return this.palette.subtle;
+  }
+
+  private connectionTitle(): string {
+    const label = this.connection()?.identity?.label?.trim() ?? '';
+    return label.length > 0 ? label : this.connectionStatusLabel();
   }
 
   private binding(): BotChannelBinding | undefined {
@@ -261,7 +299,7 @@ export struct BotChannelEntryPage {
         .onClick((): void => { void this.patchBinding({ hasProject: true, project: null }); });
       ForEach(this.allProjectChoices(), (proj: BotChannelProject) => {
         MenuItem({
-          content: (this.binding()?.project?.path === proj.path ? '✓ ' : '') + proj.name,
+          content: (sameBotChannelProject(this.binding()?.project, proj) ? '✓ ' : '') + proj.name,
         })
           .onClick((): void => { void this.patchBinding({ hasProject: true, project: proj }); });
       }, (p: BotChannelProject): string => `cp-${p.hostId ?? 'self'}-${p.path}`);
@@ -272,11 +310,7 @@ export struct BotChannelEntryPage {
   private ConnectSheet() {
     if (this.connectSheetOpen && this.channel()?.connection !== undefined) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { if (!this.busy) this.connectSheetOpen = false; });
+        Scrim({ tint: '#55000000', onBack: (): void => { if (!this.busy) this.connectSheetOpen = false; } });
 
         Column({ space: 12 }) {
           Column()
@@ -411,7 +445,7 @@ export struct BotChannelEntryPage {
         // Top bar
         Row({ space: 10 }) {
           Button() {
-            YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+            BackArrow({ iconSize: 19, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .type(ButtonType.Circle)
           .width(38)
@@ -456,18 +490,8 @@ export struct BotChannelEntryPage {
             ListItem() {
               Column({ space: 10 }) {
                 Row({ space: 8 }) {
-                  Column()
-                    .width(9)
-                    .height(9)
-                    .borderRadius(4.5)
-                    .backgroundColor(this.connection()?.state === 'connected'
-                      ? this.palette.online
-                      : (this.connection()?.state === 'error' ? this.palette.dangerStrong : this.palette.disabled));
                   Column({ space: 2 }) {
-                    Text(this.connection()?.identity?.label ??
-                      (this.connection() !== undefined
-                        ? botV2Strings(this.lang()).channelConnectedStatus
-                        : botV2Strings(this.lang()).channelNotConnectedStatus))
+                    Text(this.connectionTitle())
                       .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink);
@@ -479,8 +503,17 @@ export struct BotChannelEntryPage {
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start);
+                  Text(this.connectionStatusLabel())
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.connectionStatusInk())
+                    .padding({ left: 7.5, right: 7.5, top: 2, bottom: 2 })
+                    .backgroundColor(this.connectionStatusTint())
+                    .borderRadius(999)
+                    .maxLines(1);
                 }
-                .width('100%');
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
 
                 if (this.connection()?.conflict === true) {
                   Row({ space: 7 }) {
@@ -746,7 +779,7 @@ export struct BotChannelEntryPage {
                   .fontColor(this.palette.ink)
                   .width('100%');
                 Row({ space: 6 }) {
-                  ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                  ForEach(botExternalGrantLevels(this.binding()?.maxLevel), (lvl: BotGrantLevel) => {
                     Text(grantLevelTitle(lvl, this.lang()))
                       .layoutWeight(1)
                       .textAlign(TextAlign.Center)
@@ -756,7 +789,7 @@ export struct BotChannelEntryPage {
                       .padding({ top: 6, bottom: 6 })
                       .backgroundColor((this.binding()?.maxLevel ?? 'read') === lvl ? this.palette.primaryBg : this.palette.subtle)
                       .borderRadius(9)
-                      .onClick((): void => { void this.patchBinding({ maxLevel: lvl }); });
+                      .onClick((): void => { if (lvl !== 'full') { void this.patchBinding({ maxLevel: lvl }); } });
                   }, (lvl: BotGrantLevel): string => `cl-${lvl}`);
                 }
                 .width('100%');

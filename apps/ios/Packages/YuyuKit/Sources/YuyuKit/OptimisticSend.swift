@@ -214,7 +214,7 @@ public struct OptimisticSendQueue: Sendable {
     _ batches: [PatchBatch],
     after seq: Int,
     partial: Bool = false,
-    ownDeviceId: String?,
+    ownDeviceId: @autoclosure () -> String?,
     to thread: inout ThreadState
   ) throws -> (lastSeq: Int, touchedIds: Set<String>, structural: Bool, settledUserEntryIds: Set<String>) {
     let relevant = batches.filter { $0.seq > seq }
@@ -231,7 +231,7 @@ public struct OptimisticSendQueue: Sendable {
       case .entryAdd(let entryJSON):
         if let id = entryJSON["id"]?.stringValue { touchedIds.insert(id) }
         guard !waiting.isEmpty, case .user(let user) = ThreadEntry(json: entryJSON),
-          Self.isOwnEcho(user, ownDeviceId: ownDeviceId),
+          Self.isOwnEcho(user, ownDeviceId: ownDeviceId()),
           let match = waiting.firstIndex(where: { Self.sameContent($0.entry.content, user.content) })
         else { continue }
         arrived.insert(waiting.remove(at: match).id)
@@ -246,6 +246,13 @@ public struct OptimisticSendQueue: Sendable {
       case .threadTruncate:
         structural = true
       }
+    }
+
+    guard !pending.isEmpty else {
+      // Nothing to move aside. In place, so a long thread is not copied for each batch; one that does
+      // not apply leaves the thread as it was.
+      let lastSeq = try thread.apply(batches, after: seq, partial: partial)
+      return (lastSeq, touchedIds, structural, [])
     }
 
     // On a copy, so a patch that throws changes neither the thread nor the bubbles.

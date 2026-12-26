@@ -493,8 +493,8 @@ test('deleting sessions removes their unsent draft pictures, including after rec
   await app.sessionsNow('h1');
   const local = await app.attach('h1', picture(1));
   const remote = await app.attach('h1', picture(2));
-  app.store.drafts.set('h1/s1', { text: '', held: [], attachments: [local], attachmentHost: 'h1' });
-  app.store.drafts.set('h1/s2', {
+  app.store.drafts.replace('h1/s1', { text: '', held: [], attachments: [local], attachmentHost: 'h1' });
+  app.store.drafts.replace('h1/s2', {
     text: '', held: [{ id: 'held-s2', text: '', attachments: [remote] }], attachmentHost: 'h1',
   });
   await app.drain();
@@ -508,8 +508,8 @@ test('deleting sessions removes their unsent draft pictures, including after rec
   const update = await app.sessionsNow('h1', 1);
   assert.deepEqual(update.sessionListRemovedIds, ['s2']);
   assert.deepEqual(await app.stored(), []);
-  assert.equal(app.store.drafts.get('h1/s1'), undefined);
-  assert.equal(app.store.drafts.get('h1/s2'), undefined);
+  assert.deepEqual(app.store.drafts.load('h1/s1'), { text: '', held: [] });
+  assert.deepEqual(app.store.drafts.load('h1/s2'), { text: '', held: [] });
 });
 
 test('a full list omission keeps the draft while forgetting pictures already sent', async (t) => {
@@ -527,13 +527,13 @@ test('a full list omission keeps the draft while forgetting pictures already sen
     attachments: [draftPicture],
     attachmentHost: 'h1',
   };
-  app.store.drafts.set('h1/s1', draft);
+  app.store.drafts.replace('h1/s1', draft);
   await app.drain();
 
   mac.sessions = ['s2'];
   await app.sessionsNow('h1');
 
-  assert.deepEqual(app.store.drafts.get('h1/s1'), draft);
+  assert.deepEqual(app.store.drafts.load('h1/s1'), draft);
   assert.deepEqual(await app.stored(), [hashOf(picture(4))]);
 });
 

@@ -42,30 +42,44 @@ struct Pill: View {
   var tone: Tone = .neutral
   var icon: ImageResource?
   var outline = false
+  /// Line limit for the pill text; set `fixed: false` for longer status strings so Dynamic Type wraps cleanly.
+  var lineLimit: Int? = 1
+  var fixed = true
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.yuyuProtectedSurface) private var protectedSurface
 
-  init(_ text: Text, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false) {
+  init(
+    _ text: Text, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false,
+    lineLimit: Int? = 1, fixed: Bool = true
+  ) {
     self.text = text
     self.tone = tone
     self.icon = icon
     self.outline = outline
+    self.lineLimit = lineLimit
+    self.fixed = fixed
   }
 
-  init(_ key: LocalizedStringKey, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false) {
-    self.init(Text(key), tone: tone, icon: icon, outline: outline)
+  init(
+    _ key: LocalizedStringKey, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false,
+    lineLimit: Int? = 1, fixed: Bool = true
+  ) {
+    self.init(Text(key), tone: tone, icon: icon, outline: outline, lineLimit: lineLimit, fixed: fixed)
   }
 
   var body: some View {
     let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).pill
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     HStack(spacing: 4) {
-      if let icon { Image(icon: icon).font(Typography.icon(13)) }
-      text.lineLimit(1)
+      if let icon { Image(icon: icon).font(Typography.icon(13)).accessibilityHidden(true) }
+      text
+        .lineLimit(lineLimit)
+        .multilineTextAlignment(.leading)
     }
-    .font(Typography.pill)
+    .yuyuFont(.pill)
     .foregroundStyle(outline ? Palette.ink2 : tone.ink)
     .padding(.horizontal, 8)
+    .padding(.vertical, fixed ? 0 : 3)
     .frame(minHeight: 22)
     .background {
       if outline {
@@ -74,7 +88,7 @@ struct Pill: View {
         shape.fill(tone.tint)
       }
     }
-    .fixedSize()
+    .fixedSize(horizontal: fixed, vertical: true)
   }
 }
 
@@ -97,7 +111,7 @@ struct KindTag: View {
       if let icon { Image(icon: icon).font(Typography.icon(11)) }
       text.lineLimit(1)
     }
-    .font(Typography.tag)
+    .yuyuFont(.tag)
     .foregroundStyle(Palette.ink3)
     .padding(.horizontal, 5)
     .frame(minHeight: 18)
@@ -123,7 +137,7 @@ struct FilterChip: View {
         if let icon { Image(icon: icon).font(Typography.icon(15)) }
         title.lineLimit(1)
       }
-      .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
+      .yuyuFont(.scaled(14, .medium, relativeTo: .subheadline))
       .foregroundStyle(on ? Palette.onFill : Palette.ink2)
       .padding(.horizontal, large ? 14 : 12)
       .frame(minHeight: large ? 36 : 32)
@@ -241,7 +255,7 @@ private struct SegmentedItemButtonStyle: ButtonStyle {
 /// - 独立滑动胶囊采用前缘领先拉伸曲线（前缘 155ms / 后缘 225ms），支持按下微缩与水平拖拽切换；
 /// - `glass` 为导航栏/工具条液态玻璃样式，`large` 为大号主选样式；
 /// - 完整尊重系统「减弱动态效果」辅助功能偏好。
-struct Segmented<Value: Hashable>: View {
+struct Segmented<Value: Hashable, Label: View>: View {
   private enum SlideDirection {
     case none, left, right
   }
@@ -251,9 +265,16 @@ struct Segmented<Value: Hashable>: View {
   var small = false
   var glass = false
   var large = false
-  let label: (Value) -> Text
+  /// The ground under the options; a card's own fill needs a darker one than the page.
+  var track = Palette.subtle
+  /// The options' height, where a page sets its own.
+  var height: CGFloat?
+  /// How many things wait behind an option, on an orange dot after its name.
+  var badge: (Value) -> Int = { _ in 0 }
+  let label: (Value) -> Label
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
   @State private var slotFrames: [Int: CGRect] = [:]
   @State private var trackWidth: CGFloat = 0
   @State private var pillLeading: CGFloat = 0
@@ -268,13 +289,17 @@ struct Segmented<Value: Hashable>: View {
 
   init(
     selection: Binding<Value>, options: [Value], small: Bool = false, glass: Bool = false, large: Bool = false,
-    label: @escaping (Value) -> Text
+    track: Color = Palette.subtle, height: CGFloat? = nil, badge: @escaping (Value) -> Int = { _ in 0 },
+    @ViewBuilder label: @escaping (Value) -> Label
   ) {
     _selection = selection
     self.options = options
     self.small = small
     self.glass = glass
     self.large = large
+    self.badge = badge
+    self.track = track
+    self.height = height
     self.label = label
   }
 
@@ -322,22 +347,36 @@ struct Segmented<Value: Hashable>: View {
         Button {
           selection = option
         } label: {
-          label(option)
-            .font(Typography.scaled(small ? 13 : large ? 14.5 : 14, .medium, relativeTo: .subheadline))
-            .foregroundStyle(on ? Palette.ink : Palette.ink2)
-            .lineLimit(1)
-            .allowsTightening(true)
-            .minimumScaleFactor(compact ? 0.72 : 0.8)
-            .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
-            .frame(maxWidth: glass ? nil : .infinity, minHeight: small ? 28 : large ? 36 : 32)
-            .background {
-              if !pillReady, on {
-                RoundedRectangle(cornerRadius: inner, style: .continuous)
-                  .fill(Palette.raised)
-                  .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
-              }
+          let waiting = badge(option)
+          HStack(spacing: 6) {
+            label(option)
+              .font(
+                Typography.scaled(
+                  small ? 13 : large ? 14.5 : 14, .medium, relativeTo: .subheadline, protected: protectedSurface))
+              .foregroundStyle(on ? Palette.ink : Palette.ink2)
+              .lineLimit(1)
+              .allowsTightening(true)
+              .minimumScaleFactor(compact ? 0.72 : 0.8)
+            if waiting > 0 {
+              Text(waiting, format: .number)
+                .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, protected: protectedSurface))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(Palette.attDot, in: Capsule())
             }
-            .contentShape(Rectangle())
+          }
+          .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
+          .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : large ? 36 : 32))
+          .background {
+            if !pillReady, on {
+              RoundedRectangle(cornerRadius: inner, style: .continuous)
+                .fill(Palette.raised)
+                .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
+            }
+          }
+          .contentShape(Rectangle())
         }
         .buttonStyle(
           SegmentedItemButtonStyle { pressed in
@@ -408,7 +447,7 @@ struct Segmented<Value: Hashable>: View {
       if glass {
         Color.clear.yuyuGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       } else {
-        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Palette.subtle)
+        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(track)
       }
     }
     .sensoryFeedback(.selection, trigger: selection)
@@ -486,7 +525,7 @@ struct Banner<Content: View>: View {
       if let icon { Image(icon: icon).font(Typography.icon(17)) }
       content.frame(maxWidth: .infinity, alignment: .leading)
     }
-    .font(Typography.scaled(14, relativeTo: .subheadline))
+    .yuyuFont(.scaled(14, relativeTo: .subheadline))
     .foregroundStyle(tone?.ink ?? Palette.ink2)
     .padding(.horizontal, 13)
     .padding(.vertical, 11)
@@ -530,22 +569,6 @@ extension View {
   }
 }
 
-/// A tab root's opening sentence (`.hello`) and the line under it (`.hello-sub`).
-struct TabHello<Sub: View>: View {
-  let title: Text
-  @ViewBuilder var sub: Sub
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      title.font(Typography.hello).foregroundStyle(Palette.ink).lineLimit(2)
-      sub.font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2).lineLimit(1)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.horizontal, 20)
-    .padding(.top, 8)
-  }
-}
-
 /// A search field on the sunk gray (`.search`).
 struct SearchField: View {
   let prompt: Text
@@ -562,7 +585,7 @@ struct SearchField: View {
     HStack(spacing: 7) {
       Image(icon: .search).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
       TextField(text: $text, prompt: prompt.foregroundStyle(Palette.faint)) { prompt }
-        .font(Typography.body)
+        .yuyuFont(.body)
         .foregroundStyle(Palette.ink)
       if !text.isEmpty {
         Button {
@@ -613,6 +636,7 @@ struct OptionStyle: ButtonStyle {
   var selected = false
   var dashed = false
   var compact = false
+  @Environment(\.isEnabled) private var isEnabled
 
   func makeBody(configuration: Configuration) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -630,7 +654,7 @@ struct OptionStyle: ButtonStyle {
           shape.strokeBorder(Palette.lineStrong, lineWidth: 0.5)
         }
       }
-      .opacity(configuration.isPressed ? 0.75 : 1)
+      .opacity(configuration.isPressed ? 0.75 : isEnabled ? 1 : 0.45)
       .contentShape(shape)
   }
 }

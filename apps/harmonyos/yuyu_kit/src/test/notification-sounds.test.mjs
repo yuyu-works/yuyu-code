@@ -6,7 +6,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
-import { NotificationButtons } from '../../../entry/src/main/ets/state/NotificationActions.ts';
+import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
+import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 
@@ -25,7 +26,7 @@ function controller({ themed = [], refuse = () => false } = {}) {
   }) };
   const parts = {
     ...kit, preferences, canIUse: () => true, hilog: { warn() {} },
-    AppStorage: { setOrCreate() {} }, NotificationButtons,
+    AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption,
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
@@ -87,13 +88,14 @@ test('the buttons work on a notification shown without its tone, and end when no
   const press = async (refuse) => {
     const app = controller({ refuse }).start();
     app.setSoundChoice('approval', 'glass');
-    const agent = await app.createWantAgent({ kind: 'notification_action', action: 'allow', hostId: 'mac',
-      sessionId: 's', requestId: 'r', notificationId: 7 }, 2);
+    const notice = app.subjects.keep({ id: 7, sessionId: 'mac/s', requestId: 'r', entryId: '', actions: ['allow'] });
+    const agent = await app.createWantAgent({ kind: 'session', hostId: 'mac', sessionId: 'mac/s' }, 2,
+      { notice, action: 'allow' });
     const shown = await app.publishWithSound({ id: 7 }, 'approval', false);
-    return [shown, app.buttons.receive(undefined, agent.wants[0].parameters).kind];
+    return [shown, app.takePress(agent.wants[0].parameters)?.action ?? null];
   };
-  assert.deepEqual(await press((request) => request.sound !== undefined), [true, 'notification_action']);
-  assert.deepEqual(await press(() => true), [false, 'session']);
+  assert.deepEqual(await press((request) => request.sound !== undefined), [true, 'allow']);
+  assert.deepEqual(await press(() => true), [false, null]);
 });
 
 test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
@@ -157,7 +159,7 @@ test('the settings page lists the sounds, plays a pick and shows it', () => {
     },
   });
   const page = open(NotificationSoundRows, { palette: {}, language: 'zh-CN' });
-  assert.match(String(textOn(page)), /套餐限额/);
+  assert.match(String(textOn(page)), /定时任务先停着或套餐额度用完/);
   assert.match(String(textOn(page)), /跟随主题/);
   const [first] = controls(page).filter(({ label }) => label === '低音');
   first.press();

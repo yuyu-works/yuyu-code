@@ -5,8 +5,9 @@
 // Antigravity asks for a command that deletes files and then for an ordinary edit, whatever it is
 // told, so each test shows whether the user is still asked about both (#1087).
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
+import { mkdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import type { AnyMessage, InitializeResponse } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -27,9 +28,10 @@ import type { TurnOrigin } from '@shared/turn-origin'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
-import type { AgentLauncher } from '../agents'
+import type { AgentLauncher } from '../agent-manager/deps'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
 import type { MapperEffect } from '../session-updates'
+import { FakeAppServer } from '../testing/fake-app-server'
 import {
   inProcessLauncher,
   loadFakeAgent,
@@ -150,6 +152,8 @@ interface SetUp {
   agentId?: AgentId
   /** Whether Antigravity takes a message into its running turn. */
   steers?: boolean
+  /** Scripted Codex app-server, when a test runs Codex beside the ACP agents. */
+  fakeAppServer?: () => FakeAppServer
 }
 
 async function setUp(options: SetUp = {}) {
@@ -158,6 +162,7 @@ async function setUp(options: SetUp = {}) {
     const host = await startTestHost({
       fakeAs: ['antigravity', 'grok'],
       launcher: await agents(options),
+      ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer() } : {}),
       ...(userDataPath ? { userDataPath } : {}),
       onBotRemoteCall: (call) =>
         handleBotRemoteCall({
@@ -442,11 +447,11 @@ async function privateChat(h: Computers): Promise<{ id: string; sessionId: strin
 }
 
 /** Adds a Routine of the Bot's, whose runs have Full access. */
-const addRoutine = (h: Computers) =>
+const addRoutine = (h: Computers, agentId: AgentId = 'fake-agent') =>
   h.window.request('routines.create', {
     name: 'Triage',
     prompt: 'Look at the queue',
-    agentId: 'fake-agent',
+    agentId,
     projectPath: null,
     botId: h.botId,
     options: [],
@@ -607,9 +612,9 @@ it('runs what the user asks for in the app without a card, on both computers', a
 })
 
 it('runs what a Routine sends out as it starts without a card, on both computers', async () => {
-  const h = await setUp({ scenario: 'cancel' })
+  const h = await setUp({ fakeAppServer: () => new FakeAppServer() })
   const { sessions } = h.home.host
-  const run = await runNow(h, (await addRoutine(h)).id)
+  const run = await runNow(h, (await addRoutine(h, 'codex')).id)
   const works = [
     await startWork(h, run, 'here', { prompt: '/cancel' }),
     await startWork(h, run, 'there', { there: true, prompt: '/cancel' }),
@@ -623,9 +628,9 @@ it('runs what a Routine sends out as it starts without a card, on both computers
 })
 
 it('goes on without a card after a Routine writes to its own work on the other computer', async () => {
-  const h = await setUp({ scenario: 'cancel' })
+  const h = await setUp({ fakeAppServer: () => new FakeAppServer() })
   const { sessions } = h.home.host
-  const run = await runNow(h, (await addRoutine(h)).id)
+  const run = await runNow(h, (await addRoutine(h, 'codex')).id)
   const there = await startWork(h, run, 'there', { there: true, prompt: '/cancel' })
   await tell(h.home, run, { id: there, host: FAR })
   expect(await askedFor(h, there, 2)).toEqual([])
@@ -647,7 +652,12 @@ it('asks about all that a chat sends out after a report of work from outside', a
     projectPath: await addProject(h.home, h.window, 'shop'),
     title: 'order',
     prompt: 'A customer writes',
-    source: { kind: 'webhook', webhookId: 'hook-1' },
+    source: {
+      kind: 'channel',
+      channelKey: 'plugin:chat:room',
+      chatId: 'room-1',
+      senderLabel: 'Guest',
+    },
     turnOrigin: 'outside',
   })
   expect(await reported(h, chat, 'order')).toBe('outside')
@@ -1106,7 +1116,7 @@ it('asks in work that a plugin-written turn messaged or started', async () => {
   const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
 
   // A session started or prompted by a plugin stays unattended and asks.
-  const plug = await h.home.host.sessions.startFromPlugin('plugin-ext', {
+  const plug = await h.home.host.sessions.steering.start('plugin-ext', {
     agentId: 'fake-agent',
     projectPath: await addProject(h.home, h.window, 'plug'),
     title: 'Plugin task',
@@ -1118,7 +1128,8 @@ it('asks in work that a plugin-written turn messaged or started', async () => {
   await write(h.home, h.window, plug)
   await turnsEnded(h.home, plug, 2)
   expect(h.home.host.sessions.workOrigin(plug)).toBe('owner')
-  await h.home.host.sessions.sendFromPlugin('plugin-ext', plug, 'Apply plugin suggestion')
+  const mine = { any: false, now: false }
+  await h.home.host.sessions.steering.send('plugin-ext', plug, 'Apply plugin suggestion', mine)
   await turnsEnded(h.home, plug, 3)
   expect(h.home.host.sessions.workOrigin(plug)).toBe('unattended')
   expect(h.home.host.bots.originOf(plug)).toBe('unattended')
@@ -1621,8 +1632,14 @@ it('keeps with each work whose word it was sent on', async () => {
     prompt: 'Check it',
   })
   await vi.waitFor(async () => {
-    const file = path.join(h.home.dir, 'state', 'bots-requests.json')
-    const { requests } = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
+    const db = new DatabaseSync(path.join(h.home.dir, 'state', 'bots.db'), { readOnly: true })
+    let requests: BotRequest[]
+    try {
+      const rows = db.prepare('SELECT json FROM requests').all() as { json: string }[]
+      requests = rows.map((row) => JSON.parse(row.json) as BotRequest)
+    } finally {
+      db.close()
+    }
     expect(Object.fromEntries(requests.map((item) => [item.title, item.turnOrigin]))).toEqual({
       'Mine there': 'owner',
       'Mine here': 'owner',

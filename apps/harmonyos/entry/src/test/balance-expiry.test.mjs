@@ -35,19 +35,21 @@ test('usageLimitsBalanceExpiry formats active, expired, and absent expiry dates'
 
 test('usageLimitsBalanceLabel translates desktop BALANCE_LABELS and preserves unknown names', () => {
   const expected = [
-    ['Balance', '余额'],
-    ['Prepaid balance', '预付余额'],
-    ['Extra usage', '额外用量'],
-    ['Add-on credits', '加购积分'],
-    ['Org resource pack', '组织资源包'],
-    ['Dedicated credits', '专属积分'],
-    ['Workspace AI Credits', 'Workspace AI 积分'],
-    ['Recharge balance', '充值余额'],
-    ['Bonus balance', '赠送余额'],
+    ['Balance', 'Balance', '余额'],
+    ['Prepaid balance', 'Prepaid balance', '预付余额'],
+    ['Extra usage', 'Extra usage', '额外用量'],
+    ['Add-on credits', 'Add-on credits', '加购积分'],
+    ['Org resource pack', 'Org resource pack', '组织资源包'],
+    ['Dedicated credits', 'Dedicated credits', '专属积分'],
+    ['Workspace AI Credits', 'Workspace AI Credits', 'Workspace AI 积分'],
+    ['Recharge balance', 'Recharge balance', '充值余额'],
+    ['Bonus balance', 'Bonus balance', '赠送余额'],
+    ['Bonus credits', 'Bonus credits', '赠送积分'],
+    ['Paid overage on', 'Paid overage on · charges so far', '已开启超额付费 · 目前费用'],
   ];
-  for (const [en, zh] of expected) {
-    assert.equal(usageLimitsBalanceLabel(en, 'zh-CN'), zh);
-    assert.equal(usageLimitsBalanceLabel(en, 'en'), en);
+  for (const [raw, en, zh] of expected) {
+    assert.equal(usageLimitsBalanceLabel(raw, 'zh-CN'), zh);
+    assert.equal(usageLimitsBalanceLabel(raw, 'en'), en);
   }
   assert.equal(usageLimitsBalanceLabel('G1 credits', 'zh-CN'), 'G1 credits');
   assert.equal(usageLimitsBalanceLabel('G1 credits', 'en'), 'G1 credits');
@@ -138,7 +140,7 @@ test('mobile balance label tables match desktop BALANCE_LABELS and usage locales
   const blockMatch = formatTs.match(/const BALANCE_LABELS = \{([\s\S]*?)\} as const/);
   assert.ok(blockMatch, 'BALANCE_LABELS should exist in src/renderer/src/lib/format.ts');
   const entries = [...blockMatch[1].matchAll(/(?:'([^']+)'|([A-Za-z]+))\s*:\s*'usage:limits\.([^']+)'/g)];
-  assert.equal(entries.length, 9, 'expected 9 desktop BALANCE_LABELS entries');
+  assert.equal(entries.length, 11, 'expected 11 desktop BALANCE_LABELS entries');
 
   const iosTypes = readFileSync(new URL('apps/ios/Packages/YuyuKit/Sources/YuyuKit/UsageTypes.swift', repoRoot), 'utf8');
   const androidTypes = readFileSync(new URL('apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/model/UsageTypes.kt', repoRoot), 'utf8');
@@ -147,10 +149,15 @@ test('mobile balance label tables match desktop BALANCE_LABELS and usage locales
     const label = quoted ?? bare;
     const expectedEn = enUsage.limits[key];
     const expectedZh = zhUsage.limits[key];
-    assert.equal(expectedEn, label, `desktop en usage.json limits.${key} should match key`);
+    assert.equal(typeof expectedEn, 'string', `desktop en usage.json missing limits.${key}`);
+    assert.equal(typeof expectedZh, 'string', `desktop zh-CN usage.json missing limits.${key}`);
     assert.equal(usageLimitsBalanceLabel(label, 'en'), expectedEn);
     assert.equal(usageLimitsBalanceLabel(label, 'zh-CN'), expectedZh);
-    assert.ok(iosTypes.includes(`"${label}": "${expectedZh}"`), `iOS missing ${label} -> ${expectedZh}`);
-    assert.ok(androidTypes.includes(`"${label}" to "${expectedZh}"`), `Android missing ${label} -> ${expectedZh}`);
+    assert.ok(iosTypes.includes(`"${label}": "${expectedZh}"`), `iOS missing zh ${label} -> ${expectedZh}`);
+    assert.ok(androidTypes.includes(`"${label}" to "${expectedZh}"`), `Android missing zh ${label} -> ${expectedZh}`);
+    if (expectedEn !== label) {
+      assert.ok(iosTypes.includes(`"${label}": "${expectedEn}"`), `iOS missing en ${label} -> ${expectedEn}`);
+      assert.ok(androidTypes.includes(`"${label}" to "${expectedEn}"`), `Android missing en ${label} -> ${expectedEn}`);
+    }
   }
 });
