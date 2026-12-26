@@ -369,3 +369,72 @@ test('only the stack slides from below its own heading, with a reduced-motion by
   assert.equal(all(page, 'ListItem').at(-1).transition[0], 'none');
   assert.equal(events.filter(e => e.duration).length, 1);
 });
+
+test('a card describes the activity without exposing the wire attention code', () => {
+  const source = input({ sessions: [
+    session('a', 'Allow', { phase: 'needs_you', attention: 'permission' }),
+    session('a', 'Busy', { phase: 'running', attention: 'none', plan: { done: 3, total: 5 } }),
+  ], detailBySession: { 'a/Allow': '运行命令', 'a/Busy': '写测试' } });
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.doesNotMatch(textOn(page), /permission|none/);
+  assert.match(textOn(page), /等你批准.*运行命令/);
+  assert.match(textOn(page), /正在运行.*写测试 · 3\/5/);
+  page.input = { ...source, detailBySession: undefined };
+  assert.doesNotMatch(textOn(page), /permission|none|运行命令|写测试/);
+  assert.match(textOn(page), /正在运行.*3\/5/);
+});
+
+for (const phase of ['running', 'needs_you']) {
+  test('private work stays with its Bot while ' + phase, () => {
+    const work = session('a', 'live', { phase, origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+      pendingRequestCount: phase === 'needs_you' ? 2 : 0 });
+    const home = model.homeView(input({ bots: [bot], botSessions: [work], shownBotIds: [bot.id],
+      visibilityBySession: { [work.id]: 'bot_private' } }));
+    const [chats, project] = home.sections[0].blocks;
+    assert.equal(project, undefined);
+    const stack = model.homeStack(chats, model.homeSelection(chats, 'full', 5, 1));
+    assert.equal(stack.kind, 'sent');
+    assert.equal(stack.total, 1);
+    assert.equal(stack.running, phase === 'running' ? 1 : 0);
+    assert.equal(stack.waiting, phase === 'needs_you' ? 1 : 0);
+  });
+}
+
+test('Home gates each project action and idle cleanup by its actual host method', () => {
+  const reading = { hostId: 'a', phase: 'ready', missing: [
+    'projects.pin', 'projects.archive', 'bots.dismissIdle', 'sessions.archived',
+  ] };
+  const [chats, folder] = model.homeView(input({ bots: [bot], readings: [reading],
+    sessions: [session('a', 'work')] })).sections[0].blocks;
+  const actions = model.blockActions(folder);
+  assert.ok(actions.includes('editProject'));
+  assert.ok(!actions.includes('pinProject') && !actions.includes('archiveProject'));
+  assert.ok(!actions.includes('archived'));
+  assert.ok(!model.blockActions(chats).includes('idleBots'));
+  const menus = model.hostActions(host('a'), reading);
+  assert.ok(!menus.includes('idleBots') && !menus.includes('archived'));
+});
+
+test('flat Home preserves mixed computer Bot order and keeps personal assistants first', () => {
+  const bots = [bot, { ...bot, id: 'personal' }, { ...bot, hostId: 'b' }];
+  const home = model.homeView(input({ hosts: [host('a', { personalAgentSupported: true }), host('b')],
+    readings: [{ hostId: 'a', phase: 'ready', personalBotId: 'personal' }, { hostId: 'b', phase: 'ready' }],
+    bots, layout: 'flat', homeBotOrder: 'b/helper\na/helper\na/personal' }));
+  const blocks = home.sections[0].blocks;
+  assert.deepEqual(blocks.map(b => b.key), ['bot:a/personal', 'bot:b/helper', 'bot:a/helper']);
+  assert.ok(!model.blockActions(blocks[0]).includes('reorder'));
+});
+
+test('a remote batch disambiguates its Bot owner from its project computer', () => {
+  const calls = [];
+  const source = input({
+    hosts: [host('a'), host('b')], projectsByHost: { a: [], b: [project] },
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+    bots: [bot, { ...bot, hostId: 'b' }], shownBotIds: ['a/helper'],
+    botSessions: ['first', 'second'].map(name => session('b', name, { origin: 'bot_work',
+      bot: { role: 'work', botId: bot.id, homeHostId: 'a' }, phase: 'running' })),
+  });
+  const page = makePage({ input: source, onOpenBotWork: (...args) => calls.push(args) });
+  controls(page).find(c => c.label.includes('2 sessions')).press();
+  assert.deepEqual(calls, [['b', 'helper', '/code', 'a']]);
+});
