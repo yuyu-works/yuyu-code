@@ -2588,6 +2588,57 @@ describe('BotManager & BotTools', () => {
     expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
 
+  it('keeps the handoff reply and its origin together when another turn ends first', async () => {
+    let origin: TurnOrigin = 'owner'
+    sessions.bridge.workOrigin = () => origin
+    const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+    const { botSessionId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'caller',
+      text: 'Check the tests',
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Tests',
+      prompt: 'Run the tests',
+      turnOrigin: manager.originOf(botSessionId),
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    const end = (sessionId: string, reply: string) => {
+      sessions.repliesBySession.set(sessionId, reply)
+      return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    }
+    await end(botSessionId, 'Running the tests.')
+    const before = sessions.sent.length
+    await end(work.sessionId!, 'Passed.')
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(before))
+
+    const changed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const inside = manager as unknown as { emitBotChanged(): Promise<void> }
+    vi.spyOn(inside, 'emitBotChanged').mockImplementationOnce(() => {
+      changed.resolve()
+      return resume.promise
+    })
+    const first = end(botSessionId, 'All tests passed.')
+    await changed.promise
+    origin = 'unattended'
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await end(botSessionId, 'Another reply.')
+    resume.resolve()
+    await first
+    const back = sessions.reports.find((report) => report.sessionId === 'caller')
+    expect(back?.from.handoff?.result).toBe('All tests passed.')
+    expect(back?.from.turnOrigin).toBe('owner')
+  })
+
   it.each(['outside', undefined] as const)(
     'hands back a summary written in a turn of %s no more trusted than that turn',
     async (left) => {

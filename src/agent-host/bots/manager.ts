@@ -17952,8 +17952,7 @@ export class BotManager {
         const wasArmed = turnEnded && this.mainTurns.isArmed(update.sessionId)
         const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
         if (turnEnded) this.siblingOpeningTurns.delete(update.sessionId)
-        // Read at once: the chat may be in its next turn by the time this one is told of.
-        const writtenBy = { origin: this.originOf(update.sessionId) }
+        const answer = this.handoffAnswer(update.sessionId, endedTurn)
         if (wasArmed && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
@@ -17974,7 +17973,7 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
-          await this.answerEndedTurn(bot, update, endedTurn, writtenBy)
+          await this.answerEndedTurn(bot, update, answer)
         }
       }
     }
@@ -17988,16 +17987,26 @@ export class BotManager {
     await this.applySessionState(request, update)
   }
 
+  /** Read both before notifying anyone: the next turn may finish while this one waits. */
+  private handoffAnswer(sessionId: string, turn: MainTurnSlot | null) {
+    if (!turn || turn.kind === 'other') return null
+    return {
+      turn,
+      writtenBy: { origin: this.originOf(sessionId) },
+      reply: this.deps.sessions.readLatestReply(sessionId).catch(() => null),
+    }
+  }
+
   /** Gives the hand-off a chat's ended turn answered its reply. */
   private async answerEndedTurn(
     bot: Bot,
     update: { sessionId: string } & Parameters<typeof updateTurnFailureError>[0],
-    turn: MainTurnSlot | null,
-    writtenBy: { origin: TurnOrigin | undefined },
+    answer: ReturnType<BotManager['handoffAnswer']>,
   ): Promise<void> {
-    if (!turn || turn.kind === 'other') return
+    if (!answer) return
+    const { turn, writtenBy } = answer
     const failure = updateTurnFailureError(update)
-    const reply = await this.deps.sessions.readLatestReply(update.sessionId).catch(() => null)
+    const reply = await answer.reply
     const status = failure === null ? 'ready' : 'failed'
     const error = failure ?? update.error ?? null
     await this.handleMainTurnEndedForHandoff(bot, turn, status, reply, error, writtenBy)
@@ -18048,8 +18057,7 @@ export class BotManager {
       if (this.mainTurns.has(update.sessionId)) this.mainTurns.arm(update.sessionId)
     }
     const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
-    // Read at once: the chat may be in its next turn by the time this one is told of.
-    const writtenBy = { origin: this.originOf(update.sessionId) }
+    const answer = this.handoffAnswer(update.sessionId, endedTurn)
     if (chat.kind === 'channel') {
       await this.channelReplies.onChatTurn(bot, chat, update, turnEnded)
     }
@@ -18071,7 +18079,7 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
-      await this.answerEndedTurn(bot, update, endedTurn, writtenBy)
+      await this.answerEndedTurn(bot, update, answer)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
   }
