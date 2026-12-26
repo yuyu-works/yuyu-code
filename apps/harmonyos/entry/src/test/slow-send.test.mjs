@@ -39,6 +39,7 @@ import {
   connectionDroppedUnansweredText,
   goesToWhenBackText,
   handingOverToText,
+  queuedForLaterText,
   sendingStatusText,
   sendsWhenBackText,
   slowConnectionWaitingText,
@@ -124,6 +125,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     securityLock: { isLocked: false },
     ...drafts,
     ...sends,
+    queuedForLaterText,
     ...botHelpers,
     ...requestStore,
     ...swarmProtocol,
@@ -398,6 +400,132 @@ test('Send actions: Send now from the composer while reconnecting goes into the 
   await h.reconnect();
   await h.store.flushHeld(h.fullSessionId);
   assert.deepEqual(h.rpcCalls.filter(call => call.method === 'sessions.sendNow').map(call => call.params.itemId), ['queued']);
+});
+
+function queuedNow(id, deviceId = 'dev-harmony') {
+  return { id, at: Date.now(), device: { id: deviceId }, content: [{ type: 'text', text: 'Instead' }] };
+}
+
+// Drop the link after the computer has queued the body, either before its receipt or during Send now.
+async function loseNowReply(t, { before = [], acknowledged = false } = {}) {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running', queue: before }));
+  const { store, fullSessionId: id } = h;
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  store.effectiveAppLanguage = () => 'en';
+  h.setRpcHandler((req, client) => {
+    if (req.method === 'sessions.queue' && acknowledged) {
+      client.receive({ type: 'response', id: req.id, result: { itemId: 'target' } });
+    }
+    return req.method === 'sessions.queue' || req.method === 'sessions.sendNow';
+  });
+  store.setDraft(id, 'Instead');
+  const send = store.sendMessage(id, 'Instead', 'now', [], true);
+  await flushMicrotasks(40);
+  assert.equal(h.rpcCalls.at(-1).method, acknowledged ? 'sessions.sendNow' : 'sessions.queue');
+  h.disconnect();
+  await send;
+  const recover = async (queue, { entries = [], old = false, refusal } = {}) => {
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'sessions.checkSend') {
+        const answer = old ? { type: 'error', error: { code: 'unknown_method', message: 'Unknown method' } }
+          : { type: 'response', result: { sent: true } };
+        client.receive({ ...answer, id: req.id });
+        return true;
+      }
+      if (req.method === 'sessions.sendNow' && refusal) {
+        client.receive({ type: 'error', id: req.id, error: { code: refusal, message: 'Refused' } });
+        return true;
+      }
+      return false;
+    });
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue, entries, seq: 1 }) });
+    await store.flushHeld(id);
+    await flushMicrotasks(40);
+    assert.equal(h.rpcCalls.filter(c => c.method === 'sessions.queue').length, 1);
+    assert.deepEqual(store.loadDraft(id).held, []);
+    assert.equal(store.loadDraft(id).text, '');
+    return h.rpcCalls.filter(c => c.method === 'sessions.sendNow').map(c => c.params.itemId);
+  };
+  return { h, notices, recover };
+}
+
+for (const old of [true, false]) {
+  test('Send now recovers only the new queue item on reconnect, old computer=' + old, async t => {
+    const prior = queuedNow('prior');
+    const { recover, notices } = await loseNowReply(t, { before: [prior] });
+    const queue = [queuedNow('target'), prior, queuedNow('foreign', 'another-phone')];
+    assert.deepEqual(await recover(queue, { old }), ['target']);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test('Send now leaves ambiguous copies in the queue and explains the manual action', async t => {
+  const { recover, notices } = await loseNowReply(t);
+  assert.deepEqual(await recover([queuedNow('first'), queuedNow('second')]), []);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /queue.*Send now/i);
+});
+
+test('Send now does not interrupt a turn again after the message reached the thread', async t => {
+  const { recover, notices } = await loseNowReply(t);
+  const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
+  assert.deepEqual(await recover([], { entries }), []);
+  assert.deepEqual(notices, []);
+});
+
+test('Send now keeps the confirmed queue id when the second call loses its reply', async t => {
+  const { recover, notices, h } = await loseNowReply(t, { acknowledged: true });
+  const saved = h.persisted.get(h.fullSessionId);
+  assert.equal(saved?.held[0]?.send?.queuedItemId, 'target');
+  assert.deepEqual(await recover([queuedNow('target'), queuedNow('other')]), ['target', 'target']);
+  assert.deepEqual(notices, []);
+});
+
+test('Send now never substitutes another item after the confirmed one leaves the queue', async t => {
+  const { recover } = await loseNowReply(t, { acknowledged: true });
+  assert.deepEqual(await recover([queuedNow('other')]), ['target']);
+});
+
+test('Send now leaves a changed queue item alone even with a confirmed id', async t => {
+  const { recover, notices } = await loseNowReply(t, { acknowledged: true });
+  const edited = { ...queuedNow('target'), content: [{ type: 'text', text: 'Edited on the computer' }] };
+  assert.deepEqual(await recover([edited]), ['target']);
+  assert.equal(notices.length, 1);
+});
+
+test('Send now reports a refused follow-up without restoring the body', async t => {
+  const { h, recover, notices } = await loseNowReply(t);
+  h.store.effectiveAppLanguage = () => 'zh-CN';
+  assert.deepEqual(await recover([queuedNow('target')], { refusal: 'busy' }), ['target']);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /队列.*立即发送/);
+});
+
+test('Send now uses the saved queue id after restarting with identical queued messages', async t => {
+  const { h } = await loseNowReply(t, { acknowledged: true });
+  const app = createAppStoreHarness({ initialDrafts: Object.fromEntries(h.persisted) });
+  t.after(() => app.store.closeConnections());
+  app.setSnapshot(makeSnapshot('s1', { status: 'running', queue: [queuedNow('target'), queuedNow('copy')] }));
+  await app.store.openSession(app.fullSessionId);
+  await app.store.flushHeld(app.fullSessionId);
+  await flushMicrotasks(40);
+  const writes = app.rpcCalls.filter(c => c.method === 'sessions.queue' || c.method === 'sessions.sendNow');
+  assert.deepEqual(writes.map(c => [c.method, c.params.itemId]), [['sessions.sendNow', 'target']]);
+  assert.deepEqual(app.store.loadDraft(app.fullSessionId).held, []);
+});
+
+test('Send now retains the normal unsupported-action error on an older computer', async t => {
+  const { h, recover, notices } = await loseNowReply(t);
+  assert.deepEqual(await recover([queuedNow('target')], { old: true, refusal: 'unknown_method' }), ['target']);
+  assert.deepEqual(notices, []);
+  assert.equal(h.store.sessionIssue, 'send');
+});
+
+test('Send now never promotes a matching message from another phone', async t => {
+  const { recover, notices } = await loseNowReply(t);
+  assert.deepEqual(await recover([queuedNow('foreign', 'other')]), []);
+  assert.equal(notices.length, 1);
 });
 
 test('Send actions: a tap on the old button cannot deny the replacement request', async t => {

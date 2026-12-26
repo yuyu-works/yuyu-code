@@ -447,6 +447,7 @@ struct Index {
   private waitingCardLink: string = '';
   private editingLink: string = '';
   @State private editCard: CardEditor | null = null;
+  private cardPickRevision: number = 0;
   @State private editOptions: CardOption[] = [];
   @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
@@ -2360,6 +2361,7 @@ struct Index {
   }
 
   private closeCardEditor(): void {
+    this.cardPickRevision++;
     this.editCard = null;
     this.editOptions = [];
   }
@@ -2375,14 +2377,17 @@ struct Index {
     this.pendingDeepLink = '';
     if (!editor || !sessionCardFeed.belongsTo(owner)) return;
     this.editOptions = cardOptions(this.store, editor);
+    this.cardPickRevision++;
     this.editCard = editor;
   }
 
   private async pickCardOption(id: string): Promise<void> {
     const editor = this.editCard;
     if (!editor || this.security.locked) return;
-    const saved = await chooseCard(editor, id);
-    if (this.editCard?.formId !== editor.formId) return;
+    const revision = ++this.cardPickRevision;
+    const current = (): boolean => revision === this.cardPickRevision && !this.security.locked;
+    const saved = await chooseCard(editor, id, current);
+    if (!current()) return;
     if (saved) this.closeCardEditor();
     else this.store.showToast(sessionCardText(this.strings().language === 'zh-CN').saveFailed);
   }
