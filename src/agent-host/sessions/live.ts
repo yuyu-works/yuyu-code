@@ -832,8 +832,10 @@ export interface Live {
     plan: { optionId: string; mode: string }
     ready: Promise<void>
   }
-  /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
+  /** Retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
+  /** Coalesces simultaneous reports even while a Bot is waiting for a retry. */
+  interSessionBatchTimer?: ReturnType<typeof setTimeout>
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
   /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */
@@ -911,7 +913,10 @@ export interface ProjectAsk {
 
 /** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
 export interface BotTargetWait {
-  applying?: 'checking' | 'committing'
+  applying?: boolean
+  committing?: Promise<void>
+  committed?: { answer: BotTargetAccessAnswer; device?: FromDevice }
+  ending?: 'ended' | 'expired'
   reviewingProject?: boolean
   readonly sessionId: string
   readonly entryId: string

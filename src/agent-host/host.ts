@@ -4922,7 +4922,7 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
-      addProject: (folderPath) => this.projects.add(folderPath),
+      addProject: (folderPath, beforeAdd) => this.projects.add(folderPath, { beforeAdd }),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (record) await this.dropProject(record)
@@ -5977,7 +5977,9 @@ export class AgentHost {
     host.sessionsLoaded = true
     await host.attachments.dropOld(host.sessions.waitingAttachments())
     const { userDataPath, platform } = options
-    await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    if (!host.sessions.listIncomplete) {
+      await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    }
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
@@ -14336,6 +14338,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         },
         { device },
       ) =>
@@ -14350,6 +14353,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

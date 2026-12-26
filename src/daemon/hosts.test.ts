@@ -1,4 +1,4 @@
-// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 17 种 BotRemoteCall
+// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 BotRemoteCall
 // 分支的真实 DaemonHostPool 套接字路由、结果映射、错误处理，以及 session.summary 事件转发。
 
 import { EventEmitter } from 'node:events'
@@ -34,6 +34,7 @@ import {
   type TerminalCall,
   type TerminalCallAnswer,
 } from '@shared/terminal-agent'
+import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../main/i18n'
 import { OwnRelayCapabilities } from '../main/webhook-route'
 import type { ForkedHost } from './forked-host'
@@ -228,6 +229,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { ok: true, path: '/Users/dev/repo', name: 'repo' },
           })
           return
+        case 'sessions.checkSend':
+          remote.send({ type: 'response', id: msg.id, result: { sent: false } })
+          return
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
         case 'sessions.deleteBotWork':
@@ -306,7 +310,10 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     internal.receiveRemote({
       type: 'remote-host:hosts',
       hosts: [
-        makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+        {
+          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+          version: SINCE_KETTU_0_1_107,
+        },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
       ],
     })
@@ -337,6 +344,12 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         },
       },
       check_folder: { kind: 'check_folder', hostId: HOST_ONLINE, path: '/Users/dev/repo' },
+      check_send: {
+        kind: 'check_send',
+        hostId: HOST_ONLINE,
+        sessionId: 'work-remote-1',
+        requestId: 'send-1',
+      },
       send_session: {
         kind: 'send_session',
         hostId: HOST_ONLINE,
@@ -424,11 +437,14 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect(kinds).toHaveLength(22)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])
       expect(answer.ok, `Daemon runBotRemoteCall(${kind}) 应成功`).toBe(true)
+      if (kind === 'check_send') {
+        expect(answer).toEqual({ ok: true, data: { arrived: false } })
+      }
     }
 
     // 重点断言此前缺失的 7 种分支及对齐后的 send_session / archive_session 行为
@@ -470,7 +486,12 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       data: { result: 'removed' },
     })
 
-    expect(received.find((r) => r.method === 'sessions.toolSend')?.params).toEqual({
+    expect(received.filter((r) => r.method === 'sessions.checkSend')).toEqual([
+      { method: 'sessions.checkSend', params: { scope: 'work-remote-1', requestId: 'send-1' } },
+    ])
+    const sends = received.filter((r) => r.method === 'sessions.toolSend')
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.params).toEqual({
       sessionId: 'work-remote-1',
       text: 'Resume task',
       from: { sessionId: 'bot-main-1', title: 'Ops' },

@@ -1385,7 +1385,10 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   })
 
   it('routes all remote Bot calls and their results', async () => {
-    const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
+    const onlineHost = {
+      ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      version: SINCE_KETTU_0_1_107,
+    }
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
       accessToken: 'tok-123',
@@ -1427,6 +1430,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { requests: [{ botId: 'a' }, { botId: 'b' }] }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
+        case 'sessions.checkSend':
+          return { sent: true }
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
         case 'sessions.deleteBotWork':
@@ -1474,6 +1479,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       list_targets: { kind: 'list_targets' },
       dispatch_session: makeCall({ hostId: HOST_ID }),
       check_folder: { kind: 'check_folder', hostId: HOST_ID, path: '/srv/api' },
+      check_send: {
+        kind: 'check_send',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        requestId: 'send-1',
+      },
       send_session: {
         kind: 'send_session',
         hostId: HOST_ID,
@@ -1520,7 +1531,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect(kinds).toHaveLength(22)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1529,6 +1540,14 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     expect(results.count_bot_requests).toEqual({ ok: true, data: 2 })
+    expect(results.check_send).toEqual({ ok: true, data: { delivered: 'queued', arrived: true } })
+    expect(rpcCalls.filter((c) => c.method === 'sessions.checkSend')).toEqual([
+      {
+        hostId: HOST_ID,
+        method: 'sessions.checkSend',
+        payload: { scope: 'work-1', requestId: 'send-1' },
+      },
+    ])
     expect(results.account_context).toEqual({ ok: true, data: accountContext })
     expect(results.dispatch_session).toEqual({
       ok: true,
@@ -1559,7 +1578,9 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
 
     // 校验 send_session 精确透传 from，work_delivery 去掉 kind/hostId 仅透传业务字段
-    expect(rpcCalls.find((c) => c.method === 'sessions.toolSend')?.payload).toEqual({
+    const sends = rpcCalls.filter((c) => c.method === 'sessions.toolSend')
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.payload).toEqual({
       sessionId: 'work-1',
       text: 'Please continue',
       from: { sessionId: 'main-1', title: 'Bot' },

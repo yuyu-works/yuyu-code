@@ -2470,8 +2470,9 @@ export class BotTools {
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
-    const applied = await direct(grants, (check) =>
-      this.deps.applyTargetAccessGrant!({
+    const applied = await direct(grants, (check) => {
+      let changesGrant = grants
+      return this.deps.applyTargetAccessGrant!({
         botId,
         sessionId: caller.sessionId,
         hostId: null,
@@ -2481,10 +2482,19 @@ export class BotTools {
         level: askedLevel,
         folder: cardFolder,
         registerProject: true,
-        review: (plan) =>
-          check(!plan.inheritedByComputer || !!plan.snapshot.existingFolderGrantLevel),
-      }),
-    )
+        review: {
+          check(plan) {
+            changesGrant = !plan.inheritedByComputer || !!plan.snapshot.existingFolderGrantLevel
+            check(changesGrant)
+          },
+          async commit(_applied, publish) {
+            // The file queue may have waited. Publishing always needs the Bot grant gate.
+            check(changesGrant || !!publish)
+            await publish?.()
+          },
+        },
+      })
+    })
     if (applied) {
       this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
         decision: 'allow_permanent',

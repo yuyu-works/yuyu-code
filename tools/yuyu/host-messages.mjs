@@ -24,7 +24,13 @@ const LANGUAGES = { en: 'en', zh: 'zh-CN' }
 const roots = {
   ...templateRoots,
   host: [...templateRoots.host, 'session.status'],
-  yuyu: [...templateRoots.yuyu, 'sync.issues', 'sync.noticeTitle', 'botMoveHistoryLimit'],
+  yuyu: [
+    ...templateRoots.yuyu,
+    'sync.issues',
+    'sync.noticeTitle',
+    'botMoveHistoryLimit',
+    'botGrantCard',
+  ],
 }
 // These leave out why, which the host's own words say, so the apps keep to those.
 const lossy = ['bot_start_failed', 'git_status_failed']
