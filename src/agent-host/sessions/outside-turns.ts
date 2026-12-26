@@ -196,18 +196,25 @@ interface JoinedOwnTurn {
 
 /** Whom an open turn answers, and what holds it to their level. */
 interface Answering extends Pick<SessionRecord, 'turnLevel' | 'turnRole'> {
-  turn: Turn | null
   outsideTurn: OutsideTurn | null
   scope: PermissionScope | null
-  mode: ConfigOption['value'] | undefined
   joined: JoinedOwnTurn | undefined
+}
+
+/** Messages of one sender on their way into an open turn, which may still not get in. */
+interface OnTheirWay {
+  prompts: Set<LevelPrompt>
+  /** Whom the turn answered until it went over to them; null where it stays with them. */
+  before: Answering | null
+  /** Whether the agent is at their level, so more from the same sender may join. */
+  held: boolean
 }
 
 export class OutsideTurns {
   private readonly joinedOwnTurns = new WeakMap<OutsideTurn, JoinedOwnTurn>()
 
-  /** Turns whose message is not in yet, or never got in, with whom the open turn answered before. */
-  private readonly notIn = new WeakMap<OutsideTurn, Answering>()
+  /** Kept once the turn is over as well, until one opens for a message of its own. */
+  private readonly onTheirWay = new WeakMap<Live, OnTheirWay>()
 
   constructor(private readonly host: OutsideTurnsHost) {}
 
@@ -234,12 +241,12 @@ export class OutsideTurns {
 
   /**
    * Whether `prompt` may go to the agent while its turn is open: a running one keeps its level, and
-   * one that only waits for helpers keeps theirs until they are done.
+   * one that only waits keeps that of its helpers, and of messages on their way, until then.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
-    if (waiting && !this.host.hasHelpers(live)) return true
+    if (waiting && !this.host.hasHelpers(live) && !this.onTheirWay.has(live)) return true
     if (level === null) return !waiting || !live.outsideTurn
     if (!waiting && this.withinOwnWorkTurn(live, prompt) !== null) return true
     return this.isSameTurn(live, prompt, level)
@@ -265,7 +272,8 @@ export class OutsideTurns {
   /** Whether the open turn answers the sender of `prompt` already, held to `level`. */
   private isSameTurn(live: Live, prompt: LevelPrompt, level: BotGrantLevel): boolean {
     const { outsideTurn: turn, record } = live
-    if (!turn || turn.unheld || turn.level !== level || this.notIn.has(turn)) return false
+    if (!turn || turn.unheld || turn.level !== level) return false
+    if (this.onTheirWay.get(live)?.held === false) return false
     return isSameSender(turn.sender, senderOf(record, prompt))
   }
 
@@ -302,12 +310,25 @@ export class OutsideTurns {
 
   /**
    * Readies the open turn for `prompt`. One that only waits for background work answers it as a
-   * turn of its own, so it first takes the level of `prompt`; false when that did not work.
+   * turn of its own, so it first takes the level of `prompt`; false when that did not work. What
+   * becomes of `prompt` is told to `joined` or `unjoin`.
    */
   async join(live: Live, prompt: LevelPrompt): Promise<boolean> {
     if (!this.mayJoin(live, prompt)) return false
-    if (!live.thread.session.waitingBackground || live.botTurn) {
-      if (!live.botTurn && this.levelFor(live, prompt) !== null) {
+    if (live.botTurn) return true
+    const level = this.levelFor(live, prompt)
+    const waiting = live.thread.session.waitingBackground === true
+    const same = level !== null && this.isSameTurn(live, prompt, level)
+    const goesOver = waiting && !same
+    const sent = this.onTheirWay.get(live) ?? {
+      prompts: new Set(),
+      before: goesOver ? this.answering(live) : null,
+      held: !goesOver,
+    }
+    sent.prompts.add(prompt)
+    this.onTheirWay.set(live, sent)
+    if (!waiting) {
+      if (level !== null) {
         const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
         open?.prompts.add(prompt)
         const joined = this.withinOwnWorkTurn(live, prompt)
@@ -328,44 +349,26 @@ export class OutsideTurns {
       }
       return true
     }
-    const level = this.levelFor(live, prompt)
-    if (level !== null && this.isSameTurn(live, prompt, level)) return true
-    const before = this.answering(live)
+    if (same) return true
     this.begin(live, level, prompt)
     const turn = live.outsideTurn
-    if (turn) this.notIn.set(turn, before)
     const unheld = await this.apply(live)
-    // It ended meanwhile, or goes on for another message, whose level is not this one's.
-    if (live.outsideTurn !== turn) return false
-    if (unheld) {
-      await this.giveBack(live, before)
-      return false
-    }
-    if (turn) this.notIn.delete(turn)
+    // It ended meanwhile, and another may have begun.
+    if (unheld || live.outsideTurn !== turn) return false
+    sent.held = true
     return true
   }
 
   private answering(live: Live): Answering {
-    const { turn, outsideTurn, routineScope: scope } = live
+    const { outsideTurn, routineScope: scope } = live
     const { turnLevel, turnRole } = live.record
     const joined = outsideTurn ? this.joinedOwnTurns.get(outsideTurn) : undefined
-    return {
-      turn,
-      outsideTurn,
-      scope,
-      turnLevel,
-      turnRole,
-      mode: modeOptionOf(live)?.value,
-      joined,
-    }
+    return { outsideTurn, scope, turnLevel, turnRole, joined }
   }
 
-  /** A message did not get into the open turn: it goes on for whom it answered `before`. */
+  /** No message got into the open turn: it goes on for whom it answered `before`. */
   private async giveBack(live: Live, before: Answering): Promise<void> {
     const { outsideTurn: taken } = live
-    if (!taken && (live.turn !== before.turn || before.turn?.ended)) return
-    let past: Answering | undefined = before
-    while ((past = past.outsideTurn ? this.notIn.get(past.outsideTurn) : undefined)) before = past
     const { outsideTurn: turn, joined } = before
     // The owner may have set another level for their own turns meanwhile.
     const own = taken ? taken.before : live.routineScope
@@ -373,13 +376,13 @@ export class OutsideTurns {
     live.outsideTurn = turn
     live.routineScope = held ? turn.applied : own
     if (held) turn.before = own
-    if (turn && taken) turn.running = taken.running
+    if (turn) turn.running = live.turn?.ended === false
     if (turn && joined) this.joinedOwnTurns.set(turn, joined)
     this.keepTurnLevel(live, before)
-    const moved = modeOptionOf(live)?.value !== before.mode
-    if (moved && (await this.apply(live)) && turn) this.goesOnWider(live, turn)
+    this.settle(live)
     // Its sender may do less by now as well.
     await this.lower(live)
+    if ((await this.apply(live)) && turn) this.goesOnWider(live, turn)
   }
 
   /** Keeps the level and role of whom the last turn answers. */
@@ -395,22 +398,36 @@ export class OutsideTurns {
     this.host.persist(live)
   }
 
+  /** The open turn took `prompt`, so it stays with its sender. */
+  joined(live: Live, prompt: LevelPrompt): void {
+    const sent = this.onTheirWay.get(live)
+    if (!sent?.prompts.delete(prompt)) return
+    sent.before = null
+    if (sent.prompts.size === 0) this.onTheirWay.delete(live)
+  }
+
   /**
-   * `prompt` did not get in: an own turn of the owner's that it joined is theirs again, unless
-   * another message joined it as well.
+   * `prompt` did not get in: the open turn goes on for whom it answered before, unless another
+   * message of the same sender did, or still may.
    */
-  unjoin(live: Live, prompt: LevelPrompt): void {
+  async unjoin(live: Live, prompt: LevelPrompt): Promise<void> {
     const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
     if (open?.prompts.delete(prompt) && open.prompts.size === 0) this.release(live)
+    const sent = this.onTheirWay.get(live)
+    if (!sent?.prompts.delete(prompt) || sent.prompts.size > 0) return
+    this.onTheirWay.delete(live)
+    if (sent.before) await this.giveBack(live, sent.before)
   }
 
   /** A turn opened: Kettu's gate is at its level from here on, before anything can ask. */
   opened(live: Live, turn: Pick<Turn, 'entryId' | 'byAgent'>): void {
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    // Any other goes on for whom the last one answers once those on their way are in, or are not.
+    if (live.botTurn || entry?.kind === 'user') this.onTheirWay.delete(live)
     if (live.botTurn) {
       live.outsideTurn = null
       return
     }
-    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
     if (entry?.kind === 'user') {
       this.begin(live, this.levelFor(live, entry), entry)
     } else if (turn.byAgent) {

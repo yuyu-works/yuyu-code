@@ -29984,6 +29984,7 @@ export class SessionManager {
     language?: string,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
+      void this.outsideTurns.unjoin(live, item)
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -30074,6 +30075,7 @@ export class SessionManager {
         steerOptions(requeueContent, isAutomatic(item)),
       )
       if (outcome === 'promptRequired') return queueAtFront()
+      this.outsideTurns.joined(live, item)
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
@@ -30580,10 +30582,7 @@ export class SessionManager {
       this.blocksSteer(live, item, byUser) ||
       !this.outsideTurns.mayJoin(live, item)
     ) {
-      const { queue } = live.thread.session
-      this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-      this.persist(live)
-      if (canSend(live.thread.session.status)) this.drainQueue(live)
+      this.queueFirst(live, item)
       return 'promptRequired'
     }
 
@@ -30655,12 +30654,7 @@ export class SessionManager {
           this.blocksSteer(live, item, byUser)
         ) {
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
-          if (!attempt.cancelled) {
-            const { queue } = live.thread.session
-            this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-            this.persist(live)
-            if (canSend(live.thread.session.status)) this.drainQueue(live)
-          }
+          if (!attempt.cancelled) this.queueFirst(live, item)
           return 'promptRequired'
         }
         // Commit point: once sending begins, concurrent unqueue rejects with noQueued.
@@ -30692,14 +30686,11 @@ export class SessionManager {
         const { queue } = live.thread.session
         if (outcome === 'promptRequired') {
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
-          if (!attempt.cancelled) {
-            this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-            this.persist(live)
-            if (canSend(live.thread.session.status)) this.drainQueue(live)
-          }
+          if (!attempt.cancelled) this.queueFirst(live, item)
           return 'promptRequired'
         }
         taken = true
+        this.outsideTurns.joined(live, item)
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
@@ -30807,13 +30798,23 @@ export class SessionManager {
         if (!isAutomatic(item)) this.skipQuestions(live)
         return 'steered'
       } finally {
-        if (!taken) this.outsideTurns.unjoin(live, item)
+        if (!taken) void this.outsideTurns.unjoin(live, item)
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
       }
     })()
 
     attempt.promise = run
     return run
+  }
+
+  /** Puts `item`, which is not in the open turn, first in the queue, and sends it once free. */
+  private queueFirst(live: Live, item: QueuedPrompt): void {
+    // Whom that turn answered decides whether it waits for helpers that are still at work.
+    void this.outsideTurns.unjoin(live, item)
+    const { queue } = live.thread.session
+    this.update(live, { queue: [item, ...queue.filter((i) => i.id !== item.id)] })
+    this.persist(live)
+    if (canSend(live.thread.session.status)) this.drainQueue(live)
   }
 
   /**
@@ -45289,7 +45290,8 @@ export class SessionManager {
     try {
       outcome = await this.steerBatchInto(live, batch, now, check)
     } finally {
-      if (outcome === 'promptRequired') this.outsideTurns.unjoin(live, batch[0]!)
+      if (outcome === 'promptRequired') void this.outsideTurns.unjoin(live, batch[0]!)
+      else this.outsideTurns.joined(live, batch[0]!)
     }
     return outcome
   }

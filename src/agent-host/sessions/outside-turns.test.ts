@@ -104,7 +104,7 @@ async function setup(
     prompts: [] as { text: string; mode: string }[],
     steered: [] as string[],
     /** What becomes of a message sent into its turn, when it does not just take it. */
-    steers: null as (() => Promise<'promptRequired'>) | null,
+    steers: null as (() => Promise<'injected' | 'promptRequired'>) | null,
     end: null as (() => void) | null,
     /** Has its provider turn the prompt away for now, so it is sent again, or for good. */
     busy: null as (() => void) | null,
@@ -374,6 +374,9 @@ const failed = (h: Host) => vi.waitFor(() => expect(h.sessions.summary(CHAT).err
 const command = (h: Host) => h.ask('execute', 'npm publish')
 const approved = (asked: { told: unknown }) =>
   vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
+/** The agent waits for a command of the open turn, or goes on once it is done. */
+const waits = (h: Host, waiting: boolean) =>
+  h.agent.target!.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting }] })
 /** Has the agent take what it is set to only once the answer is called. */
 const hold = ({ agent }: Host) => {
   let arrive!: () => void
@@ -720,9 +723,6 @@ describe('messages of different people', () => {
 })
 
 describe('a message that cannot be held to its level in a turn that waits for a command', () => {
-  /** The agent waits for a command of the open turn, or goes on once it is done. */
-  const waits = (h: Host, waiting: boolean) =>
-    h.agent.target!.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting }] })
   /** What someone who may do everything asked for waits; the agent leaves full access only idle. */
   const waiting = async () => {
     const h = await setup(AGY_FULL, { agentId: 'antigravity' }, AGY_MODES)
@@ -800,11 +800,14 @@ describe('a message that cannot be held to its level in a turn that waits for a 
   it.each([
     ['act', FULL],
     ['ask', ASK],
-  ] as const)('waits for its own when one who may %s sends as well', async (access, mode) => {
+  ] as const)('waits for its own turn when it comes second and may %s', async (access, mode) => {
     const h = await both(access)
     expect(h.agent.steered).toHaveLength(1)
-    expect(h.agent.steered[0]).toContain('And now?')
-    expect(h.agent.mode).toBe(mode)
+    expect(h.agent.steered[0]).toContain('What is new?')
+    expect(h.agent.mode).toBe(ASK)
+    h.finish()
+    await h.reached('And now?')
+    expect(h.modeFor('And now?')).toBe(mode)
   })
 
   it('leaves the turn no more than the owner lets its sender do by then', async () => {
@@ -828,6 +831,288 @@ describe('a message that cannot be held to its level in a turn that waits for a 
     await settled()
     expect(asked.told).toBeNull()
   })
+})
+
+describe('a message the agent does not take into a turn that waits for a command', () => {
+  /** What someone who may only ask wants to know waits; everyone else here may do everything. */
+  const waiting = async () => {
+    const h = await setup(FULL)
+    await h.hear('What is new?', 'ask', { role: 'member' })
+    await h.reached('What is new?')
+    waits(h, true)
+    return h
+  }
+  /** Has the next message wait in the queue until it is sent into the turn by itself. */
+  const queued = async (h: Host, send: () => Promise<{ itemId: string | null }>) => {
+    const live = h.inside.live.get(CHAT)!
+    live.thread.session.waitingBackground = false
+    const { itemId } = await send()
+    live.thread.session.waitingBackground = true
+    return () => h.sessions.steer(CHAT, itemId!)
+  }
+  /** Has what is sent into the turn answered only as these are called, in turn. */
+  const answers = (h: Host) => {
+    const all: ((outcome: 'injected' | 'promptRequired') => void)[] = []
+    h.agent.steers = () => new Promise((resolve) => all.push(resolve))
+    return all
+  }
+  const effect = async (h: Host, told: MapperOutput['effects'][number]) => {
+    h.agent.target!.apply({ patches: [], effects: [told] })
+    await settled()
+  }
+  const whose = (h: Host) => [h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT), h.agent.mode]
+  const theirs = ['read', 'member', ASK]
+  const type = (h: Host, text: string) => h.type(text)
+  const wider = (h: Host, text: string) => h.hear(text, 'act', { role: 'maintainer' })
+  const ask = (h: Host) => h.hear('And who?', 'ask', { role: 'member' })
+
+  it.each([
+    ['the owner', type],
+    ['someone who may do more', wider],
+    [
+      'work for them',
+      (h: Host, text: string) => h.report(text, { access: 'act', role: 'maintainer' }),
+    ],
+  ])('leaves it to its sender when it is from %s', async (_who, send) => {
+    const h = await waiting()
+    h.agent.steers = async () => 'promptRequired'
+    await send(h, 'Ship it')
+    await vi.waitFor(() => expect(whose(h)).toEqual(theirs))
+    waits(h, false)
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+    h.finish()
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(FULL)
+  })
+
+  it('leaves it to its sender when sending it fails, also from the queue', async () => {
+    for (const steers of [type, async (h: Host) => (await queued(h, () => h.type('Ship it')))()]) {
+      const h = await waiting()
+      const sent = vi.fn(async () => {
+        throw new Error('The connection closed')
+      })
+      h.agent.steers = sent
+      await steers(h, 'Ship it').catch(() => {})
+      expect(sent).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(whose(h)).toEqual(theirs))
+    }
+  })
+
+  it('leaves it to its sender when it comes again as the agent goes back', async () => {
+    const h = await waiting()
+    const steer = await queued(h, () => wider(h, 'Ship it'))
+    let arrive = () => {}
+    h.agent.steers = async () => {
+      arrive = hold(h)
+      return 'promptRequired'
+    }
+    await steer()
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK, FULL, ASK]))
+    const again = steer()
+    await settled()
+    expect(h.agent.mode).toBe(FULL)
+    arrive()
+    await again
+    arrive()
+    await vi.waitFor(() => expect(whose(h)).toEqual(theirs))
+  })
+
+  it.each([
+    ['the owner', type],
+    ['someone who may do more', wider],
+  ])('leaves it to %s while another of theirs is in or on its way', async (_who, send) => {
+    for (const outcomes of [
+      ['promptRequired', 'injected'],
+      ['injected', 'promptRequired'],
+      ['promptRequired', 'promptRequired'],
+    ] as const) {
+      const h = await waiting()
+      const steers = [
+        await queued(h, () => send(h, 'Ship it')),
+        await queued(h, () => send(h, 'And tell them')),
+      ]
+      const told = answers(h)
+      const sent: Promise<unknown>[] = []
+      for (const steer of steers) {
+        sent.push(steer())
+        await vi.waitFor(() => expect(told).toHaveLength(sent.length))
+      }
+      told[0]!(outcomes[0])
+      await settled()
+      expect(h.agent.mode).toBe(FULL)
+      told[1]!(outcomes[1])
+      await Promise.all(sent)
+      await settled()
+      const neither = outcomes.every((outcome) => outcome === 'promptRequired')
+      expect(whose(h).join() === theirs.join()).toBe(neither)
+      expect(h.agent.mode).toBe(neither ? ASK : FULL)
+    }
+  })
+
+  it.each([
+    ['sent at once', (h: Host) => ask(h)],
+    ['sent from the queue', async (h: Host) => (await queued(h, () => ask(h)))()],
+    ['a report', (h: Host) => h.report('And who?', { access: 'ask', role: 'member' })],
+    [
+      'sent before it waited',
+      async (h: Host) => {
+        waits(h, false)
+        const { itemId } = await ask(h)
+        return h.sessions.steer(CHAT, itemId!)
+      },
+    ],
+  ])('takes in nobody else while more of its sender is on its way, %s', async (_how, send) => {
+    const h = await waiting()
+    const told = answers(h)
+    const sent = send(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    const steer = await queued(h, () => h.type('Ship it'))
+    await steer()
+    expect(told).toHaveLength(1)
+    told[0]!('injected')
+    await sent
+    await settled()
+    expect(whose(h)).toEqual(theirs)
+    waits(h, true)
+    await vi.waitFor(() => expect(told).toHaveLength(2))
+    expect(whose(h)).toEqual(['own', undefined, FULL])
+  })
+
+  it('takes in nobody else while it may go over to someone, who may still not get in', async () => {
+    const h = await waiting()
+    const told = answers(h)
+    const sent = wider(h, 'And tell them')
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    const steer = await queued(h, () => h.type('Ship it'))
+    await steer()
+    expect(told).toHaveLength(1)
+    expect(h.sessions.turnRole(CHAT)).toBe('maintainer')
+    told[0]!('promptRequired')
+    await sent
+    await vi.waitFor(() => expect(whose(h)).toEqual(theirs))
+  })
+
+  it.each([
+    ['a command left', true],
+    ['nothing left', false],
+  ])('leaves what comes after that turn to its sender as well, with %s', async (_what, left) => {
+    const h = await waiting()
+    const steer = await queued(h, () => h.type('Ship it'))
+    await effect(h, { kind: 'backgroundRunning', running: left, listed: false })
+    const told = answers(h)
+    const sent = steer()
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.agent.fail!()
+    await failed(h)
+    told[0]!('promptRequired')
+    await sent
+    await settled()
+    // What names nobody goes on for them, also once nothing is left.
+    const { record } = h.inside.live.get(CHAT)!
+    expect([record.turnLevel, record.turnRole]).toEqual(['read', 'member'])
+    expect(h.agent.mode).toBe(left ? ASK : FULL)
+    if (!left) return
+    await effect(h, { kind: 'agentTurn', phase: 'started' })
+    expect(whose(h)).toEqual(theirs)
+    const result = { stopReason: 'end_turn' as const, tokens: null, models: [] }
+    await effect(h, { kind: 'agentTurn', phase: 'ended', result: result as never })
+    await effect(h, { kind: 'backgroundRunning', running: false, listed: false })
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+  })
+
+  it.each([
+    ['its sender where it does not take it', 'promptRequired', theirs],
+    ['the owner where it does', 'injected', ['own', undefined, FULL]],
+  ] as const)(
+    'leaves a turn the agent opens by itself by then to %s',
+    async (_whom, outcome, to) => {
+      const h = await waiting()
+      const steer = await queued(h, () => h.type('Ship it'))
+      await effect(h, { kind: 'backgroundRunning', running: true, listed: false })
+      const told = answers(h)
+      const sent = steer()
+      await vi.waitFor(() => expect(told).toHaveLength(1))
+      h.agent.fail!()
+      await failed(h)
+      await effect(h, { kind: 'agentTurn', phase: 'started' })
+      told[0]!(outcome)
+      await sent
+      await settled()
+      expect(whose(h)).toEqual(to)
+    },
+  )
+
+  it.each([
+    ['sent at once', (h: Host) => h.type('Ship it')],
+    ['sent from the queue', async (h: Host) => (await queued(h, () => h.type('Ship it')))()],
+    ['a report', (h: Host) => h.report('Ship it', { access: 'act', role: 'maintainer' })],
+  ])('waits for the helpers that turn left by then, %s', async (_how, send) => {
+    const h = await waiting()
+    const told = answers(h)
+    const sent = send(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    waits(h, false)
+    const end = h.helper('helper-1')
+    h.finish()
+    await h.idle()
+    told[0]!('promptRequired')
+    await sent
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
+    expect(h.modeFor('Ship it')).toBeUndefined()
+    end()
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(FULL)
+  })
+
+  it('stays out of the next turn when that opens before the agent is at its level', async () => {
+    const h = await setup(FULL)
+    await h.hear('Ship it', 'act', { role: 'maintainer' })
+    await h.reached('Ship it')
+    waits(h, true)
+    const arrive = hold(h)
+    const sent = h.hear('What is new?', 'ask', { role: 'member' })
+    await vi.waitFor(() => expect(h.agent.modes.at(-1)).toBe(ASK))
+    h.finish()
+    await h.idle()
+    await h.hear('And now?', 'act', { role: 'maintainer' })
+    arrive()
+    await sent
+    await h.reached('And now?')
+    await settled()
+    expect(h.agent.steered).toEqual([])
+    expect(whose(h)).toEqual(['full', 'maintainer', FULL])
+  })
+
+  it('changes nothing about the next turn when that has begun by then', async () => {
+    const h = await setup(FULL)
+    await h.hear('Ship it', 'act', { role: 'maintainer' })
+    await h.reached('Ship it')
+    waits(h, true)
+    const told = answers(h)
+    const sent = h.hear('What is new?', 'ask', { role: 'member' })
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.finish()
+    await h.idle()
+    await h.hear('Who is there?', 'ask', { role: 'guest' })
+    await h.reached('Who is there?')
+    told[0]!('promptRequired')
+    await sent
+    await settled()
+    expect(whose(h)).toEqual(['read', 'guest', ASK])
+  })
+})
+
+it("takes two of the owner's messages into their turn at once", async () => {
+  const h = await setup()
+  await h.type('Ship it')
+  await h.reached('Ship it')
+  const items = [await h.type('And tell them'), await h.type('Then rest')]
+  h.inside.live.get(CHAT)!.thread.session.waitingBackground = true
+  await Promise.all(items.map(({ itemId }) => h.sessions.steer(CHAT, itemId!)))
+  expect(h.agent.steered).toHaveLength(2)
 })
 
 describe('a mode the owner picked for a group', () => {
