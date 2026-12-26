@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 /// How asking a host's relays to join it ended.
 public enum RelayDialResult: Sendable {
@@ -48,16 +47,54 @@ public enum RelayAttempt: Sendable {
   case refusedNodeToken
 }
 
+/// Only time spent fetching a credential pauses the dial, including a refresh after a refusal.
+struct RelayTokenWait {
+  private(set) var began: ContinuousClock.Instant?
+  private var elapsed: Duration = .zero
+
+  mutating func update(_ waiting: Bool, at now: ContinuousClock.Instant) {
+    if waiting {
+      began = now
+    } else if let began {
+      elapsed += now - began
+      self.began = nil
+    }
+  }
+
+  func deadline(
+    from start: ContinuousClock.Instant, limit: Duration, at now: ContinuousClock.Instant
+  ) -> ContinuousClock.Instant {
+    start + limit + elapsed + (began.map { now - $0 } ?? .zero)
+  }
+}
+
 /// All official attempts in a dial share one lookup, including a negative answer. The
 /// attempts are cancelled together, so the first cancellation can end the shared wait.
 private actor DialToken {
+  let timeout: Duration?
+  private let start = ContinuousClock.now
+  private let waiting: (@Sendable (Bool) async -> Void)?
+  private var waits = RelayTokenWait()
   private var pending: Task<String?, Never>?
+  private(set) var given: String?
 
-  func value(
-    _ fetch: @escaping @Sendable () async -> String?, waiting: (@Sendable (Bool) async -> Void)?
-  ) async -> String? {
+  init(timeout: Duration?, waiting: (@Sendable (Bool) async -> Void)?) {
+    self.timeout = timeout
+    self.waiting = waiting
+  }
+
+  func waitForTimeout(_ limit: Duration) async {
+    while true {
+      let now = ContinuousClock.now
+      let end = waits.deadline(from: start, limit: limit, at: now)
+      guard end > now, (try? await Task.sleep(until: end)) != nil else { return }
+    }
+  }
+
+  func value(_ fetch: @escaping @Sendable () async -> String?, refresh: Bool = false) async -> String? {
     guard !Task.isCancelled else { return nil }
-    let request = pending ?? Task { await Self.wait(for: fetch, waiting: waiting) }
+    if refresh { pending = nil }
+    let request = pending ?? Task { await wait(for: fetch) }
     pending = request
     return await withTaskCancellationHandler {
       await request.value
@@ -67,10 +104,9 @@ private actor DialToken {
   }
 
   /// The service may keep working for another dial. Losing this race must not wait for it.
-  static func wait(
-    for fetch: @escaping @Sendable () async -> String?, waiting: (@Sendable (Bool) async -> Void)?
-  ) async -> String? {
+  private func wait(for fetch: @escaping @Sendable () async -> String?) async -> String? {
     guard !Task.isCancelled else { return nil }
+    waits.update(true, at: .now)
     await waiting?(true)
     let (answers, answer) = AsyncStream<String?>.makeStream()
     Task {
@@ -79,6 +115,8 @@ private actor DialToken {
     }
     var iterator = answers.makeAsyncIterator()
     let token = await iterator.next() ?? nil
+    if let token { given = token }
+    waits.update(false, at: .now)
     await waiting?(false)
     return token
   }
@@ -93,29 +131,25 @@ extension RemoteChannel.RelayAccess {
     waiting: (@Sendable (Bool) async -> Void)? = nil,
     attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
   ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
-    let given = Mutex<String?>(nil)
     @Sendable func credential() async -> String? {
       guard canUseOfficial else { return nil }
-      if let held = given.withLock({ $0 }) { return held }
-      let fetched = await token(nil)
-      given.withLock { $0 = fetched }
-      return fetched
+      return await token(nil)
     }
 
+    let shared = DialToken(timeout: timeout, waiting: waiting)
     var refreshed = false
     while true {
       try Task.checkCancellation()
       let (endpoints, mode) = await plan()
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
-        relays: endpoints, id: id, token: credential, timeout: timeout, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, waiting: waiting, open: open,
+        relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
+        allowed: { canUseOfficial }, regions: regions, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
-      if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = given.withLock({ $0 }),
-        let fresh = await DialToken.wait(for: { await token(current) }, waiting: waiting), fresh != current
+      if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
+        let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
       {
         refreshed = true
-        given.withLock { $0 = fresh }
         continue
       }
       // The official-only switch may have barred a sponsor while its socket was opening.
@@ -125,7 +159,7 @@ extension RemoteChannel.RelayAccess {
         socket.close()
         continue
       }
-      return (result, endpoints, given.withLock { $0 != nil })
+      return (result, endpoints, await shared.given != nil)
     }
   }
 }
@@ -140,7 +174,7 @@ extension Relay {
   ///   - relays: the relays, in the order to try them.
   ///   - id: the host's relay id.
   ///   - token: asks for this device's credential once, only for official relays.
-  ///   - timeout: how long the whole try has, or nil when the caller manages the deadline.
+  ///   - timeout: time to join excluding token waits, or nil when the caller manages the deadline.
   ///   - stagger: delay between sequential starts in `.auto` mode.
   ///   - mode: `.auto` (sequential stagger) or `.priority` (tiered staggered failover).
   ///   - tierStagger: delay before dialing the next tier on silence in `.priority` mode.
@@ -153,6 +187,20 @@ extension Relay {
     waiting: (@Sendable (Bool) async -> Void)? = nil,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void = { _, _ in }
+  ) async throws -> RelayDialResult {
+    try await dial(
+      relays: relays, id: id, token: token, shared: DialToken(timeout: timeout, waiting: waiting),
+      stagger: stagger, mode: mode, tierStagger: tierStagger, allowed: allowed, regions: regions,
+      open: open, attempted: attempted)
+  }
+
+  /// A retry with a fresh token keeps the first try's deadline and its accumulated waits.
+  fileprivate static func dial(
+    relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
+    shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
+    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
+    open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
+    attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
     struct SettledRefusal: Sendable {
       let refusal: RelayRefusal
@@ -168,13 +216,12 @@ extension Relay {
       case timeout
     }
 
-    let shared = DialToken()
     @Sendable func attempt(_ endpoint: RelayEndpoint, tierIndex: Int) async -> Event {
       let relay = endpoint.origin
       let credential: String?
       let nodeToken: String?
       if endpoint.sendsToken {
-        guard allowed(), let token = await shared.value(token, waiting: waiting), !Task.isCancelled, allowed() else {
+        guard allowed(), let token = await shared.value(token), !Task.isCancelled, allowed() else {
           return .settled(nil, tierIndex: tierIndex)
         }
         if let regions {
@@ -316,9 +363,9 @@ extension Relay {
         return result
       }
 
-      if let timeout {
+      if let timeout = shared.timeout {
         group.addTask {
-          try? await Task.sleep(for: timeout)
+          await shared.waitForTimeout(timeout)
           return .timeout
         }
       }

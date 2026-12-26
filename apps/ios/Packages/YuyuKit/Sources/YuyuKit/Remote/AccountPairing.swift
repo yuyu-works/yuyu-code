@@ -613,7 +613,7 @@ public actor AccountPairing {
   }
 
   /// Joins through the relays that listed the computer, with this device's relay token; a token
-  /// a relay refused gets one more try with a fresh one.
+  /// a relay refused gets one more try with a fresh one. Neither lookup counts toward the timeout.
   public init(
     host: AccountHost, group: PairGroup? = nil, device: PairingDevice, client: ClientInfo,
     deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,

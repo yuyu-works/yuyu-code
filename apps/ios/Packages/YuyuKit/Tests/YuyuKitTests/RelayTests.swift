@@ -1097,6 +1097,28 @@ private final class RelaySetup: Sendable {
   /// Waits longer than a round, and than a drop shows as reconnecting.
   private func outlastARound() async throws { try await Task.sleep(for: timing.attempt * 1.3) }
 
+  @Test func silentRelaysGetNoExtraTimeForAnOfficialStaggerWithACachedToken() {
+    let start = ContinuousClock.now
+    let original = start + .seconds(10)
+    var wait = RelayTokenWait()
+    // The own relay started at zero. The official one has its token as soon as it starts.
+    wait.update(true, at: start + .seconds(2))
+    wait.update(false, at: start + .seconds(2))
+    #expect(wait.deadline(from: start, limit: .seconds(10), at: original) == original)
+  }
+
+  @Test func countsBothTheFirstTokenWaitAndItsRenewal() {
+    let start = ContinuousClock.now
+    let original = start + .seconds(10)
+    var wait = RelayTokenWait()
+    wait.update(true, at: start + .seconds(2))
+    wait.update(false, at: start + .seconds(5))
+    wait.update(true, at: start + .seconds(8))
+    #expect(wait.deadline(from: start, limit: .seconds(10), at: original) == start + .seconds(15))
+    wait.update(false, at: start + .seconds(12))
+    #expect(wait.deadline(from: start, limit: .seconds(10), at: start + .seconds(15)) == start + .seconds(17))
+  }
+
   @Test func joinsOwnRelayWhileTheOfficialTokenIsStillPending() async throws {
     let setup = await RelaySetup()
     setup.relays.own(ownRelay)

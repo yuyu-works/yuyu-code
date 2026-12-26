@@ -778,13 +778,25 @@ private final class DiscoveringHost: Sendable {
   }
 
   @Test func refreshesTokenOnceOn4401AndUsesAccessMainForFallbackRelay() async throws {
+    try await pairThroughPinnedRelay(slowToken: false)
+  }
+
+  @Test func pairsAfterTheTokenTakesLongerThanTheDialTimeout() async throws {
+    try await pairThroughPinnedRelay(slowToken: true)
+  }
+
+  private func pairThroughPinnedRelay(slowToken: Bool) async throws {
     let customMain = "https://relay.kettu.custom"
     let shOrigin = "https://203.0.113.7:7443"
     let shPin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
     let host = DiscoveringHost()
     let relayId = Relay.hostId(publicKey: host.key.publicKey)
 
-    let tokens = Mutex<[String]>(["stale-4401", "fresh-ok"])
+    let timeout = Duration.seconds(3)
+    let service = Latch()
+    if slowToken { service.shut() }
+    defer { service.open() }
+    let tokens = Mutex<[String]>(slowToken ? ["fresh-ok"] : ["stale-4401", "fresh-ok"])
     let askedRefused = Mutex<[String?]>([])
     let served = Mutex<Task<Void, any Error>?>(nil)
 
@@ -867,6 +879,7 @@ private final class DiscoveringHost: Sendable {
     let access = RemoteChannel.RelayAccess(
       main: customMain,
       token: { refused in
+        await service.pass()
         askedRefused.withLock { $0.append(refused) }
         return tokens.withLock { list in
           if refused != nil && list.count > 1 { list.removeFirst() }
@@ -877,7 +890,7 @@ private final class DiscoveringHost: Sendable {
         let n = attemptCount.withLock {
           $0 += 1; return $0
         }
-        return OneShotPairingSocket(accept: n >= 2) {
+        return OneShotPairingSocket(accept: slowToken || n >= 2) {
           let (deviceEnd, hostEnd) = MemoryTransport.pair()
           served.withLock { $0 = Task { try await host.serve(hostEnd, owner: .add) } }
           return deviceEnd
@@ -899,15 +912,29 @@ private final class DiscoveringHost: Sendable {
       deviceKey: { deviceKey },
       store: nil,
       relay: access,
-      timeout: .seconds(3))
+      timeout: timeout)
+
+    // Let a silent relay use up a full dial timeout while the account service is held.
+    let release = Task {
+      guard slowToken else { return }
+      defer { service.open() }
+      try await waitFor { service.held == 1 }
+      let silent = FakeRelays()
+      let own = RelayEndpoint(origin: "https://own.example.org", sendsToken: false)
+      silent.set(.silent, for: own.origin)
+      _ = try await Relay.dial(
+        relays: [own], id: relayId, token: { nil },
+        timeout: timeout, open: silent.open)
+    }
 
     var addedHost: KnownHost?
     for await step in pairing.steps() {
       if case .compare(_, false) = step { await pairing.match(true) }
       if case .added(let known) = step { addedHost = known }
     }
+    try await release.value
     try await served.withLock { $0 }?.value
-    #expect(askedRefused.withLock { $0 } == [nil, "stale-4401"])
+    #expect(askedRefused.withLock { $0 } == (slowToken ? [nil] : [nil, "stale-4401"]))
     // Because welcome.relay == nil and the only endpoint was pinned, fallback must use access.main (not Relay.main).
     #expect(addedHost?.relay?.urls == [customMain])
   }

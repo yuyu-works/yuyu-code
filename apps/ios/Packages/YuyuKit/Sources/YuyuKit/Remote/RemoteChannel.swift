@@ -291,13 +291,6 @@ public actor RemoteChannel: HostChannel {
     var relay: RelayProblem?
   }
 
-  /// The relay's wait for a token in a round, which the account service may take long over once the
-  /// app was away for a while. It says nothing of the host.
-  private struct TokenWait {
-    let began = ContinuousClock.now
-    var ended: ContinuousClock.Instant?
-  }
-
   /// A request from `request(_:_:)`, until it settles.
   private struct Call {
     let method: String
@@ -434,8 +427,8 @@ public actor RemoteChannel: HostChannel {
   private var forceRedial = false
   /// 当前尚未进入配对确认阶段的拨号任务；切网时若无活跃连接可立刻取消旧网拨号并重拨。
   private var activeAttempt: Task<Attempt, any Error>?
-  /// The last wait for a token of the round under way.
-  private var tokenWait: TokenWait?
+  /// All waits for a relay token in the round under way.
+  private var tokenWait = RelayTokenWait()
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
   private var cellularOnly = false
   /// When this device last changed its network, or came back to the foreground after the host gave
@@ -1459,12 +1452,12 @@ public actor RemoteChannel: HostChannel {
   }
 
   /// One round: every address and the relay at once, the first finished handshake kept, then hello
-  /// and welcome. Each has `timing.attempt` for it, the relay from when it has its token.
+  /// and welcome. The round has `timing.attempt` excluding waits for the relay token.
   private func attempt(resume: ResumeRequest?) async -> Attempt {
     let (host, client, deviceKey, connect) = (host, helloClient(), deviceKey, connect)
     let began = ContinuousClock.now
     let addresses = dialableAddresses
-    tokenWait = nil
+    tokenWait = RelayTokenWait()
     let relay = await relayRoute(inRound: pairing == nil)
     // Given up while the route was read, before there was a dial to cancel.
     if interrupted { return .failed(relay: nil) }
@@ -1478,6 +1471,7 @@ public actor RemoteChannel: HostChannel {
     let confirming: @Sendable (String) async -> Void = { [weak self] code in
       await self?.confirmingStarted(verificationCode: code)
     }
+    let start = ContinuousClock.now
     let work = Task { () async throws -> Attempt in
       let key = try deviceKey()
       let opened = try await Self.handshake(
@@ -1519,10 +1513,11 @@ public actor RemoteChannel: HostChannel {
     if pairing == nil { activeAttempt = work }
     defer { if activeAttempt == work { activeAttempt = nil } }
     let deadline = Task {
-      var ends = ContinuousClock.now + limit
-      while ends > .now {
+      while true {
+        let now = ContinuousClock.now
+        let ends = tokenWait.deadline(from: start, limit: limit, at: now)
+        guard ends > now else { break }
         guard (try? await Task.sleep(until: ends)) != nil else { return }
-        if let wait = tokenWait { ends = (wait.ended ?? .now) + limit }
       }
       // Once paired, the host's owner answers in their own time.
       if pairing != nil && handshaken.withLock({ $0 }) { return }
@@ -4435,20 +4430,17 @@ public actor RemoteChannel: HostChannel {
 
   private func reconnectingTimedOut() {
     // While the relay waits for its token, the host was not tried through it yet.
-    guard state == .reconnecting, tokenWait == nil || tokenWait?.ended != nil else { return }
+    guard state == .reconnecting, tokenWait.began == nil else { return }
     setState(missedState)
   }
 
   /// Puts off when a drop shows as unreachable by what the relay waited for its token meanwhile.
   private func waitingForToken(_ waiting: Bool) {
-    if waiting {
-      tokenWait = TokenWait()
-      return
-    }
-    guard let wait = tokenWait else { return }
-    tokenWait?.ended = .now
-    guard state == .reconnecting else { return }
-    turnUnreachable(at: reconnectingUntil + (.now - max(wait.began, reconnectingSince)))
+    let now = ContinuousClock.now
+    let began = tokenWait.began
+    tokenWait.update(waiting, at: now)
+    guard !waiting, let began, state == .reconnecting else { return }
+    turnUnreachable(at: reconnectingUntil + (now - max(began, reconnectingSince)))
   }
 
   /// Whether the app came back to the foreground a moment ago.
