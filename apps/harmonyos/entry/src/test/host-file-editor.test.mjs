@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -13,7 +13,7 @@ const path = '/home/sub/notes.txt';
 async function editFile() {
   const parts = {
     ...kit, ...protocol, hostFilesCopy, HostFilesState, ...load('theme/GitFilesStrings.ets'),
-    ...load('theme/HostAdminStrings.ets'), scaledFont: size => size, LazyForEach() {},
+    ...load('theme/HostAdminStrings.ets'), scaledFont: size => size, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
   };
   const { FileEditorPage } = load('pages/FileEditorPage.ets', parts);
   let editorProps;
@@ -63,6 +63,8 @@ async function editFile() {
     if (method === 'fs.write') {
       if (f.rejectSend) throw new Error('offline');
       f.writes.push(params);
+      if (f.holdWrite) await f.holdWrite.promise;
+      if (f.forbidden) return error('forbidden');
       if (f.conflict && params.version !== null) return error('conflict');
       return reply({ version: 'v2', size: params.text.length });
     }
@@ -204,6 +206,101 @@ test('offline rebuild keeps the draft but not a previous overwrite approval', as
   assert.deepEqual(f.writes.map(w => w.version), ['v1', 'v1']);
   assert.equal(restored.conflictConfirmOpen, true);
   await restored.reloadLatestFromHost();
+  await f.mount();
+  assert.equal(f.page.editing, false);
+});
+
+const saveButton = editor => controls(editor).find(button => button.label === editor.copy().save);
+
+async function retryOriginal(f, editor) {
+  editor.applyTextChange('old', true);
+  const save = saveButton(editor);
+  assert.ok(save, 'Save must stay enabled when the previous write is unconfirmed');
+  assert.equal(f.page.files.draft?.text, 'old');
+  editor.handleCancelTap();
+  assert.equal(editor.unsavedConfirmOpen, true);
+  editor.unsavedConfirmOpen = false;
+  f.conflict = true;
+  save.press();
+  await settle();
+  assert.deepEqual(f.writes, [
+    { path, text: 'mine', version: 'v1' },
+    { path, text: 'old', version: 'v1' },
+  ]);
+  assert.equal(editor.conflictConfirmOpen, true);
+}
+
+test('a lost write receipt keeps Save enabled after returning to the original text', async () => {
+  const f = await editFile();
+  f.holdWrite = Promise.withResolvers();
+  const saving = f.active.saveFile(false);
+  assert.equal(f.writes.length, 1);
+  await f.connect(false);
+  f.holdWrite.reject(new Error('Request cancelled'));
+  await saving;
+  f.holdWrite = undefined;
+  await f.connect(true);
+  await retryOriginal(f, f.active);
+});
+
+test('a rebuilt editor retains the pending write even if its old page receives a receipt', async () => {
+  const f = await editFile();
+  f.holdWrite = Promise.withResolvers();
+  const saving = f.active.saveFile(false);
+  assert.equal(f.writes.length, 1);
+  await f.mount();
+  const restored = f.editor();
+  f.holdWrite.resolve();
+  await saving;
+  f.holdWrite = undefined;
+  await retryOriginal(f, restored);
+});
+
+for (const result of ['conflict', 'forbidden', 'offline']) {
+  test('a rejected or unsent write lets the original text clear the draft: ' + result, async () => {
+    const f = await editFile();
+    f.conflict = result === 'conflict';
+    f.forbidden = result === 'forbidden';
+    f.rejectSend = result === 'offline';
+    await f.active.saveFile(false);
+    assert.equal(f.writes.length, f.rejectSend ? 0 : 1);
+    assert.equal(f.active.conflictConfirmOpen, f.conflict);
+    f.active.conflictConfirmOpen = false;
+    f.active.applyTextChange('old', true);
+    assert.equal(saveButton(f.active), undefined);
+    assert.equal(f.active.isDirty(), false);
+    assert.equal(f.page.files.draft, undefined);
+    await f.mount();
+    assert.equal(f.page.editing, false);
+  });
+}
+
+test('a local transport error with a code is not a rejection from the computer', async () => {
+  const f = await editFile();
+  f.holdWrite = Promise.withResolvers();
+  const saving = f.active.saveFile(false);
+  f.holdWrite.reject(Object.assign(new Error('socket closed'), { code: 'ECONNRESET' }));
+  await saving;
+  f.active.performUndo();
+  assert.ok(saveButton(f.active));
+  await f.active.reloadLatestFromHost();
+  assert.equal(f.active.isDirty(), false);
+  assert.equal(f.page.files.draft, undefined);
+});
+
+test('undo during a write keeps the draft across a rebuild until explicitly discarded', async () => {
+  const f = await editFile();
+  f.holdWrite = Promise.withResolvers();
+  const saving = f.active.saveFile(false);
+  f.active.performUndo();
+  assert.equal(f.page.files.draft?.text, 'old');
+  await f.mount();
+  const restored = f.editor();
+  assert.ok(saveButton(restored));
+  restored.handleCancelTap();
+  controls(restored).find(button => button.label === restored.copy().dontSave).press();
+  f.holdWrite.resolve();
+  await saving;
   await f.mount();
   assert.equal(f.page.editing, false);
 });

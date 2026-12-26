@@ -118,6 +118,7 @@ export struct FileEditorPage {
   @State private text: string = '';
   @State private savedText: string = '';
   @State private currentVersion: string = '';
+  @State private saveUnconfirmed: boolean = false;
   @State private saving: boolean = false;
   @State private errorText: string = '';
   @State private selStart: number = 0;
@@ -139,6 +140,7 @@ export struct FileEditorPage {
 
   aboutToAppear(): void {
     this.text = this.access?.draftText ?? this.initialText;
+    this.saveUnconfirmed = this.access?.saveUnconfirmed ?? false;
     this.savedText = this.initialText;
     this.currentVersion = this.initialVersion;
   }
@@ -152,11 +154,13 @@ export struct FileEditorPage {
   }
 
   private isDirty(): boolean {
-    return this.text !== this.savedText;
+    return this.saveUnconfirmed || this.text !== this.savedText;
   }
 
-  private rememberDraft(): void {
-    this.access?.remember?.(this.text, this.savedText, this.currentVersion);
+  private rememberDraft(unconfirmed: boolean = this.saveUnconfirmed): void {
+    if (this.access === undefined) return;
+    this.saveUnconfirmed = unconfirmed;
+    this.access.remember?.(this.text, this.savedText, this.currentVersion, unconfirmed);
   }
 
   private lineChanges(): EditorLineChanges {
@@ -324,12 +328,13 @@ export struct FileEditorPage {
     this.saving = true;
     this.errorText = '';
     try {
-      const written = await this.fileAccess().write(submittedText, forceOverwrite ? null : this.currentVersion);
+      const written = await this.fileAccess().write(submittedText, forceOverwrite ? null : this.currentVersion,
+        (unconfirmed: boolean): void => this.rememberDraft(unconfirmed));
       const nextVersion = written.version;
       const nextSize = written.size;
       this.currentVersion = nextVersion;
       this.savedText = submittedText;
-      this.rememberDraft();
+      this.rememberDraft(false);
       this.conflictConfirmOpen = false;
       this.unsavedConfirmOpen = false;
       if (this.isDirty()) this.closeAfterSave = false;
@@ -366,7 +371,7 @@ export struct FileEditorPage {
       this.text = nextText;
       this.savedText = nextText;
       this.currentVersion = nextVersion;
-      this.rememberDraft();
+      this.rememberDraft(false);
       this.undoStack = [];
       this.redoStack = [];
       this.suppressUndoPush = false;
