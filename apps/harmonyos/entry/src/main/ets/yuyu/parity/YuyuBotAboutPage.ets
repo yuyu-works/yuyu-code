@@ -102,7 +102,7 @@ export struct YuyuBotAboutPage {
   }
 
   private taskNote(): string {
-    if (this.waiting > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(this.waiting));
+    if (this.waiting > 0) return this.waiting === 1 ? stringsFor(this.language).homeNeedYouOne : stringsFor(this.language).homeNeedYou.replace('%d', String(this.waiting));
     const w = botAboutWords(this.language);
     return this.working > 0 ? w.working.replace('{n}', String(this.working)) :
       w.today.replace('{n}', String(this.today));

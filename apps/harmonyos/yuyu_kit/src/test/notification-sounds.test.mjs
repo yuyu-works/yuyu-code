@@ -120,11 +120,24 @@ test('a reached plan limit sounds like an error, and news with a notification so
   assert.equal(phone.played.length, 1);
 });
 
+test('the waiting notification uses the same count in its title and hidden details', async () => {
+  const phone = controller();
+  const app = phone.start();
+  app.createWantAgent = async () => undefined;
+  const { systemTabletStrings } = load('theme/SystemTabletStrings.ets');
+  for (const [lang, count, expected] of [['en', 1, '1 needs you'], ['en', 2, '2 need you'], ['zh-CN', 1, '1 项等你处理']]) {
+    await app.publishWaitingSummary([], count, systemTabletStrings(lang), lang === 'zh-CN');
+    const { title, text } = phone.notices.at(-1).content.normal;
+    assert.equal(title, expected);
+    assert.ok(text.startsWith(expected + ' · '));
+  }
+});
+
 test('the count of waiting requests is silent once they have a tone of their own', async () => {
   const phone = controller();
   const app = phone.start();
   app.createWantAgent = async () => undefined;
-  const copy = { notifNeedYouCount: '{n}', notifHiddenSummary: '{n}', notifActionViewAll: '' };
+  const copy = load('theme/SystemTabletStrings.ets').systemTabletStrings('en');
   await app.publishWaitingSummary([], 2, copy);
   app.setSoundChoice('approval', 'glass');
   await app.publishWaitingSummary([], 2, copy);

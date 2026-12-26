@@ -56,7 +56,7 @@ import type { AppStore } from '../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
-import { projectStrings } from '../theme/ProjectStrings';
+import { projectStrings, projectWaitingCount } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
@@ -636,7 +636,7 @@ export struct HomeSessionsTab {
       readyCount += projects[i].unreadSessions.length + projects[i].unreadTasks.length;
     }
     const parts: string[] = [];
-    if (needsCount > 0) parts.push(ps.needsYouCount.replace('{n}', String(needsCount)));
+    if (needsCount > 0) parts.push(projectWaitingCount(this.lang(), needsCount));
     if (runningCount > 0) parts.push(ps.runningCount.replace('{n}', String(runningCount)));
     if (readyCount > 0) parts.push(ps.readyCount.replace('{n}', String(readyCount)));
     if (parts.length > 0) return parts.join(' · ');
@@ -1286,7 +1286,7 @@ export struct HomeSessionsTab {
 
       if (!this.isHostGroupOpen(group.host.id)) {
         if (group.waitingCount > 0) {
-          Text(projectStrings(this.lang()).needsYouCount.replace('{n}', String(group.waitingCount)))
+          Text(projectWaitingCount(this.lang(), group.waitingCount))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.att);

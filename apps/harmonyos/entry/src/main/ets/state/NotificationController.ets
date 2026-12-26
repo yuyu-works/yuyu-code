@@ -960,8 +960,8 @@ class NotificationController {
     copy: SystemTabletStrings,
     zh: boolean = false,
   ): Promise<void> {
-    const title = copy.notifNeedYouCount.replace('{n}', String(totalWaiting));
-    let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
+    const title = totalWaiting === 1 ? copy.notifNeedYouCountOne : copy.notifNeedYouCount.replace('{n}', String(totalWaiting));
+    let body = copy.notifHiddenSummary.replace('{title}', title);
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
       const firstReq = first.request?.asks ?? first.request;

@@ -29,6 +29,7 @@ export interface ProjectStrings {
   allComputers: string;
   computersTitle: string;
   ofOnline: string;
+  needsYouCountOne: string;
   needsYouCount: string;
   runningCount: string;
   sameNetwork: string;
@@ -256,7 +257,8 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   allComputers: 'All computers',
   computersTitle: 'Computers',
   ofOnline: '{online} of {total} online',
-  needsYouCount: '{n} needs you',
+  needsYouCountOne: '1 needs you',
+  needsYouCount: '{n} need you',
   runningCount: '{n} running',
   sameNetwork: 'Local network',
   yourRelay: 'Your relay',
@@ -477,6 +479,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   allComputers: '全部电脑',
   computersTitle: '电脑',
   ofOnline: '{online}/{total} 台在线',
+  needsYouCountOne: '1 项待处理',
   needsYouCount: '{n} 项待处理',
   runningCount: '{n} 运行中',
   sameNetwork: '局域网',
@@ -675,6 +678,11 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   subSessionOf: '「{parent}」的子会话',
   archivedReadOnlyBar: '已归档 · 只读',
 };
+
+export function projectWaitingCount(lang: AppLanguage, count: number): string {
+  const copy = projectStrings(lang);
+  return count === 1 ? copy.needsYouCountOne : copy.needsYouCount.replace('{n}', String(count));
+}
 
 export function projectStrings(lang: AppLanguage): ProjectStrings {
   return lang === 'zh-CN' ? ZH_PROJECT_STRINGS : EN_PROJECT_STRINGS;

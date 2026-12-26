@@ -152,6 +152,10 @@ test('the full page keeps the profile, panels and settings in order in both lang
   assert.match(textOn(page), /任务 今天 1 条/);
   page.store.bots = [{ ...bot, needsYouCount: 3 }];
   assert.match(textOn(page), /任务 3 个等你/);
+  page.language = 'en';
+  assert.match(textOn(page), /Tasks 3 need you/);
+  page.store.bots = [{ ...bot, needsYouCount: 1 }];
+  assert.match(textOn(page), /Tasks 1 needs you/);
 });
 
 test('actions use the displayed computer and Bot, including the existing authorization and files pages', () => {

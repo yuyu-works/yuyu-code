@@ -200,7 +200,10 @@ export struct YuyuNeedPage {
 
   private title(): string {
     const n = this.view.waiting.length + this.view.teams.length;
-    if (this.isWide && n > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(n));
+    if (this.isWide && n > 0) {
+      const s = stringsFor(this.language);
+      return n === 1 ? s.homeNeedYouOne : s.homeNeedYou.replace('%d', String(n));
+    }
     return overviewStrings(this.language).title;
   }
 

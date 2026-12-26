@@ -499,7 +499,7 @@ struct ComputerRowItem {
               if (this.runningCount > 0) {
                 Span(' · ').fontColor(this.palette.ink3);
               }
-              Span(`${this.needsYouCount}${this.strings.hostsNeedsYouSuffix}`)
+              Span(this.needsYouCount + (this.needsYouCount === 1 ? this.strings.hostsNeedsYouSuffix : this.strings.hostsNeedYouSuffix))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att);
             }

@@ -457,7 +457,7 @@ export struct SubSessionsPage {
     const waiting = this.waitingChildren().length;
     const running = this.runningChildren().length;
     const parts: string[] = [];
-    if (waiting > 0) parts.push(copy.subSessionsNeedsYou.replace('{count}', `${waiting}`));
+    if (waiting > 0) parts.push(waiting === 1 ? copy.subSessionsNeedsYouOne : copy.subSessionsNeedsYou.replace('{count}', `${waiting}`));
     if (running > 0) parts.push(copy.subSessionsRunning.replace('{count}', `${running}`));
     return parts.join(' · ');
   }

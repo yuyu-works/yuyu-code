@@ -154,7 +154,7 @@ export struct YuyuComputersPage {
     if (row.state === 'reading') return sessionStrings(s.language).loading;
     if (!row.counts || !row.online) return '';
     const parts: string[] = [];
-    if (row.counts.waiting) parts.push(row.counts.waiting + s.hostsNeedsYouSuffix);
+    if (row.counts.waiting) parts.push(row.counts.waiting + (row.counts.waiting === 1 ? s.hostsNeedsYouSuffix : s.hostsNeedYouSuffix));
     if (row.counts.running) parts.push(row.counts.running + s.hostsRunningSuffix);
     return parts.join(' · ');
   }

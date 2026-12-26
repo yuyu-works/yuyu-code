@@ -98,6 +98,7 @@ export interface YuyuStrings {
   hostsRelayLabel: string;
   hostsRunningSuffix: string;
   hostsNeedsYouSuffix: string;
+  hostsNeedYouSuffix: string;
   hostsProjectOne: string;
   hostsProjectMany: string;
   hostsSessionOne: string;
@@ -183,6 +184,7 @@ export interface YuyuStrings {
   greetAfternoon: string;
   greetEvening: string;
   greetLate: string;
+  homeNeedYouOne: string;
   homeNeedYou: string;
   homeRunning: string;
   homeReady: string;
@@ -759,6 +761,7 @@ const EN_STRINGS: YuyuStrings = {
   hostsRelayLabel: 'Official relay',
   hostsRunningSuffix: ' running',
   hostsNeedsYouSuffix: ' needs you',
+  hostsNeedYouSuffix: ' need you',
   hostsProjectOne: ' project',
   hostsProjectMany: ' projects',
   hostsSessionOne: ' session',
@@ -838,6 +841,7 @@ const EN_STRINGS: YuyuStrings = {
   greetAfternoon: 'Good afternoon',
   greetEvening: 'Good evening',
   greetLate: 'Up late',
+  homeNeedYouOne: '1 needs you',
   homeNeedYou: '%d need you',
   homeRunning: '%d running',
   homeReady: '%d ready',
@@ -1409,6 +1413,7 @@ const ZH_STRINGS: YuyuStrings = {
   hostsRelayLabel: '官方中继',
   hostsRunningSuffix: ' 个运行中',
   hostsNeedsYouSuffix: ' 个等你处理',
+  hostsNeedYouSuffix: ' 个等你处理',
   hostsProjectOne: ' 个项目',
   hostsProjectMany: ' 个项目',
   hostsSessionOne: ' 个会话',
@@ -1488,6 +1493,7 @@ const ZH_STRINGS: YuyuStrings = {
   greetAfternoon: '下午好',
   greetEvening: '晚上好',
   greetLate: '夜深了',
+  homeNeedYouOne: '1 个等你',
   homeNeedYou: '%d 个等你',
   homeRunning: '%d 个运行中',
   homeReady: '%d 个已就绪',
