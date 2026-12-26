@@ -69,6 +69,7 @@ function installable(route: InstallRoute): boolean {
 function useOffer(
   harness: HarnessId,
   open: boolean,
+  location: string | null,
 ): { offer: InstallOffer | null; error: string | null } {
   const { request, useAgentsStore } = useHostScope()
   const environment = useAgentsStore((s) => s.environment)
@@ -87,7 +88,7 @@ function useOffer(
     return () => {
       current = false
     }
-  }, [request, harness, open, environment, state])
+  }, [request, harness, open, environment, state, location])
   return answer
 }
 
@@ -103,7 +104,8 @@ function InstallDialog({
   const { useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common', 'yuyu'])
   const status = useAgentsStore((s) => s.byId[harness])
-  const { offer, error: offerError } = useOffer(harness, open)
+  const location = useSettingsStore((s) => s.settings.agentInstall?.location ?? null)
+  const { offer, error: offerError } = useOffer(harness, open, location)
   const [picked, setPicked] = useState<InstallRoute['id'] | null>(null)
   const { reload, reloading, outcome, error: reloadError } = useEnvironmentReload()
   if (!status) return null
@@ -174,6 +176,14 @@ function InstallDialog({
             </p>
           )}
           {route && <Facts route={route} />}
+          {location &&
+            !again &&
+            route &&
+            (route.id === 'script' || route.id === 'winget' || route.id === 'brew') && (
+              <p className="kettu-sd__hint">
+                {t('harnesses.install.vendorFolder', { method: routeName(t, route) })}
+              </p>
+            )}
           {route?.command && <CommandField route={route} />}
           {route && route.id !== 'copy' && !again && status.installNotice && (
             <p className="kettu-sd__text" data-selectable="">

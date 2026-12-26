@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MarketServer, McpSpec } from '@shared/marketplace'
+import { withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { pluginItemId } from '@shared/plugins'
 import { withPluginSecrets } from './plugin-keys'
 import {
@@ -54,7 +55,7 @@ const sent = (item: MarketServer) => {
 describe('the secrets of a plugin its servers name', () => {
   it('are filled in once, beside the variables of the user', () => {
     expect(sent(server(http('Bearer {{secret:more}}')))).toBe('Bearer more-of-mine')
-    expect(sent(server(http('${HOME} {{secret:token}}')))).toBe(
+    expect(sent(withConfirmedKeys(server(http('${HOME} {{secret:token}}'))))).toBe(
       '/home/me mine-${HOME}-{{secret:more}}',
     )
     const item = server(stdio('{{secret:more}}'))

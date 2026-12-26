@@ -154,9 +154,7 @@ export function addedAccess(
     const beforeDigest = beforeServerDigests?.[srv.name]
     if (!prev) {
       servers.push({
-        name: srv.name,
-        type: srv.type,
-        runs: srv.runs,
+        ...srv,
         change: 'added',
         ...(afterDigest ? { digest: afterDigest } : {}),
       })
@@ -168,10 +166,11 @@ export function addedAccess(
       (afterDigest !== undefined && beforeDigest !== afterDigest)
     if (changed) {
       servers.push({
-        name: srv.name,
-        type: srv.type,
-        runs: srv.runs,
+        ...srv,
         change: 'changed',
+        ...(prev.type !== 'stdio' && srv.type !== 'stdio' && prev.runs !== srv.runs
+          ? { previousUrl: prev.runs }
+          : {}),
         ...(afterDigest ? { digest: afterDigest } : {}),
       })
     }

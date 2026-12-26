@@ -28,6 +28,7 @@ struct MarkdownText: View {
   var onReply: ((String) -> Void)?
   /// False leaves a long press to the view around it, as the user's bubble has its own menu.
   var selectsText = true
+  var animatesReferences = true
   /// The message is still being written: its last block may be cut short, so a diagram or a
   /// picture there stays code until it is done.
   var streaming = false
@@ -272,6 +273,7 @@ struct MarkdownText: View {
         DocumentTableView(
           table: table,
           selectable: selectable,
+          animatesReferences: animatesReferences,
           onReply: onReply,
           context: context,
           pr: pr
@@ -349,7 +351,7 @@ struct MarkdownText: View {
       font: drawn.font.fontName, size: drawn.font.pointSize, spacing: drawn.spacing, dark: colorScheme == .dark,
       pr: pr, repository: drawn.context.repository, references: drawn.context.enabled,
       table: drawn.context.table.map(ObjectIdentifier.init), words: marks.words, current: marks.current,
-      comments: marks.comments)
+      comments: marks.comments, animatesReferences: animatesReferences)
     let key = RunKey(
       blocks: Array(drawn.parsed[range]),
       leads: range.map { Self.listIndent($0, in: drawn.parsed, font: drawn.font) }, look: look)
@@ -392,6 +394,7 @@ struct MarkdownText: View {
     let words: [String]
     let current: Bool
     let comments: [String]
+    let animatesReferences: Bool
   }
 
   /// A run's blocks, their indents and look, to find the text made of them before.
@@ -492,7 +495,7 @@ struct MarkdownText: View {
       text.append(
         ReplyAttributes(
           font: blockFont, color: UIColor(color), strike: strike, pr: pr, references: drawn.context, traits: traits,
-          lookups: lookups
+          lookups: lookups, animatesReferences: animatesReferences
         ).make(block.text))
       let first = NSMutableParagraphStyle()
       first.lineSpacing = ReplyType.lineSpacing(blockFont)
@@ -714,15 +717,17 @@ struct MarkdownText: View {
     let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
     return marks.apply(
       to: ReplyAttributes(
-        font: font, color: UIColor(color), strike: strike, pr: pr, references: context, traits: traits
+        font: font, color: UIColor(color), strike: strike, pr: pr, references: context, traits: traits,
+        animatesReferences: animatesReferences
       ).make(text))
   }
 
   /// A block's runs as one text, with a link's site or file icon before it: a gray globe for a site
   /// without one.
-  private func inline(_ text: AttributedString, _ context: ReferenceContext, leading: Bool = false) -> Text {
+  private func inline(_ text: AttributedString, _ context: ReferenceContext, leading: Bool = false) -> some View {
     let text = marks.apply(to: text)
     var parts: [Text] = []
+    var dots = InlineRunningMarks(live: animatesReferences)
     var first = leading && chips
     var chip: (id: Int, parts: [Text])?
     for run in text.runs {
@@ -735,7 +740,8 @@ struct MarkdownText: View {
       if let ref {
         first = false
         let drawn = ref.text(
-          piece, points: UIFont.preferredFont(forTextStyle: .callout).pointSize, dark: colorScheme == .dark)
+          piece, points: UIFont.preferredFont(forTextStyle: .callout).pointSize, dark: colorScheme == .dark, dots: &dots
+        )
         if chips, let id = ref.chip {
           chip = (id, (chip?.parts ?? []) + [drawn])
         } else {
@@ -840,7 +846,7 @@ struct MarkdownText: View {
     if let chip { parts.append(SentChips.session(chip.parts)) }
     // Balanced binary reduction keeps `Text.Storage` depth O(log N) instead of O(N), preventing
     // main-thread `SIGSEGV` stack overflows on messages with thousands of inline runs or chips.
-    return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
+    return dots.draw(BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: ""))
   }
 
   /// The space above a block. The reply's own text, `em` its size, keeps the desktop's rhythm: a

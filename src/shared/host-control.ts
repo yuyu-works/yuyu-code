@@ -513,6 +513,7 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
+  | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
@@ -877,6 +878,7 @@ export type HostToMain =
       projectPath: string
       /** A tab of the user's they just allowed the agent. */
       allowTab?: string
+      allowTabOnce?: string
       /** 用户刚刚批准切换的外部浏览器目标 ID。 */
       allowTarget?: string
       /** 用户刚刚批准的单次本地文件上传审批令牌。 */
