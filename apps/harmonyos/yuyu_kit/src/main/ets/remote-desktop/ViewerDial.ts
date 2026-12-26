@@ -4,7 +4,7 @@ import type { CancelSignal } from '../transport/Transport';
 import type { ViewerTrace } from './ViewerTrace';
 import { ViewerRace } from './ViewerRace';
 
-// Only a lost transport or a timed out stream can give another path a turn.
+// Keep transport losses and stream timeouts distinct from a node declining its own route.
 export class ViewerPathLost extends Error {
   readonly problem: Error;
 
@@ -34,7 +34,8 @@ export interface ViewerAttempt {
 // independently. A completed lane can still die while waiting for a preferred way.
 export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
   open: (attempt: ViewerAttempt) => Promise<ClientDataLane>, failure: (lost?: ViewerPathLost) => Error,
-  cancelled: () => Error, recoverable: (error: Error) => boolean, retryNode: (error: Error) => boolean,
+  cancelled: () => Error, recoverable: (error: Error, openingNode: boolean) => boolean,
+  retryNode: (error: Error) => boolean,
   attach?: (lane: ClientDataLane) => Promise<void>): Promise<ClientDataLane> {
   const clock = options.now ?? Date.now;
   const started = clock();
@@ -99,11 +100,14 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         else finish(undefined, path);
       }, (error: Error) => {
         if (done) return;
-        if (!(error instanceof ViewerPathLost)) { finish(error); return; }
         opening = undefined;
-        lost = error;
-        options.trace?.failed(way, 'lost');
-        failed(way, path, error.problem);
+        if (error instanceof ViewerPathLost) {
+          lost = error;
+          options.trace?.failed(way, 'lost');
+          failed(way, path, error.problem);
+        } else if (way === 'rdRelay' && recoverable(error, true)) {
+          failed(way, path, error);
+        } else finish(error);
       });
     };
     const start = (way: DataLaneRoute): void => {
@@ -139,7 +143,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         advance();
       }, (error: Error) => {
         if (path.cancel.signal.aborted) return;
-        if (recoverable(error)) failed(way, path, error);
+        if (recoverable(error, false)) failed(way, path, error);
         else finish(error);
       });
     };

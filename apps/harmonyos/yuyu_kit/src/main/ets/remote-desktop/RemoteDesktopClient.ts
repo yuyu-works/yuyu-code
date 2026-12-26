@@ -250,12 +250,14 @@ export class RemoteDesktopBinarySession {
         pending.video = await candidate.openStreams(meta, options.signal);
         session = candidate;
       } catch (cause) {
+        // Retiring the node can close control before the video rejection reaches this catch.
+        if (cause instanceof LaneRequestError && cause.code !== 'timeout') throw cause;
         const error = pending.error ?? (cause instanceof Error ? cause : new Error('Desktop setup failed'));
         if (options.signal?.aborted || error instanceof DataLaneCancelled || error instanceof DataLaneForbidden ||
           error instanceof DataLaneUnsupported || (error instanceof LaneRequestError && error.code !== 'timeout')) throw error;
         const problem = error instanceof DataLaneFailure ? error : undefined;
-        if (problem && (problem.nodeEnd === 'refused' || problem.relay !== 'node-failed')) throw problem;
-        if (hostAnswers && (problem?.nodeEnd === 'left' || pending.hasLine) &&
+        const refused = problem !== undefined && (problem.nodeEnd === 'refused' || problem.relay !== 'node-failed');
+        if (!refused && hostAnswers && (problem?.nodeEnd === 'left' || pending.hasLine) &&
           await hostAnswers().catch(() => false)) throw new DataLaneForbidden();
         // The host may never have seen this candidate. Keep naming the same viewer until both streams open.
         meta.takeOver = undefined;
@@ -264,6 +266,7 @@ export class RemoteDesktopBinarySession {
           meta.mode = 'view';
           sink.keepViewOnly?.();
         }
+        if (refused) throw error;
         throw new ViewerPathLost(error);
       }
     };

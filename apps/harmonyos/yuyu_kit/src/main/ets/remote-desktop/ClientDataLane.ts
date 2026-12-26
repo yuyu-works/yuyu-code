@@ -428,8 +428,16 @@ export class ClientDataLane {
       };
       return connect(path.way, attempt, path);
     }, lost => lost && !nodeError && !skipped ? lost : failure(),
-      () => new DataLaneCancelled(), error => error instanceof DataLaneFailure &&
-      !(error.relay === 'account-limit' && options.lastRoute === 'rdRelay'),
+      () => new DataLaneCancelled(), (error, openingNode) => {
+        if (!(error instanceof DataLaneFailure)) return false;
+        if (openingNode) {
+          // A node can decline its own streams without refusing the desktop on other paths.
+          nodeError = error;
+          options.trace?.failed('rdRelay', error.nodeEnd ?? error.relay);
+          return true;
+        }
+        return !(error.relay === 'account-limit' && options.lastRoute === 'rdRelay');
+      },
       error => error instanceof DataLaneFailure && error.relay === 'node-failed' &&
         error.nodeEnd !== 'refused' && options.canRetryNode?.() === true, viewer?.attach);
     if (stage !== winner.route) show(winner.route, winner.nodeName);
