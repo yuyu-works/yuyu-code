@@ -174,6 +174,7 @@ import {
   selectTurnCompletionRequest,
   ShareAccount,
   shareAccountOf,
+  isShareRefusal,
   ShareAttemptError,
   sharedDraftState,
   SharedDraftState,
@@ -5773,9 +5774,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.botShareQueue().retry(shareId);
   }
 
+  get sharesBlocked(): boolean {
+    return this.isAppLocked() || securityLock.canProcessShares === false ||
+      (!this.foreground && securityLock.snapshot().enabled);
+  }
+
   private canProcessShares(): boolean {
-    if (!this.isAppLocked() && securityLock.canProcessShares !== false &&
-      (this.foreground || !securityLock.snapshot().enabled)) return true;
+    if (!this.sharesBlocked) return true;
     this.sharesPaused = true;
     return false;
   }
@@ -5852,7 +5857,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return result.attachment;
     } catch (error) {
       if (isUnsentHostRequest(error as Error) || error instanceof HostRequestNotStarted) throw error as Error;
-      if (error instanceof HostCallError && error.code !== 'internal' && !mayHaveArrived(error)) throw error;
+      if (error instanceof HostCallError && isShareRefusal(error.code)) throw error as Error;
       throw new Error(unconfirmed);
     }
   }
@@ -12560,7 +12565,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (share) {
-        if (!dispatched || isUnsentHostRequest(error as Error) || error instanceof HostCallError) {
+        if (!dispatched || error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error) ||
+          (error instanceof HostCallError && isShareRefusal(error.code))) {
           if (sameVersion() && !previous.some((send: SharedSessionSend): boolean => send.requestId === requestId)) {
             this.changeDraft(key, { shareSends: previous });
             this.flushDraft(key);

@@ -91,6 +91,10 @@ const SEND_REFUSALS: Set<string> = new Set([
   'restricted', 'forbidden', 'permission_denied', 'conflict',
 ]);
 
+export function isShareRefusal(code: string): boolean {
+  return SEND_REFUSALS.has(code);
+}
+
 function withStatus(
   item: QueuedBotShare,
   status: QueuedBotShareStatus,
@@ -124,7 +128,7 @@ export function shareAfterFailure(
   if (!dispatched && error.mayHaveArrived === true) {
     return withStatus(item, 'failed', { kind: 'attachment_uncertain' });
   }
-  if (error.code !== undefined && (!dispatched || SEND_REFUSALS.has(error.code))) {
+  if (error.code !== undefined && (!dispatched || isShareRefusal(error.code))) {
     const refused: ShareFailure = { kind: 'refused', code: error.code };
     if (error.reason !== undefined) refused.reason = error.reason;
     if (error.message !== undefined) refused.message = error.message;

@@ -720,3 +720,36 @@ test('choosing New session with an assistant hides handoff until another destina
   await press(page, CANCEL);
   assert.deepEqual(ends, ['paused']);
 });
+
+for (const action of ['handed_over', 'drafted']) {
+  test('a completed ' + action + ' share stays private when access changes', async () => {
+    const mac = paired({ signal: 'offline' });
+    const { page, ends } = sharing(mac, shared([note]));
+    mac.store.connections.get('h1').setDesktopLocked = () => {};
+    const complete = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const method = action === 'drafted' ? 'saveSharedToDraft' : 'handOverToBot';
+    mac.store[method] = () => { started.resolve(); return complete.promise; };
+    const submitting = action === 'drafted' ? page.submitSaveDraft() : page.submitHandToIt();
+    await started.promise;
+    mac.store.setDesktopLocked(true);
+    complete.resolve(true);
+    await submitting;
+    assert.deepEqual(ends, [action]);
+    assert.deepEqual(mac.told, []);
+    assert.equal(page.submitting, false);
+  });
+}
+
+test('a covered share sheet leaves its original item available', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.connections.get('h1').setDesktopLocked = () => {};
+  mac.store.setDesktopLocked(true);
+  await page.submitHandToIt();
+  await page.submitSaveDraft();
+  assert.deepEqual(ends, []);
+  assert.deepEqual(mac.store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
+  assert.deepEqual(mac.told, []);
+});
