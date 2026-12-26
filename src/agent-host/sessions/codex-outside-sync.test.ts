@@ -703,7 +703,7 @@ describe('manual history reload', () => {
     const saved = [prompt('e:1', 'ts:123'), makeTurnEntries(1, '', 'One')[1]!]
     const check = original(saved)
     const more = makeTurnEntries(2, 'More', 'Two')
-    const native = [prompt('pi:p1:1', 'p1'), prompt('pi:p2:1', 'p2'), saved[1]!, ...more]
+    const native = [prompt('pi:p1:1', 'p1'), prompt('pi:p2:1', 'p2', 'New'), saved[1]!, ...more]
     const { sessions, id, threads, fake } = await cached('pi', saved, replay(native))
     fake.connection.replayHistory = async (_id, _cwd, target, options) => {
       options.promptAlias?.('p1', 'ts:123')
