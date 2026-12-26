@@ -8,6 +8,12 @@ function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
+export function closeTerminalHint(language: string): string {
+  return isZh(language)
+    ? '关闭终端会停止其中正在运行的命令。'
+    : 'Closing this terminal stops any command running in it.';
+}
+
 /** Banner title while a message handing the session to another agent is in flight. */
 export function handingOverToText(language: string, agent: string): string {
   return isZh(language) ? `正在交给 ${agent}…` : `Handing over to ${agent}…`;
