@@ -1,7 +1,7 @@
 import CoreText
-import SwiftUI
 import YuyuHighlight
 import YuyuKit
+import SwiftUI
 
 /// The agent's Markdown in the system font, drawn natively from Foundation's parse: block
 /// structure from each run's presentation intent, inline styles from the attributed runs, and
@@ -351,7 +351,7 @@ struct MarkdownText: View {
       font: drawn.font.fontName, size: drawn.font.pointSize, spacing: drawn.spacing, dark: colorScheme == .dark,
       pr: pr, repository: drawn.context.repository, references: drawn.context.enabled,
       table: drawn.context.table.map(ObjectIdentifier.init), words: marks.words, current: marks.current,
-      comments: marks.comments)
+      comments: marks.comments, animatesReferences: animatesReferences)
     let key = RunKey(
       blocks: Array(drawn.parsed[range]),
       leads: range.map { Self.listIndent($0, in: drawn.parsed, font: drawn.font) }, look: look)
@@ -394,6 +394,7 @@ struct MarkdownText: View {
     let words: [String]
     let current: Bool
     let comments: [String]
+    let animatesReferences: Bool
   }
 
   /// A run's blocks, their indents and look, to find the text made of them before.
@@ -494,7 +495,7 @@ struct MarkdownText: View {
       text.append(
         ReplyAttributes(
           font: blockFont, color: UIColor(color), strike: strike, pr: pr, references: drawn.context, traits: traits,
-          lookups: lookups
+          lookups: lookups, animatesReferences: animatesReferences
         ).make(block.text))
       let first = NSMutableParagraphStyle()
       first.lineSpacing = ReplyType.lineSpacing(blockFont)
@@ -716,7 +717,8 @@ struct MarkdownText: View {
     let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
     return marks.apply(
       to: ReplyAttributes(
-        font: font, color: UIColor(color), strike: strike, pr: pr, references: context, traits: traits
+        font: font, color: UIColor(color), strike: strike, pr: pr, references: context, traits: traits,
+        animatesReferences: animatesReferences
       ).make(text))
   }
 
@@ -1285,8 +1287,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
     let raw = MarkdownHtmlComments.strip(String(part))
-    let prepared = keepingLineBreaks(
-      MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
+    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
     let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks

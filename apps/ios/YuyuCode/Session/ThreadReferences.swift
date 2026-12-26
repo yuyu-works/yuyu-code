@@ -1,6 +1,6 @@
+import YuyuKit
 import SwiftUI
 import UIKit
-import YuyuKit
 
 extension EnvironmentValues {
   /// Finds the sessions and Bot requests a thread's text names; nil outside a thread, where a
@@ -250,9 +250,7 @@ final class ThreadRefDirectory {
 
   private static func state(_ record: ThreadRefRecord, _ mark: ThreadRefMark) -> String {
     // Delivered work that waits for a choice needs the user, whatever its own status says.
-    if let request = record.request, mark != .waiting {
-      return BotV2Labels.requestStatusLabel(request.status, of: request).text
-    }
+    if let request = record.request, mark != .waiting { return BotV2Labels.requestStatusLabel(request.status, of: request).text }
     return mark.label
   }
 
@@ -378,12 +376,15 @@ extension ReplyAttributes {
     attributes[.link] = link
     switch part.role {
     case .mark(let mark, let spoken):
-      let (image, key) = mark.image(points: font.pointSize, dark: traits.userInterfaceStyle == .dark)
+      let running = animatesReferences && mark == .running
+      let (image, key) = mark.image(
+        points: font.pointSize, dark: traits.userInterfaceStyle == .dark, placeholder: running)
       let attachment = KeyedTextAttachment(image: image, cacheKey: key + spoken)
       attachment.accessibilityLabel = spoken + ", "
       attachment.bounds = CGRect(
         x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
       let out = NSMutableAttributedString(attachment: attachment)
+      if running { out.addAttribute(ThreadRefs.markKey, value: mark.rawValue, range: NSRange(location: 0, length: 1)) }
       // No line ends between the mark and its title.
       out.append(NSAttributedString(string: "\u{202F}"))
       attributes[.link] = nil

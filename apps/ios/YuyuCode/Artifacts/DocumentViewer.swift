@@ -1,8 +1,8 @@
 import CoreText
 import ImageIO
+import YuyuKit
 import SwiftUI
 import UIKit
-import YuyuKit
 
 // The document type drawn natively, as the desktop's viewer draws it with its chat's Markdown: the
 // same renderer as the agent's replies, in a reading column, with the document's tables and its
@@ -447,7 +447,7 @@ struct DocumentTableView: View {
       lineSpacing: isHeader ? 3 : 4,
       pr: pr,
       references: context,
-      traits: traits
+      traits: traits, animatesReferences: animatesReferences
     ).make(cell)
     return marks.apply(to: attributed)
   }

@@ -77,7 +77,23 @@ public struct ThreadRefRecord: Hashable, Sendable {
 public enum ThreadRefs {
   public static let markKey = NSAttributedString.Key("KettuThreadRefMark")
 
-  public static func runningOffsets(in text: NSAttributedString) -> [Int] { [] }
+  /// UTF-16 positions in the finished text, after list markers and comment badges are inserted.
+  /// Look up attributes only at attachment characters, even when adjacent marks share one run.
+  public static func runningOffsets(in text: NSAttributedString) -> [Int] {
+    let string = text.string as NSString
+    var offsets: [Int] = []
+    var start = 0
+    while start < string.length {
+      let range = NSRange(location: start, length: string.length - start)
+      let at = string.range(of: ReplyAccessibilityText.attachmentCharacter, options: .literal, range: range).location
+      guard at != NSNotFound else { break }
+      if text.attribute(markKey, at: at, effectiveRange: nil) as? String == ThreadRefMark.running.rawValue {
+        offsets.append(at)
+      }
+      start = at + 1
+    }
+    return offsets
+  }
 
   /// Schemes recognized on session and request reference links (`kettu` and this app's own).
   public static let schemes = ["kettu", YuyuBrand.urlScheme]

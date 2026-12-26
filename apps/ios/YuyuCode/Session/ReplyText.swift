@@ -1,6 +1,6 @@
+import YuyuKit
 import SwiftUI
 import UIKit
-import YuyuKit
 
 /// The reply's type: 16 points that follow Dynamic Type, at the desktop's line height.
 enum ReplyType {
