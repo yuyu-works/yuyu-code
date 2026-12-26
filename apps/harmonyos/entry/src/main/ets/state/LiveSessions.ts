@@ -140,6 +140,7 @@ import type { AutoCompactSettings } from './SessionInfoModel';
 import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+import { withSessionChanges } from './SessionUpdates';
 
 export type { AttachmentRecord } from '../../../../../yuyu_kit/src/main/ets/index';
 export type { AgentStartOptions } from './BotProtocol';
@@ -2488,6 +2489,8 @@ export class LiveSessions {
   private nextId: number = 1;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
+  private setupFailures: Map<string, number> = new Map();
+  private nextSetupFailure: number = 1;
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
   private agentNames: Map<string, string> = new Map();
@@ -3328,6 +3331,20 @@ export class LiveSessions {
 
   sideAgents(sessionId: string): LiveSessionRequest {
     return this.request('sessions.sideAgents', { sessionId: identifier(sessionId) });
+  }
+
+  setupFailureRevision(sessionId: string): number {
+    return this.setupFailures.get(sessionId) ?? 0;
+  }
+
+  // A state-only snapshot may predate other changes. Keep just the worktree, on the latest summary.
+  worktreeSetupEvent(update: LiveSessionUpdate): WireObject {
+    const session = update.sessionState;
+    const previous = session === undefined ? undefined : this.summaries.get(session.id);
+    if (previous === undefined || !session?.worktree?.state) throw new Error('Missing worktree state');
+    const raw = object(object(update.result).session);
+    const summary = withSessionChanges(previous, { worktree: raw.worktree });
+    return { type: 'session.summary', summary };
   }
 
   worktreeSetupLog(sessionId: string, from?: number): LiveSessionRequest {
@@ -4499,6 +4516,7 @@ export class LiveSessions {
   reset(): void {
     this.pending.clear();
     this.summaries.clear();
+    this.setupFailures.clear();
     this.summaryCache.clear();
     this.threads.clear();
     this.buffered.clear();
@@ -4781,6 +4799,10 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
+        // The host can coalesce setup and failure into one event identical to the last failure.
+        if (optionalObject(summary.worktree)?.state === 'setup-failed') {
+          this.setupFailures.set(identifier(summary.id), this.nextSetupFailure++);
+        }
         for (const pending of this.pending.values()) {
           if (pending.request.params?.sessionId === summary.id) pending.summary = summary;
         }
@@ -6131,6 +6153,9 @@ export class LiveSessions {
       const mapped = this.mapSummary(summary);
       all.push(mapped);
       byId.set(mapped.id, mapped);
+    }
+    for (const id of this.setupFailures.keys()) {
+      if (byId.get(id)?.worktree?.state !== 'setup-failed') this.setupFailures.delete(id);
     }
     const topLevel: SessionSummary[] = [];
     const subSessions: SessionSummary[] = [];

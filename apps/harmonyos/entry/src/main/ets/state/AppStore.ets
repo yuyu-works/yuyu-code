@@ -10824,6 +10824,20 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  worktreeFailureRevision(id: string): number {
+    const target = this.target(id);
+    return target === undefined ? 0 : target.client.wire.setupFailureRevision(target.id);
+  }
+
+  async recheckWorktreeSetup(id: string, current: () => boolean): Promise<void> {
+    const target = this.setupTarget(id);
+    const opened = this.openGeneration;
+    const update = await target.client.call(target.client.wire.sessionState(target.id));
+    if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
+        !this.isLive(id) || !current()) return;
+    target.client.receive(target.client.wire.worktreeSetupEvent(update));
+  }
+
   canRunWorktreeSetup(id: string): boolean {
     const summary = this.activeSummary;
     return summary?.id === id && summary.worktree?.state === 'setup-failed' && !summary.worktree.externalWorktree &&

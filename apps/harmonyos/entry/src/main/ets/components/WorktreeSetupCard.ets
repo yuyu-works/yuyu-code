@@ -55,6 +55,7 @@ export struct WorktreeSetupCard {
   private asking: boolean = false;
   private boundId: string = '';
   private tree?: SessionWorktree;
+  private failureRevision: number = 0;
   private connection: number = -1;
   private fallback: string = '';
   private generation: number = 0;
@@ -82,6 +83,9 @@ export struct WorktreeSetupCard {
   }
 
   private sameTree(tree?: SessionWorktree): boolean {
+    if (tree?.state === 'setup-failed' && this.store.worktreeFailureRevision(this.sessionId) !== this.failureRevision) {
+      return false;
+    }
     return this.boundId === this.sessionId && (tree?.state ?? '') === this.phase && (tree === this.tree ||
       (tree?.path === this.tree?.path && tree?.branch === this.tree?.branch &&
         tree?.externalWorktree === this.tree?.externalWorktree &&
@@ -101,6 +105,7 @@ export struct WorktreeSetupCard {
     this.problem = sameTree ? (this.pending ? 'unconfirmed' : this.problem) : '';
     this.reset();
     this.boundId = this.sessionId;
+    this.failureRevision = phase === 'setup-failed' ? this.store.worktreeFailureRevision(this.sessionId) : 0;
     this.connection = connection;
     this.phase = phase;
     this.load = online ? 'loading' : 'offline';
@@ -167,17 +172,24 @@ export struct WorktreeSetupCard {
       this.pending = false;
       this.problem = refused ? 'refused' : 'unconfirmed';
     };
+    const current = (): boolean => generation === this.generation && this.sameTree(this.store.activeSummary?.worktree);
     try {
-      const supported = await this.store.runWorktreeSetup(this.sessionId, action,
-        (): boolean => generation === this.generation && this.sameTree(this.store.activeSummary?.worktree));
+      const supported = await this.store.runWorktreeSetup(this.sessionId, action, current);
       if (generation !== this.generation) return;
       if (!supported) {
         this.load = 'unsupported';
         this.pending = false;
         return;
       }
-      // A void reply acknowledges the request. Only a new session summary changes the card.
-      this.wait = setTimeout((): void => failed(false), 15000);
+      // A void reply only acknowledges the action. If its event never arrives, read state once.
+      this.wait = setTimeout((): void => {
+        if (!current()) return;
+        void this.store.recheckWorktreeSetup(this.sessionId, current).then((): void => {
+          if (generation !== this.generation) return;
+          this.sync();
+          if (this.pending) failed(false);
+        }, (): void => failed(false));
+      }, 15000);
     } catch (error) {
       failed(error instanceof HostCallError && error.code !== 'invalid_message');
     }
