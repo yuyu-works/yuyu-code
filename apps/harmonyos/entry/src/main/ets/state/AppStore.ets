@@ -745,6 +745,7 @@ import type {
 import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
+  stagedShareFileExists,
   pendingShares,
   removePendingShare,
   shareOwner,
@@ -5710,7 +5711,8 @@ export class AppStore implements BotGrantLabelStore {
       if (!previous || moving) {
         const held = draft.attachments ?? [];
         const box = this.attachmentDrafts.get(key);
-        if ((box && !box.ready) || held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
+        if (box?.items.some((tile: DraftTile): boolean => !tile.expired && (!tile.record || !!tile.error || !!tile.confirming)) ||
+          held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
           throw new Error('extra');
         }
         const indexes: number[] = [];
@@ -5732,6 +5734,42 @@ export class AppStore implements BotGrantLabelStore {
       }
       if (!current() || !await this.persistDraft(key)) throw new Error('storage');
       if (!current()) throw new Error('stale');
+    } finally {
+      this.importingShares.delete(id);
+    }
+  }
+
+  canReuploadShare(id: string, fileId: string): boolean {
+    const share = pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
+    if (!share?.newSession) return false;
+    const draft = this.loadDraft(this.newDraftKey(id));
+    const index = draft.sharedFileIds?.indexOf(fileId) ?? -1;
+    return draft.attachmentHost === share.hostId && draft.expiredFileIds?.includes(fileId) === true &&
+      index >= 0 && stagedShareFileExists(share.payload.fileItems[index]?.uri ?? '');
+  }
+
+  async reuploadSharedFile(id: string, hostId: string, path: string, fileId: string): Promise<void> {
+    const key = this.newDraftKey(id);
+    const share = this.shareTarget(id, hostId, path);
+    const box = this.attachmentDrafts.get(key);
+    if (!share || !box || this.importingShares.has(id) || !this.canReuploadShare(id, fileId)) throw new Error('stale');
+    const index = this.loadDraft(key).sharedFileIds?.indexOf(fileId) ?? -1;
+    const file = share.payload.fileItems[index];
+    if (!file?.uri) throw new Error('stale');
+    const allowed = this.hostWriteGuard(hostId);
+    const current = (): boolean => allowed() && this.shareTarget(id, hostId, path) === share &&
+      this.attachmentDrafts.get(key) === box && box.items.some((tile: DraftTile): boolean => tile.expired?.id === fileId);
+    this.importingShares.add(id);
+    try {
+      const records = await this.uploadSharedFiles(hostId, [file.uri], [file.title], [file.kind], current);
+      if (!current()) throw new Error('stale');
+      const draft = this.loadDraft(key);
+      const ids = draft.sharedFileIds?.slice() ?? [];
+      if (ids[index] !== fileId) throw new Error('stale');
+      ids[index] = records[0].id;
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
+      box.replaceExpired(fileId, records[0]);
+      if (!await this.persistDraft(key)) throw new Error('share_draft_write');
     } finally {
       this.importingShares.delete(id);
     }
@@ -9018,9 +9056,12 @@ export class AppStore implements BotGrantLabelStore {
       if (this.attachmentDrafts.get(id) !== box || (current && !current())) return;
       if (id === this.activeSessionId) this.activeTiles = box.items;
       if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
-      this.changeDraft(id, { attachments: box.records(), attachmentHost: hostId });
+      const expired = current ? box.items.flatMap((tile: DraftTile): string[] => tile.expired ? [tile.expired.id] : []) : [];
+      this.changeDraft(id, { attachments: box.records(current !== undefined), attachmentHost: hostId,
+        expiredFileIds: expired.length ? expired : undefined });
       this.tileWatchers.get(id)?.();
     }, current);
+    if (current && state.expiredFileIds) box.restoreExpired(state.expiredFileIds);
     this.attachmentDrafts.set(id, box);
     if (id === this.activeSessionId) this.activeTiles = box.items;
     if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;

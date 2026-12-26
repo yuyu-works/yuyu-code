@@ -143,7 +143,13 @@ export struct NewSessionPage {
   onResumeShare: (id: string, hostId?: string, path?: string) => void = () => {};
   @State sharedTiles: DraftTile[] = [];
   private shareBox?: AttachmentDraft;
-  private tilesChanged: () => void = (): void => { this.sharedTiles = this.shareBox?.items ?? []; };
+  @State retryableFiles: DraftTile[] = [];
+  @State reuploading: boolean = false;
+  private tilesChanged: () => void = (): void => {
+    this.sharedTiles = this.shareBox?.items ?? [];
+    this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
+      !!tile.expired && this.store.canReuploadShare(this.shareId, tile.key));
+  };
   onBack: () => void = () => {};
   onCreated: (id: string) => void = () => {};
   onCreatedTask?: (hostId: string, taskId: string) => void;
@@ -538,6 +544,23 @@ export struct NewSessionPage {
   private canAttach(): boolean {
     return !this.starting && this.host() !== undefined &&
       this.tiles().length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
+  }
+
+  private async reuploadSharedFile(key: string): Promise<void> {
+    if (this.reuploading || !this.visible || !this.shareCurrent() || !this.shareId) return;
+    this.reuploading = true;
+    try {
+      await this.store.reuploadSharedFile(this.shareId, this.initialHostId, this.initialProjectPath, key);
+    } catch (error) {
+      if (!this.visible || !this.shareCurrent()) return;
+      const message = (error as Error).message;
+      const copy = personalAgentCopy(this.lang());
+      this.store.showToast(message === 'share_upload_unconfirmed' ? copy.shareUploadUnconfirmed :
+        message === 'share_draft_write' ? copy.shareNotStored : copy.shareReuploadFailed);
+      this.tilesChanged();
+    } finally {
+      this.reuploading = false;
+    }
   }
 
   private async pickAttachment(source: AttachmentSource): Promise<void> {
@@ -1481,6 +1504,15 @@ export struct NewSessionPage {
                 });
               }
             }
+
+            ForEach(this.retryableFiles, (tile: DraftTile) => {
+              Button(personalAgentCopy(this.lang()).shareReupload.replace('{name}', tile.name))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint)
+                .enabled(!this.reuploading && this.store.canUpload(this.initialHostId))
+                .onClick((): void => { void this.reuploadSharedFile(tile.key); });
+            }, (tile: DraftTile): string => tile.key);
 
             if (this.shareUnconfirmed || this.failed) {
               Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed :

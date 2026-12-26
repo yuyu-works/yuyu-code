@@ -55,6 +55,8 @@ export interface SessionDraft {
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
+  /** Still in the draft, but the host no longer holds these attachments. */
+  expiredFileIds?: string[];
   /** A shared session may already exist on the computer. */
   shareUnconfirmed?: boolean;
   shareSend?: PendingSend;
@@ -209,6 +211,9 @@ export function decodeDraft(encoded: string): SessionDraft {
     (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
       value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
         !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
+    (value.expiredFileIds !== undefined && (!Array.isArray(value.expiredFileIds) ||
+      value.expiredFileIds.some((id: string): boolean => typeof id !== 'string' ||
+        !value.attachments?.some((record: AttachmentRecord): boolean => record.id === id)))) ||
     (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
       value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
