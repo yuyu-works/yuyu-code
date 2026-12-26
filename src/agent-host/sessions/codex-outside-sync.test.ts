@@ -547,10 +547,13 @@ describe('manual history reload', () => {
   it.each([true,false])('saves a concurrent report after a history commit (success %s)', async (success) => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
-    const missing = prompt('e:30', 'turn-x','Second')
-    const {sessions,threads,id} = await cached('codex', saved,replay([saved[0]!,missing,saved[1]!]))
+    const {sessions,threads,id} = await cached('codex', saved,async(target)=>{
+      const missing = prompt(target.context().nextId(), 'turn-x','Second')
+      await replay([saved[0]!,missing,saved[1]!])(target)
+    })
     const host = internals(sessions)
     const live = await host.revive(id)
+    const missing = prompt('e:' + (live.counter+1), 'turn-x','Second')
     const gate = deferred<void>()
     const started = deferred<void>()
     const save = threads.store.write.bind(threads.store)
