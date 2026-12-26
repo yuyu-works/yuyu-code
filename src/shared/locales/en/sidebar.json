@@ -571,6 +571,8 @@
     "rename": "Rename…",
     "renameTitle": "Rename session",
     "regenerateTitle": "Regenerate title with AI",
+    "rereadHistory": "Reload history",
+    "historyReloaded": "Conversation history reloaded",
     "regeneratingTitle": "Regenerating title…",
     "regenerateTitleFallback": "{{from}} is unavailable; regenerated title with {{agent}}",
     "newSubSession": "New sub-session",
