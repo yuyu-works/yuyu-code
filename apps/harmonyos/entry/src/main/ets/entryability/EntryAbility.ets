@@ -41,7 +41,7 @@ import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import {
-  initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
+  cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
 } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
@@ -612,10 +612,19 @@ export default class EntryAbility extends UIAbility {
     return isForeignShareUri(uri, this.context.abilityInfo.bundleName);
   }
 
+  private rejectUnownedShare(seq: number, copies: string[]): void {
+    cleanupStagedShareFiles(copies);
+    if (seq !== this.shareSeq) return;
+    const notice: ShareArrival = { seq, owner: '', loading: false, payload: null, error: 'login' };
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(notice));
+  }
+
   private async captureSystemShare(want: Want): Promise<void> {
     const seq = nextShareSequence();
     this.shareSeq = seq;
     const owner = shareOwner();
+    const copies: string[] = [];
+    if (!owner) return this.rejectUnownedShare(seq, copies);
     const receivedAt = Date.now();
     const loading: ShareArrival = { seq, owner, loading: true, payload: null };
     AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loading));
@@ -643,7 +652,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     const seen = new Set<string>();
-    let count = 0;
+    if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
     for (const rec of records) {
       const uri = (rec.uri ?? '').trim();
       if (!uri || isLikelyHttpUrl(uri)) continue;
@@ -659,7 +668,7 @@ export default class EntryAbility extends UIAbility {
       const name = rec.title?.trim() || fileNameFromUri(uri);
       rec.title = name;
       if (!this.isOtherAppsFile(uri)) rec.skipped = 'unreadable';
-      else if (count >= SHARED_ATTACHMENT_MAX_COUNT) rec.skipped = 'limit';
+      else if (copies.length >= SHARED_ATTACHMENT_MAX_COUNT) rec.skipped = 'limit';
       else {
         const staged = await stageSharedFileUri(uri, name);
         if (!staged) rec.skipped = 'unreadable';
@@ -667,8 +676,9 @@ export default class EntryAbility extends UIAbility {
         else {
           rec.uri = staged.stagedUri;
           rec.sizeBytes = staged.sizeBytes;
-          count++;
+          copies.push(staged.stagedUri);
         }
+        if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
       }
     }
     const payload = normalizeIncomingShareRecords('share-' + util.generateRandomUUID(), receivedAt, records);

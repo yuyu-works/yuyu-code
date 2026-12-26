@@ -92,7 +92,7 @@ function writeInbox(next: PendingSystemShare[]): boolean {
 }
 
 export function savePendingShare(share: PendingSystemShare): boolean {
-  if (inbox === undefined) return false;
+  if (!share.owner || inbox === undefined) return false;
   try {
     if (!validShare(share)) return false;
     const next = inbox.filter((item: PendingSystemShare): boolean => item.payload.id !== share.payload.id);
@@ -134,6 +134,11 @@ export function initializeOfflineShares(context: common.Context): void {
   }
   inboxPath = context.filesDir + '/shared-inbox.json';
   inbox = readInbox();
+  if (inbox) {
+    // A failed replacement leaves the old inbox in place so the sweep keeps its files.
+    const owned = inbox.filter((item: PendingSystemShare): boolean => !!item.owner);
+    if (owned.length !== inbox.length) writeInbox(owned);
+  }
   sweepStagedFiles();
 }
 

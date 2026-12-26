@@ -493,6 +493,32 @@ test('an unavailable or replaced target cannot upload, and an empty share cannot
   assert.equal(kit.normalizeIncomingShareRecords('none', 1, []), null);
 });
 
+test('only the sign-in notice may open without an owner and it waits for unlock', () => {
+  let owner = '';
+  const securityLock = { isLocked: true };
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock, shareOwner: () => owner, pendingShares: () => [],
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    backSteps: { notifyCover() {} },
+  });
+  const page = Object.assign(new Index.struct(), { isGated: () => false });
+  const notice = { seq: 2, owner, payload: null, error: 'login', loading: false };
+  page.pendingSystemShare = JSON.stringify(notice);
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  assert.deepEqual(page.shareView, { open: true, loading: false, error: 'login', payload: null });
+  owner = 'one';
+  page.consumeSystemShare();
+  assert.equal(page.shareView.error, 'login');
+  page.closeShare('cancelled', '');
+  owner = '';
+  page.pendingSystemShare = JSON.stringify({ ...notice, seq: 3, payload: { id: 'private' } });
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+});
+
 test('locked and gated arrivals wait, and a different account cannot resume the sheet or its editor', () => {
   const saved = { payload: kit.normalizeIncomingShareRecords('share-locked', 1, [{ content: 'private' }]), owner: 'one' };
   let seq = 1;

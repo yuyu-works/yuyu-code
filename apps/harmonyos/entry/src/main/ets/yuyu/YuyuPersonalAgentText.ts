@@ -214,6 +214,7 @@ export interface YuyuPersonalAgentCopy {
   shareQueueCopiedToast: string;
   shareQueueFull: string;
   shareNotStored: string;
+  shareSignInFirst: string;
   shareFileMissing: string;
   shareUploadUnsupported: string;
   shareBotGoneToast: string;
@@ -437,6 +438,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareQueueCopiedToast: '已复制文字',
   shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
   shareNotStored: '没能在这台设备上存下来，还没有交出去。请检查存储空间后再试。',
+  shareSignInFirst: '登录好以后，再分享一次。',
   shareFileMissing: '这台设备上的文件读不出来了，请重新分享一次。',
   shareUploadUnsupported: '这台电脑还不能接收文件，请先更新电脑上的鱼鱼 Code。',
   shareBotGoneToast: '找不到「{name}」了，给它的分享没有交出去。',
@@ -661,6 +663,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareQueueCopiedToast: 'Copied text',
   shareQueueFull: '{n} shared items are waiting already. Send or remove some, then try again.',
   shareNotStored: 'This couldn’t be saved on this device, so it was not handed over. Check its storage, then try again.',
+  shareSignInFirst: 'Sign in, then share again.',
   shareFileMissing: 'A file can no longer be read on this device. Share it again.',
   shareUploadUnsupported: 'This computer cannot take files yet. Update Yuyu Code there first.',
   shareBotGoneToast: '“{name}” is no longer there, so what you shared with it was not handed over.',

@@ -693,6 +693,12 @@ export struct SystemShareSheet {
               .padding(14)
               .backgroundColor(this.palette.subtle)
               .borderRadius(14);
+            } else if (this.loadError === 'login') {
+              Text(this.copy().shareSignInFirst)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .textAlign(TextAlign.Center)
+                .padding(18);
             } else if (this.store.hosts.length === 0) {
               Column({ space: 10 }) {
                 YuyuIcon({ icon: 'computer', iconSize: 28, tint: this.palette.ink3 });

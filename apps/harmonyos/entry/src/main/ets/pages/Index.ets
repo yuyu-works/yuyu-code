@@ -2280,30 +2280,34 @@ struct Index {
       this.restoredInbox = false;
       this.busyShareId = '';
       this.pendingShareSession = undefined;
-      this.shareIntake.reset();
+      if (this.shareView.error !== 'login') this.shareIntake.reset();
       if (this.navStack.some((r: NavRoute): boolean => !!r.shareId)) {
         this.navStack = this.navStack.filter((r: NavRoute): boolean => !r.shareId);
       }
     }
-    if (!owner || this.security.locked || securityLock.isLocked || this.isGated()) {
+    if (this.security.locked || securityLock.isLocked || this.isGated()) {
       this.shareInbox = [];
       return;
     }
-    this.shareInbox = pendingShares();
+    this.shareInbox = owner ? pendingShares() : [];
+    const raw = this.pendingSystemShare;
+    let arrival: ShareArrival | undefined;
+    if (raw) {
+      try { arrival = JSON.parse(raw) as ShareArrival; } catch { /* Nothing to show. */ }
+    }
+    // Only an empty sign-in notice can cross an account boundary.
+    const loginNotice = arrival?.error === 'login' && !arrival.owner && arrival.payload === null;
+    if (!owner && !loginNotice) return;
     const destination = this.pendingShareSession;
     if (destination) {
       this.pendingShareSession = undefined;
       const route = this.topRoute();
       if (route?.shareId && route.id === destination.routeId) this.sessionCreated(route, destination.sessionId);
     }
-    const raw = this.pendingSystemShare;
     if (raw) {
       this.restoredInbox = true;
       this.pendingSystemShare = '';
-      try {
-        const arrival = JSON.parse(raw) as ShareArrival;
-        if (arrival.owner === owner) this.shareIntake.arrived(arrival);
-      } catch { /* Nothing to show. */ }
+      if (arrival && (loginNotice || arrival.owner === owner)) this.shareIntake.arrived(arrival);
     } else if (!this.restoredInbox) {
       this.restoredInbox = true;
       if (this.shareInbox.length) this.resumeShare(this.shareInbox[this.shareInbox.length - 1].payload.id);

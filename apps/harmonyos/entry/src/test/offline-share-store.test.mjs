@@ -92,7 +92,7 @@ function inbox(t) {
   };
   const restart = () => {
     const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
-      ' shareOwner, pendingShares, savePendingShare, removePendingShare };')(...Object.values(deps));
+      ' shareOwner, pendingShares, savePendingShare, removePendingShare, cleanupStagedShareFiles };')(...Object.values(deps));
     store.initializeOfflineShares({ filesDir });
     return store;
   };
@@ -123,13 +123,38 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   switchScope('official');
   accountSession.state = { status: 'loading' };
   assert.equal(second.shareOwner(), '');
-  assert.equal(second.savePendingShare({ ...record, owner: '', payload: kit.normalizeIncomingShareRecords('share-unknown', 1, [{ content: 'private' }]) }), true);
+  assert.equal(second.savePendingShare({ ...record, owner: '', payload: kit.normalizeIncomingShareRecords('share-unknown', 1, [{ content: 'private' }]) }), false);
   accountSession.state = { status: 'signedIn', reading: { account: { id: 'new' } } };
   assert.deepEqual(restart().pendingShares(), []);
   accountSession.state = { status: 'signedOut' };
   assert.equal(second.removePendingShare('share-one', true), true);
   assert.equal(fs.existsSync(new URL(file.stagedUri)), false);
   assert.deepEqual(restart().pendingShares(), []);
+});
+
+test('startup removes ownerless shares and their copies only after saving the remaining inbox', (t) => {
+  const { restart, filesDir, deps } = inbox(t);
+  const store = restart();
+  const path = join(filesDir, 'shared-inbox.json');
+  const record = (name, owner) => {
+    const file = join(deps.stagePath, '123456789abc-' + name + '.txt');
+    fs.writeFileSync(file, name);
+    const payload = kit.normalizeIncomingShareRecords('share-' + name, 1, [{ uri: pathToFileURL(file).href }]);
+    return { owner, payload, note: '', newSession: false, hostId: '', projectPath: '' };
+  };
+  const keep = record('mine', store.shareOwner());
+  const other = record('other', 'another');
+  const unknown = record('unknown', '');
+  const old = JSON.stringify([keep, unknown, other]);
+  fs.writeFileSync(path, old);
+  deps.fileIo.renameSync = () => { throw new Error('full'); };
+  restart();
+  assert.equal(fs.readFileSync(path, 'utf8'), old);
+  assert.equal(fs.readdirSync(deps.stagePath).length, 3);
+  deps.fileIo.renameSync = fs.renameSync;
+  assert.deepEqual(restart().pendingShares().map((item) => item.payload.id), ['share-mine']);
+  assert.equal(fs.readFileSync(path, 'utf8'), JSON.stringify([keep, other]));
+  assert.deepEqual(fs.readdirSync(deps.stagePath).sort(), ['123456789abc-mine.txt', '123456789abc-other.txt']);
 });
 
 test('unreadable share metadata prevents sweeping or overwriting copies', (t) => {
@@ -143,8 +168,8 @@ test('unreadable share metadata prevents sweeping or overwriting copies', (t) =>
   assert.equal(store.savePendingShare({ owner: '', payload: { id: 'other', fileItems: [] } }), false);
 });
 
-test('ShareKit and direct Wants keep unique links, captions and only complete private files', async (t) => {
-  const { restart, deps } = inbox(t);
+function shareReceiver(t, afterCopy = () => {}) {
+  const { restart, deps, accountSession, filesDir } = inbox(t);
   const store = restart();
   const source = readFileSync(new URL('../main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
   const code = stripTypeScriptTypes('class Ability { shareSeq = 0;\n' + source.slice(source.indexOf('  private isOtherAppsFile(')));
@@ -158,6 +183,10 @@ test('ShareKit and direct Wants keep unique links, captions and only complete pr
       opened.push(uri);
       if (uri.endsWith('denied')) return null;
       const sizeBytes = kit.SHARED_ATTACHMENT_MAX_BYTES + Number(uri.endsWith('large'));
+      if (sizeBytes <= kit.SHARED_ATTACHMENT_MAX_BYTES) {
+        fs.writeFileSync(join(deps.stagePath, '123456789abc-' + name), 'copy');
+        afterCopy(accountSession);
+      }
       return { sizeBytes, oversized: sizeBytes > kit.SHARED_ATTACHMENT_MAX_BYTES,
         stagedUri: 'file://' + deps.stagePath + '/123456789abc-' + name };
     },
@@ -165,6 +194,29 @@ test('ShareKit and direct Wants keep unique links, captions and only complete pr
   const ability = new Function(...Object.keys(scope), code + '\nreturn new Ability()')(...Object.values(scope));
   ability.context = { abilityInfo: { bundleName: 'own.app' } };
   const capture = async (want) => { await ability.captureSystemShare(want); return events.at(-1).payload; };
+  return { capture, opened, events, accountSession, deps, filesDir };
+}
+
+test('unknown account rejects a share before reading it or removes copies if ownership becomes unknown', async (t) => {
+  const { capture, opened, events, accountSession, deps, filesDir } = shareReceiver(t, (session) => {
+    session.state = { status: 'loading' };
+  });
+  const want = { uri: 'file://other/quote.pdf', parameters: { text: 'private' } };
+  accountSession.state = { status: 'signingIn' };
+  assert.equal(await capture(want), null);
+  assert.deepEqual(opened, []);
+  assert.equal(events.at(-1).error, 'login');
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'one' } } };
+  assert.equal(await capture(want), null);
+  assert.deepEqual(opened, [want.uri]);
+  assert.equal(events.at(-1).error, 'login');
+  assert.doesNotMatch(JSON.stringify(events), /private|quote/);
+  assert.deepEqual(fs.readdirSync(deps.stagePath), []);
+  assert.equal(fs.existsSync(join(filesDir, 'shared-inbox.json')), false);
+});
+
+test('ShareKit and direct Wants keep unique links, captions and only complete private files', async (t) => {
+  const { capture, opened } = shareReceiver(t);
   const url = 'https://example.org/page';
   assert.equal((await capture({ uri: url })).combinedText, url);
   assert.equal(await capture({ uri: '/private/local' }), null);

@@ -258,6 +258,17 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
   assert.deepEqual(unpaired.ends, ['cancelled', 'pair']);
 });
 
+test('an unknown account prompts another share after sign-in even without a paired computer', () => {
+  const mac = paired();
+  mac.store.hosts = [];
+  const { page } = sharing(mac, null);
+  page.loadError = 'login';
+  assert.match(textOn(page), /Sign in, then share again/);
+  assert.ok(!labels(page).includes(copy.sharePairComputerAction));
+  page.lang = 'zh';
+  assert.match(textOn(page), /登录好以后，再分享一次/);
+});
+
 test('a share that takes the place of another is the one on screen', () => {
   const { page } = sharing(paired(), shared([note, ...pdfs(1)]));
   assert.match(textOn(page), /Quote for Li/);
