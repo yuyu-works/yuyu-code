@@ -27,15 +27,19 @@ import type { AppLanguage } from '../theme/Strings';
 import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { FilePreviewPage } from '../pages/FileEditorPage';
+import { confirmFileDrafts, FileDraftReview, FilePreviewPage } from '../pages/FileEditorPage';
+import type { FileEditorExit } from '../pages/FileEditorPage';
+import type { FileDraftItem } from '../state/FileDrafts';
+import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 @Component
 export struct FilesPage {
-  @ObjectLink store: AppStore;
-  @Prop @Watch('onProjectChanged') hostId: string = '';
-  @Prop @Watch('onProjectChanged') projectPath: string = '';
+  @ObjectLink @Watch('draftOwnerChanged') store: AppStore;
+  private draftRevision: number = 0;
+  @Prop @Watch('projectChanged') hostId: string = '';
+  @Prop @Watch('projectChanged') projectPath: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -76,19 +80,34 @@ export struct FilesPage {
   onOpenInTerminal?: (folderRel: string) => void;
   onOpenMediaPath?: (relPath: string) => void;
 
+  private editorExit: FileEditorExit = {};
+  private projectRevision: number = 0;
+  private reviewItems: FileDraftItem[] = [];
+  @State private reviewOpen: boolean = false;
+
   aboutToAppear(): void {
     this.showHidden = loadStoredBooleanPref(APPEARANCE_KEY_FILES_HIDDEN, false);
     this.showIgnored = loadStoredBooleanPref(APPEARANCE_KEY_FILES_IGNORED, false);
-    void this.reload();
+    this.openProject();
   }
 
   aboutToDisappear(): void {
+    this.projectRevision++;
     this.loadVersion++;
     this.resetReads();
   }
 
-  onProjectChanged(): void {
-    const version = ++this.loadVersion;
+  private draftOwnerChanged(): void {
+    if (this.draftRevision === this.store.fileDraftRevision) return;
+    this.draftRevision = this.store.fileDraftRevision;
+    this.showHidden = false;
+    this.changesOnly = false;
+    this.projectChanged();
+  }
+
+  private projectChanged(): void {
+    const revision = ++this.projectRevision;
+    this.loadVersion++;
     this.resetReads();
     this.list = { paths: [], truncated: false };
     this.ignoredRoots.clear();
@@ -101,10 +120,34 @@ export struct FilesPage {
     this.clipPaths = [];
     this.promptOpen = false;
     this.deleteConfirmOpen = false;
-    // ArkUI assigns the host and project separately during a single workbench update.
+    this.searchingText = false;
+    this.reviewOpen = false;
+    this.reviewItems = [];
+    // ArkUI updates hostId and projectPath one at a time. Never read a mixed pair.
     void Promise.resolve().then((): void => {
-      if (version === this.loadVersion) void this.reload();
+      if (this.projectRevision === revision) this.openProject();
     });
+  }
+
+  private openProject(): void {
+    this.draftRevision = this.store.fileDraftRevision;
+    this.editorExit = {};
+    const drafts = fileDrafts(this.store).scope(this.hostId, this.projectPath);
+    drafts.detach();
+    this.previewPath = drafts.activePath;
+    this.previewLine = 0;
+    this.previewEditOnOpen = this.previewPath.length > 0;
+    this.previewOpen = this.previewEditOnOpen;
+    void this.reload();
+  }
+
+  private closePreview(): void {
+    if (this.editorExit.cancel !== undefined) {
+      this.editorExit.cancel();
+      return;
+    }
+    this.previewOpen = false;
+    this.previewEditOnOpen = false;
   }
 
   private copy() {
@@ -155,16 +198,20 @@ export struct FilesPage {
       this.searchMatches = [];
       return;
     }
+    const owner = this.store.fileDraftRevision;
+    const revision = this.projectRevision;
+    const current = (): boolean => revision === this.projectRevision && owner === this.store.fileDraftRevision &&
+      host === this.hostId && project === this.projectPath && rawQuery === this.query;
     this.searchingText = true;
     try {
       const res = await this.store.searchProjectFiles(this.hostId, this.projectPath, q);
-      if (host === this.hostId && project === this.projectPath && rawQuery === this.query) {
+      if (current()) {
         this.searchMatches = res !== null ? res.matches : [];
       }
     } catch {
-      if (host === this.hostId && project === this.projectPath && rawQuery === this.query) this.searchMatches = [];
+      if (current()) this.searchMatches = [];
     } finally {
-      this.searchingText = false;
+      if (revision === this.projectRevision && owner === this.store.fileDraftRevision) this.searchingText = false;
     }
   }
 
@@ -279,6 +326,27 @@ export struct FilesPage {
     this.promptOpen = true;
   }
 
+  private async confirmDrafts(items: FileDraftItem[]): Promise<boolean> {
+    const revision = this.projectRevision;
+    const owner = this.store.fileDraftRevision;
+    const current = (): boolean => revision === this.projectRevision && owner === this.store.fileDraftRevision;
+    const confirmed = await confirmFileDrafts(this.getUIContext(), this.language, this.palette, items, (): void => {
+      if (!current()) return;
+      this.promptOpen = false;
+      this.deleteConfirmOpen = false;
+      this.reviewItems = items;
+      this.reviewOpen = true;
+    });
+    return confirmed && current();
+  }
+
+  @Builder
+  private ReviewSheet() {
+    FileDraftReview({ store: this.store, palette: this.palette, language: this.language, items: this.reviewItems,
+      onClose: (): void => { this.reviewOpen = false; },
+    });
+  }
+
   private async submitPrompt(): Promise<void> {
     const nextPath = this.promptInput.trim();
     if (!isValidProjectRelativePath(nextPath) || this.busy) {
@@ -302,7 +370,8 @@ export struct FilesPage {
         }
         return;
       } else if (this.promptMode === 'rename' && nextPath !== this.promptTarget) {
-        await this.store.filesRename(this.hostId, this.projectPath, this.promptTarget, nextPath);
+        if (!await this.store.filesRename(this.hostId, this.projectPath, this.promptTarget, nextPath,
+          (items: FileDraftItem[]): Promise<boolean> => this.confirmDrafts(items))) return;
         this.expandAncestors(nextPath);
         this.store.showToast(this.zh() ? '已重命名' : 'Renamed');
       }
@@ -336,6 +405,7 @@ export struct FilesPage {
   private async pasteInto(targetFolder: string): Promise<void> {
     if (this.clipMode === 'none' || this.clipPaths.length === 0 || this.busy) return;
     const sources = outermostPaths(this.clipPaths);
+    const revision = this.projectRevision;
     this.busy = true;
     try {
       if (this.clipMode === 'copy') {
@@ -346,7 +416,8 @@ export struct FilesPage {
           const leaf = src.split('/').pop() ?? src;
           const dest = targetFolder.length > 0 ? `${targetFolder}/${leaf}` : leaf;
           if (dest !== src) {
-            await this.store.filesRename(this.hostId, this.projectPath, src, dest);
+            if (revision !== this.projectRevision || !await this.store.filesRename(this.hostId, this.projectPath, src, dest,
+              (items: FileDraftItem[]): Promise<boolean> => this.confirmDrafts(items))) return;
           }
         }
         this.clipMode = 'none';
@@ -374,7 +445,8 @@ export struct FilesPage {
     const permanent = this.deletePermanent;
     this.busy = true;
     try {
-      await this.store.filesDelete(this.hostId, this.projectPath, targets, permanent);
+      if (!await this.store.filesDelete(this.hostId, this.projectPath, targets, permanent,
+        (items: FileDraftItem[]): Promise<boolean> => this.confirmDrafts(items))) return;
       this.deleteConfirmOpen = false;
       this.deleteTargets = [];
       this.store.showToast(this.zh() ? '已删除' : 'Deleted');
@@ -472,25 +544,25 @@ export struct FilesPage {
 
   @Builder
   private FilePreviewBuilder() {
-    FilePreviewPage({
-      store: this.store,
-      hostId: this.hostId,
-      projectPath: this.projectPath,
-      relativePath: this.previewPath,
-      focusLine: this.previewLine,
-      gitStatus: this.changesMap.get(this.previewPath) ?? '',
-      editOnOpen: this.previewEditOnOpen,
-      palette: this.palette,
-      language: this.language,
-      isDark: this.isDark,
-      onClose: (): void => {
-        this.previewOpen = false;
-        this.previewEditOnOpen = false;
-      },
-      onSaved: (): void => {
-        void this.reload();
-      },
-    });
+    ForEach([JSON.stringify([this.store.fileDraftRevision, this.hostId, this.projectPath, this.previewPath])], (_key: string) => {
+      FilePreviewPage({
+        store: this.store,
+        hostId: this.hostId,
+        projectPath: this.projectPath,
+        relativePath: this.previewPath,
+        focusLine: this.previewLine,
+        gitStatus: this.changesMap.get(this.previewPath) ?? '',
+        editOnOpen: this.previewEditOnOpen,
+        palette: this.palette,
+        language: this.language,
+        isDark: this.isDark,
+        exit: this.editorExit,
+        onClose: (): void => this.closePreview(),
+        onSaved: (): void => {
+          void this.reload();
+        },
+      });
+    }, (key: string): string => key);
   }
 
   @Builder
@@ -700,7 +772,16 @@ export struct FilesPage {
           }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded}:${row.changed}:${row.ignored}`);
         }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
       }
-      Column().width(0).height(0).bindSheet($$this.previewOpen, this.FilePreviewBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
+        height: SheetSize.LARGE, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.previewOpen, this.FilePreviewBuilder, {
+        height: SheetSize.LARGE, showClose: false,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.editorExit.cancel !== undefined) this.editorExit.cancel();
+          else action.dismiss();
+        },
+      });
       Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.deleteConfirmOpen, this.DeleteConfirmSheet, { height: SheetSize.MEDIUM, showClose: false });
     }

@@ -2103,6 +2103,7 @@ async function coldDial(t, options = {}, own, direct = false, welcome) {
   const held = Promise.withResolvers();
   const attempts = [];
   const states = [];
+  const reasons = [];
   const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL], own };
   const dialer = {
     dialDirect: f.dialer.dialDirect,
@@ -2114,10 +2115,10 @@ async function coldDial(t, options = {}, own, direct = false, welcome) {
   const link = new HostLink(dialer, {
     appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
     prepareRelayToken: () => held.promise, ...options,
-  }, { onState: state => states.push(state), onReceive() {}, onConnected() {} });
+  }, { onState: (state, reason) => { states.push(state); reasons.push(reason); }, onReceive() {}, onConnected() {} });
   t.after(() => link.close());
   const start = () => link.start({ ...f.host, addresses: direct ? f.host.addresses : [], relay }, f.key);
-  return { link, dialer, states, attempts, held, start, rounds: f.rounds, serve: f.dialer.dialDirect };
+  return { link, dialer, states, reasons, attempts, held, start, rounds: f.rounds, serve: f.dialer.dialDirect };
 }
 
 test('a twelve second token exchange leaves a full relay attempt', async t => {
@@ -2332,4 +2333,85 @@ test('an owner known only to the live relay list can join before the token arriv
   assert.ok(f.attempts[0]?.origin === own, 'live owner waited for the account');
   assert.ok(f.attempts[0].token === null);
   await until(() => f.link.signal === 'connected');
+});
+
+test('a silent account service explains a failed dial and is retried normally', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' });
+  f.start();
+  t.mock.timers.tick(60000);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
+  assert.equal(f.attempts.length, 0);
+  t.mock.timers.tick(1000);
+  f.held.resolve('fresh');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('disabling the official relay clears the account reason while still unreachable', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { getAccount: () => 'signed-in', isOfficialRelayAllowed: () => enabled });
+  f.start();
+  f.held.resolve(null);
+  await relayTurn();
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
+  enabled = false;
+  t.mock.timers.tick(1000);
+  await relayTurn();
+  assert.deepEqual(f.states.slice(-2), ['unreachable', 'unreachable']);
+  assert.deepEqual(f.reasons.slice(-2), ['account_unreachable', undefined]);
+  const count = f.states.length;
+  t.mock.timers.tick(2000);
+  await relayTurn();
+  assert.equal(f.states.length, count);
+});
+
+test('a relay failure with credentials is not an account failure', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' });
+  f.dialer.dialRelay = async () => { throw new Error('no route'); };
+  f.start();
+  f.held.resolve('fresh');
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('an owner relay failure keeps its own verdict while account lookup fails', async t => {
+  const f = await coldDial(t, { getAccount: () => 'signed-in' }, { url: 'https://own.example' });
+  let tried = false;
+  f.dialer.dialRelay = async origin => {
+    tried = origin === 'https://own.example';
+    throw new Error('no route');
+  };
+  f.start();
+  await relayTurn();
+  f.held.resolve(null);
+  await relayTurn();
+  assert.ok(tried);
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('a signed-out or disabled official route cannot blame the account service', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { getAccount: () => 'signed-in', isOfficialRelayAllowed: () => enabled });
+  f.start();
+  enabled = false;
+  f.held.resolve(null);
+  await relayTurn();
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), undefined);
+});
+
+test('a failed account lookup during reconnection keeps its cause through the grace period', async t => {
+  const f = await reconnectingRelay(t, { getAccount: () => 'signed-in' });
+  for (const ms of [1000, 2000, 2000]) {
+    f.waits.at(-1).resolve(null);
+    await relayTurn();
+    t.mock.timers.tick(ms);
+    await relayTurn();
+  }
+  assert.equal(f.link.signal, 'unreachable');
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
 });

@@ -974,3 +974,21 @@ for (const multiRelay of [true, false]) {
     page.aboutToDisappear?.();
   });
 }
+
+test('RemoteAccessPage distinguishes account failure from a failed owner relay and clears it on recovery', () => {
+  for (const [language, account, relay] of [['en', "Can't reach the account service", "Can't reach the relay"],
+    ['zh-CN', '连不上账号服务', '无法连接中继']]) {
+    const page = openRemoteAccessPage({ multiRelay: false, officialState: 'failed', ownState: 'failed', language });
+    const host = page.store.hosts[0];
+    Object.assign(host, { connection: 'offline', signal: 'unreachable', connectionReason: 'account_unreachable' });
+    const region = { state: 'failed', active: false, rtt: null };
+    assert.equal(page.officialStatusLabel(), account);
+    assert.equal(page.ownStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), account);
+    assert.equal(page.entryStateLabel({ kind: 'community', failed: true }), account);
+    host.connectionReason = undefined;
+    assert.equal(page.officialStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), relay);
+    page.aboutToDisappear?.();
+  }
+});

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -14,7 +15,7 @@ function browser(listing, read, kept = {}) {
   }) } });
   prefs.initializeAppearancePrefs({});
   const { FilesPage } = load('components/FilesPage.ets', {
-    ...kit, ...prefs, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
+    ...kit, ...prefs, fileDrafts, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
   });
   const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
     listProjectFiles: async (...args) => { calls.push(['files.list', ...args]); return listing(...args); },
