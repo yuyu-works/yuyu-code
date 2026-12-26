@@ -612,7 +612,7 @@ struct BotChatView: View {
       chatCeiling: bot.chatCeiling(for: chat),
       isOutsideGroup: chat?.isOutsideGroup == true,
       hasNewElsewhere: hasNewElsewhere(bot),
-      chats: { chatItems(bot) },
+      chats: { chatItems(bot, list: $0) },
       onOpenAbout: { openAbout(bot) },
       onQuickDispatch: { showQuickDispatch = true },
       onOpenProjects: { openSettings(bot, .projects) },
@@ -622,9 +622,9 @@ struct BotChatView: View {
 
   // MARK: - Chats
 
-  private func chatItems(_ bot: BotView) -> [PopItem] {
+  private func chatItems(_ bot: BotView, list: BotChatList) -> [PopItem] {
     BotChatsMenu.items(
-      bot, on: host, current: chatResolution?.effectiveChatId ?? currentChatId, pick: { switchToChat($0) },
+      bot, list: list, on: host, current: chatResolution?.effectiveChatId ?? currentChatId, pick: { switchToChat($0) },
       new: { startNewChat(bot) }, archived: { showArchived = true }, this: thisChatItems(bot))
   }
 
@@ -1223,7 +1223,8 @@ struct BotChatView: View {
     let activeProviderName = decodedActiveModel.flatMap {
       host.provider(id: $0.providerId)?.name
     }
-    let activeModelOverride = decodedActiveModel != nil
+    let activeModelOverride =
+      decodedActiveModel != nil
       ? host.formatModelChoiceLabel(
         agentId: agentId,
         model: activeModelValue,
@@ -1658,7 +1659,7 @@ struct BotChatHeaderContext {
   var isOutsideGroup = false
   var hasNewElsewhere = false
   /// The chats button's menu.
-  let chats: () -> [PopItem]
+  let chats: (BotChatList) -> [PopItem]
   let onOpenAbout: () -> Void
   let onQuickDispatch: () -> Void
   let onOpenProjects: () -> Void
