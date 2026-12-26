@@ -19,7 +19,7 @@ export const SshAlertEntry = memo(function SshAlertEntry({
   sessionId: string
   entryId: string
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'ssh'])
   const entry = useEntry(sessionId, entryId, 'ssh_alert')
   const animation = useEntryAnimation(sessionId, entryId)
   const { hostId } = useSessionHost(sessionId)
@@ -114,7 +114,12 @@ export const SshAlertEntry = memo(function SshAlertEntry({
               {t('ssh.alert.unverifiedTitle', { alias: entry.alias })}
             </p>
             <p className="wrap-anywhere opacity-90">
-              {t('ssh.alert.unverifiedBody', { host: entry.endpoint })}
+              {entry.knownHostsError
+                ? t('ssh:probeError.detail.knownHostsUnreadable', {
+                    alias: entry.alias,
+                    detail: entry.knownHostsError,
+                  })
+                : t('ssh.alert.unverifiedBody', { host: entry.endpoint })}
             </p>
           </div>
         </div>

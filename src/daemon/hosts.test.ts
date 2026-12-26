@@ -283,6 +283,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         case 'bots.workRetry':
           remote.send({ type: 'response', id: msg.id, result: true })
           return
+        case 'sessions.botWorkFullAccess':
+          remote.send({ type: 'response', id: msg.id, result: null })
+          return
         case 'sessions.botWorkDelivery':
           remote.send({
             type: 'response',
@@ -321,6 +324,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     await vi.waitFor(() => expect(internal.hostPool.openHosts()).toEqual([HOST_ONLINE]))
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      confirm_full_access: {
+        kind: 'confirm_full_access',
+        hostId: HOST_ONLINE,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      },
       work_retry: { kind: 'work_retry', hostId: HOST_ONLINE, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
@@ -478,6 +488,16 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     expect(copyRes).toEqual({
       ok: true,
       data: { id: 'work-copy-1', title: 'User Copy' },
+    })
+
+    expect(await hosts.runBotRemoteCall(allCalls.confirm_full_access)).toEqual({
+      ok: true,
+      data: null,
+    })
+    expect(received.find((r) => r.method === 'sessions.botWorkFullAccess')?.params).toEqual({
+      sessionId: 'work-1',
+      id: 'check-1',
+      holds: true,
     })
 
     const deliveryRes = await hosts.runBotRemoteCall(allCalls.work_delivery)

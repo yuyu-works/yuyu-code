@@ -6,6 +6,10 @@ export function yuyuEnglishOriginal(language: string): string {
   return language.toLowerCase().startsWith('zh') ? 'EN 原文' : 'EN';
 }
 
+export function yuyuPluginUpdateChanged(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '更新已变更，请重新查看' : 'The update changed. Review it again.';
+}
+
 export function yuyuPluginUpdateOnComputer(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '请到电脑上更新' : 'Update on your computer';
 }

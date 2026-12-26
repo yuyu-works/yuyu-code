@@ -30,7 +30,6 @@ import {
   pluginToolName,
   type InstalledYuyuPlugin,
   type PluginContents,
-  type PluginHeldServer,
   type PluginPlan,
   type PluginRefusalCode,
   type PluginResource,
@@ -95,10 +94,16 @@ import { placeState } from '../replace-folder'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
-import { addedAccess, computePackageAccessDigests } from './access'
+import {
+  addedAccess,
+  computePackageAccessDigests,
+  installedAccess,
+  serverApproved,
+  serverInputReview,
+} from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
-import { addedAllowances, readAllowances } from './allowances'
+import { addedAllowances } from './allowances'
 import { changedItems, type ChangedItem } from './changes'
 import {
   changeChannelKinds,
@@ -151,7 +156,6 @@ import {
   parsePendingRemoval,
   sanitizePendingRemovals,
   type KeptProgram,
-  type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
 } from './store'
@@ -537,7 +541,6 @@ export class PluginsService {
       load: () => this.load(),
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
-      accessDigests: (record) => this.baselineAccessDigests(record),
       idOf: (source, file) => this.idOf(source, file.plugins),
       fetch: (source, revision) => this.fetch(source, { revision }),
       verifySync: (source, fetched, item) => {
@@ -2032,8 +2035,9 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
-      const added = addedAccess(record.contents, fetched.pkg.contents, {
-        before: await this.baselineAccessDigests(record),
+      const before = await installedAccess(record, this.packageDir(record), this.deps.appVersion)
+      const added = addedAccess(before.contents, fetched.pkg.contents, {
+        before: before.digests,
         after: computePackageAccessDigests(fetched.pkg),
       })
       if (
@@ -2219,20 +2223,6 @@ export class PluginsService {
     })
   }
 
-  /** Resolves the installed package's access digests, reading from disk for legacy persisted records. */
-  private async baselineAccessDigests(record: PluginRecord): Promise<PluginAccessDigests | null> {
-    if (record.accessDigests) return record.accessDigests
-    try {
-      const files = await readPackageFolder(this.packageDir(record))
-      const pkg = readPackage(files, this.deps.appVersion)
-      const digests = computePackageAccessDigests(pkg)
-      record.accessDigests = digests
-      return digests
-    } catch {
-      return null
-    }
-  }
-
   /**
    * Fetches the source's current version and installs it over `record` when it is newer; with
    * `agreed`, the user answered the update that waited, which is installed unless it grew since.
@@ -2248,11 +2238,10 @@ export class PluginsService {
     if (!agreed && fetched.revision === record.declined) return
     // A newer version than the one skipped is offered as usual, and the skip is done with.
     if (record.skippedUpdate?.revision !== fetched.revision) record.skippedUpdate = null
-    const beforeDigests = await this.baselineAccessDigests(record)
-    const afterDigests = computePackageAccessDigests(fetched.pkg)
-    const added = addedAccess(record.contents, fetched.pkg.contents, {
-      before: beforeDigests,
-      after: afterDigests,
+    const before = await installedAccess(record, this.packageDir(record), this.deps.appVersion)
+    const added = addedAccess(before.contents, fetched.pkg.contents, {
+      before: before.digests,
+      after: computePackageAccessDigests(fetched.pkg),
     })
     const shown = record.held
     const needsReview = reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
@@ -2264,19 +2253,16 @@ export class PluginsService {
       added.servers.length > 0 ||
       added.native ||
       added.allows !== undefined
-    const updateToken = waits ? packageDigest(record.source, fetched) : undefined
-    const serverApproved = (srv: PluginHeldServer): boolean => {
-      const prev = (shown?.servers ?? []).find((item) => item.name === srv.name)
-      return (
-        prev !== undefined &&
-        prev.type === srv.type &&
-        prev.runs === srv.runs &&
-        prev.change === srv.change &&
-        !!prev.usesSecrets === !!srv.usesSecrets &&
-        JSON.stringify(prev.variables ?? []) === JSON.stringify(srv.variables ?? []) &&
-        prev.digest !== undefined &&
-        prev.digest === srv.digest
-      )
+    let updateToken = waits ? packageDigest(record.source, fetched) : undefined
+    const candidate = fetched.pkg.contents
+    const servers = [...added.servers]
+    if (updateToken && !needsReview) {
+      // A review filled in from the candidate must not reuse the old, incomplete card's token.
+      const { missing } = serverInputReview(candidate, record.contents, added.servers)
+      if (missing.length) {
+        servers.push(...missing)
+        updateToken = sha256Hex(stableJson([updateToken, missing]))
+      }
     }
     const nativeApproved =
       !added.native ||
@@ -2288,7 +2274,7 @@ export class PluginsService {
       updateToken !== shown.updateToken ||
       (added.script && !shown.script) ||
       added.permissions.some((item) => !shown.permissions.includes(item)) ||
-      added.servers.some((srv) => !serverApproved(srv)) ||
+      added.servers.some((srv) => !serverApproved(srv, shown.servers)) ||
       !nativeApproved ||
       addedAllowances(shown.allows ?? [], added.allows ?? []).length > 0
     if (waits && (!agreed || unapproved)) {
@@ -2300,7 +2286,7 @@ export class PluginsService {
         script: added.script,
         permissions: added.permissions,
         declared: [...fetched.pkg.contents.permissions],
-        ...(added.servers.length > 0 ? { servers: added.servers } : {}),
+        ...(servers.length > 0 ? { servers } : {}),
         ...(added.native ? { native: true } : {}),
         ...(added.native && added.nativeDigest ? { nativeDigest: added.nativeDigest } : {}),
         ...(added.allows ? { allows: added.allows } : {}),
@@ -2326,7 +2312,10 @@ export class PluginsService {
     }
     await this.put(record.id, record.source, fetched, record, true, {
       automatic: !agreed,
-      sawInputs,
+      sawInputs:
+        sawInputs && shown
+          ? serverInputReview(candidate, shown.contents ?? record.contents, shown.servers).reviewed
+          : false,
     })
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
@@ -2387,7 +2376,7 @@ export class PluginsService {
     }: {
       automatic?: boolean
       acceptRecall?: string
-      sawInputs?: boolean
+      sawInputs?: boolean | ReadonlySet<string>
     } = {},
   ): Promise<PluginRecord> {
     if (source.kind === 'kettu') {
@@ -2577,7 +2566,7 @@ export class PluginsService {
     record: PluginRecord,
     pkg: PluginPackage,
     dir: string,
-    sawInputs = false,
+    sawInputs: boolean | ReadonlySet<string> = false,
     restore?: Pick<PluginSnapshot, 'skills' | 'servers' | 'wasOn' | 'channelKinds'>,
   ): Promise<void> {
     const { id } = record
@@ -2634,7 +2623,8 @@ export class PluginsService {
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
       }
-      servers.push(sawInputs && pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
+      const reviewed = sawInputs === true || (sawInputs && sawInputs.has(portable.name))
+      servers.push(reviewed && pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
     }
     const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>
       before.filter((itemId) => !now.some((item) => item.id === itemId))
@@ -2972,7 +2962,7 @@ export class PluginsService {
   private async read(): Promise<PluginsFile> {
     const file = await this.deps.file.load()
     const records = Object.values(file.plugins)
-    let changed = await readAllowances(records, (record) => this.packageDir(record))
+    let changed = false
     for (const record of records) {
       const platform = record.contents.platform
       if (

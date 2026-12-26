@@ -3517,6 +3517,7 @@ export type BotRemoteCall =
     }
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
+  | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
 /**
@@ -3675,6 +3676,8 @@ export type BotRemoteEvent =
       resumedAt?: number
       /** The least trusted of all the work session ever received; absent when unknown. */
       received?: TurnOrigin
+      /** The work session is waiting for its home computer to check the grant. */
+      grantCheck?: string
       /** Set once the user looked at the work session there after its last change. */
       seen?: true
       /** Webhook calls the work session took but never ran, by delivery id. */

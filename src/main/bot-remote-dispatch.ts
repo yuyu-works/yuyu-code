@@ -1385,6 +1385,12 @@ export function botRemoteSessionUpdateEvent(
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...receivedOf(summary.botReceived),
+    ...(summary.origin === 'bot_work' &&
+    typeof summary.botGrantCheck === 'string' &&
+    summary.botGrantCheck.length > 0 &&
+    summary.botGrantCheck.length <= 64
+      ? { grantCheck: summary.botGrantCheck }
+      : {}),
     ...(summary.botSeen ? { seen: true as const } : {}),
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
@@ -1487,6 +1493,11 @@ export async function handleBotRemoteCall(params: {
         return await readRemoteBotWorkRequests({ call, callHost })
       case 'respond_permission':
         return await respondRemoteBotPermission({ call, callHost })
+      case 'confirm_full_access': {
+        const { sessionId, id, holds } = call
+        await callHost(call.hostId, 'sessions.botWorkFullAccess', { sessionId, id, holds })
+        return { ok: true, data: null }
+      }
       case 'work_delivery': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await remoteBotWorkDelivery({ call, host: targetHost, callHost })
