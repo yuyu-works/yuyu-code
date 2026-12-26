@@ -4,6 +4,7 @@ name: Android
 # so this has no secrets and can run on any pull request's code. Releases are built and signed in
 # sign-release.yml.
 on:
+  workflow_call:
   pull_request:
     branches: [dev, main]
     paths:
@@ -29,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -80,7 +81,8 @@ jobs:
         id: protocol
         if: >-
           steps.checks.outputs.light != 'true' &&
-          (github.event_name == 'pull_request' || steps.gradle.outputs.cache-hit != 'true')
+          (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
+          steps.gradle.outputs.cache-hit != 'true')
         run: ./gradlew-retry --no-parallel --continue :yuyu-kit:test
       - name: Test, build and lint the app
         if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}

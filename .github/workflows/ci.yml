@@ -375,13 +375,22 @@ jobs:
           path: gui-smoke-results/
           retention-days: 7
 
+  # Local calls build the same commit as the manual run. PRs and pushes use the apps' path filters.
+  ios:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ios.yml
+
+  android:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/android.yml
+
   # Run this required check even if other jobs fail or are skipped. Cancelling the workflow
   # marks this check as cancelled, which still blocks merging. With always(), it would stay
   # queued after cancellation and delay the next run for the same PR.
   # A release PR can share its commit with a push or manual run. Only the PR may report CI.
   check:
     name: ${{ github.event_name == 'pull_request' && 'CI' || github.event_name == 'push' && 'CI (push)' || 'CI (manual)' }}
-    needs: [quick, typecheck, lint, test, go, old-node]
+    needs: [quick, typecheck, lint, test, go, old-node, ios, android]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -396,15 +405,18 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          jq -r '
+          jq -r --arg event "$GITHUB_EVENT_NAME" '
             .quick.outputs as $o
+            | ($event == "workflow_dispatch") as $manual
             | {
                 quick: true,
                 typecheck: ($o.typecheck == "true"),
                 lint: ($o.lint == "true"),
                 test: ($o.test == "true"),
                 go: ($o.go_tests == "true"),
-                "old-node": ($o.old_node == "true")
+                "old-node": ($o.old_node == "true"),
+                ios: $manual,
+                android: $manual
               } as $needed
             | ($needed + . | keys[]) as $job
             | (.[$job].result // "missing") as $result
