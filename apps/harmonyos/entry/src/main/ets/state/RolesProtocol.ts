@@ -72,13 +72,13 @@ export class RolesProtocol {
 
   async list(): Promise<YuyuRole[]> {
     const reply = await this.host.requestHost(this.hostId, 'roles.list', null) as RoleReply | null;
-    if (!Array.isArray(reply?.roles)) throw new Error('Invalid roles list');
+    if (!reply || !Array.isArray(reply.roles)) throw new Error('Invalid roles list');
     return reply.roles.map(summary);
   }
 
   async editable(): Promise<EditableRoles> {
     const reply = await this.host.requestHost(this.hostId, 'roles.listEditable', null) as RoleReply | null;
-    if (!Array.isArray(reply?.roles) || typeof reply.rolesDir !== 'string') throw new Error('Invalid editable roles');
+    if (!reply || !Array.isArray(reply.roles) || typeof reply.rolesDir !== 'string') throw new Error('Invalid editable roles');
     return { roles: reply.roles.map(editableRole), rolesDir: reply.rolesDir, occupiedSlugs: names(reply.occupiedSlugs) };
   }
 
