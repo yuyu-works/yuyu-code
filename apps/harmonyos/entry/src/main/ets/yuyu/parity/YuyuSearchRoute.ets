@@ -1,4 +1,5 @@
 import { AccountViewState, initialAccountState } from '@yuyu/kit';
+import type { ArtifactSummary } from '@yuyu/kit';
 import type { HostManageDestination } from '../../pages/HostViewPage';
 import type { YouSubPage } from '../../pages/SettingsPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
@@ -9,7 +10,8 @@ import type { SearchHit } from '../../state/LiveSessions';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { CatalogHost } from './YuyuCatalogHost';
-import type { SearchNotice, SearchRead, SearchScope } from './YuyuSearchModel';
+import { SearchArtifactAction } from './YuyuSearchActions';
+import type { SearchNotice, SearchRead, SearchRow, SearchScope } from './YuyuSearchModel';
 import { YuyuSearchPage } from './YuyuSearchPage';
 
 @Component
@@ -32,11 +34,12 @@ export struct YuyuSearchRoute {
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
-  onOpenArtifact: (hostId: string, id: string) => void = () => {};
+  onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
 
   @State private reads: SearchRead[] = [];
   private hosts: Map<string, CatalogHost> = new Map();
+  private artifactAction: SearchArtifactAction = new SearchArtifactAction();
   private revision: number = 0;
   private stopEvents?: () => void;
   private stopConnections?: () => void;
@@ -198,7 +201,9 @@ export struct YuyuSearchRoute {
       onCancel: this.onCancel, onCreate: this.onCreate, onMarket: this.onMarket, onSettings: this.onSettings,
       onOpenComputers: this.onOpenComputers, onOpenRoutines: this.onOpenRoutines, onHostSettings: this.onHostSettings,
       onOpenSession: this.onOpenSession, onOpenBot: this.onOpenBot, onOpenBotChat: this.onOpenBotChat,
-      onOpenProject: this.onOpenProject, onOpenArtifact: this.onOpenArtifact, onOpenRoutine: this.onOpenRoutine,
+      onOpenProject: this.onOpenProject, onOpenRoutine: this.onOpenRoutine,
+      onOpenArtifact: (row: SearchRow): boolean => this.artifactAction.open(this.store, this.hosts.get(row.hostId),
+        this.reads.find(read => read.hostId === row.hostId), row, this.strings.language, this.onOpenArtifact),
     });
   }
 }
