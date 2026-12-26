@@ -1,9 +1,11 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The two cards on top, each its part's answer in short and the switch to it.
 struct UsageTiles: View {
   @Binding var part: UsagePart
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
+
   let tile: UsageTile?
   let reading: Bool
   let quota: QuotaBoard
@@ -89,9 +91,8 @@ struct UsageTiles: View {
       .frame(minHeight: 34)
       .padding(.top, 8)
       (bar.value > 0
-        ? Text(verbatim: UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost) ?? " ")
-        : Text("No usage")
-      ).modifier(TileFoot())
+        ? Text(verbatim: UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ")
+        : Text("No usage")).modifier(TileFoot())
       Spacer(minLength: 8)
       UsageSpark(values: tile.spark.map(\.value), read: day)
     } else if let tile, tile.month > 0 || tile.today > 0 {
@@ -104,7 +105,7 @@ struct UsageTiles: View {
       .frame(minHeight: 34)
       .padding(.top, 8)
       Group {
-        if let cost = UsageWords.costSummary(tile.currencyCosts, fallback: tile.cost) {
+        if let cost = UsageWords.costSummary(tile.currencyCosts, fallback: tile.cost, symbols: currencySymbols) {
           Text("30d \(Text.figure(UsageFormat.figure(Double(tile.month)))) · \(Text.figure(cost))")
         } else {
           Text("30d \(Text.figure(UsageFormat.figure(Double(tile.month))))")
@@ -166,7 +167,8 @@ struct UsageTiles: View {
     .fixedSize(horizontal: false, vertical: true)
     .frame(minHeight: 34)
     .padding(.top, 8)
-    Text(verbatim: window.map { QuotaWindowRow.status($0, now: quota.now) } ?? " ").modifier(TileFoot())
+    Text(verbatim: window.map { QuotaWindowRow.status($0, now: quota.now, symbols: currencySymbols) } ?? " ")
+      .modifier(TileFoot())
   }
 
   @ViewBuilder private var summary: some View {

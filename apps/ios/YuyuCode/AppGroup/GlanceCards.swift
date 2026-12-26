@@ -122,7 +122,7 @@ extension AppModel {
       line = last?.error
       since = last?.endedAt
     case .working:
-      line = jobs.first?.title ?? main?.activity?.displayText
+      line = jobs.first?.title ?? main?.activity?.shownText
       since = jobs.last?.since ?? main?.turnStartedAt.map(home.clock.local)
     case .done, .free, .paused:
       line = state == .paused ? nil : said

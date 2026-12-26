@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
   Cancel01Icon,
@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { markHidden } from '@shared/hidden-text'
 import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { isHeldBack } from '@shared/routine-hold'
 import { WORKING_RUNS, type RoutineHold } from '@shared/routines'
@@ -36,7 +37,16 @@ import { openRoutine } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
+import {
+  isVerticallyClipped,
+  RequestFoldsContext,
+  useCardRequestFolds,
+  useMeasuredOverflow,
+  useRegisterRequestFold,
+} from './request-folds'
 import { useSessionHost } from './session-host'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 /**
@@ -136,7 +146,8 @@ function useWords(hostId: string | null) {
           return bot ? t('routineChange.botWorkspace', { bot: bot.name }) : tr('routine.noProject')
         }
         const path = onHost(hostId, routine.projectPath)
-        return findProjectForPath(projects, path)?.name ?? basename(routine.projectPath)
+        const name = findProjectForPath(projects, path)?.name ?? basename(routine.projectPath)
+        return name === routine.projectPath ? name : `${name} (${routine.projectPath})`
       }
       case 'agent': {
         const labels = formatModelAndEffortLabels({
@@ -209,20 +220,22 @@ function useLabels(): Record<Field | 'prompt', string> {
 /** A prompt's first lines, with Show all while more is hidden. */
 function PromptBlock({ prompt, struck = false }: { prompt: string; struck?: boolean }) {
   const { t } = useTranslation('session')
+  const blockRef = useRef<HTMLDivElement>(null)
   const text = useRef<HTMLSpanElement>(null)
   const [open, setOpen] = useState(false)
-  const [overflows, setOverflows] = useState(false)
-  useLayoutEffect(() => {
-    const el = text.current
-    if (el && !open) setOverflows(el.scrollHeight > el.clientHeight + 1)
-  }, [prompt, open])
+  const overflows = useMeasuredOverflow(text, open, prompt)
+  useRegisterRequestFold(!open, () => setOpen(true), {
+    element: () => blockRef.current,
+    isFolded: () => overflows || isVerticallyClipped(text.current),
+    contentKey: prompt,
+  })
   const body = (
     <span ref={text} className="ks-routine-rows__prompt-text" data-clamped={!open || undefined}>
-      {prompt}
+      {markHiddenLines(prompt)}
     </span>
   )
   return (
-    <div className="ks-routine-rows__prompt">
+    <div ref={blockRef} className="ks-routine-rows__prompt">
       {struck ? <del className="ks-routine-rows__old">{body}</del> : body}
       {(overflows || open) && (
         <button
@@ -273,8 +286,21 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
       : entry.action === 'run'
         ? t('routineChange.slot', { count: WORKING_RUNS })
         : null
+  const hiddenDetected =
+    hasMarkedHidden(
+      routine.name,
+      routine.projectPath,
+      ...(routine.readRoots ?? []),
+      ...rows.flatMap((row) => [row.from, row.to]),
+    ) ||
+    hasMarkedHiddenLines(showPrompt ? routine.prompt : null, promptChanged ? before?.prompt : null)
   return (
     <div className="ks-settings-rows ks-routine-rows" data-selectable="">
+      {hiddenDetected && (
+        <div className="px-3 pt-2">
+          <HiddenTextNotice />
+        </div>
+      )}
       <ul aria-label={t('routineChange.rows')}>
         {rows.map((row) => (
           <li key={row.field} className="ks-settings-rows__row">
@@ -282,13 +308,13 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
             <span className="ks-settings-rows__value ks-routine-rows__value">
               {row.from !== null && (
                 <>
-                  <del>{row.from}</del>
+                  <del>{markHidden(row.from)}</del>
                   <span aria-hidden className="ks-settings-rows__arrow">
                     →
                   </span>
                 </>
               )}
-              <ins data-danger={row.danger ? 'true' : undefined}>{row.to}</ins>
+              <ins data-danger={row.danger ? 'true' : undefined}>{markHidden(row.to)}</ins>
             </span>
           </li>
         ))}
@@ -351,6 +377,7 @@ function RoutineCard({
   const { answering, error, away, send } = useAnswering(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
   // Confirmed here or elsewhere: the card holds until the host says what came of it.
   const [doing, setDoing] = useState(false)
 
@@ -360,6 +387,7 @@ function RoutineCard({
 
   const answer = async (decision: 'confirm' | 'decline'): Promise<void> => {
     if (away || answering !== null || doing) return
+    if (decision === 'confirm' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('routines.answerChange', { sessionId, entryId: entry.id, decision }),
@@ -381,53 +409,56 @@ function RoutineCard({
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <PermissionRequest
-          className={cn(
-            'ks-permission ks-settings-card ks-routine-card',
-            action === 'delete' && 'ks-routine-card--danger',
-          )}
-          agent={{ name: asker, avatar: <Icon icon={TimeScheduleIcon} size={16} /> }}
-          action={title}
-          target={who}
-          risk="risky"
-          scopes={['once']}
-          decision={null}
-          onDecisionChange={(next) => {
-            if (next) void answer(next.allow ? 'confirm' : 'decline')
-          }}
-          revocable={false}
-          disabled={answering !== null || doing || away}
-          actions={
-            routineId !== null && (
-              <button
-                type="button"
-                className="ui-prc__btn ks-permission__other ks-settings-card__view"
-                onClick={() => openRoutine(routineId)}
-              >
-                {t('routineChange.view')}
-                <Icon icon={ArrowRight01Icon} size={12} />
-              </button>
-            )
-          }
-          labels={{
-            title: () => <b>{title}</b>,
-            risk: () => t('status.needsApproval'),
-            allow: () => (
-              <>
-                <Icon icon={button.icon} size={14} />
-                {doing ? t('routineChange.doing') : t(button.key)}
-              </>
-            ),
-            deny: (
-              <>
-                <Icon icon={Cancel01Icon} size={14} />
-                {t('routineChange.decline')}
-              </>
-            ),
-          }}
-        >
-          <RoutineRows entry={entry} hostId={hostId} />
-        </PermissionRequest>
+        <RequestFoldsContext value={folds}>
+          <PermissionRequest
+            className={cn(
+              'ks-permission ks-settings-card ks-routine-card',
+              action === 'delete' && 'ks-routine-card--danger',
+            )}
+            agent={{ name: asker, avatar: <Icon icon={TimeScheduleIcon} size={16} /> }}
+            action={title}
+            target={who}
+            risk={action === 'delete' ? 'destructive' : 'risky'}
+            scopes={['once']}
+            decision={null}
+            onAllowIntercept={() => folds.interceptAllow(true)}
+            onDecisionChange={(next) => {
+              if (next) void answer(next.allow ? 'confirm' : 'decline')
+            }}
+            revocable={false}
+            disabled={answering !== null || doing || away}
+            actions={
+              routineId !== null && (
+                <button
+                  type="button"
+                  className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                  onClick={() => openRoutine(routineId)}
+                >
+                  {t('routineChange.view')}
+                  <Icon icon={ArrowRight01Icon} size={12} />
+                </button>
+              )
+            }
+            labels={{
+              title: () => <b>{title}</b>,
+              risk: () => t('status.needsApproval'),
+              allow: () => (
+                <>
+                  <Icon icon={button.icon} size={14} />
+                  {doing ? t('routineChange.doing') : t(button.key)}
+                </>
+              ),
+              deny: (
+                <>
+                  <Icon icon={Cancel01Icon} size={14} />
+                  {t('routineChange.decline')}
+                </>
+              ),
+            }}
+          >
+            <RoutineRows entry={entry} hostId={hostId} />
+          </PermissionRequest>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
