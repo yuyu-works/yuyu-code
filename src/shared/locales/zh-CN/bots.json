@@ -1084,6 +1084,8 @@
     "moveConfirmTitle": "把「{{name}}」搬到 {{host}}？",
     "moveConfirmBody": "「{{name}}」在 {{host}} 上从新的对话开始，渠道也要在那里重新连。",
     "moveConfirmBodyChats": "它的对话不会跟着搬过去；渠道要在 {{host}} 上重新连。",
+    "moveUnread": "以下工作记录读不出来。跳过后，本机保留副本，另一台电脑上的 Bot 历史里不会有这些记录：{{ids}}。",
+    "moveWithoutUnread": "跳过这些记录并搬家",
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
     "backToChat": "回到对话",

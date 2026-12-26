@@ -46,7 +46,7 @@ const isCopy = (value: unknown): value is Copy =>
   (value.rows === null || (Array.isArray(value.rows) && value.rows.every(isRow)))
 
 function rowOf(value: unknown): Row {
-  const id = isRecord(value) ? value.id : null
+  const id = isRecord(value) ? (value.id ?? value.databaseId) : null
   return {
     hash: createHash('sha256').update(JSON.stringify(value)).digest('hex'),
     id: typeof id === 'string' && id !== '' ? id : null,

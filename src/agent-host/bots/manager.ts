@@ -7201,8 +7201,8 @@ export class BotManager {
    * once no work of its own still runs. Its chats stay here, archived and read-only, and work
    * sessions stay owned by the Bot with their home host updated.
    */
-  moveHome(botId: string, hostId: string): Promise<void> {
-    return this.moves.moveHome(botId, hostId)
+  moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
+    return this.moves.moveHome(botId, hostId, skipUnread)
   }
 
   /**

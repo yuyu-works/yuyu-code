@@ -55,11 +55,13 @@ describe('unreadable Bot ledger guards', () => {
   let removedWorktrees: string[]
   /** What the other computer was sent of the Bots that moved there. */
   let movedAway: BotMoveBundle[]
+  let destinationVersion: string | undefined
 
   /** Another computer, which takes in every Bot. */
   const remote = (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
     if (call.kind === 'move_bot') movedAway.push(call.bundle)
     const laptop = {
+      version: destinationVersion,
       hostId: 'laptop',
       name: 'Laptop',
       platform: 'darwin',
@@ -173,6 +175,7 @@ describe('unreadable Bot ledger guards', () => {
     listed = new Map()
     archived = []
     movedAway = []
+    destinationVersion = undefined
     const m = await start()
     bot = await m.create({
       name: 'Ops',
@@ -780,6 +783,72 @@ describe('unreadable Bot ledger guards', () => {
         inDatabase((db) => db.prepare('DELETE FROM requests WHERE id = ?').run(id))
         expect(await cleanUp()).toMatchObject({ unread, told: [] })
       }
+    })
+
+    it('moves without unreadable rows only after confirming the same rows', async () => {
+      putRow('bad-a', '{')
+      putRow('bad-b', '{')
+      putRow('child', JSON.stringify(job('child', { parentRequestId: 'bad-a' })))
+      putRow(
+        'grandchild',
+        JSON.stringify(job('grandchild', { parentRequestId: 'child', level: 'full' })),
+      )
+      const m = await start()
+      const move = (skipUnread?: string) => m.moveHome(bot.id, 'laptop', skipUnread)
+      const review = async (previous?: string) => {
+        const error = await move(previous).catch((error: unknown) => error)
+        expect(error).toMatchObject({
+          code: 'conflict',
+          data: { unreadIds: ['bad-a', 'bad-b'], skipUnread: expect.any(String) },
+        })
+        expect(movedAway).toEqual([])
+        return (error as { data: { skipUnread: string } }).data.skipUnread
+      }
+      const [notice] = await unreadableNotices(m.unreadable)
+      expect(notice?.entries).toBe(2)
+      const token = await review()
+      inDatabase((db) => db.prepare("UPDATE requests SET json = '[' WHERE id = 'bad-a'").run())
+      await move(await review(token))
+      expect(movedAway).toHaveLength(1)
+      expect(movedAway[0]!.requests.map((r) => r.id).sort()).toEqual([
+        'child',
+        'done-job',
+        'grandchild',
+        'left-worktree',
+      ])
+      for (const id of ['child', 'grandchild']) {
+        expect(movedAway[0]!.requests.find((r) => r.id === id)).toMatchObject({
+          turnOrigin: 'outside',
+          turnCeiling: 'read',
+          level: 'read',
+        })
+      }
+      const backup = (await readdir(path.join(dir, 'state'))).find((name) =>
+        name.startsWith('bot-move-'),
+      )
+      const kept = await readFile(path.join(dir, 'state', backup!), 'utf8')
+      expect(JSON.parse(kept).rows).toEqual(
+        expect.arrayContaining([
+          { id: 'bad-a', json: '[' },
+          { id: 'bad-b', json: '{' },
+        ]),
+      )
+      expect(await readFile(notice!.copy, 'utf8')).toContain('bad-b')
+    })
+
+    it('names work an older destination would leave out before sending the Bot', async () => {
+      putRow(
+        'plugin-work',
+        JSON.stringify(job('plugin-work', { agentId: 'plugin~p0123456789ab-chat' })),
+      )
+      destinationVersion = '0.2.13'
+      const m = await start()
+      await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/plugin-work/)
+      expect(movedAway).toEqual([])
+      expect(rowText('plugin-work')).toBeTruthy()
+      destinationVersion = '0.2.14'
+      await m.moveHome(bot.id, 'laptop')
+      expect(movedAway[0]!.requests.some((r) => r.id === 'plugin-work')).toBe(true)
     })
 
     it('keeps its Bot on this computer, also once the copy is removed, and moves the others', async () => {

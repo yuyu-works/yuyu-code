@@ -933,6 +933,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       projects: [{ path: '/srv/api', name: 'api' }],
       load: { cpuPct: null, memPct: null, workingSessions: 3 },
     })
+    expect(targets[0]?.version).toBe(onlineHost.version)
     expect(targets[0]?.load?.workingSessions).toBe(countHostWorkingSessions(sampleSessions))
     expect(targets[1]).toEqual({
       hostId: offlineHost.id,
@@ -1106,6 +1107,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         expect(res.data).toEqual([
           {
             hostId: 'host-ok',
+            version: okHost.version,
             name: 'Fast Box',
             platform: 'linux',
             online: true,

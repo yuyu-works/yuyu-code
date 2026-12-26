@@ -231,6 +231,7 @@ export async function listRemoteBotTargets(params: {
         hostId: h.id,
         name: hostDisplayName(h),
         platform: h.platform,
+        ...(h.version ? { version: h.version } : {}),
         online: true,
         self: false,
         projects,

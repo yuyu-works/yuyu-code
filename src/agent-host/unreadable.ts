@@ -245,12 +245,12 @@ export class UnreadableEntries implements UnreadableSource {
   }
 
   /** Whether an unreadable entry explicitly names `id` in `field`. */
-  namesField(field: string, id: string, list?: string): boolean {
+  namesField(field: string, id: string, list?: string, fileOnly = false): boolean {
     const matches = (entry: UnreadableEntry): boolean =>
       (list === undefined || entry.list === list) &&
       isRecord(entry.value) &&
       entry.value[field] === id
-    return this.entries.some(matches) || this.live.some(matches)
+    return this.entries.some(matches) || (!fileOnly && this.live.some(matches))
   }
 
   /** `data` with the entries kept from earlier runs back in their lists, to be read again. */
