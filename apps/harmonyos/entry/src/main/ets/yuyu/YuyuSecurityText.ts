@@ -3,6 +3,8 @@
 
 export interface YuyuSecurityStrings {
   statusUnknown: string;
+  lockReadFailed: string;
+  saveFailed: string;
   sensitiveActions: string;
   confirmApprovals: string;
   confirmFullAccess: string;
@@ -17,6 +19,8 @@ export interface YuyuSecurityStrings {
 
 const EN: YuyuSecurityStrings = {
   statusUnknown: 'Temporarily unavailable',
+  lockReadFailed: 'Could not read App Lock settings.',
+  saveFailed: 'Could not save the setting. Try again.',
   sensitiveActions: 'Sensitive actions',
   confirmApprovals: 'Require verification to allow a request',
   confirmFullAccess: 'Require verification for Full access',
@@ -31,6 +35,8 @@ const EN: YuyuSecurityStrings = {
 
 const ZH: YuyuSecurityStrings = {
   statusUnknown: '暂时无法查询',
+  lockReadFailed: '未能读取应用锁设置。',
+  saveFailed: '设置未保存，请重试。',
   sensitiveActions: '敏感授权确认',
   confirmApprovals: '允许权限请求前需要验证',
   confirmFullAccess: '切换至「完全访问」前需要验证',

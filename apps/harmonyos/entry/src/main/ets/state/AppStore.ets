@@ -480,6 +480,8 @@ import {
   classifyExtensionChangeError,
   extensionChangeWaits,
   matchesPendingConfig,
+  NEW_SESSION_DRAFT_PREFIX,
+  newSessionDraftKey,
 } from '@yuyu/kit';
 import type { ExtensionChangeDecision, ExtensionChangeEntry, ExtensionChangeRpcOutcome, ExtensionUndoState, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
@@ -1739,6 +1741,8 @@ export class AppStore implements BotGrantLabelStore {
   readonly activeDraft: ActiveDraft = new ActiveDraft();
   activeTiles: DraftTile[] = [];
   newTiles: DraftTile[] = [];
+  newDraftRevision: number = 0;
+  private selectedNewDraft?: string;
   private attachmentDrafts: Map<string, AttachmentDraft> = new Map();
   private draftImageReads: Map<string, DraftImageRead> = new Map();
   draftImageUnsupported: Record<string, boolean> = {};
@@ -5693,9 +5697,22 @@ export class AppStore implements BotGrantLabelStore {
     return records;
   }
 
+  get newSessionDraftId(): string {
+    return newSessionDraftKey(currentHostStorageScope(), this.signedInAccount);
+  }
+
+  private selectNewSessionDraft(): void {
+    const key = this.newSessionDraftId;
+    if (key === this.selectedNewDraft) return;
+    if (this.selectedNewDraft) this.flushDraft(this.selectedNewDraft);
+    this.selectedNewDraft = key;
+    this.newDraftRevision++;
+    this.newTiles = this.attachmentDrafts.get(key)?.items ?? [];
+  }
+
   // Keep each share apart from ordinary new-session text, options and attachment ids.
   newDraftKey(shareId: string): string {
-    return shareId ? NEW_SESSION_DRAFT + ':' + shareId : NEW_SESSION_DRAFT;
+    return shareId ? NEW_SESSION_DRAFT + ':' + shareId : this.newSessionDraftId;
   }
 
   shareTarget(id: string, hostId: string, path: string): PendingSystemShare | undefined {
@@ -5724,6 +5741,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private sharedBoxCurrent(key: string, hostId: string): boolean {
+    if (key.startsWith(NEW_SESSION_DRAFT_PREFIX)) return key === this.newSessionDraftId;
     return !key.startsWith(NEW_SESSION_DRAFT + ':') || (!this.isAppLocked() &&
       pendingShares().some((s: PendingSystemShare): boolean =>
         this.newDraftKey(s.payload.id) === key && s.newSession && s.hostId === hostId));
@@ -9016,13 +9034,14 @@ export class AppStore implements BotGrantLabelStore {
     return this.drafts.load(id);
   }
 
-  newSessionText(): string { return this.loadDraft(NEW_SESSION_DRAFT).text; }
+  newSessionText(): string { return this.loadDraft(this.newSessionDraftId).text; }
 
   newSessionDraftHost(): string | undefined {
-    const box = this.attachmentDrafts.get(NEW_SESSION_DRAFT);
+    const key = this.newSessionDraftId;
+    const box = this.attachmentDrafts.get(key);
     if (box && box.items.length > 0) return box.hostId;
-    const state = this.loadDraft(NEW_SESSION_DRAFT);
-    return state.attachments?.length ? state.attachmentHost : this.draftOptions(NEW_SESSION_DRAFT)?.hostId;
+    const state = this.loadDraft(key);
+    return state.attachments?.length ? state.attachmentHost : this.draftOptions(key)?.hostId;
   }
 
   flushDraft(id: string): void { this.drafts.flush(id); }
@@ -9130,12 +9149,13 @@ export class AppStore implements BotGrantLabelStore {
       for (const record of state.attachments ?? []) this.discardAttachment(state.attachmentHost, record.id);
     }
     const saved = state.attachmentHost === undefined || state.attachmentHost === hostId ? state.attachments ?? [] : [];
+    const ordinary = id.startsWith(NEW_SESSION_DRAFT_PREFIX);
     const current = id.startsWith(NEW_SESSION_DRAFT + ':')
       ? (): boolean => this.attachmentDrafts.get(id) === box && this.sharedBoxCurrent(id, hostId) : undefined;
     const box: AttachmentDraft = this.makeAttachmentDraft(hostId, saved, (): void => {
       if (this.attachmentDrafts.get(id) !== box || (current && !current())) return;
       if (id === this.activeSessionId) this.activeTiles = box.items;
-      if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
+      if (ordinary && id === this.newSessionDraftId) this.newTiles = box.items;
       const expired = current ? box.items.flatMap((tile: DraftTile): string[] => tile.expired ? [tile.expired.id] : []) : [];
       this.changeDraft(id, { attachments: box.records(current !== undefined), attachmentHost: hostId,
         expiredFileIds: expired.length ? expired : undefined });
@@ -9144,7 +9164,7 @@ export class AppStore implements BotGrantLabelStore {
     if (current && state.expiredFileIds) box.restoreExpired(state.expiredFileIds);
     this.attachmentDrafts.set(id, box);
     if (id === this.activeSessionId) this.activeTiles = box.items;
-    if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
+    if (ordinary && id === this.newSessionDraftId) this.newTiles = box.items;
     if (state.attachmentHost && state.attachmentHost !== hostId) {
       this.updateDraft(id, withSessionChanges(state, { attachments: [], attachmentHost: hostId }));
       void this.persistDraft(id);
@@ -9210,7 +9230,8 @@ export class AppStore implements BotGrantLabelStore {
       this.sharedBoxCurrent(draftId, hostId) &&
       box.items.some((item: DraftTile): boolean => item.record === record && !item.error) &&
       (transient !== undefined ? draftId.startsWith(hostId + '/') :
-        this.attachmentDrafts.get(draftId) === box && (draftId === NEW_SESSION_DRAFT || draftId.startsWith(NEW_SESSION_DRAFT + ':')
+        this.attachmentDrafts.get(draftId) === box && (draftId.startsWith(NEW_SESSION_DRAFT_PREFIX) ||
+          draftId.startsWith(NEW_SESSION_DRAFT + ':')
           ? this.loadDraft(draftId).attachmentHost === hostId
           : draftId.startsWith(hostId + '/') && (this.activeSessionId === draftId || this.tileWatchers.has(draftId))));
     if (!current()) return undefined;
@@ -10301,6 +10322,7 @@ export class AppStore implements BotGrantLabelStore {
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     const changed = account !== this.signedInAccount;
     if (changed) this.signedInAccount = account;
+    this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.
     this.syncPictureOwner();
     if (!changed) return;
@@ -10463,6 +10485,7 @@ export class AppStore implements BotGrantLabelStore {
     this.signedInAccount = accountSession.state.status === 'signedIn'
       ? accountSession.state.reading?.account.id
       : undefined;
+    this.selectNewSessionDraft();
     this.deviceCache = nextCache;
     this.syncPictureOwner();
     const restored = this.restoreHosts();

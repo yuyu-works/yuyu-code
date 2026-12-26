@@ -169,3 +169,54 @@ test('tablet session changes send one file list and one changes request for the 
     assert.equal(sent.length, 2);
   }
 });
+
+test('content search only finishes the newest request, even for repeated text', async () => {
+  const { page } = browser(() => ({ paths: [] }));
+  await tick();
+  page.store.hostOnline = () => true;
+  const search = query => page.runContentSearch(page.query = query);
+  const result = path => ({ matches: [{ path, line: 3, text: path }], truncated: true });
+  page.store.searchProjectFiles = async () => result('first');
+  await search('?aa');
+  const older = Promise.withResolvers();
+  const newer = Promise.withResolvers();
+  page.store.searchProjectFiles = () => older.promise;
+  const first = search('?aab');
+  page.store.searchProjectFiles = () => newer.promise;
+  const second = search('?aa');
+  older.resolve(null);
+  await first;
+  assert.equal(page.searchingText, true);
+  assert.deepEqual(page.searchMatches, []);
+  newer.resolve(result('latest'));
+  await second;
+  assert.ok(textOn(page).includes('latest:3'));
+  assert.ok(textOn(page).includes('Only the first matches are shown.'));
+  const late = Promise.withResolvers();
+  page.store.searchProjectFiles = () => late.promise;
+  const before = search('?aa');
+  page.store.searchProjectFiles = async () => result('current');
+  await search('?aa');
+  late.resolve(result('obsolete'));
+  await before;
+  assert.ok(textOn(page).includes('current:3'));
+});
+
+test('short, offline, failed and empty content searches have distinct outcomes', async () => {
+  const { page } = browser(() => ({ paths: [] }));
+  await tick();
+  const search = query => page.runContentSearch(page.query = query);
+  page.store.hostOnline = () => false;
+  page.store.searchProjectFiles = async () => null;
+  await search('?');
+  assert.ok(textOn(page).includes('Enter at least two characters after the question mark.'));
+  await search('?aa');
+  assert.ok(textOn(page).includes('Computer offline.'));
+  page.store.hostOnline = () => true;
+  await search('?aa');
+  assert.ok(textOn(page).includes('Could not search files.'));
+  page.store.searchProjectFiles = async () => ({ matches: [], truncated: false });
+  controls(page).find(item => item.label === 'Retry').press();
+  await tick();
+  assert.ok(textOn(page).includes('No matches.'));
+});
