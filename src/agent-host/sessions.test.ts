@@ -31779,6 +31779,23 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     await vi.waitFor(() => expect(prompts).toEqual([first]))
   })
 
+  it('keeps a reloaded archived child queued when its parent skips setup', async () => {
+    const { sessions, create, target, fail, prompts } = await worktreeSession()
+    const parent = await create()
+    const prompt = [{ type: 'text' as const, text: 'child' }]
+    const child = await sessions.create({ ...target, parentId: parent.id, prompt })
+    fail()
+    await sessions.queue(child.id, [{ type: 'text', text: 'withdraw' }])
+    const [opening, followUp] = (await sessions.open(child.id)).session.queue
+    if (!opening || !followUp) throw new Error('Missing child prompts')
+    await sessions.archive(child.id)
+    await sessions.unqueue(child.id, followUp.id)
+    sessions.skipWorktreeSetup(parent.id)
+    await vi.waitFor(() => expect(sessions.summary(parent.id).status).toBe('ready'))
+    expect((await sessions.open(child.id)).session.queue).toEqual([opening])
+    expect(prompts).toEqual([first])
+  })
+
   it('delivers a follow-up queued during setup failure after the first prompt', async () => {
     const { sessions, create, fail, prompts } = await worktreeSession()
     const { id } = await create()

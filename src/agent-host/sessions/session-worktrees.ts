@@ -717,7 +717,7 @@ export class SessionWorktrees {
   }
 
   private async resumeWorktreeQueue(record: SessionRecord): Promise<void> {
-    if (!record.resumeWorktreeQueue || !this.host.canResume(record.id)) return
+    if (!record.resumeWorktreeQueue) return
     try {
       const live = await this.host.revive(record.id)
       if (!record.resumeWorktreeQueue || !this.host.canResume(record.id)) return
@@ -733,6 +733,7 @@ export class SessionWorktrees {
   /** Sends what waited for the worktree: each session's first message, then its queue. */
   releaseWorktreeWaiters(path: string): void {
     for (const record of this.worktreeUsers(path)) {
+      if (!this.host.canResume(record.id)) continue
       const live = this.host.live.get(record.id)
       if (!live || live.closing) {
         void this.resumeWorktreeQueue(record)
