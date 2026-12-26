@@ -57,11 +57,13 @@ export struct HostFilesPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  onNewSession: (hostId: string, path: string) => void = () => {};
 
   private rows: HostFileRows = new HostFileRows();
   private files?: HostFilesState;
   @State private filter: string = '';
   private filteredPath: string = '';
+  private firstIndex: number = 0;
   private selected: HostFsEntry | null = null;
   private access?: FileEditorIO;
   private content?: HostFileContent;
@@ -90,8 +92,6 @@ export struct HostFilesPage {
     this.reviewOpen = false;
     this.reviewItems = [];
     this.files?.close();
-    this.filter = '';
-    this.filteredPath = '';
     this.editing = false;
     this.selected = null;
     this.access = undefined;
@@ -104,6 +104,7 @@ export struct HostFilesPage {
         this.reading = false;
       }
       if (this.filteredPath !== files.path) {
+        this.firstIndex = 0;
         this.filteredPath = files.path;
         this.filter = '';
       }
@@ -111,6 +112,9 @@ export struct HostFilesPage {
       this.revision++;
     });
     this.files = files;
+    this.filteredPath = files.path;
+    this.filter = files.returnPosition?.filter ?? '';
+    this.firstIndex = files.returnPosition?.firstIndex ?? 0;
     const draft = files.draft;
     if (draft?.entry !== undefined && files.reviewingDraft) {
       this.reviewItems = [{ path: draft.entry.path, draft }];
@@ -151,6 +155,8 @@ export struct HostFilesPage {
     const copy = this.copy();
     const words = hostFilesCopy(this.strings.language);
     const error = this.localError || this.model().error;
+    if (error === 'hostChanged') return words.hostChanged;
+    if (error === 'projectFailed') return words.hostProjectFailed;
     if (error === 'forbidden') return words.hostForbidden;
     if (error === 'incomplete') return words.hostIncomplete;
     if (error === 'invalidName') return copy.invalidName;
@@ -319,7 +325,7 @@ export struct HostFilesPage {
         Column({ space: 16 }) {
           Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
             .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
-          TextInput({ text: this.draft })
+          TextInput({ text: this.draft }).placeholderColor(this.palette.ink3)
             .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
             .enterKeyType(EnterKeyType.Done)
             .onSubmit((): void => this.submitName())
@@ -385,6 +391,12 @@ export struct HostFilesPage {
           Text(this.copy().showHidden).fontSize(13).fontColor(this.palette.ink2);
         }
         if (this.model().listed) {
+          Button(hostFilesCopy(this.strings.language).hostNewSession).height(34).fontSize(14)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .onClick((): void => {
+              this.localError = '';
+              void this.files?.startSession({ filter: this.filter, firstIndex: this.firstIndex }, this.onNewSession);
+            });
           Button(this.copy().copyPath).height(34).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => {
               if (this.files?.listed) copyPlainText(this.files.path, this.strings.actionCopied);
@@ -402,7 +414,7 @@ export struct HostFilesPage {
 
   @Builder
   private Listing() {
-    List() {
+    List({ initialIndex: Math.min(this.firstIndex, Math.max(0, this.rows.totalCount() - 1)) }) {
       LazyForEach(this.rows, (entry: HostFsEntry) => {
         ListItem() {
           Row() {
@@ -430,6 +442,7 @@ export struct HostFilesPage {
         }
       }, (entry: HostFsEntry): string => this.rows.revision + ':' + entry.path);
     }.layoutWeight(1).width('100%').backgroundColor(this.palette.card).borderRadius(14)
+      .onScrollIndex((first: number): void => { this.firstIndex = Math.max(0, first); })
       .divider({ strokeWidth: 0.5, color: this.palette.lineSubtle, startMargin: 44 });
   }
 
@@ -476,6 +489,7 @@ export struct HostFilesPage {
               .placeholderColor(this.palette.ink3).backgroundColor(this.palette.card).borderRadius(12)
               .cancelButton({ style: CancelButtonStyle.INPUT })
               .onChange((text: string): void => {
+                this.firstIndex = 0;
                 this.filter = text;
                 this.filterRows(this.model());
                 this.revision++;

@@ -1,5 +1,8 @@
 export interface HostFilesCopy {
   hostManageFiles: string;
+  hostNewSession: string;
+  hostChanged: string;
+  hostProjectFailed: string;
   hostIncomplete: string;
   hostUnconfirmed: string;
   hostSaveUnconfirmed: string;
@@ -39,6 +42,9 @@ export interface HostFilesCopy {
 
 const EN: HostFilesCopy = {
   hostManageFiles: 'Files',
+  hostNewSession: 'New session here',
+  hostChanged: 'Check the current account and computer, then try again.',
+  hostProjectFailed: 'Couldn’t open this folder as a project.',
   hostIncomplete: 'Download incomplete. The partial file was discarded.',
   hostUnconfirmed: 'It’s unclear whether the computer finished. Check the folder after reconnecting before trying again.',
   hostLocalDraft: 'Local draft (read only)',
@@ -78,6 +84,9 @@ const EN: HostFilesCopy = {
 
 const ZH: HostFilesCopy = {
   hostManageFiles: '文件',
+  hostNewSession: '在这台电脑上新建会话',
+  hostChanged: '请确认当前账号和电脑后再试。',
+  hostProjectFailed: '无法将这个文件夹作为项目打开。',
   hostIncomplete: '文件没下完，已丢弃不完整的文件。',
   hostUnconfirmed: '不知道电脑做没做完。重新连上后，请先检查这个文件夹，再决定是否重试。',
   hostLocalDraft: '本地草稿（只读）',

@@ -458,7 +458,7 @@ test('legacy drafts use the restored account only when the saved owner matches',
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt, shareId, shortcut } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
@@ -483,9 +483,10 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut } = {}) 
     security: { locked: false },
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
+  if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
-  const route = index.navStack[0];
+  const route = index.navStack.at(-1);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
   });
@@ -963,3 +964,25 @@ for (const action of ['forget', 'damaged']) {
     assert.deepEqual([...saved.keys()], other);
   });
 }
+
+test('a folder session keeps its project and the computer browser on a split screen', async () => {
+  const { show, store, disk, route } = newSessionRoute({ project: '/b', folder: true });
+  const draft = { text: 'other draft', held: [], options: { hostId: 'h1', projectPath: '/a' } };
+  disk.set(store.newSessionDraftId, draft);
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.project()?.path, '/b');
+  assert.equal(page.prompt, '');
+  const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
+  const index = Object.assign(pageWithMethods('Index', [
+    'sessionCreated', 'openSessionInStack', 'pushRoute', 'topRoute', 'popRoute',
+  ]), {
+    navStack: [folder, route], store: { openSession() {}, closeSession() {} },
+    isSplitLayout: () => true, nextRouteId: () => 2, showBesideList() { this.navStack = []; },
+  });
+  index.sessionCreated(route, 'h1/new');
+  assert.equal(index.topRoute()?.sessionId, 'h1/new');
+  index.popRoute();
+  assert.equal(index.topRoute(), folder);
+  assert.deepEqual(disk.get(store.newSessionDraftId), draft);
+});

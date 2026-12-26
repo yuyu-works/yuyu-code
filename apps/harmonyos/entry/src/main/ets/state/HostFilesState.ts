@@ -7,7 +7,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 import { fileDrafts, rejectedFileWrite } from './FileDrafts';
-import type { FileDraft, FileDraftItem, FileDrafts, FileDraftScope, FileDraftSession, HostFilesView } from './FileDrafts';
+import type { FileDraft, FileDraftItem, FileDrafts, FileDraftScope, FileDraftSession, HostFilesPosition, HostFilesView } from './FileDrafts';
 import type { HostSessions } from './HostSessions';
 import type { HostFileContent, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { isFileConflictError, isTrashUnavailableError } from './GitFilesProtocol';
@@ -30,6 +30,7 @@ interface HostFileStore {
   hostFilesView?: HostFilesView;
   fileDrafts?: FileDrafts;
   requireHostClient(hostId: string): HostSessions;
+  hostWriteGuard(hostId: string): () => boolean;
   projectsForHost(hostId: string): Project[];
   hostById(hostId: string): HostSummary | undefined;
   hostOnline(hostId: string): boolean;
@@ -104,6 +105,7 @@ function problem(error: Error): string {
 
 export class HostFilesState {
   private readonly view: HostFilesView;
+  readonly returnPosition?: HostFilesPosition;
   get path(): string { return this.view.path; }
   get roots(): HostFsRoot[] { return this.view.roots; }
   get hidden(): boolean { return this.view.hidden; }
@@ -138,6 +140,7 @@ export class HostFilesState {
     this.drafts = fileDrafts(store).scope(host);
     this.drafts.detach();
     const saved = this.drafts.view;
+    this.returnPosition = saved?.returnPosition;
     this.view = { hostId: host, path: saved?.path ?? '', hidden: saved?.hidden ?? false,
       roots: saved?.roots ?? [], platform: saved?.platform ?? 'linux', reviewPath: saved?.reviewPath };
     this.drafts.view = this.view;
@@ -244,11 +247,11 @@ export class HostFilesState {
   }
 
   private async mutate(visit: number, client: HostSessions, request: LiveSessionRequest,
-    bytes?: Uint8Array): Promise<LiveSessionUpdate> {
+    bytes?: Uint8Array, allowed?: () => boolean): Promise<LiveSessionUpdate> {
     this.uncertain = false;
     this.writing = true;
     try {
-      return await client.call(request, bytes);
+      return await client.call(request, bytes, allowed, allowed ? 'noReplay' : undefined);
     } catch (error) {
       const reason = (error as CallFailure).code ?? (error as Error).message;
       if (this.current(visit) && ['host_offline', 'host_restarted', 'timeout', 'Request cancelled',
@@ -279,6 +282,29 @@ export class HostFilesState {
         this.changed();
       }
     }
+  }
+
+  async startSession(position: HostFilesPosition, open: (host: string, path: string) => void): Promise<void> {
+    await this.change(null, async (visit: number): Promise<boolean> => {
+      const path = this.path;
+      const guard = this.store.hostWriteGuard(this.host);
+      const allowed = (): boolean => this.current(visit) && guard();
+      if (!allowed()) throw new Error('hostChanged');
+      const known = this.store.projectsForHost(this.host).some((project: Project): boolean =>
+        project.path === path && !project.missing && project.archivedAt === undefined);
+      let target = path;
+      if (!known) {
+        const client = this.store.requireHostClient(this.host);
+        const update = await this.mutate(visit, client, client.wire.addProject(path), undefined, allowed);
+        if (!allowed()) throw new Error('hostChanged');
+        const added = update.updatedProject;
+        if (!added || added.missing || added.archivedAt !== undefined) throw new Error('projectFailed');
+        target = added.path;
+      }
+      this.view.returnPosition = position;
+      open(this.host, target);
+      return false;
+    });
   }
 
   async name(entry: HostFsEntry | null, name: string, confirm?: Confirm): Promise<void> {

@@ -276,3 +276,94 @@ test('copying a folder or a file uses its exact path and a retired menu cannot c
   assert.equal(copied.length, 2);
   page.aboutToDisappear();
 });
+
+function folderSession() {
+  const opened = [];
+  const writes = [];
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, HostFilesState, hostFilesCopy, scaledFont: n => n, ...load('theme/GitFilesStrings.ets'),
+    ...load('theme/HostAdminStrings.ets'), LazyForEach() {},
+  });
+  const client = new HostSessions('mac', 'Mac', async (raw, bytes, sequence, canSend, mode) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'projects.add') {
+      writes.push({ id, params, canSend, mode });
+      return;
+    }
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
+      { path: params.path, entries: [{ path: params.path + '/note', name: 'note', kind: 'file', readable: true }] };
+    client.receive({ type: 'response', id, result });
+  }, () => {});
+  const store = {
+    requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+    onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+    projectsForHost: () => [{ path: '/p' }], textSizeIndex: 2, allowed: true,
+    hostWriteGuard: id => () => id === 'mac' && store.allowed,
+  };
+  const show = () => open(HostFilesPage, {
+    hostId: 'mac', store, palette: {}, strings: { language: 'en' },
+    onNewSession: (...args) => opened.push(args),
+  });
+  const page = show();
+  const start = () => controls(page).find(b => b.label === 'New session here').press();
+  return { show, page, store, client, opened, writes, start };
+}
+
+test('new session uses this folder, adds it once if needed and returns to the same listing', async () => {
+  const { show, page, opened, client, writes, start } = folderSession();
+  await settle();
+  start();
+  await settle();
+  assert.deepEqual(opened, [['mac', '/p']]);
+  assert.equal(writes.length, 0);
+  const path = '/p/子 #2';
+  await page.files.list(path, true);
+  page.filter = 'note';
+  page.firstIndex = 3;
+  const button = controls(page).find(b => b.label === 'New session here');
+  button.press();
+  button.press();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].params, { path });
+  assert.equal(writes[0].mode, 'noReplay');
+  assert.equal(writes[0].canSend(), true);
+  client.receive({ type: 'response', id: writes[0].id, result: { path } });
+  await settle();
+  assert.deepEqual(opened.at(1), ['mac', path]);
+  page.aboutToDisappear();
+  const returned = show();
+  await settle();
+  assert.equal(returned.files.path, path);
+  assert.equal(returned.files.hidden, true);
+  assert.equal(returned.filter, 'note');
+  assert.equal(returned.firstIndex, 3);
+  returned.aboutToDisappear();
+});
+
+test('opening a project checks the owner at dispatch and ignores stale or failed replies', async () => {
+  for (const end of ['locked', 'changed', 'back', 'forbidden', 'timeout']) {
+    const { page, store, client, opened, writes, start } = folderSession();
+    await settle();
+    await page.files.list('/new');
+    if (end === 'locked') store.allowed = false;
+    start();
+    if (end === 'locked') {
+      assert.equal(writes.length, 0);
+    } else {
+      const { id, canSend } = writes[0];
+      if (end === 'changed' || end === 'back') {
+        if (end === 'changed') store.allowed = false;
+        else page.aboutToDisappear();
+        assert.equal(canSend(), false);
+        client.receive({ type: 'response', id, result: { path: '/new' } });
+      } else {
+        client.receive({ type: 'error', id, error: { code: end, message: end } });
+      }
+    }
+    await settle();
+    assert.deepEqual(opened, [], end);
+    if (end === 'timeout') assert.equal(page.files.uncertain, true);
+    if (end === 'forbidden') assert.equal(page.errorText(), hostFilesCopy('en').hostForbidden);
+    page.aboutToDisappear();
+  }
+});
